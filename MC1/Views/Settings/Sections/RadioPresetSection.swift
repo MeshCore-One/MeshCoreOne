@@ -38,7 +38,7 @@ struct RadioPresetSection: View {
     guard let device = appState.connectedDevice else { return nil }
     return RadioPresets.resolvedPreset(
       frequencyKHz: device.frequency,
-      bandwidthKHz: device.bandwidth,
+      bandwidthHz: device.bandwidth,
       spreadingFactor: device.spreadingFactor,
       codingRate: device.codingRate,
       preferredID: device.appliedRadioPresetID,
@@ -154,7 +154,7 @@ struct RadioPresetSection: View {
          let device = appState.connectedDevice,
          RadioPresets.matchingPresets(
            frequencyKHz: device.frequency,
-           bandwidthKHz: device.bandwidth,
+           bandwidthHz: device.bandwidth,
            spreadingFactor: device.spreadingFactor,
            codingRate: device.codingRate
          ).contains(where: { $0.id == selected }) {
@@ -283,7 +283,7 @@ struct RadioPresetSection: View {
 
         _ = try await settingsService.setRadioParamsVerified(
           frequencyKHz: freq,
-          bandwidthKHz: bw,
+          bandwidthHz: bw,
           spreadingFactor: sf,
           codingRate: cr,
           clientRepeat: false

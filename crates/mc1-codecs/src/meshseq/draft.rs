@@ -1,13 +1,13 @@
 pub use crate::media::{MAX_COMPOSED_CHANNEL_TEXT_BYTES, max_composed_channel_text_bytes};
-use crate::media::{MAXIMUM_CHANNEL_DATA_BYTES, channel_app_data_envelope_framed_len};
+use crate::media::{
+    MAXIMUM_CHANNEL_DATA_BYTES, base91_decoded_len_lower_bound,
+    channel_app_data_envelope_framed_len,
+};
 
 use super::chat::{MAXIMUM_INSPECTABLE_BODY_CHARS, MeshSeqPastedSummary, parse_pasted_summary};
 use super::decoder::MeshSeqSummaryRecord;
 use super::text::clean_mesh_seq_name;
 
-const BASE91_PAIR_CHARS: usize = 2;
-const BASE91_MINIMUM_PAIR_BITS: usize = 13;
-const BITS_PER_BYTE: usize = 8;
 const SEND_TIME_BYTES: usize = 4;
 const FORMAT_HEADER_BYTES: usize = 1 + SEND_TIME_BYTES;
 
@@ -135,11 +135,7 @@ fn evaluate_oversized(
     sender_name_byte_count: usize,
     supports_channel_data: Option<bool>,
 ) -> MeshSeqChannelDraft {
-    let pairs = body_char_count / BASE91_PAIR_CHARS;
-    let lower_bound_bytes = pairs
-        .checked_mul(BASE91_MINIMUM_PAIR_BITS)
-        .map(|bits| bits / BITS_PER_BYTE)
-        .unwrap_or(usize::MAX);
+    let lower_bound_bytes = base91_decoded_len_lower_bound(body_char_count);
     let payload_lower_bound = lower_bound_bytes.saturating_add(FORMAT_HEADER_BYTES);
     let wire_lower_bound =
         channel_app_data_envelope_framed_len(payload_lower_bound, sender_name_byte_count);

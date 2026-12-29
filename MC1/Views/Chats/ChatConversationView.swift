@@ -16,7 +16,7 @@ struct ChatConversationView: View {
 
   @State private var conversationType: ChatConversationType
   let draftEditor: ChatDraftEditor
-  let parentViewModel: ChatViewModel?
+  let parentViewModel: ConversationListViewModel?
 
   @State private var chatViewModel: ChatViewModel
 
@@ -120,7 +120,7 @@ struct ChatConversationView: View {
   init(
     conversationType: ChatConversationType,
     draftEditor: ChatDraftEditor,
-    parentViewModel: ChatViewModel? = nil,
+    parentViewModel: ConversationListViewModel? = nil,
     coordinatorRegistry: ChatCoordinatorRegistry? = nil
   ) {
     _conversationType = State(initialValue: conversationType)
@@ -263,7 +263,6 @@ struct ChatConversationView: View {
     }, content: {
       ChatConversationInfoSheet(
         conversationType: conversationType,
-        chatViewModel: chatViewModel,
         onClearChannelMessages: {
           guard case let .channel(channel) = conversationType else { return }
           appState.meshSeqPlaybackController.stop(ifScopeMatches: .chat(conversationType.coordinatorID))
@@ -455,8 +454,6 @@ struct ChatConversationView: View {
       chatViewModel.reassertActiveConversationForReconnect(conversationType)
       await chatViewModel.loadAllContacts(radioID: conversationType.radioID)
       guard !Task.isCancelled else { return }
-      await chatViewModel.loadConversations(radioID: conversationType.radioID)
-      guard !Task.isCancelled else { return }
       didCompleteInitialLoad = true
       await clearDeliveredNotifications()
       return
@@ -478,8 +475,6 @@ struct ChatConversationView: View {
       )
       guard !Task.isCancelled else { return }
       await chatViewModel.loadAllContacts(radioID: contact.radioID)
-      guard !Task.isCancelled else { return }
-      await chatViewModel.loadConversations(radioID: contact.radioID)
 
     case let .channel(channel):
       // Load contacts first so contactNameSet is populated before buildChannelSenders runs
@@ -489,8 +484,6 @@ struct ChatConversationView: View {
         for: channel,
         populateMode: populateMode
       )
-      guard !Task.isCancelled else { return }
-      await chatViewModel.loadConversations(radioID: channel.radioID)
     }
 
     guard !Task.isCancelled else { return }

@@ -4,9 +4,9 @@ import SwiftUI
 @Observable
 @MainActor
 final class NodesNavigationState {
-  enum Presentation {
-    case compact
-    case regular
+  enum ContainerMode {
+    case compactStack
+    case regularSplit
   }
 
   struct RootStamp: Equatable {
@@ -15,15 +15,15 @@ final class NodesNavigationState {
     let request: Int
   }
 
-  private(set) var presentation: Presentation?
-  private(set) var layoutRevision = 0
+  private(set) var containerMode: ContainerMode?
+  private(set) var containerSwapEpoch = 0
   private(set) var sidebarRevision = 0
   private(set) var sidebarPath: [NodesRoute] = []
   private var descendants: [NodesRoute] = []
   private var descendantStamp: RootStamp?
 
-  init(presentation: Presentation? = nil) {
-    self.presentation = presentation
+  init(containerMode: ContainerMode? = nil) {
+    self.containerMode = containerMode
   }
 
   static func root(in navigation: NavigationCoordinator) -> NodesRoute? {
@@ -47,11 +47,11 @@ final class NodesNavigationState {
     )
   }
 
-  func changePresentation(to newValue: Presentation, prepare: (Int) -> Void = { _ in }) {
-    guard presentation != newValue else { return }
-    layoutRevision += 1
-    prepare(layoutRevision)
-    presentation = newValue
+  func changeContainerMode(to newValue: ContainerMode, prepare: (Int) -> Void = { _ in }) {
+    guard containerMode != newValue else { return }
+    containerSwapEpoch += 1
+    prepare(containerSwapEpoch)
+    containerMode = newValue
   }
 
   func synchronize(with navigation: NavigationCoordinator) {
@@ -71,12 +71,12 @@ final class NodesNavigationState {
   }
 
   func sidebarBinding() -> Binding<[NodesRoute]> {
-    let layout = layoutRevision
+    let layout = containerSwapEpoch
     let sidebar = sidebarRevision
     return Binding(
       get: { self.sidebarPath },
       set: { path, transaction in
-        guard self.presentation == .regular, self.layoutRevision == layout,
+        guard self.containerMode == .regularSplit, self.containerSwapEpoch == layout,
               self.sidebarRevision == sidebar, self.isSidebarPath(path) else { return }
         withTransaction(transaction) { self.setSidebarPath(path) }
       }
@@ -84,12 +84,12 @@ final class NodesNavigationState {
   }
 
   func detailBinding(in navigation: NavigationCoordinator) -> Binding<[NodesRoute]> {
-    let layout = layoutRevision
+    let layout = containerSwapEpoch
     let stamp = Self.stamp(in: navigation)
     return Binding(
       get: { self.detailPath(in: navigation) },
       set: { path, transaction in
-        guard self.presentation == .regular, self.layoutRevision == layout,
+        guard self.containerMode == .regularSplit, self.containerSwapEpoch == layout,
               Self.stamp(in: navigation) == stamp,
               self.isDetailPath(path, in: navigation) else { return }
         withTransaction(transaction) { self.setDetailPath(path, stamp: stamp, in: navigation) }
@@ -98,13 +98,13 @@ final class NodesNavigationState {
   }
 
   func compactBinding(in navigation: NavigationCoordinator) -> Binding<[NodesRoute]> {
-    let layout = layoutRevision
+    let layout = containerSwapEpoch
     let sidebar = sidebarRevision
     let stamp = Self.stamp(in: navigation)
     return Binding(
       get: { self.compactPath(in: navigation) },
       set: { path, transaction in
-        guard self.presentation == .compact, self.layoutRevision == layout,
+        guard self.containerMode == .compactStack, self.containerSwapEpoch == layout,
               self.sidebarRevision == sidebar, Self.stamp(in: navigation) == stamp else { return }
         withTransaction(transaction) { self.setCompactPath(path, in: navigation, stamp: stamp) }
       }

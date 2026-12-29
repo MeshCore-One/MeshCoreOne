@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import SwiftUI
 import Testing
 
@@ -122,12 +123,10 @@ struct ChatLinkRouterTests {
       radioID: radioID,
       deviceName: "TestRadio"
     )
-    #if DEBUG
-      appState.connectionManager.testLastConnectedDeviceID = deviceID
-    #endif
 
     let store = try #require(appState.offlineDataStore)
     try await store.saveChannel(existing)
+    let saved = try #require(try await store.fetchChannel(radioID: radioID, index: existing.index))
 
     let secretHex = secret.uppercaseHexString()
     let url = try #require(
@@ -138,12 +137,12 @@ struct ChatLinkRouterTests {
     try await Task.sleep(for: .milliseconds(80))
 
     #expect(appState.navigation.pendingChannelLink == nil)
-    #expect(appState.navigation.chatsSelectedRoute == .channel(existing))
+    #expect(appState.navigation.chatsSelectedRoute == .channel(saved))
     if case let .channel(opened) = appState.navigation.chatsSelectedRoute {
       #expect(opened.floodScope == .region("Germany"))
     }
 
-    let fetched = try await store.fetchChannel(id: existing.id)
+    let fetched = try await store.fetchChannel(radioID: radioID, index: existing.index)
     #expect(fetched?.floodScope == .region("Germany"))
   }
 

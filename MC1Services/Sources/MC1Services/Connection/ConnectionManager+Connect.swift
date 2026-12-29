@@ -2,31 +2,31 @@ import Foundation
 
 public extension ConnectionManager {
   @discardableResult
-  func connect(to deviceID: UUID, forceFullSync: Bool = false, forceReconnect: Bool = false) async throws -> ConnectionResult {
+  func connect(to deviceID: UUID, forceReconnect: Bool = false) async throws -> ConnectionResult {
     try Task.checkCancellation()
     return try await requestConnection(
-      targets: [.bluetooth(deviceID)], origin: .explicit, forceFullSync: forceFullSync, forceReconnect: forceReconnect
+      targets: [.bluetooth(deviceID)], origin: .explicit, forceReconnect: forceReconnect
     )
   }
 
   @discardableResult
-  func connectViaBluetooth(peripheralID: UUID, forceFullSync: Bool = false) async throws -> ConnectionResult {
-    try await connect(to: peripheralID, forceFullSync: forceFullSync, forceReconnect: true)
+  func connectViaBluetooth(peripheralID: UUID) async throws -> ConnectionResult {
+    try await connect(to: peripheralID, forceReconnect: true)
   }
 
   @discardableResult
-  func connectViaWiFi(host: String, port: UInt16, forceFullSync: Bool = false) async throws -> ConnectionResult {
+  func connectViaWiFi(host: String, port: UInt16) async throws -> ConnectionResult {
     let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !normalized.isEmpty else { throw WiFiTransportError.invalidHost }
     return try await requestConnection(
       targets: [.wifi(host: normalized, port: port)], origin: .explicit,
-      forceFullSync: forceFullSync, forceReconnect: true
+      forceReconnect: true
     )
   }
 
   @discardableResult
   func simulatorConnect() async throws -> ConnectionResult {
-    try await requestConnection(targets: [.simulator], origin: .simulator, forceFullSync: false, forceReconnect: false)
+    try await requestConnection(targets: [.simulator], origin: .simulator, forceReconnect: false)
   }
 
   internal func reconnectLastUsedTransport(device: DeviceDTO?, lastDeviceID: UUID) async {
@@ -38,7 +38,7 @@ public extension ConnectionManager {
       [bluetooth ?? .bluetooth(lastDeviceID), wifi].compactMap(\.self)
     }
     do {
-      _ = try await requestConnection(targets: targets, origin: .launch, forceFullSync: false, forceReconnect: false)
+      _ = try await requestConnection(targets: targets, origin: .launch, forceReconnect: false)
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return }
       if case BLEError.authenticationFailed = failure.underlying {
@@ -116,7 +116,7 @@ public extension ConnectionManager {
     }
     let target = connectionIntent.wantsConnection ? previous?.target ?? .disconnected : .disconnected
     let terminal = ConnectionRequest(
-      targets: [target], origin: .explicit, forceFullSync: false, forceReconnect: false,
+      targets: [target], origin: .explicit, forceReconnect: false,
       continuing: connectionIntent.wantsConnection ? previous : nil
     )
     desiredRequest = terminal
@@ -128,7 +128,7 @@ public extension ConnectionManager {
     stopReconnectionWatchdog()
     persistIntent()
     let barrier = beginOwnedRetirement(
-      previousRequest: previous, phase: .disconnected, closePhysical: true, retainMembership: false, closeUnboundPhysical: true
+      previousRequest: previous, phase: .disconnected, closePhysical: true, closeUnboundPhysical: true
     )
     return (barrier, barrier.receipt)
   }
@@ -143,10 +143,8 @@ public extension ConnectionManager {
       if case .disconnected = host.connectionPhase {} else {
         await bridge.disconnectRequested(closePhysical: true)
       }
-      await simulatorMode.connect()
       try requireAttemptOwnership(request, attempt)
-      // Seed demo backup before attaching SimulatorMockTransport so commitStagedBackup runs while disconnected.
-      try await simulatorMode.seedRuntime(host)
+      try await SimulatorConnectionMode.seedRuntime(host)
       try requireAttemptOwnership(request, attempt)
       await pushRuntimePreferences(to: host, force: true)
       try requireAttemptOwnership(request, attempt)
@@ -170,8 +168,7 @@ public extension ConnectionManager {
             peripheralUUID: MockDataProvider.simulatorDeviceID,
             displayName: MockDataProvider.simulatorDevice.nodeName
           ),
-          utcOffsetSeconds: Int32(TimeZone.current.secondsFromGMT()),
-          forceFullSync: false
+          utcOffsetSeconds: Int32(TimeZone.current.secondsFromGMT())
         )
       } catch let connectError as AppleRustEngineBridge.ConnectError {
         throw Self.mapBridgeConnectError(connectError)

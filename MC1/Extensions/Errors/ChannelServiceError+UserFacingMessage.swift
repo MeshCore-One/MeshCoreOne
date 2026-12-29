@@ -19,10 +19,6 @@ extension ChannelServiceError {
       L10n.Localizable.Error.ChannelService.sendFailed(reason)
     case let .sessionError(error):
       error.userFacingMessage
-    case .syncAlreadyInProgress:
-      L10n.Localizable.Error.ChannelService.syncAlreadyInProgress
-    case let .circuitBreakerOpen(consecutiveFailures):
-      L10n.Localizable.Error.ChannelService.circuitBreakerOpen(consecutiveFailures)
     }
   }
 }

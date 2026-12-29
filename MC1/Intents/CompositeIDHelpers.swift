@@ -8,9 +8,11 @@ import MC1Services
 /// symmetric encryption key) in a framework-persisted shortcut id.
 private let channelDigestByteCount = 16
 
-/// Domain separator prefixed to the channel-secret digest input. Its `.v1`
-/// suffix versions the digest scheme, the seam to bump if the scheme ever changes.
-private let channelDigestDomain = "MC1.ChannelEntity.id.v1"
+enum ShortcutEntityID {
+  enum Key {
+    static let channelSecretDigestV1 = "MC1.ChannelEntity.id.v1"
+  }
+}
 
 /// Separator between the radio scope, the kind, and the per-entity key in a
 /// composite id.
@@ -44,7 +46,7 @@ func parseCompositeID(_ id: String) -> (radioID: UUID, kind: MessageTargetKind, 
 /// Non-reversible digest of a channel secret, domain-separated and radio-scoped.
 /// The raw secret never leaves the device inside a framework-persisted id.
 func channelSecretDigestHex(radioID: UUID, secret: Data) -> String {
-  var input = Data(channelDigestDomain.utf8)
+  var input = Data(ShortcutEntityID.Key.channelSecretDigestV1.utf8)
   withUnsafeBytes(of: radioID.uuid) { input.append(contentsOf: $0) }
   input.append(secret)
   let digest = SHA256.hash(data: input)

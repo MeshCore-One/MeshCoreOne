@@ -7,14 +7,13 @@ use crate::remote_timeout::suggested_ack_timeout_ms;
 use crate::room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, emit_room_status, room_can_post,
 };
-use crate::send_queue::{QueuedDmItem, enqueue_err_to_session, is_transport_error};
+use crate::send_queue::{QueuedDmItem, enqueue_err_to_session};
 use crate::types::{DirtyScopes, DmSendBudget, EngineEffect};
 use mc1_codecs::{MonotonicMillis, PublicKey};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::messages::{
-    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_PENDING,
-    MESSAGE_STATUS_RETRYING, MESSAGE_STATUS_SENT,
+    MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED, MESSAGE_STATUS_RETRYING, MESSAGE_STATUS_SENT,
 };
 use meshcore::{Command, ContactType, ErrorCode, FLOOD_PATH_LEN_SENTINEL, InboundPacket, TextType};
 use tracing::Level;
@@ -29,8 +28,11 @@ pub(crate) struct PendingAck {
     pub(crate) pending_send_id: UuidBytes,
 }
 
-// Companion firmware holds 8 expected_ack_table slots shared by DMs, retries, and room posts.
-pub(crate) const MAX_CONCURRENT_UNACKED_SENDS: usize = 2;
+const COMPANION_EXPECTED_ACK_TABLE_SLOTS: usize = 8;
+const ACK_SLOTS_BUDGET_PER_CONCURRENT_SEND: usize = 4;
+pub(crate) const MAX_CONCURRENT_UNACKED_SENDS: usize =
+    COMPANION_EXPECTED_ACK_TABLE_SLOTS / ACK_SLOTS_BUDGET_PER_CONCURRENT_SEND;
+const _: () = assert!(MAX_CONCURRENT_UNACKED_SENDS == 2);
 const MAX_WIRE_ATTEMPTS: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +170,7 @@ impl AppEngine {
         loop {
             let Some(mut item) = self.active.as_mut().and_then(|a| {
                 let q = &mut a.send_queue;
-                (q.dm_park_until.is_none() && q.active_dms.len() < MAX_CONCURRENT_UNACKED_SENDS)
+                (q.active_dms.len() < MAX_CONCURRENT_UNACKED_SENDS)
                     .then(|| q.dm_queue.pop_front())
                     .flatten()
             }) else {
@@ -692,25 +694,6 @@ impl AppEngine {
             }
             return self.fail_active_dm(dm, cx);
         }
-        if is_transport_error(&err)
-            && let SendTarget::Dm {
-                item,
-                uncommitted_initial_ts: Some(_),
-                ..
-            } = dm.target
-        {
-            let _ = self
-                .store
-                .update_message_status_unless_delivered_with_reaction(
-                    dm.message_id,
-                    MESSAGE_STATUS_PENDING,
-                )?;
-            if let Some(a) = self.active.as_mut() {
-                a.send_queue.dm_queue.push_front(item);
-                a.send_queue.dm_park_until = Some(Self::park_deadline_from(cx.clock));
-            }
-            return Ok(());
-        }
         self.fail_active_dm(dm, cx)
     }
 
@@ -718,12 +701,6 @@ impl AppEngine {
         if !self.is_connection_ready() {
             return Ok(());
         }
-        let park_due = self.active.as_mut().is_some_and(|a| {
-            a.send_queue
-                .dm_park_until
-                .take_if(|dl| cx.clock.monotonic >= *dl)
-                .is_some()
-        });
         let due: Vec<(UuidBytes, bool)> = self
             .active
             .as_ref()
@@ -756,9 +733,6 @@ impl AppEngine {
             } else {
                 self.advance_active_dm(dm, cx)?;
             }
-        }
-        if park_due {
-            self.pump_unacked_sends(cx)?;
         }
         Ok(())
     }

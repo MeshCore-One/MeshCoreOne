@@ -234,20 +234,9 @@ final class ConnectionUIState {
 
   // MARK: - Activity Tracking
 
-  #if DEBUG
-    var disconnectedPillTaskForTesting: Task<Void, Never>? {
-      disconnectedPillTask
-    }
-
-    /// Test helper: Simulates sync activity started callback
-    func simulateSyncStarted() {
-      syncActivityCount += 1
-    }
-
-    func simulateSyncEnded(succeeded: Bool = false, connectionState: DeviceConnectionState = .disconnected) {
-      endSyncActivity(succeeded: succeeded, connectionState: connectionState)
-    }
-  #endif
+  func beginSyncActivity() {
+    syncActivityCount += 1
+  }
 
   func resetSyncState() {
     syncActivityCount = 0
@@ -286,7 +275,7 @@ final class ConnectionUIState {
     showMessageSyncPill = false
   }
 
-  private func endSyncActivity(succeeded: Bool, connectionState: DeviceConnectionState) {
+  func endSyncActivity(succeeded: Bool = false, connectionState: DeviceConnectionState = .disconnected) {
     // Disconnect and the sync error path can both end the same activity.
     guard syncActivityCount > 0 else { return }
     syncActivityCount -= 1
@@ -336,7 +325,7 @@ final class ConnectionUIState {
       onStarted: { @MainActor [weak self, weak connectionManager] in
         guard let self, let connectionManager,
               context.isCurrent(connectionManager) else { return }
-        syncActivityCount += 1
+        beginSyncActivity()
       },
       onEnded: { @MainActor [weak self, weak connectionManager] succeeded in
         guard let self, let connectionManager,
@@ -441,14 +430,8 @@ final class ConnectionUIState {
     failedPairingDeviceID = nil
   }
 
-  /// Routes a PairingError to the correct alert so every catch site produces
-  /// identical UX across the three pairing-failure paths.
   func presentPairingFailure(_ error: PairingError) {
     switch error {
-    case let .deviceConnectedToOtherApp(deviceID):
-      // Routes through the separate "Could Not Connect" alert binding.
-      otherAppWarningDeviceID = deviceID
-
     case let .connectionFailed(deviceID, _):
       failedPairingDeviceID = deviceID
       if error.isAuthenticationFailure {

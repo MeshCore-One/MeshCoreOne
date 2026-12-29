@@ -948,9 +948,8 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
 }
 
 #[test]
-fn flattened_local_metadata_is_populated_on_reads_and_omitted_from_backup_json() {
+fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override_json_decodes() {
     use mc1_store::backup::dto::{ChannelDto, ContactDto, RemoteNodeSessionDto};
-    use mc1_store::store::TextRulesOverride;
 
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
@@ -970,8 +969,8 @@ fn flattened_local_metadata_is_populated_on_reads_and_omitted_from_backup_json()
                 "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags,
                  out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified,
                  last_heard_timestamp, is_blocked, is_muted, is_pinned, unread_count,
-                 unread_mention_count, is_my_node, text_rules_override)
-                 VALUES (?1,?2,?3,'Alice',1,0,255,X'',100,0,0,100,100,0,0,0,0,0,0,'on');",
+                 unread_mention_count, is_my_node)
+                 VALUES (?1,?2,?3,'Alice',1,0,255,X'',100,0,0,100,100,0,0,0,0,0,0);",
                 params![&cid[..], &rid[..], &cpk],
             )?;
             tx.execute(
@@ -982,42 +981,35 @@ fn flattened_local_metadata_is_populated_on_reads_and_omitted_from_backup_json()
             tx.execute(
                 "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled,
                  unread_count, unread_mention_count, notification_level, is_pinned,
-                 flood_scope_mode_raw_value, text_rules_override)
-                 VALUES (?1,?2,0,'Public',?3,1,0,0,2,1,'inherit','off');",
+                 flood_scope_mode_raw_value)
+                 VALUES (?1,?2,0,'Public',?3,1,0,0,2,1,'inherit');",
                 params![&chid[..], &rid[..], &[0x22u8; 16][..]],
             )?;
             tx.execute(
                 "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value,
                  latitude, longitude, permission_level_raw_value, unread_count, notification_level,
-                 is_pinned, neighbor_count, last_sync_timestamp, text_rules_override)
-                 VALUES (?1,?2,?3,'Lobby',3,0,0,2,0,2,1,0,100,'on');",
+                 is_pinned, neighbor_count, last_sync_timestamp)
+                 VALUES (?1,?2,?3,'Lobby',3,0,0,2,0,2,1,0,100);",
                 params![&sid[..], &rid[..], &spk],
             )?;
             Ok(())
         })
         .unwrap();
 
-    // Positive readback witness: SQLite read queries populate every #[serde(skip)] field.
     let contact = store.fetch_contact_by_id(rid, cid).unwrap().unwrap();
     assert!(contact.has_avatar);
     assert_eq!(contact.avatar_updated_at, Some(1_750_000_123.5));
-    assert_eq!(contact.text_rules_override, TextRulesOverride::On);
-
-    let channel = store.fetch_channel_by_id(chid).unwrap().unwrap();
-    assert_eq!(channel.text_rules_override, TextRulesOverride::Off);
 
     let mut session = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
-    assert_eq!(session.text_rules_override, TextRulesOverride::On);
     assert!(!session.is_connected);
 
-    // Exported backup JSON must omit all local-only keys and always force isConnected = false.
     let mut deflated = Vec::new();
     export_backup(&store, &mut deflated, &meta(None), &cancel).unwrap();
     let mut json_bytes = Vec::new();
     flate2::read::DeflateDecoder::new(deflated.as_slice())
         .read_to_end(&mut json_bytes)
         .unwrap();
-    let root: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+    let mut root: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
 
     let c_obj = root["contacts"][0].as_object().unwrap();
     assert!(!c_obj.contains_key("hasAvatar"));
@@ -1035,43 +1027,77 @@ fn flattened_local_metadata_is_populated_on_reads_and_omitted_from_backup_json()
         Some(&serde_json::Value::Bool(false))
     );
 
-    // Even if in-memory is_connected is true, RemoteNodeSessionDto serialization forces false.
     session.is_connected = true;
     let direct_session_json = serde_json::to_value(&session).unwrap();
     assert_eq!(
         direct_session_json.get("isConnected"),
         Some(&serde_json::Value::Bool(false))
     );
-    assert!(direct_session_json.get("textRulesOverride").is_none());
 
-    // Deserializing JSON that injects local-only keys ignores them and yields defaults.
     let mut injected_contact = root["contacts"][0].clone();
     injected_contact["hasAvatar"] = serde_json::json!(true);
     injected_contact["avatarUpdatedAt"] = serde_json::json!(123.0);
     injected_contact["textRulesOverride"] = serde_json::json!("on");
-    let decoded_contact: ContactDto = serde_json::from_value(injected_contact).unwrap();
+    injected_contact["text_rules_override"] = serde_json::json!("off");
+    let decoded_contact: ContactDto = serde_json::from_value(injected_contact.clone()).unwrap();
     assert!(!decoded_contact.has_avatar);
     assert_eq!(decoded_contact.avatar_updated_at, None);
-    assert_eq!(
-        decoded_contact.text_rules_override,
-        TextRulesOverride::Inherit
-    );
+    assert_eq!(decoded_contact.name, "Alice");
 
     let mut injected_channel = root["channels"][0].clone();
     injected_channel["textRulesOverride"] = serde_json::json!("off");
-    let decoded_channel: ChannelDto = serde_json::from_value(injected_channel).unwrap();
-    assert_eq!(
-        decoded_channel.text_rules_override,
-        TextRulesOverride::Inherit
-    );
+    injected_channel["text_rules_override"] = serde_json::json!("on");
+    let decoded_channel: ChannelDto = serde_json::from_value(injected_channel.clone()).unwrap();
+    assert_eq!(decoded_channel.name, "Public");
 
     let mut injected_session = root["remoteNodeSessions"][0].clone();
     injected_session["isConnected"] = serde_json::json!(true);
     injected_session["textRulesOverride"] = serde_json::json!("on");
-    let decoded_session: RemoteNodeSessionDto = serde_json::from_value(injected_session).unwrap();
+    injected_session["text_rules_override"] = serde_json::json!("off");
+    let decoded_session: RemoteNodeSessionDto =
+        serde_json::from_value(injected_session.clone()).unwrap();
     assert!(!decoded_session.is_connected);
+    assert_eq!(decoded_session.name, "Lobby");
+
+    root["contacts"][0] = injected_contact;
+    root["channels"][0] = injected_channel;
+    root["remoteNodeSessions"][0] = injected_session;
+    let legacy_json = serde_json::to_vec(&root).unwrap();
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut enc, &legacy_json).unwrap();
+    let legacy_deflated = enc.finish().unwrap();
+
+    let import_tmp = TempDir::new().unwrap();
+    let legacy_path = import_tmp.path().join("legacy.mc1backup");
+    std::fs::write(&legacy_path, &legacy_deflated).unwrap();
+    let import_store = SqliteStore::open(StoragePaths::with_single_dir(import_tmp.path())).unwrap();
+    let staged = stage_backup(BackupSource::Path(legacy_path), import_tmp.path(), &cancel).unwrap();
+    let imported = mc1_store::backup::commit::commit_staged_backup(
+        &import_store,
+        staged,
+        2_000,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert!(imported.total_inserted() > 0);
+    let imported_rid = import_store.fetch_devices().unwrap()[0].radio_id;
     assert_eq!(
-        decoded_session.text_rules_override,
-        TextRulesOverride::Inherit
+        import_store
+            .fetch_contacts_without_avatars(imported_rid)
+            .unwrap()[0]
+            .name,
+        "Alice"
+    );
+    assert_eq!(
+        import_store.fetch_channels(imported_rid).unwrap()[0].name,
+        "Public"
+    );
+    assert_eq!(
+        import_store
+            .fetch_remote_node_sessions(imported_rid)
+            .unwrap()[0]
+            .name,
+        "Lobby"
     );
 }

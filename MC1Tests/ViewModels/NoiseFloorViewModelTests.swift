@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("NoiseFloorQuality")
@@ -159,7 +160,7 @@ struct NoiseFloorViewModelTests {
     defer { defaults.removePersistentDomain(forName: suite) }
 
     let container = try TestRustContainer()
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [makeRadioStatsPacket()])
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
@@ -173,25 +174,28 @@ struct NoiseFloorViewModelTests {
     do {
       _ = try await manager.connect(to: UUID())
       let services = try #require(manager.services)
-      let viewModel = NoiseFloorViewModel()
+      let pollClock = TestClock()
+      let viewModel = NoiseFloorViewModel(clock: pollClock)
       viewModel.configure(services: { services })
 
       let firstRun = Task { await viewModel.runPolling() }
-      try await waitUntil(timeout: .seconds(2), "first stats read should complete") {
-        viewModel.readings.count >= 1
+      try await waitUntil(timeout: .seconds(2), "first stats read should complete and park on poll clock") {
+        viewModel.readings.count >= 1 && pollClock.sleeperCount >= 1
       }
       let origin = try #require(viewModel.chartStartTime)
       firstRun.cancel()
       await firstRun.value
 
-      let readsAfterCancel = viewModel.radioStatsReadCountForTesting
-      try await Task.sleep(for: .milliseconds(1600))
-      #expect(viewModel.radioStatsReadCountForTesting == readsAfterCancel)
+      let readingsAfterCancel = viewModel.readings.count
+      let sentAfterCancel = await radio.sentData.count
+      #expect(pollClock.sleeperCount == 0)
+      await Task.yield()
+      #expect(await radio.sentData.count == sentAfterCancel)
       #expect(viewModel.chartStartTime == origin)
 
       let secondRun = Task { await viewModel.runPolling() }
       try await waitUntil(timeout: .seconds(2), "second stats read should complete") {
-        viewModel.radioStatsReadCountForTesting > readsAfterCancel
+        viewModel.readings.count > readingsAfterCancel
       }
       secondRun.cancel()
       await secondRun.value
@@ -240,7 +244,7 @@ struct NoiseFloorViewModelTests {
 
     let clock = TestRustClock()
     let container = try TestRustContainer(clock: clock)
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     await radio.setResponsePackets(for: .getStats, packets: [])
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false

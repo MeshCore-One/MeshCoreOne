@@ -9,7 +9,7 @@ final class BlockedContactsState {
   var isLoading = false
   var errorMessage: String?
   var scrollPositionID: UUID?
-  private(set) var rendererRevision = 0
+  private(set) var containerSwapEpoch = 0
 
   private struct LoadID: Equatable {
     let radioID: UUID?
@@ -78,12 +78,12 @@ final class BlockedContactsState {
     }
   }
 
-  func prepareRenderer(revision: Int) {
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    containerSwapEpoch = epoch
   }
 
-  func updateScrollPosition(_ id: UUID?, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision, let id else { return }
+  func updateScrollPosition(_ id: UUID?, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch, let id else { return }
     scrollPositionID = id
   }
 

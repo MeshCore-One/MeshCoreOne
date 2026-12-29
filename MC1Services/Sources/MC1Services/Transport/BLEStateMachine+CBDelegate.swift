@@ -86,14 +86,6 @@ final class BLEDelegateHandler: NSObject, CBCentralManagerDelegate, CBPeripheral
     logger.info("[BLE] Ingress finished \(diagnostics.context) accepted=\(diagnostics.acceptedFrames) dropped=\(diagnostics.droppedFrames) rejected=\(diagnostics.rejectedFrames) terminated=\(diagnostics.terminatedFrames)")
   }
 
-  private func generation(for peripheral: CBPeripheral) -> UInt64? {
-    let origin = ObjectIdentifier(peripheral)
-    return dataContinuationLock.withLock { ingress in
-      guard ingress?.peripheral == origin else { return nil }
-      return ingress?.diagnostics.connectionGeneration
-    }
-  }
-
   // MARK: - CBCentralManagerDelegate
 
   func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -225,16 +217,5 @@ final class BLEDelegateHandler: NSObject, CBCentralManagerDelegate, CBPeripheral
       return
     }
     Task { await sm.handleDidWriteValue(peripheral, characteristic: characteristic, error: error, writeSequence: seq) }
-  }
-
-  func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-    _ = readyForWrite(from: peripheral)
-  }
-
-  func readyForWrite(from peripheral: CBPeripheral) -> Task<Void, Never>? {
-    guard let sm = stateMachine, let generation = generation(for: peripheral) else { return nil }
-    return Task {
-      await sm.handlePeripheralReadyForWriteWithoutResponse(peripheral, generation: generation)
-    }
   }
 }

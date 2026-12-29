@@ -9,8 +9,8 @@ use crate::remote_admin::BinaryQueryRequest;
 use crate::remote_login::LoginPasswordPersistence;
 use crate::secret_store::{LoginPasswordSource, RemoteOpId};
 use crate::settings::{RadioCommandOutput, SettingsCommand, SettingsOutput, SimpleRadioOp};
-use crate::watchlist_directory::{
-    WatchlistFailureRecord, WatchlistPhase, WatchlistRefreshScope, WatchlistTargetOutcome,
+use crate::watchlist::{
+    WatchlistFailureEntry, WatchlistPhase, WatchlistRefreshScope, WatchlistTargetOutcome,
 };
 use mc1_codecs::{
     ChannelSlotIndex, DeviceId, LinkGeneration, MonotonicMillis, PublicKey, RadioId, UnixSeconds,
@@ -207,7 +207,7 @@ impl OtherParamsIntent {
         }
     }
 }
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub const RADIO_ERASE_REBOOT_GRACE_MS: u64 = 1_000;
 pub(crate) const FLOOD_SCOPE_MIN_FIRMWARE_VERSION: u8 = 8;
@@ -218,10 +218,8 @@ pub(crate) const UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION: u8 = 12;
 pub(crate) const RADIO_CLI_MIN_FIRMWARE_VERSION: u8 = 14;
 pub const RESYNC_MAX_RETRY_ATTEMPTS: u8 = 3;
 pub const RESYNC_RETRY_INTERVAL_MS: u64 = 2_000;
-pub(crate) const MESSAGE_DRAIN_MAX_RETRIES: u8 = 3;
 pub(crate) const POOL_BACKOFF_BASE_MS: u64 = 500;
 pub(crate) const POOL_BACKOFF_MAX_RETRIES: u8 = 3;
-pub(crate) const SEND_QUEUE_PARK_TIMEOUT_MS: u64 = 30_000;
 
 pub(crate) const ADVERT_SYNC_DEBOUNCE_MS: u64 = 12_000;
 pub(crate) const NO_CONTACT_WATERMARK: u32 = 0;
@@ -299,19 +297,6 @@ impl SyncResult {
     pub const fn is_connection_usable(&self) -> bool {
         matches!(self.contacts, SyncPhaseStatus::Clean)
     }
-
-    pub const fn has_clean_recipient_data(&self) -> bool {
-        matches!(self.contacts, SyncPhaseStatus::Clean)
-            && matches!(self.channels, SyncPhaseStatus::Clean)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdvertContactSyncOutcome {
-    Synced,
-    NotReady,
-    Busy,
-    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,9 +399,6 @@ pub enum EngineInput {
     },
     TriggerFullSync {
         force_full_sync: bool,
-    },
-    TriggerAdvertContactSync {
-        full_refetch: bool,
     },
     SetActiveConversation {
         contact_id: Option<UuidBytes>,
@@ -623,8 +605,39 @@ pub enum EngineInput {
         op_id: RemoteOpId,
         op: SimpleRadioOp,
     },
+    ExecuteTrace {
+        op_id: RemoteOpId,
+        radio_id: RadioId,
+        tag: u32,
+        auth_code: u32,
+        flags: u8,
+        path: Vec<u8>,
+        mode: TraceExecutionMode,
+    },
     CancelEngineOp {
         op_id: RemoteOpId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum TraceExecutionMode {
+    PathTrace,
+    ZeroHopPing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum TraceExecutionOutput {
+    TraceData {
+        trace: TraceInfo,
+        round_trip_ms: u32,
+    },
+    SnrObserved {
+        tag: u32,
+        local_snr: f64,
+        remote_snr: Option<f64>,
+        round_trip_ms: u32,
     },
 }
 
@@ -844,7 +857,7 @@ pub enum PushEvent {
     },
     WatchlistFailuresUpdated {
         radio_id: RadioId,
-        failures: BTreeMap<UuidBytes, WatchlistFailureRecord>,
+        failures: Vec<WatchlistFailureEntry>,
     },
     WatchlistRefreshFinished {
         radio_id: RadioId,
@@ -1026,6 +1039,10 @@ pub enum OpCompletion {
         op_id: RemoteOpId,
         outcome: RegionDiscoveryOutcome,
     },
+    TraceCompleted {
+        op_id: RemoteOpId,
+        result: Result<TraceExecutionOutput, OpError>,
+    },
 }
 
 impl OpCompletion {
@@ -1046,7 +1063,8 @@ impl OpCompletion {
             | Self::NodeConfigImportPreviewed { op_id, .. }
             | Self::NodeConfigImportProgress { op_id, .. }
             | Self::NodeConfigImported { op_id, .. }
-            | Self::RegionDiscoveryCompleted { op_id, .. } => *op_id,
+            | Self::RegionDiscoveryCompleted { op_id, .. }
+            | Self::TraceCompleted { op_id, .. } => *op_id,
         }
     }
 

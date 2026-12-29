@@ -1,6 +1,7 @@
 import Foundation
 import MapLibre
 @testable import MC1
+@testable import MC1TestSupport
 import Testing
 
 extension OfflineMapServiceTests {

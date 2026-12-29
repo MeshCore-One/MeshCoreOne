@@ -25,7 +25,7 @@ public enum MessageTransport: UInt8, Sendable, Codable {
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of Message for cross-actor transfers
-public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
+public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   public var id: UUID
   public var radioID: UUID
   public var contactID: UUID?

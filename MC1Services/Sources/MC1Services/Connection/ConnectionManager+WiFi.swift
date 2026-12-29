@@ -1,7 +1,7 @@
 import Foundation
 
 extension ConnectionManager {
-  func handleBridgeLinkDropped(reason _: AppleRustEngineBridge.LinkDropReason, rustGeneration: UInt64) async {
+  func handleBridgeLinkDropped(rustGeneration: UInt64) async {
     guard let link = installedLink,
           link.rustGeneration == rustGeneration,
           link.target.transportType == .wifi,
@@ -21,7 +21,7 @@ extension ConnectionManager {
     if let source, source !== link.resource.wifi { return }
     guard !radioEraseBlocksReconnect else { return }
     guard connectionIntent.wantsConnection else { return }
-    let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: true, retainMembership: true)
+    let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: true)
     wifiDisconnectionReceipt = barrier.receipt
     defer {
       if wifiDisconnectionReceipt?.id == barrier.receipt.id { wifiDisconnectionReceipt = nil }
@@ -35,13 +35,7 @@ extension ConnectionManager {
   func startWiFiReconnection() {
     guard !radioEraseBlocksReconnect, wifiReconnectTask == nil,
           let request = desiredRequest, case .wifi = request.target else { return }
-    let cooldown: TimeInterval
-    #if DEBUG
-      cooldown = testWiFiReconnectCooldown ?? Self.wifiReconnectCooldown
-    #else
-      cooldown = Self.wifiReconnectCooldown
-    #endif
-    if let last = lastWiFiReconnectStartTime, Date().timeIntervalSince(last) < cooldown {
+    if let last = lastWiFiReconnectStartTime, Date().timeIntervalSince(last) < wifiReconnectCooldown {
       Task { @MainActor in await self.finishWiFiRecovery(request) }
       return
     }
@@ -92,7 +86,7 @@ extension ConnectionManager {
 
   private func finishWiFiRecovery(_ request: ConnectionRequest) async {
     guard owns(request), installedLink == nil else { return }
-    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: true, retainMembership: true)
+    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: true)
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
     await onConnectionLost?(barrier.receipt)
@@ -124,13 +118,7 @@ extension ConnectionManager {
     guard desiredRequest?.id == observed, !shouldDeferOpportunisticReconnect,
           connectionTeardownCount == 0, connectionState == .disconnected, connectionIntent.wantsConnection else { return }
     do {
-      _ = try await requestConnection(targets: [.wifi(host: host, port: port)], origin: .recovery, forceFullSync: false, forceReconnect: false)
+      _ = try await requestConnection(targets: [.wifi(host: host, port: port)], origin: .recovery, forceReconnect: false)
     } catch { logger.warning("WiFi foreground reconnect failed: \(RustErrorBridge.describeError(error))") }
-  }
-
-  func wifiDeviceID(publicKey: Data) async -> UUID {
-    let rows = await (try? persistenceStore.fetchDevices(publicKey: publicKey)) ?? []
-    if let row = rows.first(where: { $0.bluetoothPeripheralID != nil }) ?? rows.first { return row.bluetoothPeripheralID ?? row.id }
-    return DeviceIdentity.deriveUUID(from: publicKey)
   }
 }

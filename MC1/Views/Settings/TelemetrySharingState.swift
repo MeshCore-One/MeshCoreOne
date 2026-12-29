@@ -20,10 +20,6 @@ final class TelemetrySharingState {
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
 
-  #if DEBUG
-    @ObservationIgnored var setPermissionsForTesting: (@MainActor (UUID, ContactFlags) async throws -> ContactDTO)?
-  #endif
-
   init(contactID: UUID) {
     self.contactID = contactID
   }
@@ -158,11 +154,6 @@ final class TelemetrySharingState {
   }
 
   private func writePermissions(telemetryBits: ContactFlags) async throws -> ContactDTO {
-    #if DEBUG
-      if let setPermissionsForTesting {
-        return try await setPermissionsForTesting(contactID, telemetryBits)
-      }
-    #endif
     guard let contactService else {
       throw ConnectionError.notConnected
     }

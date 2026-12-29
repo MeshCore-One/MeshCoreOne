@@ -357,7 +357,7 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
     assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
     assert!(
         store
-            .fetch_room_messages(s_id, None, None)
+            .fetch_room_messages_for_radio(rid, s_id, None, None)
             .unwrap()
             .is_empty()
     );

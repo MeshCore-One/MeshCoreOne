@@ -23,7 +23,7 @@ import one.meshcore.rustffi.toFfiBytes
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
-import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.PureStoreMutation
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
@@ -139,10 +139,8 @@ class RxLogStoreTest {
 
                 rt.host.runBlockingWrite { runtime ->
                     val now = rt.host.currentClock()
-                    runtime.applyMutation(
-                        FfiStoreMutation.ClearRxLogEntries(radioId.toFfiBytes()),
-                        now.monotonic,
-                        now.unix,
+                    runtime.applyPureStoreMutation(
+                        PureStoreMutation.ClearRxLogEntries(radioId.toFfiBytes()),
                     )
                     runtime.inboundFrame(gen, rxFrame(0x02), now)
                 }

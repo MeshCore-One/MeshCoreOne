@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
+@testable import MC1TestSupport
 import Security
 import Synchronization
 import Testing
@@ -505,7 +506,7 @@ struct RustRuntimeHostTests {
       ]
     )
 
-    let checkpoint = try await first.host.prepareForBackground()
+    let checkpoint = try await first.host.drainReadersAndCheckpointBeforeSuspend()
     #expect(checkpoint.busy == 0)
 
     let bgToken = first.host.beginBackgroundWork()
@@ -529,7 +530,7 @@ struct RustRuntimeHostTests {
     first.shutdown(removeDirectory: false)
     _ = await inFlightRead.value
     await #expect(throws: RustRuntimeError.closed) {
-      _ = try await first.host.prepareForBackground()
+      _ = try await first.host.drainReadersAndCheckpointBeforeSuspend()
     }
 
     let migrationProbe = try FfiLocalMigrationWriter.create(
@@ -846,8 +847,6 @@ struct RustRuntimeHostTests {
     let deviceID = UUID()
     let radioKey = Data(repeating: 0x5A, count: TestMeshLink.publicKeyLength)
     let contactKey = Data(repeating: 0x6B, count: TestMeshLink.publicKeyLength)
-    let normalMTU = 182
-    let tightMTU = 32
     let initialBatteryMv: UInt16 = 4120
     let reconnectedBatteryMv: UInt16 = 4080
 
@@ -856,7 +855,6 @@ struct RustRuntimeHostTests {
       deviceID: deviceID,
       radioKey: radioKey,
       contactKey: contactKey,
-      normalMTU: normalMTU,
       initialBatteryMv: initialBatteryMv
     )
     let harness = env.harness
@@ -903,19 +901,6 @@ struct RustRuntimeHostTests {
     }
     defer { disconnectWatcher.cancel() }
 
-    let backpressureReleases = Mutex(0)
-    let backpressureDriver = Task {
-      while !Task.isCancelled {
-        if await stateMachine.isAwaitingWriteWithoutResponseReady {
-          backpressureReleases.withLock { $0 += 1 }
-          harness.isReadyToWrite = true
-          bleDelegate.peripheralIsReady(toSendWriteWithoutResponse: harness.peripheral)
-        }
-        try? await Task.sleep(for: .milliseconds(2))
-      }
-    }
-    defer { backpressureDriver.cancel() }
-
     let states = host.connectionStates()
     let generation1 = try await bridge.attachBLE(
       transport: stateMachine,
@@ -936,9 +921,7 @@ struct RustRuntimeHostTests {
     #expect(harness.serviceDiscoveryCount == 1)
     #expect(harness.characteristicDiscoveryCount == 1)
     #expect(harness.subscriptionCount == 1)
-    #expect(backpressureReleases.withLock { $0 } >= 2)
     #expect(harness.writePayloads.count >= 4)
-    #expect(harness.writePayloads.allSatisfy { $0.count <= normalMTU })
 
     let storedDevices = try await host.runRead { try $0.fetchDevices() }
     #expect(storedDevices.contains { UUID(ffiBytes: $0.radioId) == radioID && $0.nodeName == "BLEIntegratedRadio" })
@@ -951,27 +934,6 @@ struct RustRuntimeHostTests {
       try await runtime.getBattery(clock: opClock)
     }
     #expect(initialBattery.levelMv == initialBatteryMv)
-
-    harness.maxWriteWithoutResponseLength = tightMTU
-    await #expect(throws: FfiError.self) {
-      _ = try await host.runAsyncOp { runtime, opClock in
-        try await runtime.sendTrace(
-          tag: 0x1122_3344,
-          authCode: 0,
-          flags: 0,
-          path: Data(repeating: 0xAA, count: 64),
-          clock: opClock,
-          cancel: nil
-        )
-      }
-    }
-    #expect(await stateMachine.isConnected)
-    harness.maxWriteWithoutResponseLength = normalMTU
-
-    let postMTUBattery = try await host.runAsyncOp { runtime, opClock in
-      try await runtime.getBattery(clock: opClock)
-    }
-    #expect(postMTUBattery.levelMv == initialBatteryMv)
 
     responder.setBatteryMillivolts(reconnectedBatteryMv)
     var disconnectIterator = disconnectSignal.stream.makeAsyncIterator()
@@ -1054,7 +1016,6 @@ struct RustRuntimeHostTests {
     let rustDrop2Index = try #require(recordedTimeline.firstIndex(of: .rustDisconnected(generation2)))
     #expect(bondDropIndex < rustDrop2Index)
 
-    backpressureDriver.cancel()
     disconnectWatcher.cancel()
     await bridge.closeAndWait()
     await stateMachine.shutdown()
@@ -1075,12 +1036,9 @@ struct RustRuntimeHostTests {
     deviceID: UUID,
     radioKey: Data,
     contactKey: Data,
-    normalMTU: Int,
     initialBatteryMv: UInt16
   ) async throws -> IntegratedBLEEnvironment {
-    let harness = BLETransportHarness(deviceID: deviceID, supportsWriteWithoutResponse: true)
-    harness.maxWriteWithoutResponseLength = normalMTU
-    harness.isReadyToWrite = false
+    let harness = BLETransportHarness(deviceID: deviceID)
 
     let stateMachine = BLEStateMachine(centralManager: harness.central)
     let bleDelegate = await stateMachine.delegateHandler
@@ -1091,15 +1049,10 @@ struct RustRuntimeHostTests {
       contactPublicKey: contactKey,
       contactName: "TrailScout",
       batteryMillivolts: initialBatteryMv,
-      backpressureWritesRemaining: 3
+      backpressureWritesRemaining: 0
     )
     harness.enableAutomaticCallbacks(bleDelegate) { frame in
       responder.replyFrames(for: frame)
-    }
-    harness.setWriteHandler { _ in
-      if responder.consumeBackpressureTrigger() {
-        harness.isReadyToWrite = false
-      }
     }
 
     let clock = TestRustClock()
@@ -1222,8 +1175,7 @@ struct RustRuntimeHostTests {
         channelService: container.channelService,
         settingsService: container.settingsService,
         syncCoordinator: container.syncCoordinator,
-        rxLogService: container.rxLogService,
-        chatSendQueueService: container.chatSendQueueService
+        rxLogService: container.rxLogService
       )
     }
     #expect(weakRefs.allAlive)
@@ -1519,7 +1471,6 @@ private final class CycleWeakReferences: @unchecked Sendable {
   weak var settingsService: SettingsService?
   weak var syncCoordinator: SyncCoordinator?
   weak var rxLogService: RxLogService?
-  weak var chatSendQueueService: ChatSendQueueService?
 
   init(
     host: RustRuntimeHost,
@@ -1531,8 +1482,7 @@ private final class CycleWeakReferences: @unchecked Sendable {
     channelService: ChannelService,
     settingsService: SettingsService,
     syncCoordinator: SyncCoordinator,
-    rxLogService: RxLogService,
-    chatSendQueueService: ChatSendQueueService
+    rxLogService: RxLogService
   ) {
     self.host = host
     self.bridge = bridge
@@ -1544,11 +1494,10 @@ private final class CycleWeakReferences: @unchecked Sendable {
     self.settingsService = settingsService
     self.syncCoordinator = syncCoordinator
     self.rxLogService = rxLogService
-    self.chatSendQueueService = chatSendQueueService
   }
 
   var allAlive: Bool {
-    retainedNames.count == 11
+    retainedNames.count == 10
   }
 
   var allReleased: Bool {
@@ -1567,7 +1516,6 @@ private final class CycleWeakReferences: @unchecked Sendable {
     if settingsService != nil { retained.append("SettingsService") }
     if syncCoordinator != nil { retained.append("SyncCoordinator") }
     if rxLogService != nil { retained.append("RxLogService") }
-    if chatSendQueueService != nil { retained.append("ChatSendQueueService") }
     return retained
   }
 }

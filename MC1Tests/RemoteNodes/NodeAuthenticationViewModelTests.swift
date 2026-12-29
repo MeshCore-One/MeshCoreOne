@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Node authentication view model", .serialized, .timeLimit(.minutes(1)))
@@ -15,7 +16,7 @@ struct NodeAuthenticationViewModelTests {
 
     let clock = TestRustClock()
     let container = try TestRustContainer(clock: clock)
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     let repeaterKey = Data(repeating: 0x6A, count: 32)
     let directPath = Data([0x12, 0x34])
     await transport.setContact(MeshContact(
@@ -63,6 +64,10 @@ struct NodeAuthenticationViewModelTests {
         for: .sendLogin,
         packets: [makeMessageSentPacket(expectedAck: Data([0x05, 0x06, 0x07, 0x08]), suggestedTimeoutMs: 25000)]
       )
+      await transport.enqueueResponsePackets(
+        for: .sendLogin,
+        packets: [makeMessageSentPacket(expectedAck: Data([0x07, 0x08, 0x09, 0x0A]), suggestedTimeoutMs: 25000)]
+      )
 
       let generation = UUID()
       let viewModel = NodeAuthenticationViewModel(contact: contact, role: .repeater, requireAdmin: true)
@@ -103,6 +108,12 @@ struct NodeAuthenticationViewModelTests {
       #expect(viewModel.isRetryingViaFlood)
       #expect(!viewModel.isWaitingForRadio)
       try await waitUntil("flood login timer parked") { (clock.maxSleepRemainingMs ?? 0) > 8000 }
+      clock.advance(milliseconds: 45000)
+
+      try await waitUntil("flood sendLogin retry sent and timer parked") {
+        let count = await transport.sentCount(for: .sendLogin)
+        return count == 4 && (clock.maxSleepRemainingMs ?? 0) > 8000
+      }
       clock.advance(milliseconds: 45000)
 
       try await waitUntil("auth finishes") { !viewModel.isAuthenticating }
@@ -149,18 +160,18 @@ struct NodeAuthenticationViewModelTests {
 
       try await waitUntil("second direct sendLogin sent and timer parked") {
         let count = await transport.sentCount(for: .sendLogin)
-        return count == 4 && (clock.maxSleepRemainingMs ?? 0) > 8000
+        return count == 5 && (clock.maxSleepRemainingMs ?? 0) > 8000
       }
       clock.advance(milliseconds: 45000)
 
       try await waitUntil("second direct sendLogin retry sent and timer parked") {
         let count = await transport.sentCount(for: .sendLogin)
-        return count == 5 && (clock.maxSleepRemainingMs ?? 0) > 8000
+        return count == 6 && (clock.maxSleepRemainingMs ?? 0) > 8000
       }
       clock.advance(milliseconds: 45000)
 
       try await waitUntil("second auth succeeds") { successCount == 1 }
-      #expect(await transport.sentCount(for: .sendLogin) == 6)
+      #expect(await transport.sentCount(for: .sendLogin) == 7)
       #expect(!viewModel.isAuthenticating)
 
       _ = await manager.disconnect(reason: .userInitiated)

@@ -45,15 +45,11 @@ pub(crate) enum CommandTag {
     Identity {
         for_reconnection: bool,
     },
-    IdentityDrainOfflineQueue,
+    IdentityFlushPreImportQueue,
     SyncClockGetTime,
     SyncClockSetTime,
     SyncGetAutoAddConfig,
     SyncExportPrivateKey,
-    SyncResetContactsIter {
-        for_advert: bool,
-        since_secs: Option<u32>,
-    },
     GetContacts {
         for_advert: bool,
     },
@@ -63,9 +59,6 @@ pub(crate) enum CommandTag {
     FireAndForget(Option<&'static str>),
     GetChannelSingle,
     SyncPollNextMessage,
-    SyncRetryDrainMessage {
-        attempt: u8,
-    },
     SendDm {
         message_id: UuidBytes,
         pending_send_id: Option<UuidBytes>,
@@ -108,11 +101,9 @@ impl CommandTag {
                 | Self::SyncClockSetTime
                 | Self::SyncGetAutoAddConfig
                 | Self::SyncExportPrivateKey
-                | Self::SyncResetContactsIter { .. }
                 | Self::GetContacts { .. }
                 | Self::GetChannelSingle
                 | Self::SyncPollNextMessage
-                | Self::SyncRetryDrainMessage { .. }
         )
     }
 }
@@ -301,15 +292,11 @@ impl AppEngine {
             T::Identity {
                 for_reconnection: true,
             } => self.on_identity_import_finished(out, cx),
-            T::IdentityDrainOfflineQueue => self.on_identity_drain_offline_queue_finished(out, cx),
+            T::IdentityFlushPreImportQueue => self.on_identity_pre_import_flush_finished(out, cx),
             T::SyncClockGetTime => self.on_sync_clock_get_time_finished(out, cx),
             T::SyncClockSetTime => self.on_sync_clock_set_time_finished(out, cx),
             T::SyncGetAutoAddConfig => self.on_sync_get_auto_add_config_finished(out, cx),
             T::SyncExportPrivateKey => self.on_sync_export_private_key_finished(out, cx),
-            T::SyncResetContactsIter {
-                for_advert,
-                since_secs,
-            } => self.on_sync_reset_contacts_iter_finished(for_advert, since_secs, out, cx),
             T::GetContacts { for_advert: false } => self.on_sync_get_contacts_finished(out, cx),
             T::GetContacts { for_advert: true } => self.on_advert_get_contacts_finished(out, cx),
             T::LiveDiscoveryPathUpdate { public_key } => {
@@ -323,9 +310,6 @@ impl AppEngine {
             }
             T::GetChannelSingle => self.on_get_channel_single_finished(out, cx),
             T::SyncPollNextMessage => self.on_sync_poll_next_message_finished(out, cx),
-            T::SyncRetryDrainMessage { attempt } => {
-                self.on_sync_retry_drain_message_finished(attempt, out, cx)
-            }
             T::SendDm {
                 message_id,
                 pending_send_id,

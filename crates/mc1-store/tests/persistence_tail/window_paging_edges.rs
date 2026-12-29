@@ -418,7 +418,10 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     assert_eq!(rb_witness.messages.len(), 1);
     assert_eq!(rb_witness.messages[0].id, dm_wrong_radio.id);
 
-    let for_contact = store.fetch_messages_for_contact(contact_id, 10, 0).unwrap();
+    let for_contact = store
+        .fetch_dm_message_window(r_a, contact_id, None, 10)
+        .unwrap()
+        .messages;
     assert_eq!(for_contact.len(), 1);
     assert_eq!(for_contact[0].id, dm_valid.id);
 

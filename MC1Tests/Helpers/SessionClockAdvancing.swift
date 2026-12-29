@@ -1,4 +1,5 @@
 import Foundation
+@testable import MC1TestSupport
 import os
 
 /// What the live test radio has seen of its last command, used to decide whether a parked session timeout can still be satisfied.
@@ -11,7 +12,7 @@ struct SessionClockObservation: Sendable {
 }
 
 func sessionClockObservation(
-  radio: ConnectionTestRadioTransport
+  radio: TestRadioTransport
 ) async -> SessionClockObservation {
   let exchange = await radio.latestCommandExchange()
   let lastCommand = await radio.sentData.last?.first.flatMap(CommandCode.init(rawValue:))

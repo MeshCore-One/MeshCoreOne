@@ -127,27 +127,27 @@ final class NodeDiscoveryViewModel {
 
   // MARK: - Tasks
 
+  private let clock: any Clock<Duration>
+  private let now: () -> Date
+  private let makeTag: () -> UInt32
   private var scanTask: Task<Void, Never>?
   private var timeoutTask: Task<Void, Never>?
   private var scanEpoch = Epoch()
   private var scanTicket: Epoch.Ticket?
-  private var scanDeadline: Date?
+  private(set) var scanDeadline: Date?
   private var acceptResponses = false
   private var addEpochs: [Data: Epoch] = [:]
   private var addTickets: [Data: Epoch.Ticket] = [:]
 
-  #if DEBUG
-    var loadNamesForTesting: (@MainActor () async -> Void)?
-    var sendDiscoverForTesting: (@MainActor (UInt8) async throws -> UInt32)?
-    var addContactForTesting: (@MainActor (ContactFrame) async throws -> Void)?
-    var scanDurationForTesting: TimeInterval?
-    var listenLoopIterationsForTesting = 0
-    var isListeningForTesting = false
-
-    func setScanDeadlineForTesting(_ date: Date) {
-      scanDeadline = date
-    }
-  #endif
+  init(
+    clock: (any Clock<Duration>)? = nil,
+    now: @escaping () -> Date = Date.init,
+    makeTag: @escaping () -> UInt32 = { UInt32.random(in: 1...UInt32.max) }
+  ) {
+    self.clock = clock ?? ContinuousClock()
+    self.now = now
+    self.makeTag = makeTag
+  }
 
   // MARK: - Name resolution cache
 
@@ -163,11 +163,11 @@ final class NodeDiscoveryViewModel {
   // MARK: - Scan
 
   func scan() {
-    guard canStartScan else {
+    guard services != nil else {
       errorMessage = L10n.Tools.Tools.NodeDiscovery.notConnectedDescription(filter.localizedTitle)
       return
     }
-    guard radioID != nil || hasScanTestHook else { return }
+    guard radioID != nil else { return }
 
     stopScan()
     let ticket = scanEpoch.ticket()
@@ -190,7 +190,7 @@ final class NodeDiscoveryViewModel {
         let subscribed = self.services
         let responses = await subscribed?.discoverResponses()
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
-        let tag = try await self.sendDiscover(filter: activeFilter.filterValue, tag: UInt32.random(in: 1...UInt32.max))
+        let tag = try await self.sendDiscover(filter: activeFilter.filterValue, tag: self.makeTag())
         guard ticket.isCurrent(in: self.scanEpoch), !Task.isCancelled else { return }
         let tagData = withUnsafeBytes(of: tag.littleEndian) { Data($0) }
         self.armScanDeadline(ticket: ticket)
@@ -209,14 +209,9 @@ final class NodeDiscoveryViewModel {
     }
   }
 
-  /// Hiding the tool does not stop a scan.
-  func setWorkspaceVisible(_ visible: Bool) {
-    _ = visible
-  }
-
   /// Foreground return. A deadline that passed while suspended finishes the scan.
   func expireScanIfDeadlinePassed() {
-    guard isScanning, let deadline = scanDeadline, Date() >= deadline else { return }
+    guard isScanning, let deadline = scanDeadline, now() >= deadline else { return }
     guard let scanTicket, scanTicket.isCurrent(in: scanEpoch) else { return }
     finishScan()
   }
@@ -262,45 +257,16 @@ final class NodeDiscoveryViewModel {
 
   // MARK: - Private
 
-  private var canStartScan: Bool {
-    services != nil || hasScanTestHook
-  }
-
-  private var hasScanTestHook: Bool {
-    #if DEBUG
-      sendDiscoverForTesting != nil
-    #else
-      false
-    #endif
-  }
-
-  private var scanSeconds: TimeInterval {
-    #if DEBUG
-      if let scanDurationForTesting {
-        return scanDurationForTesting
-      }
-    #endif
-    return Self.scanSeconds
-  }
-
   private func sendDiscover(filter: UInt8, tag: UInt32) async throws -> UInt32 {
-    #if DEBUG
-      if let sendDiscoverForTesting {
-        return try await sendDiscoverForTesting(filter)
-      }
-    #endif
     guard let services else { throw MeshCoreError.notConnected }
     return try await services.sendNodeDiscoverRequest(filter: filter, prefixOnly: false, tag: tag)
   }
 
   private func armScanDeadline(ticket: Epoch.Ticket) {
-    let seconds = scanSeconds
-    scanDeadline = Date().addingTimeInterval(seconds)
+    scanDeadline = now().addingTimeInterval(Self.scanSeconds)
     timeoutTask?.cancel()
-    timeoutTask = Task { [weak self] in
-      if seconds > 0 {
-        try? await Task.sleep(for: .seconds(seconds))
-      }
+    timeoutTask = Task { [weak self, clock] in
+      try? await clock.sleep(for: .seconds(Self.scanSeconds))
       guard let self, !Task.isCancelled, ticket.isCurrent(in: self.scanEpoch) else { return }
       self.finishScan()
     }
@@ -318,37 +284,21 @@ final class NodeDiscoveryViewModel {
       finishScan()
       return
     }
-    #if DEBUG
-      isListeningForTesting = true
-    #endif
     for await response in responses {
-      #if DEBUG
-        listenLoopIterationsForTesting += 1
-      #endif
       guard ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled else { break }
       if response.tag == tag {
-        guard (scanDeadline.map { Date() < $0 } ?? false),
+        guard (scanDeadline.map { now() < $0 } ?? false),
               let type = ContactType(rawValue: response.nodeType),
               filter.matches(type) else { continue }
         appendOrUpdateResult(from: response, filter: filter)
       }
     }
-    #if DEBUG
-      if ticket.isCurrent(in: scanEpoch) {
-        isListeningForTesting = false
-      }
-    #endif
     guard ticket.isCurrent(in: scanEpoch), acceptResponses, !Task.isCancelled else { return }
     errorMessage = MeshCoreError.notConnected.userFacingMessage
     finishScan()
   }
 
   private func loadNameResolutionData(radioID: UUID, ticket: Epoch.Ticket) async {
-    #if DEBUG
-      if let loadNamesForTesting {
-        await loadNamesForTesting()
-      }
-    #endif
     guard ticket.isCurrent(in: scanEpoch) else { return }
     guard let dataStore else { return }
     do {
@@ -391,7 +341,7 @@ final class NodeDiscoveryViewModel {
       snrIn: response.snrIn,
       rssi: response.rssi,
       scanFilter: filter,
-      receivedAt: Date()
+      receivedAt: now()
     )
     if let existingIndex = results.firstIndex(where: { $0.publicKey == response.publicKey && $0.scanFilter == filter }) {
       results[existingIndex] = result
@@ -406,9 +356,6 @@ final class NodeDiscoveryViewModel {
     scanTask = nil
     timeoutTask?.cancel()
     timeoutTask = nil
-    #if DEBUG
-      isListeningForTesting = false
-    #endif
     isScanning = false
     if results.contains(where: { $0.scanFilter == filter }) {
       scanSuccessHapticTrigger += 1
@@ -433,7 +380,7 @@ final class NodeDiscoveryViewModel {
     guard canAdd(result), !isAdded(publicKey: result.publicKey),
           addTickets[result.publicKey] == nil,
           let type = ContactType(rawValue: result.nodeType) else { return }
-    guard (contactService != nil && radioID != nil) || hasAddTestHook else { return }
+    guard contactService != nil, radioID != nil else { return }
 
     var epoch = addEpochs[result.publicKey] ?? Epoch()
     epoch.bump()
@@ -482,25 +429,11 @@ final class NodeDiscoveryViewModel {
     }
   }
 
-  private var hasAddTestHook: Bool {
-    #if DEBUG
-      addContactForTesting != nil
-    #else
-      false
-    #endif
-  }
-
   private func performAdd(
     contact: ContactFrame,
     capturedRadioID: UUID?,
     admittedContactService: ContactService?
   ) async throws {
-    #if DEBUG
-      if let addContactForTesting {
-        try await addContactForTesting(contact)
-        return
-      }
-    #endif
     guard let contactService = admittedContactService, self.contactService === contactService,
           let capturedRadioID else { throw CancellationError() }
     try await contactService.addOrUpdateContact(radioID: capturedRadioID, contact: contact) {

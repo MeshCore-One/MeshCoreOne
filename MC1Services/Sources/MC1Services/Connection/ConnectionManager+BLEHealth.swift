@@ -4,14 +4,7 @@ extension ConnectionManager {
   func handOffBluetoothIfNeeded(_ request: ConnectionRequest, deviceID: UUID) async throws -> Bool {
     await stateMachine.activate()
     try requireOwnership(request)
-    if try await handOffToOwningBluetoothLink(request, deviceID: deviceID) { return true }
-    let heldElsewhere = await isDeviceConnectedToOtherApp(deviceID)
-    try requireOwnership(request)
-    if heldElsewhere {
-      persistDisconnectDiagnostic("source=ble.otherAppConnected, device=\(deviceID.uuidString.prefix(8))")
-      throw BLEError.deviceConnectedToOtherApp
-    }
-    return false
+    return try await handOffToOwningBluetoothLink(request, deviceID: deviceID)
   }
 
   func handOffToOwningBluetoothLink(_ request: ConnectionRequest, deviceID: UUID) async throws -> Bool {
@@ -74,7 +67,7 @@ extension ConnectionManager {
         request = current
       } else {
         request = ConnectionRequest(
-          targets: [.bluetooth(deviceID)], origin: .recovery, forceFullSync: false, forceReconnect: false,
+          targets: [.bluetooth(deviceID)], origin: .recovery, forceReconnect: false,
           continuing: desiredRequest
         )
         desiredRequest = request
@@ -88,7 +81,7 @@ extension ConnectionManager {
     let poweredOff = await stateMachine.isBluetoothPoweredOff
     guard canReconcileBLEHealth(deviceID: deviceID, requestID: observedRequest), !autoReconnecting, !poweredOff else { return }
     if connectionState != .disconnected, let request = desiredRequest {
-      let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: true, retainMembership: true)
+      let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: true)
       await barrier.value
       guard owns(request), isCurrent(barrier.receipt),
             canReconcileBLEHealth(deviceID: deviceID, requestID: observedRequest) else { return }
@@ -97,7 +90,7 @@ extension ConnectionManager {
             canReconcileBLEHealth(deviceID: deviceID, requestID: observedRequest) else { return }
     }
     do {
-      _ = try await requestConnection(targets: [.bluetooth(deviceID)], origin: .recovery, forceFullSync: false, forceReconnect: false)
+      _ = try await requestConnection(targets: [.bluetooth(deviceID)], origin: .recovery, forceReconnect: false)
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return }
       if case BLEError.authenticationFailed = failure.underlying {
@@ -178,7 +171,7 @@ extension ConnectionManager {
       return
     }
     do {
-      _ = try await requestConnection(targets: [.bluetooth(deviceID)], origin: .recovery, forceFullSync: false, forceReconnect: false)
+      _ = try await requestConnection(targets: [.bluetooth(deviceID)], origin: .recovery, forceReconnect: false)
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return }
       if case BLEError.authenticationFailed = failure.underlying {

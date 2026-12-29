@@ -72,11 +72,13 @@ struct NewTextRuleSheet: View {
   private func add() {
     let rule = TextRulesPreference.Rule(phrase: trimmedPhrase, lookIn: lookIn, match: match)
     guard rule.isValid else { return }
-    do {
-      try appState.updateTextRules { $0.append(rule) }
-      dismiss()
-    } catch {
-      errorMessage = L10n.Settings.TextRules.saveFailed
+    Task {
+      do {
+        try await appState.updateTextRules { $0.append(rule) }
+        dismiss()
+      } catch {
+        errorMessage = L10n.Settings.TextRules.saveFailed
+      }
     }
   }
 }

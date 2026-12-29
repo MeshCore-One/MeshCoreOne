@@ -148,17 +148,18 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
 
   private func emit(_ frames: [Data]) {
     guard !frames.isEmpty else { return }
-    for frame in frames {
-      continuation.yield(frame)
-    }
-    // Deliver asynchronously on a serial queue so writeFrame returns .acked before inboundFrame runs.
     if listenerBox.withLock({ $0 != nil }) {
+      // Deliver asynchronously on a serial queue so writeFrame returns .acked before inboundFrame runs.
       inboundQueue.async { [self] in
         guard connectedFlag.withLock({ $0 }),
               let listener = listenerBox.withLock({ $0 }) else { return }
         for frame in frames {
           listener.onReceived(frame)
         }
+      }
+    } else {
+      for frame in frames {
+        continuation.yield(frame)
       }
     }
   }

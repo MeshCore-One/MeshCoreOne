@@ -3,7 +3,7 @@ import SwiftUI
 struct ContactDetailInfoSection: View {
   @Bindable var state: ContactDetailState
   let rendererID: UUID
-  let rendererRevision: Int
+  let containerSwapEpoch: Int
   let onRowPosition: (ContactDetailRowPosition.Measurement) -> Void
   @FocusState private var nicknameFocused: Bool
   @State private var renderedNicknameSelection: TextSelection?
@@ -12,12 +12,12 @@ struct ContactDetailInfoSection: View {
   init(
     state: ContactDetailState,
     rendererID: UUID,
-    rendererRevision: Int,
+    containerSwapEpoch: Int,
     onRowPosition: @escaping (ContactDetailRowPosition.Measurement) -> Void
   ) {
     self.state = state
     self.rendererID = rendererID
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
     self.onRowPosition = onRowPosition
     _pendingNicknameSelection = State(
       initialValue: state.nicknameFocused && state.isEditingNickname ? state.nicknameSelection : nil
@@ -126,7 +126,7 @@ struct ContactDetailInfoSection: View {
   }
 
   private var isCurrentRenderer: Bool {
-    state.rendererRevision == rendererRevision && state.rendererID == rendererID && state.hasPresentationOwnership
+    state.containerSwapEpoch == containerSwapEpoch && state.rendererID == rendererID && state.isStillPresentedRoute
   }
 
   private var nicknameText: Binding<String> {

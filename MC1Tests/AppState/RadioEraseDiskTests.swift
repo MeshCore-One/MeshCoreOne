@@ -3,6 +3,7 @@
 #endif
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -38,7 +39,7 @@ struct RadioEraseDiskTests {
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
 
-      let container = try TestRustContainer(rootDirectory: directory)
+      let container = try TestRustSeed.openContainer(rootDirectory: directory, devices: [radio, other])
       defer { container.shutdown(removeDirectory: false) }
       let picker = MockAccessorySetupKitService(requiresActiveSession: false)
       picker.isSessionActive = true
@@ -53,8 +54,6 @@ struct RadioEraseDiskTests {
         pairing: picker
       )
       let store = manager.persistenceStore
-      try await store.saveDevice(radio)
-      try await store.saveDevice(other)
 
       await #expect(throws: (any Error).self) {
         _ = try await manager.startRadioErase(radio, context: nil, isFactoryReset: true)

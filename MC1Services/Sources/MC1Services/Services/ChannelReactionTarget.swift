@@ -11,9 +11,8 @@ public struct ChannelReactionTarget: Sendable, Hashable {
     self.messageHash = messageHash
   }
 
-  /// Group text: the hash covers the body and the sender timestamp.
   public init(senderName: String, text: String, timestamp: UInt32) {
-    self.init(senderName: senderName, messageHash: ReactionParser.generateMessageHash(text: text, timestamp: timestamp))
+    self.init(senderName: senderName, messageHash: generateReactionMessageHash(text: text, timestamp: timestamp))
   }
 }
 

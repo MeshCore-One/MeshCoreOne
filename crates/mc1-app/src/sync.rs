@@ -33,7 +33,6 @@ pub(crate) enum SyncRunStage {
     SyncingContacts,
     SyncingChannels(Box<ChannelSyncProgress>),
     PollingMessages { anchor: UnixSeconds },
-    StartingAutoFetch,
 }
 
 pub(crate) struct ActiveSyncRun {
@@ -42,7 +41,6 @@ pub(crate) struct ActiveSyncRun {
     pub(crate) contacts_status: SyncPhaseStatus,
     pub(crate) channels_status: SyncPhaseStatus,
     pub(crate) messages_status: SyncPhaseStatus,
-    pub(crate) failed_channel_indices: Vec<u8>,
 }
 
 impl ActiveSyncRun {
@@ -53,7 +51,6 @@ impl ActiveSyncRun {
             contacts_status: SyncPhaseStatus::Skipped,
             channels_status: SyncPhaseStatus::Skipped,
             messages_status: SyncPhaseStatus::Skipped,
-            failed_channel_indices: Vec::new(),
         }
     }
 }
@@ -75,8 +72,6 @@ pub(crate) struct SyncState {
     pub(crate) sync_activity_active: bool,
     pub(crate) last_clock_sync_at: Option<MonotonicMillis>,
     pub(crate) auto_add_config_synced: bool,
-    pub(crate) contacts_iter_may_be_dirty: bool,
-    pub(crate) message_drain_retry: Option<(MonotonicMillis, u8)>,
     pub(crate) resync_budget: Option<AutoResyncState>,
     pub(crate) active_conversation_contact: Option<UuidBytes>,
     pub(crate) active_conversation_channel: Option<u8>,
@@ -105,13 +100,7 @@ impl SyncState {
         if !can_auto_resync || !self.is_idle() {
             return None;
         }
-        [
-            self.resync_budget.and_then(|s| s.next_retry_at),
-            self.message_drain_retry.map(|(dl, _)| dl),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        self.resync_budget.and_then(|s| s.next_retry_at)
     }
 
     pub(crate) fn is_polling_messages(&self) -> bool {
@@ -491,7 +480,7 @@ impl AppEngine {
             contacts: run.contacts_status,
             channels: run.channels_status,
             messages: run.messages_status,
-            failed_channel_indices: run.failed_channel_indices,
+            failed_channel_indices: Vec::new(),
         };
         let usable = result.is_connection_usable();
         let is_auto_resync_retry = run.is_auto_resync_retry;
@@ -567,15 +556,6 @@ impl AppEngine {
     }
 
     pub(crate) fn fire_due_sync_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
-        if self.active.as_ref().is_some_and(|a| {
-            matches!(a.lifecycle, ConnectionLifecycle::Ready)
-                && a.sync.is_idle()
-                && a.sync
-                    .message_drain_retry
-                    .is_some_and(|(dl, _)| clock.monotonic >= dl)
-        }) {
-            self.with_sq(clock, fx, |this, cx| this.fire_message_drain_retry(cx))?;
-        }
         let fire_resync = self.active.as_mut().is_some_and(|a| {
             if !matches!(
                 a.lifecycle,

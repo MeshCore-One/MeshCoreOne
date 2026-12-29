@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("RadioWiFiViewModel")
@@ -8,23 +9,29 @@ import Testing
 struct RadioWiFiViewModelTests {
   @MainActor
   private final class Harness {
-    var mock: ConnectionTestRadioTransport
+    var mock: TestRadioTransport
     var service: SettingsService?
     var connectionState: DeviceConnectionState = .ready
     var device: DeviceDTO?
     var transportType: TransportType?
     let viewModel = RadioWiFiViewModel()
+    private var ownedContainers: [TestRustContainer] = []
+    private var ownedBridges: [AppleRustEngineBridge] = []
 
     init(
-      mock: ConnectionTestRadioTransport,
+      mock: TestRadioTransport,
       service: SettingsService,
       device: DeviceDTO,
+      container: TestRustContainer,
+      bridge: AppleRustEngineBridge,
       transportType: TransportType = .bluetooth
     ) {
       self.mock = mock
       self.service = service
       self.device = device
       self.transportType = transportType
+      ownedContainers.append(container)
+      ownedBridges.append(bridge)
       viewModel.configure(
         settingsService: { [weak self] in self?.service },
         connectionState: { [weak self] in self?.connectionState ?? .disconnected },
@@ -33,18 +40,59 @@ struct RadioWiFiViewModelTests {
       )
     }
 
+    deinit {
+      let bridges = ownedBridges
+      let containers = ownedContainers
+      for bridge in bridges { bridge.close() }
+      for container in containers { container.shutdown() }
+    }
+
+    func connectService(
+      mock: TestRadioTransport,
+      radioID: UUID,
+      firmwareVersion: UInt8 = 14
+    ) async throws -> SettingsService {
+      let deviceID = UUID()
+      let seeded = Self.makeDevice(radioID: radioID, firmwareVersion: firmwareVersion).copy {
+        $0.id = deviceID
+        $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+      }
+      let container = try TestRustSeed.openContainer(devices: [seeded], clock: TestRustClock())
+      let (bridge, resolvedRadioID) = try await container.connectTestRadio(mock, deviceID: deviceID)
+      ownedContainers.append(container)
+      ownedBridges.append(bridge)
+      return SettingsService(host: container.host, radioID: resolvedRadioID)
+    }
+
     static func make(
       radioID: UUID = UUID(),
       firmwareVersion: UInt8 = 14,
       transportType: TransportType = .bluetooth
     ) async -> Harness {
-      let mock = ConnectionTestRadioTransport(firmwareVersion: firmwareVersion)
-      let service = await mock.makeSettingsService(radioID: radioID)
-      let device = makeDevice(
-        radioID: radioID,
-        firmwareVersion: firmwareVersion
+      let mock = TestRadioTransport(firmwareVersion: firmwareVersion)
+      let deviceID = UUID()
+      let device = makeDevice(radioID: radioID, firmwareVersion: firmwareVersion).copy {
+        $0.id = deviceID
+        $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+      }
+      let container: TestRustContainer
+      let bridge: AppleRustEngineBridge
+      let resolvedRadioID: UUID
+      do {
+        container = try TestRustSeed.openContainer(devices: [device], clock: TestRustClock())
+        (bridge, resolvedRadioID) = try await container.connectTestRadio(mock, deviceID: deviceID)
+      } catch {
+        preconditionFailure("Failed to connect test radio: \(error)")
+      }
+      let service = SettingsService(host: container.host, radioID: resolvedRadioID)
+      return Harness(
+        mock: mock,
+        service: service,
+        device: device,
+        container: container,
+        bridge: bridge,
+        transportType: transportType
       )
-      return Harness(mock: mock, service: service, device: device, transportType: transportType)
     }
 
     static func makeDevice(radioID: UUID, firmwareVersion: UInt8) -> DeviceDTO {
@@ -260,8 +308,9 @@ struct RadioWiFiViewModelTests {
     await harness.viewModel.setWiFiEnabled(false)
     #expect(harness.viewModel.rebootPending)
 
-    let mockB = ConnectionTestRadioTransport(firmwareVersion: 14)
-    let serviceB = await mockB.makeSettingsService(radioID: radioB)
+    let serviceA = try #require(harness.service)
+    let mockB = TestRadioTransport(firmwareVersion: 14)
+    let serviceB = try await harness.connectService(mock: mockB, radioID: radioB)
     await mockB.setCLIReplyQueue(["> 1", "> OtherNet", "> connected", "> 10.0.0.9"])
     harness.device = Harness.makeDevice(radioID: radioB, firmwareVersion: 14)
     harness.service = serviceB
@@ -270,7 +319,6 @@ struct RadioWiFiViewModelTests {
     #expect(harness.viewModel.networkName == "OtherNet")
     #expect(!harness.viewModel.rebootPending)
 
-    let serviceA = await harness.mock.makeSettingsService(radioID: radioA)
     await harness.seedSupportedStatus(enabled: false)
     harness.device = Harness.makeDevice(radioID: radioA, firmwareVersion: 14)
     harness.service = serviceA
@@ -286,7 +334,7 @@ struct RadioWiFiViewModelTests {
     #expect(harness.viewModel.errorMessage == nil)
     #expect(harness.viewModel.rebootPending)
 
-    serviceA.publishRadioWiFiChanged(radioID: radioA, rebootPending: false)
+    await serviceA.host.applyRadioWiFiChanged(radioID: radioA, rebootPending: false)
     try await waitUntil("push event should clear reboot pending") {
       !harness.viewModel.rebootPending
     }

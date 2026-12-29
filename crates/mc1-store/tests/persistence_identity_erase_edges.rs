@@ -579,32 +579,20 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
         .unwrap();
     assert_eq!(allowed_mismatch, ChannelTextRulesDecision::Allowed);
 
-    let sess_id = seed_uuid(233);
     let room_pk = seed_pubkey(0x72, 2);
-    store
-        .save_remote_node_session_dto(&mc1_store::backup::dto::RemoteNodeSessionDto {
-            id: sess_id,
+    let sess = store
+        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
             radio_id: rid,
             public_key: room_pk.to_vec(),
             name: "Lounge".to_owned(),
             role: 3,
             latitude: 0.0,
             longitude: 0.0,
-            permission_level: 2,
-            last_connected_date: Some(100.0),
-            last_battery_millivolts: None,
-            last_uptime_seconds: None,
-            last_noise_floor: None,
-            last_rx_airtime_seconds: None,
-            neighbor_count: 0,
-            last_sync_timestamp: 0,
-            last_message_date: None,
-            unread_count: 0,
-            is_connected: false,
-            is_pinned: false,
-            notification_level: 2,
-            text_rules_override: Default::default(),
         })
+        .unwrap();
+    let sess_id = sess.id;
+    store
+        .update_remote_node_session_login(sess_id, 2, Some(100.0))
         .unwrap();
     let author_pk = seed_pubkey(0x73, 3);
     let make_post = |id, text: &str, ts, key: &str| RoomMessageDto {
@@ -1446,30 +1434,45 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
     );
     assert!(store.fetch_device_by_radio_id(cur_rid).unwrap().is_none());
 
-    let err_conflict = store.connect_radio(
-        cur_dev_id,
-        Some(ConnectionMethodDto::Bluetooth {
-            display_name: Some("CurBLE".to_owned()),
-            peripheral_uuid: cur_dev_id,
-        }),
-        &mk_info(pk_a, "Collision"),
-        &caps,
-        1_025.0,
-    );
-    assert!(matches!(err_conflict, Err(StorageError::InvalidData(_))));
-    assert!(store.fetch_device_by_radio_id(rid_a).unwrap().is_some());
+    let displaced_connect = store
+        .connect_radio(
+            cur_dev_id,
+            Some(ConnectionMethodDto::Bluetooth {
+                display_name: Some("CurBLE".to_owned()),
+                peripheral_uuid: cur_dev_id,
+            }),
+            &mk_info(pk_a, "Collision"),
+            &caps,
+            1_025.0,
+        )
+        .unwrap();
+    assert_eq!(displaced_connect.device.radio_id, rid_a);
+    assert_eq!(displaced_connect.device.id, cur_dev_id);
+    assert_eq!(displaced_connect.previous_radio_id, Some(target_rid));
+    assert_eq!(displaced_connect.previous_public_key, Some(pk_target));
     assert!(
-        store
-            .fetch_device_by_radio_id(target_rid)
-            .unwrap()
-            .is_some()
+        displaced_connect
+            .device
+            .connection_methods
+            .contains(&wifi_method_a)
+    );
+    let displaced_target = store
+        .fetch_device_by_radio_id(target_rid)
+        .unwrap()
+        .expect("displaced radio must survive");
+    assert_ne!(displaced_target.id, cur_dev_id);
+    assert!(!displaced_target.is_active);
+    assert!(
+        displaced_target
+            .connection_methods
+            .iter()
+            .all(|m| !m.is_bluetooth())
     );
 
-    let erasing_dev = store.fetch_device_by_radio_id(target_rid).unwrap().unwrap();
-    store.begin_radio_erase(&erasing_dev, false).unwrap();
+    store.begin_radio_erase(&displaced_target, false).unwrap();
     assert!(matches!(
         store.connect_radio(
-            cur_dev_id,
+            displaced_target.id,
             None,
             &mk_info(pk_target, "Blocked"),
             &caps,
@@ -1477,6 +1480,254 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
         ),
         Err(StorageError::RadioErasePending)
     ));
+}
+
+#[test]
+fn connect_radio_displaces_conflicting_volatile_device_id_preserving_both_radios_history() {
+    use mc1_store::backup::dto::ConnectionMethodDto;
+    use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
+
+    let (_dir, store) = open_temp_store();
+    let mk_info = |pk: [u8; 32], name: &str| SelfInfo {
+        advertisement_type: ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 10,
+        radio_coding_rate: 5,
+        name: name.to_owned(),
+    };
+    let caps = DeviceCapabilities {
+        firmware_version: 14,
+        max_contacts: 100,
+        max_channels: 8,
+        ble_pin: 0,
+        firmware_build: "2026".to_owned(),
+        model: "M".to_owned(),
+        version: "1.14".to_owned(),
+        client_repeat: false,
+        path_hash_mode: 0,
+    };
+
+    let shared_ble_id = seed_uuid(930);
+    let pk_1 = seed_pubkey(0xC1, 1);
+    let pk_2 = seed_pubkey(0xC2, 2);
+    let pk_ghost = seed_pubkey(0xC3, 3);
+    let ble_ep = ConnectionMethodDto::Bluetooth {
+        display_name: Some("RadioX-BLE".to_owned()),
+        peripheral_uuid: shared_ble_id,
+    };
+    let r1_wifi = ConnectionMethodDto::Wifi {
+        display_name: Some("Radio1-LAN".to_owned()),
+        host: "192.168.10.1".to_owned(),
+        port: 5000,
+    };
+    let r2_wifi = ConnectionMethodDto::Wifi {
+        display_name: Some("Radio2-LAN".to_owned()),
+        host: "192.168.10.2".to_owned(),
+        port: 5000,
+    };
+
+    let out_r1 = store
+        .connect_radio(
+            shared_ble_id,
+            Some(ble_ep.clone()),
+            &mk_info(pk_1, "Radio1"),
+            &caps,
+            2_000.0,
+        )
+        .unwrap();
+    let rid_1 = out_r1.device.radio_id;
+    let _ = store
+        .connect_radio(
+            seed_uuid(931),
+            Some(r1_wifi.clone()),
+            &mk_info(pk_1, "Radio1"),
+            &caps,
+            2_005.0,
+        )
+        .unwrap();
+
+    let (c1_id, _) = store
+        .save_contact_from_frame(
+            rid_1,
+            &make_contact_frame(seed_pubkey(0xD1, 1), "Alice", ContactType::Chat, 0, 2_001),
+        )
+        .unwrap();
+    let m1_id = seed_uuid(933);
+    store
+        .save_message(&make_msg(
+            m1_id,
+            rid_1,
+            Some(c1_id),
+            None,
+            "r1-history",
+            2_006,
+            2_006.0,
+            0,
+            3,
+        ))
+        .unwrap();
+
+    let out_r2_wifi = store
+        .connect_radio(
+            seed_uuid(934),
+            Some(r2_wifi.clone()),
+            &mk_info(pk_2, "Radio2"),
+            &caps,
+            2_010.0,
+        )
+        .unwrap();
+    let rid_2 = out_r2_wifi.device.radio_id;
+    let (c2_id, _) = store
+        .save_contact_from_frame(
+            rid_2,
+            &make_contact_frame(seed_pubkey(0xD2, 2), "Bob", ContactType::Chat, 0, 2_010),
+        )
+        .unwrap();
+    let m2_id = seed_uuid(936);
+    store
+        .save_message(&make_msg(
+            m2_id,
+            rid_2,
+            Some(c2_id),
+            None,
+            "r2-history",
+            2_011,
+            2_011.0,
+            0,
+            3,
+        ))
+        .unwrap();
+
+    let out_r2_ble = store
+        .connect_radio(
+            shared_ble_id,
+            Some(ble_ep.clone()),
+            &mk_info(pk_2, "Radio2-BLE"),
+            &caps,
+            2_020.0,
+        )
+        .unwrap();
+    assert_eq!(out_r2_ble.device.radio_id, rid_2);
+    assert_eq!(out_r2_ble.device.id, shared_ble_id);
+    assert!(out_r2_ble.device.is_active);
+    assert!(out_r2_ble.device.connection_methods.contains(&ble_ep));
+    assert!(out_r2_ble.device.connection_methods.contains(&r2_wifi));
+
+    let displaced_r1 = store
+        .fetch_device_by_radio_id(rid_1)
+        .unwrap()
+        .expect("R1 row must survive paired-target displacement");
+    assert_ne!(displaced_r1.id, shared_ble_id);
+    assert!(!displaced_r1.is_active);
+    assert_eq!(displaced_r1.public_key, pk_1.to_vec());
+    assert_eq!(displaced_r1.connection_methods, vec![r1_wifi]);
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(c1_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("Alice".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(m1_id).unwrap().map(|m| m.text),
+        Some("r1-history".to_owned())
+    );
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(c2_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("Bob".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(m2_id).unwrap().map(|m| m.text),
+        Some("r2-history".to_owned())
+    );
+
+    let (ghost_dev_id, ghost_rid) = (seed_uuid(937), seed_uuid(938));
+    let mg_id = seed_uuid(940);
+    store
+        .save_device(&make_device(
+            ghost_dev_id,
+            ghost_rid,
+            pk_ghost.to_vec(),
+            "BackupGhost",
+            false,
+            vec![],
+            vec!["#ghost".to_owned()],
+        ))
+        .unwrap();
+    let (cg_id, _) = store
+        .save_contact_from_frame(
+            ghost_rid,
+            &make_contact_frame(seed_pubkey(0xD3, 3), "Cara", ContactType::Chat, 0, 2_014),
+        )
+        .unwrap();
+    store
+        .save_message(&make_msg(
+            mg_id,
+            ghost_rid,
+            Some(cg_id),
+            None,
+            "ghost-history",
+            2_015,
+            2_015.0,
+            0,
+            3,
+        ))
+        .unwrap();
+
+    let out_ghost_ble = store
+        .connect_radio(
+            shared_ble_id,
+            Some(ble_ep.clone()),
+            &mk_info(pk_ghost, "Ghost-Live"),
+            &caps,
+            2_030.0,
+        )
+        .unwrap();
+    assert_eq!(out_ghost_ble.device.radio_id, ghost_rid);
+    assert_eq!(out_ghost_ble.device.id, shared_ble_id);
+    assert!(out_ghost_ble.device.is_active);
+    assert_eq!(out_ghost_ble.device.connection_methods, vec![ble_ep]);
+    assert_eq!(out_ghost_ble.device.known_regions, vec!["#ghost"]);
+
+    let displaced_r2 = store
+        .fetch_device_by_radio_id(rid_2)
+        .unwrap()
+        .expect("R2 row with persisted history must be displaced, not cascade-deleted");
+    assert_ne!(displaced_r2.id, shared_ble_id);
+    assert!(!displaced_r2.is_active);
+    assert_eq!(displaced_r2.connection_methods, vec![r2_wifi]);
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(c2_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("Bob".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(m2_id).unwrap().map(|m| m.text),
+        Some("r2-history".to_owned())
+    );
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(cg_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("Cara".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(mg_id).unwrap().map(|m| m.text),
+        Some("ghost-history".to_owned())
+    );
 }
 
 #[test]

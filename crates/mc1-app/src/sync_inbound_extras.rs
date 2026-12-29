@@ -10,16 +10,15 @@ use crate::types::{
 };
 use mc1_codecs::media::{
     MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport, encode_base91,
-    is_valid_v4_song,
 };
-use mc1_codecs::meshseq::FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE;
+use mc1_codecs::meshseq::{FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE, validate_payload};
 use mc1_codecs::reactions::{
     compute_mco_reaction_hash, generate_untimed_hash, parse_dm_reaction, parse_mco_reaction,
 };
 use mc1_codecs::{RadioId, channel_mco_image_dedup_key, channel_mesh_seq_dedup_key};
 use mc1_store::backup::dto::{ContactDto, MessageDto, ReactionDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::messages::{ChannelMessageSaveOutcome, MESSAGE_DIRECTION_OUTGOING};
+use mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use mc1_store::store::{ChannelTextRulesDecision, ChannelTextRulesInput};
 use meshcore::{ChannelDatagram, PayloadType};
 use std::collections::VecDeque;
@@ -134,7 +133,7 @@ fn decode_channel_datagram_payload(
         MESH_SEQ_APP_DATA_TYPE => {
             if app_payload.len() <= 5
                 || app_payload[0] != MESH_SEQ_FORMAT_BYTE
-                || !is_valid_v4_song(&app_payload[5..])
+                || validate_payload(&app_payload[5..]).is_err()
             {
                 return None;
             }
@@ -378,12 +377,7 @@ impl AppEngine {
             }
             .as_i64() as u8,
         );
-        if matches!(
-            self.store.save_received_channel_message(&dto)?,
-            ChannelMessageSaveOutcome::Duplicate(_)
-        ) {
-            return Ok(());
-        }
+        let _ = self.store.save_received_channel_message(&dto)?;
         self.harvest_datagram_paths(
             radio_id,
             &dto,
@@ -447,32 +441,8 @@ impl AppEngine {
                     && e.datagram_data.as_deref() == Some(blob)
             })
             .collect();
-        let is_outgoing = message.direction == MESSAGE_DIRECTION_OUTGOING;
         for e in matching {
-            if is_outgoing {
-                let Ok(path_len) = u8::try_from(e.path_length) else {
-                    continue;
-                };
-                if let Some(count) = self.store.admit_sent_echo(
-                    message.id,
-                    message.timestamp,
-                    e.received_at,
-                    &e.path_nodes,
-                    path_len,
-                    e.snr,
-                    e.rssi,
-                    Some(e.id),
-                )? {
-                    fx.push(EngineEffect::Push(
-                        crate::types::PushEvent::HeardRepeatRecorded {
-                            message_id: message.id,
-                            count,
-                        },
-                    ));
-                }
-            } else {
-                self.admit_rx_entry_path(message.id, &e, fx)?;
-            }
+            self.admit_rx_entry_path(message.id, &e, fx)?;
         }
         Ok(())
     }

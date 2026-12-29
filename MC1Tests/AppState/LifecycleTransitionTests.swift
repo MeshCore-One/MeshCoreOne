@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UserNotifications
 
@@ -9,15 +10,16 @@ import UserNotifications
 struct LifecycleTransitionTests {
   @Test
   func `BLE foreground waits for queued background transition`() async throws {
-    let appState = AppState()
+    let harness = try await ConnectedAppTestHarness()
+    let appState = harness.appState
     let recorder = TransitionRecorder()
     let backgroundGate = TransitionGate()
     defer {
       backgroundGate.release()
-      appState.shutdown()
+      Task { await harness.close() }
     }
 
-    appState.setBLELifecycleOverridesForTesting(
+    await harness.stateMachine.setLifecycleHandlers(
       enterBackground: {
         await recorder.record("background-start")
         await backgroundGate.wait()
@@ -69,22 +71,22 @@ struct LifecycleTransitionTests {
 
   @Test
   func `rapid background-active bounces keep BLE transitions ordered`() async throws {
-    let appState = AppState()
+    let harness = try await ConnectedAppTestHarness()
+    let appState = harness.appState
     let recorder = TransitionRecorder()
     let backgroundGates = (0..<5).map { _ in TransitionGate() }
-    var backgroundCalls = 0
+    let counter = CounterBox()
     defer {
       for gate in backgroundGates {
         gate.release()
       }
-      appState.shutdown()
+      Task { await harness.close() }
     }
 
-    appState.setBLELifecycleOverridesForTesting(
+    await harness.stateMachine.setLifecycleHandlers(
       enterBackground: {
-        let gate = backgroundGates[backgroundCalls]
-        backgroundCalls += 1
-        await gate.wait()
+        let index = await counter.next()
+        await backgroundGates[index].wait()
         await recorder.record("background")
       },
       becomeActive: {
@@ -118,31 +120,20 @@ struct LifecycleTransitionTests {
 
   @Test
   func `handleReturnToForeground refreshes notification authorization cache`() async throws {
-    let suiteName = "test.lifecycle-notification-auth.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defaults.removePersistentDomain(forName: suiteName)
-    defer { defaults.removePersistentDomain(forName: suiteName) }
-
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     let statusBox = AuthorizationStatusBox(status: .denied)
-    let notificationService = NotificationService(
-      notificationDefaults: defaults,
-      systemOperations: NotificationService.SystemOperations(
+    let harness = try await ConnectedAppTestHarness(
+      notificationSystemOperations: NotificationService.SystemOperations(
         setBadgeCount: { _ in },
         deliveredRequests: { [] },
         removeDeliveredNotifications: { _ in },
         authorizationStatus: { statusBox.status }
       )
     )
-    let services = ServiceContainer(
-      host: container.host,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: UUID(),
-      notificationService: notificationService
-    )
-    appState.connectionManager.setTestState(services: services)
-    appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
+    let snapshot = try await harness.connect()
+    await harness.stateMachine.setStubbedIsConnected(true)
+    await harness.stateMachine.setStubbedConnectedDeviceID(harness.deviceID)
+    let appState = harness.appState
+    let notificationService = snapshot.services.notificationService
 
     await appState.handleReturnToForeground()
     #expect(notificationService.authorizationStatus == .denied)
@@ -158,10 +149,16 @@ struct LifecycleTransitionTests {
     #expect(notificationService.authorizationStatus == .denied)
     #expect(!notificationService.isAuthorized)
 
-    appState.connectionManager.setTestState(services: .some(nil))
-    await services.tearDown()
-    appState.shutdown()
-    container.shutdown()
+    await harness.close()
+  }
+
+  private actor CounterBox {
+    private var value = 0
+    func next() -> Int {
+      let current = value
+      value += 1
+      return current
+    }
   }
 
   @MainActor

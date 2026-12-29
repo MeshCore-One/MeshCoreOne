@@ -8,12 +8,12 @@ extension AppState {
     handleDeviceSelectionSheetDismissed(connect: { [self] target in
       switch target {
       case let .wifi(host, port):
-        try await connectViaWiFi(host: host, port: port, forceFullSync: true)
+        try await connectViaWiFi(host: host, port: port)
       case let .bluetooth(peripheralID):
         if connectionManager.currentTransportType == .wifi {
-          try await connectViaBluetooth(peripheralID: peripheralID, forceFullSync: true)
+          try await connectViaBluetooth(peripheralID: peripheralID)
         } else {
-          try await connectionManager.connect(to: peripheralID, forceFullSync: true, forceReconnect: true)
+          try await connectionManager.connect(to: peripheralID, forceReconnect: true)
         }
       }
     })

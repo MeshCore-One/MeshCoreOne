@@ -2,6 +2,10 @@ import Foundation
 import Security
 
 enum KeychainService {
+  static var lockedScreenInaccessiblePolicy: String {
+    kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+  }
+
   struct Client: Sendable {
     var copyMatching: @Sendable (_ service: String, _ account: String, _ returnData: Bool) -> (status: OSStatus, data: Data?)
     var add: @Sendable (_ service: String, _ account: String, _ data: Data) -> OSStatus
@@ -33,7 +37,7 @@ enum KeychainService {
           kSecAttrService as String: service,
           kSecAttrAccount as String: account,
           kSecValueData as String: data,
-          kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+          kSecAttrAccessible as String: KeychainService.lockedScreenInaccessiblePolicy
         ]
         return SecItemAdd(query as CFDictionary, nil)
       },

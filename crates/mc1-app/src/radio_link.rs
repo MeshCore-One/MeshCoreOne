@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crate::link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
 use crate::remote_timeout::{
-    REQUEST_DIRECT_FLOOR_MS, REQUEST_FLOOD_FLOOR_MS, login_timeout_ms, mesh_retransmit_wait_ms,
+    BINARY_REQUEST_OVERALL_TIMEOUT_MS, REQUEST_DIRECT_FLOOR_MS, REQUEST_FLOOD_FLOOR_MS,
+    login_timeout_ms, mesh_retransmit_wait_ms,
 };
 use crate::types::RADIO_ERASE_REBOOT_GRACE_MS;
 use mc1_codecs::MonotonicMillis;
@@ -21,6 +22,7 @@ pub enum RouteRepairPolicy {
     None,
     FallbackOnTimeout,
     FloodOverride,
+    ZeroHopDirect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,7 +97,7 @@ pub(crate) enum LinkEffect<T> {
 enum Expect {
     Simple(ExpectedReply),
     SetScope(Option<FloodScopeKey>),
-    ThenSend {
+    ApplyFloodScopeThenSend {
         scope: Option<FloodScopeKey>,
         next_frame: Zeroizing<Vec<u8>>,
         next_reply: ExpectedReply,
@@ -206,6 +208,12 @@ enum MeshRepairPhase {
         saved: Box<MeshContact>,
         saw_path_update: bool,
     },
+    WritingZeroHop {
+        saved: Box<MeshContact>,
+    },
+    ZeroHopAttempt {
+        saved: Box<MeshContact>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,8 +228,10 @@ struct MeshEntry<T> {
     sent_tags: Vec<[u8; 4]>,
     sends: u8,
     last_send_was_flood: bool,
+    last_wait_ms: u64,
     slot_handle: Option<CommandHandle>,
     deadline: Option<MonotonicMillis>,
+    overall_deadline: Option<MonotonicMillis>,
 }
 
 fn command_public_key(cmd: &Command) -> Option<[u8; 32]> {
@@ -252,17 +262,20 @@ fn command_prefix4(cmd: &Command) -> [u8; 4] {
     [p6[0], p6[1], p6[2], p6[3]]
 }
 
-// Companion matches pending_login and pending_status solely by 4-byte pubkey prefix with no tag check.
+const fn uses_untagged_4byte_pubkey_prefix_matching(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::SendLogin { .. } | Command::RequestStatus { .. }
+    )
+}
+
 fn has_same_peer_prefix_hazard<T>(
     active: &MeshEntry<T>,
     incoming: &Command,
     after_hand_off: bool,
 ) -> bool {
     after_hand_off
-        && matches!(
-            incoming,
-            Command::SendLogin { .. } | Command::RequestStatus { .. }
-        )
+        && uses_untagged_4byte_pubkey_prefix_matching(incoming)
         && command_prefix4(&active.cmd) == command_prefix4(incoming)
 }
 
@@ -279,17 +292,30 @@ fn mesh_command_wait_ms(cmd: &Command, route: u8, suggested_timeout_ms: u32, min
     }
 }
 
-fn mesh_max_sends(cmd: &Command, priority: MeshRequestPriority, last_send_was_flood: bool) -> u8 {
-    if last_send_was_flood
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MeshSendBudget {
+    SingleSend,
+    MaxSends(u8),
+    OverallCeilingMs(u64),
+}
+
+fn mesh_send_budget(
+    cmd: &Command,
+    priority: MeshRequestPriority,
+    last_send_was_flood: bool,
+) -> MeshSendBudget {
+    if matches!(
+        cmd,
+        Command::RequestRegions { .. } | Command::DiscoverPath { .. }
+    ) {
+        MeshSendBudget::SingleSend
+    } else if last_send_was_flood
         || priority == MeshRequestPriority::Background
-        || matches!(
-            cmd,
-            Command::RequestRegions { .. } | Command::DiscoverPath { .. }
-        )
+        || matches!(cmd, Command::SendLogin { .. })
     {
-        1
+        MeshSendBudget::MaxSends(MESH_MAX_SENDS)
     } else {
-        MESH_MAX_SENDS
+        MeshSendBudget::OverallCeilingMs(BINARY_REQUEST_OVERALL_TIMEOUT_MS)
     }
 }
 
@@ -302,7 +328,9 @@ impl<T> MeshEntry<T> {
         !self.sent_tags.is_empty()
             && matches!(
                 self.repair,
-                MeshRepairPhase::Initial | MeshRepairPhase::FloodAttempt { .. }
+                MeshRepairPhase::Initial
+                    | MeshRepairPhase::FloodAttempt { .. }
+                    | MeshRepairPhase::ZeroHopAttempt { .. }
             )
     }
 
@@ -318,7 +346,20 @@ impl<T> MeshEntry<T> {
         let route = if force_flood { 1 } else { info.route };
         self.last_send_was_flood = route == 1;
         let wait = mesh_command_wait_ms(&self.cmd, route, info.suggested_timeout_ms, min_ms);
-        self.deadline = Some(plus(now, wait));
+        self.last_wait_ms = wait;
+        if self.sends == 1
+            && let MeshSendBudget::OverallCeilingMs(ceiling_ms) =
+                mesh_send_budget(&self.cmd, self.priority, self.last_send_was_flood)
+        {
+            self.overall_deadline = Some(plus(now, ceiling_ms));
+        }
+        let next_deadline = plus(now, wait);
+        self.deadline = Some(if self.sends > 1 {
+            self.overall_deadline
+                .map_or(next_deadline, |overall| next_deadline.min(overall))
+        } else {
+            next_deadline
+        });
     }
 
     fn match_inbound(&self, pkt: &InboundPacket) -> Option<Result<CommandOutput, SessionError>> {
@@ -448,12 +489,33 @@ fn push_fin<T>(
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MeshSentAckRtcSemantics {
+    LoginPrefixConsumedUniqueTick,
+    RequestTagIsUniqueTimestamp(u32),
+}
+
+impl MeshSentAckRtcSemantics {
+    fn from_mesh_sent(is_login: bool, expected_ack: [u8; 4]) -> Self {
+        if is_login {
+            Self::LoginPrefixConsumedUniqueTick
+        } else {
+            Self::RequestTagIsUniqueTimestamp(u32::from_le_bytes(expected_ack))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmedRadioFloodScope {
+    Unconfirmed,
+    Confirmed(Option<FloodScopeKey>),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct RadioLink<T: Copy> {
     config: RadioLinkConfig,
     connected: bool,
-    // None = unconfirmed on connect or after scope-write timeout; Some(scope) = confirmed by OK.
-    active_flood_scope: Option<Option<FloodScopeKey>>,
+    active_flood_scope: ConfirmedRadioFloodScope,
     auto_fetch: bool,
     pending_messages_waiting: bool,
     self_info: Option<SelfInfo>,
@@ -482,7 +544,7 @@ impl<T: Copy> RadioLink<T> {
         Self {
             config,
             connected: false,
-            active_flood_scope: None,
+            active_flood_scope: ConfirmedRadioFloodScope::Unconfirmed,
             auto_fetch: false,
             pending_messages_waiting: false,
             self_info: None,
@@ -526,7 +588,7 @@ impl<T: Copy> RadioLink<T> {
 
     pub fn on_transport_connected(&mut self) {
         self.connected = true;
-        self.active_flood_scope = None;
+        self.active_flood_scope = ConfirmedRadioFloodScope::Unconfirmed;
         self.pending_messages_waiting = false;
         self.pending_rtc_observed = None;
         self.pending_rtc_unique_observed = None;
@@ -535,7 +597,7 @@ impl<T: Copy> RadioLink<T> {
     }
 
     pub(crate) fn confirm_baseline_flood_scope(&mut self) {
-        self.active_flood_scope = Some(None);
+        self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(None);
     }
 
     fn clear_session_queues(&mut self) {
@@ -547,18 +609,30 @@ impl<T: Copy> RadioLink<T> {
         self.mesh_queue.clear();
     }
 
-    // Companion firmware retains send_scope / send_unscoped in RAM across CMD_IMPORT_PRIVATE_KEY + CMD_APP_START.
-    pub fn reset_for_switchover(&mut self, new_info: SelfInfo) {
+    pub(crate) fn confirmed_flood_scope(&self) -> ConfirmedRadioFloodScope {
+        self.active_flood_scope
+    }
+
+    pub fn reset_for_switchover(
+        &mut self,
+        new_info: SelfInfo,
+        retained_ram_flood_scope: ConfirmedRadioFloodScope,
+    ) {
         self.connected = true;
+        self.active_flood_scope = retained_ram_flood_scope;
         self.clear_session_queues();
         self.self_info = Some(new_info);
         self.cli_tag = 0;
         self.in_flight_writes.clear();
     }
 
-    pub fn on_transport_disconnected(&mut self) -> Vec<WriteId> {
+    pub fn on_transport_disconnected_observing<R>(
+        &mut self,
+        observe: impl FnOnce(&Self) -> R,
+    ) -> (R, Vec<WriteId>) {
+        let observed = observe(self);
         self.connected = false;
-        self.active_flood_scope = None;
+        self.active_flood_scope = ConfirmedRadioFloodScope::Unconfirmed;
         self.pending_rtc_observed = None;
         self.pending_rtc_unique_observed = None;
         self.pending_rtc_unique_bumps = 0;
@@ -569,7 +643,7 @@ impl<T: Copy> RadioLink<T> {
                 cancels.push(wid);
             }
         }
-        cancels
+        (observed, cancels)
     }
 
     pub fn drain_pending_cancels(&mut self) -> Vec<WriteId> {
@@ -630,7 +704,9 @@ impl<T: Copy> RadioLink<T> {
     fn is_mesh_in_flight(&self, job: &MeshEntry<T>) -> bool {
         matches!(
             job.repair,
-            MeshRepairPhase::Initial | MeshRepairPhase::FloodAttempt { .. }
+            MeshRepairPhase::Initial
+                | MeshRepairPhase::FloodAttempt { .. }
+                | MeshRepairPhase::ZeroHopAttempt { .. }
         ) && (!job.sent_tags.is_empty()
             || job
                 .slot_handle
@@ -747,8 +823,10 @@ impl<T: Copy> RadioLink<T> {
             sent_tags: Vec::new(),
             sends: 0,
             last_send_was_flood: false,
+            last_wait_ms: 0,
             slot_handle: None,
             deadline: None,
+            overall_deadline: None,
         };
         if self.active_mesh.is_none() {
             self.start_mesh(entry, Some(frame), now, &mut effects)?;
@@ -807,7 +885,7 @@ impl<T: Copy> RadioLink<T> {
             match result {
                 Ok(()) => {
                     if matches!(s.expect, Expect::Simple(ExpectedReply::Reboot)) {
-                        self.active_flood_scope = None;
+                        self.active_flood_scope = ConfirmedRadioFloodScope::Unconfirmed;
                         s.deadline = Some(plus(now, RADIO_ERASE_REBOOT_GRACE_MS));
                     }
                 }
@@ -899,10 +977,13 @@ impl<T: Copy> RadioLink<T> {
             });
             if !reboot_grace_elapsed
                 && self.active_local.as_ref().is_some_and(|s| {
-                    matches!(s.expect, Expect::SetScope(_) | Expect::ThenSend { .. })
+                    matches!(
+                        s.expect,
+                        Expect::SetScope(_) | Expect::ApplyFloodScopeThenSend { .. }
+                    )
                 })
             {
-                self.active_flood_scope = None;
+                self.active_flood_scope = ConfirmedRadioFloodScope::Unconfirmed;
             }
             let outcome = if reboot_grace_elapsed {
                 Ok(CommandOutput::Unit)
@@ -917,27 +998,50 @@ impl<T: Copy> RadioLink<T> {
             .filter(|j| j.deadline.is_some_and(|d| elapsed.0 >= d.0))
         {
             job.deadline = None;
-            let max_sends = mesh_max_sends(&job.cmd, job.priority, job.last_send_was_flood);
-            if job.sends < max_sends {
-                if let Ok((frame, _)) = encode_command(&job.cmd) {
-                    let sh = self.push_internal(
-                        Expect::Simple(ExpectedReply::Response(ResponseCode::MessageSent)),
-                        Zeroizing::new(frame),
-                        ScopeRequirement::ResetToBaseline,
-                        elapsed,
-                        &mut effects,
-                    );
-                    if let Some(j) = self.active_mesh.as_mut() {
-                        j.slot_handle = Some(sh);
+            match mesh_send_budget(&job.cmd, job.priority, job.last_send_was_flood) {
+                MeshSendBudget::SingleSend => self.on_mesh_timeout(elapsed, &mut effects),
+                MeshSendBudget::MaxSends(max_sends) => {
+                    if job.sends < max_sends {
+                        self.resend_active_mesh(elapsed, &mut effects);
+                    } else {
+                        self.on_mesh_timeout(elapsed, &mut effects);
                     }
-                } else {
-                    self.finish_mesh(Err(SessionError::InvalidParameter), elapsed, &mut effects);
                 }
-            } else {
-                self.on_mesh_timeout(elapsed, &mut effects);
+                MeshSendBudget::OverallCeilingMs(_) => {
+                    let remaining = job
+                        .overall_deadline
+                        .map_or(0, |od| od.0.saturating_sub(elapsed.0));
+                    if remaining == 0 {
+                        self.on_mesh_timeout(elapsed, &mut effects);
+                    } else if remaining >= job.last_wait_ms / 2 {
+                        self.resend_active_mesh(elapsed, &mut effects);
+                    } else {
+                        job.deadline = job.overall_deadline;
+                    }
+                }
             }
         }
         effects
+    }
+
+    fn resend_active_mesh(&mut self, elapsed: MonotonicMillis, effects: &mut Vec<LinkEffect<T>>) {
+        let Some(cmd) = self.active_mesh.as_ref().map(|j| j.cmd.clone()) else {
+            return;
+        };
+        if let Ok((frame, _)) = encode_command(&cmd) {
+            let sh = self.push_internal(
+                Expect::Simple(ExpectedReply::Response(ResponseCode::MessageSent)),
+                Zeroizing::new(frame),
+                ScopeRequirement::ResetToBaseline,
+                elapsed,
+                effects,
+            );
+            if let Some(j) = self.active_mesh.as_mut() {
+                j.slot_handle = Some(sh);
+            }
+        } else {
+            self.finish_mesh(Err(SessionError::InvalidParameter), elapsed, effects);
+        }
     }
 
     fn plan_local(
@@ -1026,10 +1130,10 @@ impl<T: Copy> RadioLink<T> {
             return false;
         };
         let outcome = match (&mut s.expect, pkt) {
-            (E::ThenSend { scope, .. }, P::Disabled) if scope.is_some() => {
+            (E::ApplyFloodScopeThenSend { scope, .. }, P::Disabled) if scope.is_some() => {
                 Err(SessionError::FeatureDisabled)
             }
-            (E::ThenSend { scope, .. }, P::Error(code))
+            (E::ApplyFloodScopeThenSend { scope, .. }, P::Error(code))
                 if scope.is_some() || *code != Some(ErrorCode::UnsupportedCommand) =>
             {
                 Err(SessionError::DeviceError {
@@ -1037,7 +1141,7 @@ impl<T: Copy> RadioLink<T> {
                 })
             }
             (
-                E::ThenSend {
+                E::ApplyFloodScopeThenSend {
                     scope,
                     next_frame,
                     next_reply,
@@ -1046,11 +1150,11 @@ impl<T: Copy> RadioLink<T> {
             ) => {
                 match p {
                     P::Ok => {
-                        self.active_flood_scope = Some(*scope);
+                        self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(*scope);
                     }
                     P::Disabled | P::Error(_) => {
                         if scope.is_none() {
-                            self.active_flood_scope = Some(None);
+                            self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(None);
                         }
                     }
                     _ => return false,
@@ -1104,18 +1208,18 @@ impl<T: Copy> RadioLink<T> {
                 };
                 match matched {
                     M::Unit => {
-                        self.active_flood_scope = Some(*sc);
+                        self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(*sc);
                         Ok(O::Unit)
                     }
                     M::DeviceError { code } => {
                         if sc.is_none() && code == ErrorCode::UnsupportedCommand.as_byte() {
-                            self.active_flood_scope = Some(None);
+                            self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(None);
                         }
                         Err(SessionError::DeviceError { code })
                     }
                     M::FeatureDisabled => {
                         if sc.is_none() {
-                            self.active_flood_scope = Some(None);
+                            self.active_flood_scope = ConfirmedRadioFloodScope::Confirmed(None);
                         }
                         Err(SessionError::FeatureDisabled)
                     }
@@ -1162,6 +1266,9 @@ impl<T: Copy> RadioLink<T> {
             MeshRepairPhase::FloodAttempt { .. } => {
                 self.finish_flood_attempt(Err(SessionError::Timeout), now, effects);
             }
+            MeshRepairPhase::ZeroHopAttempt { .. } => {
+                self.finish_zero_hop_attempt(Err(SessionError::Timeout), now, effects);
+            }
             _ => self.finish_mesh(Err(SessionError::Timeout), now, effects),
         }
     }
@@ -1172,22 +1279,29 @@ impl<T: Copy> RadioLink<T> {
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) {
-        if let Some(job) = self.active_mesh.as_ref()
-            && let MeshRepairPhase::FloodAttempt {
-                saved,
-                saw_path_update,
-            } = &job.repair
-        {
-            if matches!(&outcome, Ok(CommandOutput::Login(None)) | Err(_)) {
-                self.finish_flood_attempt(outcome, now, effects);
-                return;
-            }
-            if !*saw_path_update {
-                effects.push(LinkEffect::RouteChanged {
-                    public_key: saved.public_key,
-                    out_path_length: FLOOD_PATH_LEN_SENTINEL,
-                    out_path: Vec::new(),
-                });
+        if let Some(job) = self.active_mesh.as_ref() {
+            match &job.repair {
+                MeshRepairPhase::FloodAttempt {
+                    saved,
+                    saw_path_update,
+                } => {
+                    if matches!(&outcome, Ok(CommandOutput::Login(None)) | Err(_)) {
+                        self.finish_flood_attempt(outcome, now, effects);
+                        return;
+                    }
+                    if !*saw_path_update {
+                        effects.push(LinkEffect::RouteChanged {
+                            public_key: saved.public_key,
+                            out_path_length: FLOOD_PATH_LEN_SENTINEL,
+                            out_path: Vec::new(),
+                        });
+                    }
+                }
+                MeshRepairPhase::ZeroHopAttempt { .. } => {
+                    self.finish_zero_hop_attempt(outcome, now, effects);
+                    return;
+                }
+                _ => {}
             }
         }
         self.finish_mesh(outcome, now, effects);
@@ -1241,12 +1355,32 @@ impl<T: Copy> RadioLink<T> {
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) {
-        let _ = self.push_internal_cmd(
-            &Command::UpdateContact(saved),
-            ScopeRequirement::Unchanged,
-            now,
-            effects,
-        );
+        let cmd = if saved.out_path.is_flood() {
+            Command::ResetPath {
+                public_key: saved.public_key,
+            }
+        } else {
+            Command::UpdateContact(saved)
+        };
+        let _ = self.push_internal_cmd(&cmd, ScopeRequirement::Unchanged, now, effects);
+    }
+
+    fn finish_zero_hop_attempt(
+        &mut self,
+        outcome: Result<CommandOutput, SessionError>,
+        now: MonotonicMillis,
+        effects: &mut Vec<LinkEffect<T>>,
+    ) {
+        if let Some(job) = self.active_mesh.as_mut()
+            && let MeshRepairPhase::ZeroHopAttempt { saved } =
+                std::mem::replace(&mut job.repair, MeshRepairPhase::Initial)
+        {
+            if let Some(sh) = job.slot_handle.take() {
+                self.cancel_local(sh);
+            }
+            self.enqueue_contact_rollback(*saved, now, effects);
+        }
+        self.finish_mesh(outcome, now, effects);
     }
 
     fn finish_flood_attempt(
@@ -1283,17 +1417,18 @@ impl<T: Copy> RadioLink<T> {
                     self.cancel_local(sh);
                 }
             }
-            MeshRepairPhase::Resetting { saved, .. } => {
-                let mut reset_was_dispatched = false;
+            MeshRepairPhase::Resetting { saved, .. }
+            | MeshRepairPhase::WritingZeroHop { saved } => {
+                let mut write_was_dispatched = false;
                 if let Some(sh) = job.slot_handle {
                     if let Some(pos) = self.local_queue.iter().position(|q| q.handle == sh) {
                         self.local_queue.remove(pos);
                     } else {
-                        reset_was_dispatched = true;
+                        write_was_dispatched = true;
                         self.cancel_local(sh);
                     }
                 }
-                if reset_was_dispatched {
+                if write_was_dispatched {
                     self.enqueue_contact_rollback(*saved, now, effects);
                 }
             }
@@ -1308,14 +1443,49 @@ impl<T: Copy> RadioLink<T> {
                     self.enqueue_contact_rollback(*saved, now, effects);
                 }
             }
+            MeshRepairPhase::ZeroHopAttempt { saved } => {
+                if let Some(sh) = job.slot_handle {
+                    self.cancel_local(sh);
+                }
+                self.enqueue_contact_rollback(*saved, now, effects);
+            }
         }
     }
 
     fn record_mesh_sent_rtc(&mut self, is_login: bool, expected_ack: [u8; 4]) {
-        if is_login {
-            self.pending_rtc_unique_bumps = self.pending_rtc_unique_bumps.saturating_add(1);
+        match MeshSentAckRtcSemantics::from_mesh_sent(is_login, expected_ack) {
+            MeshSentAckRtcSemantics::LoginPrefixConsumedUniqueTick => {
+                self.pending_rtc_unique_bumps = self.pending_rtc_unique_bumps.saturating_add(1);
+            }
+            MeshSentAckRtcSemantics::RequestTagIsUniqueTimestamp(tag_secs) => {
+                self.note_rtc_unique_observed(tag_secs);
+            }
+        }
+    }
+
+    fn direct_contact_to_reset(
+        outcome: Result<CommandOutput, SessionError>,
+    ) -> Option<MeshContact> {
+        match outcome {
+            Ok(CommandOutput::Contact(Some(c)))
+                if c.out_path.encoded_len() != FLOOD_PATH_LEN_SENTINEL =>
+            {
+                Some(c)
+            }
+            _ => None,
+        }
+    }
+
+    fn reset_failure_error(after_direct_timeout: bool, err: SessionError) -> SessionError {
+        if after_direct_timeout
+            && matches!(
+                err,
+                SessionError::DeviceError { .. } | SessionError::Timeout
+            )
+        {
+            SessionError::Timeout
         } else {
-            self.note_rtc_unique_observed(u32::from_le_bytes(expected_ack));
+            err
         }
     }
 
@@ -1336,27 +1506,34 @@ impl<T: Copy> RadioLink<T> {
         job.slot_handle = None;
         let phase = std::mem::replace(&mut job.repair, MeshRepairPhase::Initial);
         match phase {
-            MeshRepairPhase::Initial => match outcome {
-                Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => {
-                    let is_login = matches!(job.cmd, Command::SendLogin { .. });
-                    job.record_sent(info, false, self.config.mesh_retransmit_min_ms, now);
-                    self.record_mesh_sent_rtc(is_login, info.expected_ack);
+            MeshRepairPhase::Initial
+            | MeshRepairPhase::ZeroHopAttempt { .. }
+            | MeshRepairPhase::FloodAttempt { .. } => {
+                let is_flood = matches!(phase, MeshRepairPhase::FloodAttempt { .. });
+                let is_zero_hop = matches!(phase, MeshRepairPhase::ZeroHopAttempt { .. });
+                job.repair = phase;
+                match outcome {
+                    Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => {
+                        let is_login = !is_zero_hop && matches!(job.cmd, Command::SendLogin { .. });
+                        job.record_sent(info, is_flood, self.config.mesh_retransmit_min_ms, now);
+                        self.record_mesh_sent_rtc(is_login, info.expected_ack);
+                    }
+                    Err(err) if is_zero_hop => {
+                        self.finish_zero_hop_attempt(Err(err), now, effects);
+                    }
+                    Err(err) if is_flood => self.finish_flood_attempt(Err(err), now, effects),
+                    Err(err) => self.finish_mesh(Err(err), now, effects),
+                    Ok(_) => {}
                 }
-                Err(err) => self.finish_mesh(Err(err), now, effects),
-                Ok(_) => {}
-            },
+            }
             MeshRepairPhase::Lookup {
                 after_direct_timeout,
             } => {
-                let saved = match outcome {
-                    Ok(CommandOutput::Contact(Some(c)))
-                        if c.out_path.encoded_len() != FLOOD_PATH_LEN_SENTINEL =>
-                    {
-                        Some(c)
-                    }
-                    _ => None,
-                };
-                if let Some(saved) = saved {
+                if job.route_repair == RouteRepairPolicy::ZeroHopDirect {
+                    self.on_zero_hop_lookup_finished(outcome, now, effects);
+                    return;
+                }
+                if let Some(saved) = Self::direct_contact_to_reset(outcome) {
                     let public_key = saved.public_key;
                     let Ok(sh) = self.push_internal_cmd(
                         &Command::ResetPath { public_key },
@@ -1374,9 +1551,103 @@ impl<T: Copy> RadioLink<T> {
                         };
                         job.slot_handle = Some(sh);
                     }
-                } else if after_direct_timeout {
+                    return;
+                }
+                if after_direct_timeout {
                     self.finish_mesh(Err(SessionError::Timeout), now, effects);
-                } else if let Some(cmd) = self.active_mesh.as_ref().map(|j| j.cmd.clone()) {
+                    return;
+                }
+                let cmd = job.cmd.clone();
+                match self.push_internal_cmd(&cmd, ScopeRequirement::ResetToBaseline, now, effects)
+                {
+                    Ok(sh) => {
+                        if let Some(job) = self.active_mesh.as_mut() {
+                            job.slot_handle = Some(sh);
+                        }
+                    }
+                    Err(err) => self.finish_mesh(Err(err), now, effects),
+                }
+            }
+            MeshRepairPhase::WritingZeroHop { saved } => {
+                self.on_zero_hop_write_finished(saved, outcome, now, effects);
+            }
+            MeshRepairPhase::Resetting {
+                saved,
+                after_direct_timeout,
+            } => {
+                if let Err(err) = outcome {
+                    let out_err = Self::reset_failure_error(after_direct_timeout, err);
+                    self.finish_mesh(Err(out_err), now, effects);
+                    return;
+                }
+                let (owner, cmd) = {
+                    job.sent_tags.clear();
+                    job.sends = 0;
+                    job.last_send_was_flood = true;
+                    job.last_wait_ms = 0;
+                    job.deadline = None;
+                    job.overall_deadline = None;
+                    (job.owner, job.cmd.clone())
+                };
+                if after_direct_timeout {
+                    effects.push(LinkEffect::MeshRetryingViaFlood { owner });
+                }
+                let flood_phase = MeshRepairPhase::FloodAttempt {
+                    saved,
+                    saw_path_update: false,
+                };
+                match self.push_internal_cmd(&cmd, ScopeRequirement::ResetToBaseline, now, effects)
+                {
+                    Ok(sh) => {
+                        if let Some(job) = self.active_mesh.as_mut() {
+                            job.repair = flood_phase;
+                            job.slot_handle = Some(sh);
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(job) = self.active_mesh.as_mut() {
+                            job.repair = flood_phase;
+                        }
+                        self.finish_flood_attempt(Err(err), now, effects);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_zero_hop_lookup_finished(
+        &mut self,
+        outcome: Result<CommandOutput, SessionError>,
+        now: MonotonicMillis,
+        effects: &mut Vec<LinkEffect<T>>,
+    ) {
+        match outcome {
+            Ok(CommandOutput::Contact(Some(mut base))) if base.out_path.hop_count() != Some(0) => {
+                let saved = base.clone();
+                let Ok(zero_hop) = meshcore::MeshPath::direct(1, Vec::new()) else {
+                    self.finish_mesh(Err(SessionError::InvalidParameter), now, effects);
+                    return;
+                };
+                base.out_path = zero_hop;
+                match self.push_internal_cmd(
+                    &Command::UpdateContact(base),
+                    ScopeRequirement::Unchanged,
+                    now,
+                    effects,
+                ) {
+                    Ok(sh) => {
+                        if let Some(job) = self.active_mesh.as_mut() {
+                            job.repair = MeshRepairPhase::WritingZeroHop {
+                                saved: Box::new(saved),
+                            };
+                            job.slot_handle = Some(sh);
+                        }
+                    }
+                    Err(err) => self.finish_mesh(Err(err), now, effects),
+                }
+            }
+            Ok(CommandOutput::Contact(_)) => {
+                if let Some(cmd) = self.active_mesh.as_ref().map(|j| j.cmd.clone()) {
                     match self.push_internal_cmd(
                         &cmd,
                         ScopeRequirement::ResetToBaseline,
@@ -1392,78 +1663,38 @@ impl<T: Copy> RadioLink<T> {
                     }
                 }
             }
-            MeshRepairPhase::Resetting {
-                saved,
-                after_direct_timeout,
-            } => match outcome {
-                Ok(_) => {
-                    let (owner, cmd) = {
-                        let Some(job) = self.active_mesh.as_mut() else {
-                            return;
-                        };
-                        job.sent_tags.clear();
-                        job.sends = 0;
-                        job.last_send_was_flood = true;
-                        job.deadline = None;
-                        (job.owner, job.cmd.clone())
-                    };
-                    if after_direct_timeout {
-                        effects.push(LinkEffect::MeshRetryingViaFlood { owner });
-                    }
-                    let flood_phase = MeshRepairPhase::FloodAttempt {
-                        saved,
-                        saw_path_update: false,
-                    };
-                    match self.push_internal_cmd(
-                        &cmd,
-                        ScopeRequirement::ResetToBaseline,
-                        now,
-                        effects,
-                    ) {
-                        Ok(sh) => {
-                            if let Some(job) = self.active_mesh.as_mut() {
-                                job.repair = flood_phase;
-                                job.slot_handle = Some(sh);
-                            }
-                        }
-                        Err(err) => {
-                            if let Some(job) = self.active_mesh.as_mut() {
-                                job.repair = flood_phase;
-                            }
-                            self.finish_flood_attempt(Err(err), now, effects);
-                        }
-                    }
+            Err(err) => self.finish_mesh(Err(err), now, effects),
+            Ok(_) => self.finish_mesh(Err(SessionError::ParseError), now, effects),
+        }
+    }
+
+    fn on_zero_hop_write_finished(
+        &mut self,
+        saved: Box<MeshContact>,
+        outcome: Result<CommandOutput, SessionError>,
+        now: MonotonicMillis,
+        effects: &mut Vec<LinkEffect<T>>,
+    ) {
+        if let Err(err) = outcome {
+            self.finish_mesh(Err(err), now, effects);
+            return;
+        }
+        let Some(cmd) = self.active_mesh.as_ref().map(|j| j.cmd.clone()) else {
+            return;
+        };
+        let phase = MeshRepairPhase::ZeroHopAttempt { saved };
+        match self.push_internal_cmd(&cmd, ScopeRequirement::ResetToBaseline, now, effects) {
+            Ok(sh) => {
+                if let Some(job) = self.active_mesh.as_mut() {
+                    job.repair = phase;
+                    job.slot_handle = Some(sh);
                 }
-                Err(err) => {
-                    let out_err = if after_direct_timeout
-                        && matches!(
-                            err,
-                            SessionError::DeviceError { .. } | SessionError::Timeout
-                        ) {
-                        SessionError::Timeout
-                    } else {
-                        err
-                    };
-                    self.finish_mesh(Err(out_err), now, effects);
+            }
+            Err(err) => {
+                if let Some(job) = self.active_mesh.as_mut() {
+                    job.repair = phase;
                 }
-            },
-            MeshRepairPhase::FloodAttempt {
-                saved,
-                saw_path_update,
-            } => {
-                job.repair = MeshRepairPhase::FloodAttempt {
-                    saved,
-                    saw_path_update,
-                };
-                match outcome {
-                    Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => {
-                        let is_login = matches!(job.cmd, Command::SendLogin { .. });
-                        job.record_sent(info, true, self.config.mesh_retransmit_min_ms, now);
-                        self.record_mesh_sent_rtc(is_login, info.expected_ack);
-                    }
-                    Err(err) => self.finish_flood_attempt(Err(err), now, effects),
-                    Ok(_) => {}
-                }
+                self.finish_zero_hop_attempt(Err(err), now, effects);
             }
         }
     }
@@ -1519,11 +1750,15 @@ impl<T: Copy> RadioLink<T> {
         };
         let target_scope = match next.scope {
             ScopeRequirement::Unchanged => None,
-            ScopeRequirement::Ensure(target) if self.active_flood_scope != Some(target) => {
+            ScopeRequirement::Ensure(target)
+                if self.active_flood_scope != ConfirmedRadioFloodScope::Confirmed(target) =>
+            {
                 Some(target)
             }
             ScopeRequirement::Ensure(_) => None,
-            ScopeRequirement::ResetToBaseline if self.active_flood_scope != Some(None) => {
+            ScopeRequirement::ResetToBaseline
+                if self.active_flood_scope != ConfirmedRadioFloodScope::Confirmed(None) =>
+            {
                 Some(None)
             }
             ScopeRequirement::ResetToBaseline => None,
@@ -1537,7 +1772,7 @@ impl<T: Copy> RadioLink<T> {
             .map(|(f, _)| f)
             .unwrap_or_default();
             let orig_frame = std::mem::replace(&mut next.frame, Zeroizing::new(scope_frame));
-            next.expect = Expect::ThenSend {
+            next.expect = Expect::ApplyFloodScopeThenSend {
                 scope: target_scope,
                 next_frame: orig_frame,
                 next_reply,
@@ -1628,7 +1863,7 @@ impl<T: Copy> RadioLink<T> {
             if matches!(s.owner, SlotOwner::Detached) {
                 return;
             }
-            if let Expect::ThenSend { next_frame, .. } = &mut s.expect {
+            if let Expect::ApplyFloodScopeThenSend { next_frame, .. } = &mut s.expect {
                 next_frame.zeroize();
                 next_frame.clear();
             }
@@ -1645,8 +1880,10 @@ impl<T: Copy> RadioLink<T> {
         now: MonotonicMillis,
         effects: &mut Vec<LinkEffect<T>>,
     ) -> Result<(), SessionError> {
-        if entry.route_repair == RouteRepairPolicy::FloodOverride
-            && let Some(pk) = command_public_key(&entry.cmd)
+        if matches!(
+            entry.route_repair,
+            RouteRepairPolicy::FloodOverride | RouteRepairPolicy::ZeroHopDirect
+        ) && let Some(pk) = command_public_key(&entry.cmd)
         {
             self.active_mesh = Some(entry);
             self.start_mesh_lookup(pk, false, now, effects);
@@ -1694,7 +1931,9 @@ impl<T: Copy> RadioLink<T> {
         if let Some(sh) = job.slot_handle
             && matches!(
                 job.repair,
-                MeshRepairPhase::Initial | MeshRepairPhase::FloodAttempt { .. }
+                MeshRepairPhase::Initial
+                    | MeshRepairPhase::FloodAttempt { .. }
+                    | MeshRepairPhase::ZeroHopAttempt { .. }
             )
         {
             self.cancel_local(sh);

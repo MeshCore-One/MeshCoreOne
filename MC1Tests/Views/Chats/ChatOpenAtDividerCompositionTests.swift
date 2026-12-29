@@ -36,7 +36,7 @@ struct ChatOpenAtDividerCompositionTests {
     let reopenedViewModel = ChatViewModel()
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: newMessages.count))
-    reopenedViewModel.bindCoordinatorForTesting(coordinator)
+    reopenedViewModel.bindTestCoordinator(coordinator)
     reopenedViewModel.bake.computeDividerPosition(
       from: currentMessages,
       unreadCount: newMessages.count,
@@ -47,7 +47,7 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.timeline.completePopulate(.loaded)
 
     #expect(reopenedViewModel.timeline.firstSnapshot == .withhold)
-    coordinator.replaceAllForTesting(currentMessages)
+    coordinator.seedMessages(currentMessages)
     reopenedViewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -65,7 +65,7 @@ struct ChatOpenAtDividerCompositionTests {
     let reopenedViewModel = ChatViewModel()
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: 8))
-    reopenedViewModel.bindCoordinatorForTesting(coordinator)
+    reopenedViewModel.bindTestCoordinator(coordinator)
     reopenedViewModel.bake.computeDividerPosition(from: staleMessages, unreadCount: 8, isDM: false)
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == staleMessages[42].id)
 
@@ -87,10 +87,10 @@ private func makeWarmCoordinator(
   staleMessages: [MessageDTO],
   staleUnreadCount: Int
 ) async -> ChatCoordinator {
-  let coordinator = ChatCoordinator.makeForTesting()
+  let coordinator = ChatCoordinator.makeTestFixture()
   let previousSession = ChatViewModel()
-  previousSession.bindCoordinatorForTesting(coordinator)
-  coordinator.replaceAllForTesting(staleMessages)
+  previousSession.bindTestCoordinator(coordinator)
+  coordinator.seedMessages(staleMessages)
   previousSession.bake.computeDividerPosition(
     from: staleMessages,
     unreadCount: staleUnreadCount,
@@ -98,7 +98,7 @@ private func makeWarmCoordinator(
   )
   previousSession.buildItems()
   await coordinator.buildItemsTask?.value
-  coordinator.markLoadedForTesting()
+  coordinator.markLoadedFixture()
   return coordinator
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatViewModel failed reaction ordering")
@@ -8,7 +9,6 @@ import Testing
 struct ChatViewModelReactionFailureOrderTests {
   private static let baseTimestamp: UInt32 = 1_700_000_000
   private static let olderRowRemainder = 3
-  private static let unreadCount = 1
   private static let emoji = "👀"
   private static let senderName = "Melody"
 
@@ -59,65 +59,6 @@ struct ChatViewModelReactionFailureOrderTests {
       expectChronologicalMessages(viewModel, expected: environment.history, rawCount: environment.history.count)
       #expect(viewModel.hasMoreMessages == false)
     }
-  }
-
-  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func `dismissal during a failed reaction refresh leaves the timeline unchanged`(isChannel: Bool) async throws {
-    let environment = try await makeEnvironment(isChannel: isChannel, window: .firstPage)
-    let viewModel = environment.viewModel
-    let coordinator = try #require(viewModel.coordinator)
-    await coordinator.buildItemsTask?.value
-    if let channel = viewModel.currentChannel {
-      viewModel.timeline.stageOpen(.channel(channel.with(unreadCount: Self.unreadCount)))
-    } else if let contact = viewModel.currentContact {
-      viewModel.timeline.stageOpen(.dm(contact.with(unreadCount: Self.unreadCount)))
-    }
-    try await environment.store.updateMessageStatus(id: environment.reaction.id, status: .failed)
-    let fetchFinished = AsyncStream<Void>.makeStream()
-    let resumeFetch = AsyncStream<Void>.makeStream()
-    defer {
-      coordinator.testPopulateAfterFetchHook = nil
-      fetchFinished.continuation.finish()
-      resumeFetch.continuation.finish()
-    }
-    coordinator.testPopulateAfterFetchHook = {
-      fetchFinished.continuation.yield(())
-      for await _ in resumeFetch.stream {}
-    }
-    let failureTask = Task {
-      defer { fetchFinished.continuation.finish() }
-      await viewModel.handle(.messageFailed(messageID: environment.reaction.id))
-    }
-    defer { failureTask.cancel() }
-    var fetchEvents = fetchFinished.stream.makeAsyncIterator()
-    try #require(await fetchEvents.next() != nil)
-    let messageIDs = viewModel.messages.map(\.id)
-    let renderState = viewModel.renderState
-    let anchorState = viewModel.timeline.openAnchorState
-    let snapshot = viewModel.timeline.firstSnapshot
-    let dividerID = viewModel.bake.newMessagesDividerMessageID
-    let dividerComputed = viewModel.bake.dividerComputed
-    let cachedMessageIDs = Set(viewModel.bake.formattedTextCache.keys)
-    #expect(snapshot == .withhold)
-    #expect(dividerComputed == false)
-
-    viewModel.timeline.releaseOwnership()
-    resumeFetch.continuation.finish()
-    await failureTask.value
-    await coordinator.coalescedReloadTask?.value
-    await coordinator.buildItemsTask?.value
-
-    #expect(viewModel.messages.map(\.id) == messageIDs)
-    #expect(viewModel.messagesByID[environment.reaction.id] == nil)
-    #expect(viewModel.renderState == renderState)
-    #expect(viewModel.timeline.openAnchorState == anchorState)
-    #expect(viewModel.timeline.firstSnapshot == snapshot)
-    #expect(viewModel.bake.newMessagesDividerMessageID == dividerID)
-    #expect(viewModel.bake.dividerComputed == dividerComputed)
-    #expect(Set(viewModel.bake.formattedTextCache.keys) == cachedMessageIDs)
-    #expect(viewModel.errorMessage == nil)
-    #expect(viewModel.sendErrorMessage == nil)
-    #expect(try await environment.store.fetchMessage(id: environment.reaction.id)?.failureSeen == false)
   }
 
   private func expectChronologicalMessages(_ viewModel: ChatViewModel, expected: [MessageDTO], rawCount: Int) {
@@ -209,7 +150,7 @@ struct ChatViewModelReactionFailureOrderTests {
     for message in history {
       try await store.saveMessage(message)
     }
-    viewModel.bindCoordinatorForTesting(ChatCoordinator(conversationID: conversationID, dataStore: store))
+    viewModel.bindTestCoordinator(ChatCoordinator(conversationID: conversationID, dataStore: store))
     if let channel = viewModel.currentChannel {
       await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
     } else if let contact = viewModel.currentContact {

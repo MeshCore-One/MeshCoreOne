@@ -4,8 +4,8 @@ import SwiftUI
 private typealias Strings = L10n.RemoteNodes.RemoteNodes.Room
 
 struct RoomInfoSheet: View {
+  @Environment(\.appState) private var appState
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.chatViewModel) private var viewModel
   @Environment(\.appTheme) private var theme
 
   let session: RemoteNodeSessionDTO
@@ -57,7 +57,7 @@ struct RoomInfoSheet: View {
         .onChange(of: notificationLevel) { _, newValue in
           notificationTask?.cancel()
           notificationTask = Task {
-            await viewModel?.setNotificationLevel(.room(session), level: newValue)
+            await saveNotificationLevel(newValue)
           }
         }
         .onChange(of: isPinned) { oldValue, newValue in
@@ -149,15 +149,27 @@ struct RoomInfoSheet: View {
     }
   }
 
+  private func saveNotificationLevel(_ level: NotificationLevel) async {
+    guard appState.connectionState == .ready, let dataStore = appState.offlineDataStore else { return }
+    do {
+      try await dataStore.setSessionNotificationLevel(session.id, level: level)
+      appState.refreshConversations()
+      await appState.services?.notificationService.updateBadgeCount()
+    } catch {
+      return
+    }
+  }
+
   private func savePin(_ newValue: Bool, revertingTo previous: Bool, generation: Int) async {
-    guard let viewModel else {
+    guard let dataStore = appState.offlineDataStore else {
       revertPin(to: previous, message: L10n.Chats.Chats.Error.pinSaveFailed, generation: generation)
       return
     }
     do {
-      try await viewModel.setPinned(.room(session), isPinned: newValue)
+      try await dataStore.setSessionPinned(session.id, isPinned: newValue)
       guard generation == pinGeneration else { return }
       pinErrorMessage = nil
+      appState.refreshConversations()
     } catch {
       revertPin(to: previous, message: error.userFacingMessage, generation: generation)
     }

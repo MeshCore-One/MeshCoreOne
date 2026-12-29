@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Trace Path saved request snapshot", .timeLimit(.minutes(1)))
@@ -23,26 +24,31 @@ struct TracePathSaveSnapshotTests {
     let clock = TestClock()
     let viewModel = TracePathViewModel(clock: clock)
     defer { viewModel.reset() }
+    var submissions: [(flags: UInt8, path: Data)] = []
+    var traceContinuation: CheckedContinuation<TraceExecutionResult, any Error>?
+    let originalTraceResponse = response(tag: 12345)
     viewModel.configure(dependencies: .init(
       dataStore: { store },
       services: { nil },
-      advertisementService: { nil },
       connectedDevice: { device },
-      bestAvailableLocation: { nil }
+      bestAvailableLocation: { nil },
+      executeTrace: { flags, path in
+        submissions.append((flags, path))
+        return try await withCheckedThrowingContinuation { continuation in
+          traceContinuation = continuation
+        }
+      }
     ))
-    viewModel.setContactsForTesting([original, additional])
+    try await store.saveContact(original)
+    try await store.saveContact(additional)
+    await viewModel.loadContacts(radioID: radioID)
     viewModel.setTraceHashMode(1)
     viewModel.addNode(original)
     viewModel.batchEnabled = isBatch
     viewModel.batchSize = 1
 
-    var submissions: [(tag: UInt32, flags: UInt8, path: Data)] = []
-    viewModel.sendTraceForTesting = { tag, flags, path in
-      submissions.append((tag, flags, path))
-      return MessageSentInfo(route: 1, expectedAck: Data(), suggestedTimeoutMs: 1000)
-    }
     viewModel.startTrace()
-    try await waitUntil("the original trace should be waiting") { clock.sleeperCount == 1 }
+    try await waitUntil("the original trace should be waiting") { traceContinuation != nil }
     let submitted = try #require(submissions.first)
     #expect(submitted.flags == 1)
     #expect(submitted.path == originalPath)
@@ -53,7 +59,7 @@ struct TracePathSaveSnapshotTests {
     #expect(viewModel.fullPathData == originalPath)
     #expect(viewModel.outboundPath.map(\.hashBytes) == [Data([0xAB]), Data([0xCD])])
 
-    viewModel.handleTraceResponse(response(tag: submitted.tag), radioID: radioID)
+    traceContinuation?.resume(returning: .traceData(trace: originalTraceResponse, roundTripMs: 120))
     try await waitUntil("the trace should finish after receiving a response") {
       !viewModel.isRunning && viewModel.result != nil
     }

@@ -11,62 +11,8 @@ public enum SwiftDataBootstrapProbe: Sendable, Equatable {
 
 public enum SwiftDataFingerprintStatus: Sendable, Equatable {
   case noLegacyStore
-  case upToDate(fingerprint: String, usedFastPath: Bool)
-  case needsMigration(fingerprint: String, priorFingerprint: String?)
-}
-
-func describeFfiError(_ error: FfiError) -> String {
-  switch error {
-  case let .InvalidArgument(detail),
-       let .InvalidState(detail),
-       let .NotFound(detail),
-       let .Storage(detail),
-       let .Crypto(detail),
-       let .BackupInvalidFile(detail),
-       let .Backup(detail),
-       let .Session(detail),
-       let .Keygen(detail),
-       let .Io(detail):
-    detail
-  case let .MessageTooLong(max, actual):
-    "Message is too long (\(actual) bytes, max \(max))."
-  case .ChannelDataUnsupported:
-    "Channel data is not supported."
-  case .NotConnected:
-    "Device is not connected."
-  case .RadioConnected:
-    "Disconnect the radio before continuing."
-  case .DeviceLocked:
-    "Device storage is locked."
-  case .Closed:
-    "Storage runtime is closed."
-  case .Cancelled:
-    "Operation was cancelled."
-  case .DiskFull:
-    "Not enough storage space available."
-  case let .BackgroundDrainTimeout(activeReaders):
-    "Background work timed out with \(activeReaders) active readers."
-  case let .UnsupportedSchemaVersion(found, maxSupported):
-    "Unsupported database schema version \(found) (max supported \(maxSupported))."
-  case .RadioErasePending:
-    "A radio erase operation is pending."
-  case let .BackupFileTooLarge(actualBytes, maxBytes):
-    "Backup file is too large (\(actualBytes) bytes, max \(maxBytes))."
-  case let .BackupDecompressedTooLarge(maxBytes):
-    "Backup exceeds maximum decompressed size (\(maxBytes) bytes)."
-  case let .BackupUnsupportedVersion(found, maxSupported):
-    "Unsupported backup version \(found) (max supported \(maxSupported))."
-  case .BackupCorruptedManifest:
-    "Backup manifest is corrupted."
-  case .Op(error: .cancelled):
-    "Operation was cancelled."
-  case .Op(error: .deviceLocked):
-    "Device storage is locked."
-  case let .Op(error: .storageError(detail)):
-    detail
-  case .Op:
-    "Storage operation failed."
-  }
+  case upToDate(fingerprint: String)
+  case needsMigration(fingerprint: String)
 }
 
 public enum SwiftDataFingerprint {
@@ -111,19 +57,18 @@ public enum SwiftDataFingerprint {
 
   public static func check(
     legacyStoreURL: URL,
-    dbDirectory: URL,
-    stagingDirectory _: URL
+    dbDirectory: URL
   ) throws -> SwiftDataFingerprintStatus {
     let sqlitePath = dbDirectory.appendingPathComponent(sqliteFileName, isDirectory: false).path
     var sqliteStat = stat()
     if stat(sqlitePath, &sqliteStat) == 0, sqliteStat.st_size > 0 {
-      return .upToDate(fingerprint: oneWayMigrationMarker, usedFastPath: true)
+      return .upToDate(fingerprint: oneWayMigrationMarker)
     }
     var storeStat = stat()
     guard stat(legacyStoreURL.path, &storeStat) == 0 else {
       return .noLegacyStore
     }
-    return .needsMigration(fingerprint: oneWayMigrationMarker, priorFingerprint: nil)
+    return .needsMigration(fingerprint: oneWayMigrationMarker)
   }
 
   static func applyStorageProtection(to url: URL) throws {

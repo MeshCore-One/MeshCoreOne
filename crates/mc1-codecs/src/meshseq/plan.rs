@@ -59,7 +59,6 @@ impl RenderPlan {
 
         let (bus_gain, voice_shares) = song.mix_factors();
         let fast_arps = song.fast_arp_group_map();
-        let has_swing = song.swing_unit() > 0;
 
         let mut planned = Vec::new();
         for (voice_index, voice) in song.voices.iter().enumerate() {
@@ -87,13 +86,10 @@ impl RenderPlan {
                         continue;
                     };
                     let start_sec = (song.swung_step(segment.start_step) - origin) * step_sec;
-                    let dur_sec = if has_swing {
-                        (song.swung_step(segment.start_step.saturating_add(segment.length_steps))
-                            - song.swung_step(segment.start_step))
-                            * step_sec
-                    } else {
-                        (segment.length_steps as f64) * step_sec
-                    };
+                    let dur_sec = (song
+                        .swung_step(segment.start_step.saturating_add(segment.length_steps))
+                        - song.swung_step(segment.start_step))
+                        * step_sec;
                     let offsets = segment
                         .pitches
                         .iter()
@@ -124,13 +120,9 @@ impl RenderPlan {
 
             for (note_index, note) in voice.notes.iter().enumerate() {
                 let start_sec = (song.swung_step(note.start_step) - origin) * step_sec;
-                let dur_sec = if has_swing {
-                    (song.swung_step(note.start_step.saturating_add(note.length_steps))
-                        - song.swung_step(note.start_step))
-                        * step_sec
-                } else {
-                    (note.length_steps as f64) * step_sec
-                };
+                let dur_sec = (song.swung_step(note.start_step.saturating_add(note.length_steps))
+                    - song.swung_step(note.start_step))
+                    * step_sec;
                 let from_pitch = glides.get(note_index).copied().flatten();
                 planned.push(PlannedNote {
                     start_seconds: start_sec,

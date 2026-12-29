@@ -230,31 +230,13 @@ impl std::io::Read for BorrowedFdReader {
 }
 
 impl Mc1Runtime {
-    fn with_cancel<R>(
-        &self,
-        cancel: &Arc<FfiCancelToken>,
-        f: impl FnOnce(&mc1_store::db::SqliteStore) -> Result<R, FfiError>,
-    ) -> Result<R, FfiError> {
-        self.with_store(|store| {
-            if cancel.is_cancelled() {
-                return Err(FfiError::Cancelled);
-            }
-            let _guard = store.register_cancel_token(cancel.flag())?;
-            self.ensure_open()?;
-            f(store)
-        })
-    }
     fn stage(
         &self,
         src: BackupSource,
         cancel: &Arc<FfiCancelToken>,
     ) -> Result<Arc<FfiStagedBackup>, FfiError> {
-        self.with_cancel(cancel, |_| {
-            FfiStagedBackup::from_staged(stage_backup(
-                src,
-                self.paths.staging_dir(),
-                cancel.flag(),
-            )?)
+        self.with_registered_cancel_token(cancel, |_, flag| {
+            FfiStagedBackup::from_staged(stage_backup(src, self.paths.staging_dir(), flag)?)
         })
     }
 }
@@ -271,15 +253,14 @@ impl Mc1Runtime {
         user_defaults: Option<BackupUserDefaultsDto>,
         cancel: Arc<FfiCancelToken>,
     ) -> Result<FfiBackupManifest, FfiError> {
-        self.with_cancel(&cancel, |store| {
+        self.with_registered_cancel_token(&cancel, |store, flag| {
             let meta = ExportMetadata {
                 export_date,
                 app_version: app_version.clone(),
                 app_build: app_build.clone(),
                 user_defaults,
             };
-            let exp =
-                export_backup_to_path(store, &PathBuf::from(output_path), &meta, cancel.flag())?;
+            let exp = export_backup_to_path(store, &PathBuf::from(output_path), &meta, flag)?;
             Ok(FfiBackupManifest {
                 version: exp.version,
                 export_date,
@@ -306,7 +287,7 @@ impl Mc1Runtime {
     ) -> Result<Arc<FfiStagedBackup>, FfiError> {
         #[cfg(unix)]
         {
-            self.with_cancel(&cancel, |_| {
+            self.with_registered_cancel_token(&cancel, |_, flag| {
                 let file = std::fs::File::from(dup_borrowed_fd_cloexec(raw_fd)?);
                 let limits = BackupLimits::default();
                 let meta = file.metadata()?;
@@ -325,13 +306,13 @@ impl Mc1Runtime {
                 } else {
                     BorrowedFdReader::Sequential {
                         file,
-                        cancel: Arc::clone(cancel.flag()),
+                        cancel: Arc::clone(flag),
                     }
                 };
                 match stage_backup_reader_with_limits(
                     reader,
                     self.paths.staging_dir(),
-                    cancel.flag(),
+                    flag,
                     limits,
                 ) {
                     Ok(staged) => FfiStagedBackup::from_staged(staged),

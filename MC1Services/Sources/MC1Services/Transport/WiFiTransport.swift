@@ -24,15 +24,29 @@
   /// try await transport.connect()
   /// ```
   public actor WiFiTransport: MeshTransport {
+    public enum WaitingStateDisposition: Equatable, Sendable {
+      case awaitLocalNetworkPermissionOrRouteDuringEstablishment
+      case tearDownEstablishedLink
+    }
+
+    nonisolated static func waitingStateDisposition(isEstablishing: Bool) -> WaitingStateDisposition {
+      isEstablishing
+        ? .awaitLocalNetworkPermissionOrRouteDuringEstablishment
+        : .tearDownEstablishedLink
+    }
+
+    private struct ReceiveIngress: @unchecked Sendable {
+      var connectionID: ObjectIdentifier?
+      var framer = FfiStreamFramer()
+      var continuation: AsyncStream<Data>.Continuation
+    }
+
     private let logger = Logger(subsystem: "MeshCore", category: "WiFiTransport")
 
     private let nwQueue = DispatchQueue(label: "com.meshcore.wifi-transport", qos: .userInitiated)
     private var connection: NWConnection?
-    private var frameDecoder = FfiStreamFramer()
-
-    // AsyncStream created in init so receivedData is valid before connect()
-    private let dataStream: AsyncStream<Data>
-    private let dataContinuation: AsyncStream<Data>.Continuation
+    private let receiveIngress: OSAllocatedUnfairLock<ReceiveIngress>
+    private var dataStream: AsyncStream<Data>
 
     private var _isConnected = false
     private var isEstablishing = false
@@ -82,7 +96,7 @@
       configuredWriteTimeout = writeTimeout
       let (stream, continuation) = AsyncStream<Data>.makeStream()
       dataStream = stream
-      dataContinuation = continuation
+      receiveIngress = OSAllocatedUnfairLock(initialState: ReceiveIngress(continuation: continuation))
     }
 
     /// Configures the connection target. Must be called before `connect()`.
@@ -141,6 +155,16 @@
       let parameters = NWParameters(tls: nil, tcp: tcpOptions)
 
       let newConnection = NWConnection(to: endpoint, using: parameters)
+      let (freshStream, freshContinuation) = AsyncStream<Data>.makeStream()
+      let previousContinuation = receiveIngress.withLock { state -> AsyncStream<Data>.Continuation in
+        let previous = state.continuation
+        state.connectionID = ObjectIdentifier(newConnection)
+        state.framer = FfiStreamFramer()
+        state.continuation = freshContinuation
+        return previous
+      }
+      previousContinuation.finish()
+      dataStream = freshStream
       connection = newConnection
       isEstablishing = true
       pendingConnectFailure = nil
@@ -181,7 +205,7 @@
         throw WiFiTransportError.notConnected
       }
       _isConnected = true
-      startReceiving(for: newConnection)
+      scheduleReceive(for: newConnection)
     }
 
     /// Performs the actual connection wait via continuation.
@@ -205,13 +229,13 @@
       }
     }
 
-    /// Cancels a pending connection attempt, resuming the parked
-    /// continuation with the error that caused the failure.
     private func cancelPendingConnection(throwing error: Error) {
+      let cancelledID = connection.map(ObjectIdentifier.init)
       connection?.stateUpdateHandler = nil
       connection?.cancel()
       connection = nil
       _isConnected = false
+      finishIngress(ifMatching: cancelledID)
 
       if let continuation = connectContinuation {
         connectContinuation = nil
@@ -221,17 +245,15 @@
 
     public func disconnect() async {
       logger.info("Disconnecting")
-      disconnectionHandler = nil // Clear before cancel to prevent a spurious callback
+      disconnectionHandler = nil
       connection?.stateUpdateHandler = nil
       connection?.cancel()
       connection = nil
       _isConnected = false
       isEstablishing = false
       pendingConnectFailure = nil
-      frameDecoder = FfiStreamFramer()
-      dataContinuation.finish()
+      finishIngress(ifMatching: nil)
 
-      // Clear any pending continuation
       if let continuation = connectContinuation {
         continuation.resume(throwing: WiFiTransportError.connectionFailed("Disconnected"))
         connectContinuation = nil
@@ -267,27 +289,16 @@
 
           try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-              let alreadyCancelled = state.withLock { stored -> Bool in
+              let canSubmit = state.withLock { stored -> Bool in
                 if Task.isCancelled || stored.isCancelled {
                   stored.isCancelled = true
-                  return true
+                  return false
                 }
                 stored.continuation = continuation
-                return false
+                return true
               }
-              if alreadyCancelled {
-                continuation.resume(throwing: CancellationError())
-                return
-              }
-
-              let canSubmit = state.withLock { !$0.isCancelled }
               guard canSubmit else {
-                let waiting = state.withLock { stored -> CheckedContinuation<Void, Error>? in
-                  let waiting = stored.continuation
-                  stored.continuation = nil
-                  return waiting
-                }
-                waiting?.resume(throwing: CancellationError())
+                continuation.resume(throwing: CancellationError())
                 return
               }
               notifyingSubmitted?()
@@ -365,7 +376,10 @@
 
       case let .waiting(error):
         logger.warning("Connection waiting: \(error.localizedDescription)")
-        if !isEstablishing {
+        switch Self.waitingStateDisposition(isEstablishing: isEstablishing) {
+        case .awaitLocalNetworkPermissionOrRouteDuringEstablishment:
+          break
+        case .tearDownEstablishedLink:
           handleReceiveTermination(error)
         }
 
@@ -383,67 +397,64 @@
       }
     }
 
-    private func startReceiving(for source: NWConnection) {
-      guard connection === source, _isConnected else { return }
-
+    private nonisolated func scheduleReceive(for source: NWConnection) {
+      let sourceID = ObjectIdentifier(source)
       source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self, weak source] content, _, isComplete, error in
-        guard let source else { return }
-        Task { [weak self] in
-          await self?.handleReceiveCompletion(
-            content: content,
-            isComplete: isComplete,
-            error: error,
-            from: source
-          )
+        guard let self, let source else { return }
+        let shouldContinue = receiveIngress.withLock { state -> Bool in
+          guard state.connectionID == sourceID else { return false }
+          if let data = content, !data.isEmpty {
+            let frames = state.framer.decodeChunk(chunk: data)
+            for frame in frames {
+              state.continuation.yield(frame)
+            }
+          }
+          if error != nil || isComplete {
+            state.connectionID = nil
+            state.framer = FfiStreamFramer()
+            state.continuation.finish()
+            return false
+          }
+          return true
+        }
+        if let error {
+          logger.error("Receive error: \(error.localizedDescription)")
+          Task { [weak self] in
+            await self?.handleReceiveTermination(error, from: source)
+          }
+          return
+        }
+        if isComplete {
+          logger.info("Connection closed by peer")
+          Task { [weak self] in
+            await self?.handleReceiveTermination(nil, from: source)
+          }
+          return
+        }
+        if shouldContinue {
+          scheduleReceive(for: source)
         }
       }
     }
 
-    private func handleReceiveCompletion(
-      content: Data?,
-      isComplete: Bool,
-      error: NWError?,
-      from source: NWConnection
-    ) {
-      guard connection === source else { return }
-
-      if let data = content {
-        processReceivedData(data)
-      }
-
-      if let error {
-        logger.error("Receive error: \(error.localizedDescription)")
-        handleReceiveTermination(error)
-        return
-      }
-
-      if isComplete {
-        logger.info("Connection closed by peer")
-        handleReceiveTermination(nil)
-        return
-      }
-
+    private func handleReceiveTermination(_ error: Error?, from source: NWConnection? = nil) {
+      if let source, connection !== source { return }
       guard _isConnected else { return }
-      startReceiving(for: source)
-    }
-
-    /// Finishes the stream on connection loss. The connected guard makes state and
-    /// receive callbacks share one teardown and one disconnection notification.
-    private func handleReceiveTermination(_ error: Error?) {
-      guard _isConnected else { return }
+      let terminatingID = connection.map(ObjectIdentifier.init)
       _isConnected = false
       connection?.stateUpdateHandler = nil
       connection?.cancel()
       connection = nil
-      frameDecoder = FfiStreamFramer()
-      dataContinuation.finish()
+      finishIngress(ifMatching: terminatingID)
       disconnectionHandler?(error, CFAbsoluteTimeGetCurrent())
     }
 
-    private func processReceivedData(_ data: Data) {
-      let frames = frameDecoder.decodeChunk(chunk: data)
-      for frame in frames {
-        dataContinuation.yield(frame)
+    private func finishIngress(ifMatching targetID: ObjectIdentifier?) {
+      receiveIngress.withLock { state in
+        if let targetID, state.connectionID != targetID { return }
+        state.connectionID = nil
+        state.framer = FfiStreamFramer()
+        state.continuation.finish()
       }
     }
   }

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Incoming avatar cluster", .isolatedIncomingAvatarJPEGStore)
@@ -320,7 +321,7 @@ struct IncomingAvatarClusterTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     viewModel.timeline.stageOpen(.channel(channel))
 
     let first = createChannelMessage(timestamp: 1000, senderName: "Alice")
@@ -341,8 +342,8 @@ struct IncomingAvatarClusterTests {
 @MainActor
 private func boundViewModel() -> ChatViewModel {
   let viewModel = ChatViewModel()
-  let coordinator = ChatCoordinator.makeForTesting()
-  viewModel.bindCoordinatorForTesting(coordinator)
+  let coordinator = ChatCoordinator.makeTestFixture()
+  viewModel.bindTestCoordinator(coordinator)
   return viewModel
 }
 

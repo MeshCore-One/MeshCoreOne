@@ -5,8 +5,8 @@ use crate::db::{
 };
 use crate::error::StorageError;
 use crate::store::{
-    CHUNK_BIND_LIMIT, PendingSendDto, TextRulesKind, TextRulesOverride, TextRulesPreference,
-    blob_uuid, check_finite, check_opt_finite, clamp_sql_limit,
+    CHUNK_BIND_LIMIT, PendingSendDto, TextRulesKind, TextRulesPreference, blob_uuid, check_finite,
+    check_opt_finite, clamp_sql_limit,
     contacts::{CONTACT_SELECT_COLS, map_contact_row},
     opt_blob_uuid,
     reactions::{
@@ -14,7 +14,7 @@ use crate::store::{
     },
     text_rules::{
         TextRuleEvaluation, delete_outgoing_reactions_cascade_tx, evaluate_and_record_text_rule_tx,
-        has_recently_blocked_tx, parse_opt_override,
+        has_recently_blocked_tx,
     },
 };
 use mc1_codecs::media::MessageTransport;
@@ -242,56 +242,6 @@ pub(crate) fn insert_message_with_transport_tx(
     Ok(())
 }
 
-fn query_messages_page(
-    conn: &Connection,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<Vec<MessageDto>, StorageError> {
-    let mut out = query_all(conn, sql, params, map_message_row)?;
-    out.reverse();
-    Ok(out)
-}
-
-fn query_messages_for_contact(
-    conn: &Connection,
-    contact_id: UuidBytes,
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<MessageDto>, StorageError> {
-    query_messages_page(
-        conn,
-        message_select_no_preview!(
-            "WHERE contact_id = ?1 AND +channel_index IS NULL AND EXISTS (SELECT 1 FROM contacts c WHERE c.id = ?1 AND c.radio_id = messages.radio_id) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?2 OFFSET ?3;"
-        ),
-        params![
-            &contact_id[..],
-            clamp_sql_limit(limit),
-            clamp_sql_limit(offset)
-        ],
-    )
-}
-
-fn query_messages_for_channel(
-    conn: &Connection,
-    radio_id: UuidBytes,
-    channel_index: u8,
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<MessageDto>, StorageError> {
-    query_messages_page(
-        conn,
-        message_select_no_preview!(
-            "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
-        ),
-        params![
-            &radio_id[..],
-            channel_index,
-            clamp_sql_limit(limit),
-            clamp_sql_limit(offset)
-        ],
-    )
-}
-
 impl SqliteStore {
     pub fn save_message(&self, dto: &MessageDto) -> Result<(), StorageError> {
         self.with_write_tx(|tx| insert_message_tx(tx, dto))
@@ -325,27 +275,6 @@ impl SqliteStore {
         })
     }
 
-    pub fn fetch_messages_for_contact(
-        &self,
-        contact_id: UuidBytes,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<MessageDto>, StorageError> {
-        self.with_read(|conn| query_messages_for_contact(conn, contact_id, limit, offset))
-    }
-
-    pub fn fetch_messages_for_channel(
-        &self,
-        radio_id: UuidBytes,
-        channel_index: u8,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<MessageDto>, StorageError> {
-        self.with_read(|conn| {
-            query_messages_for_channel(conn, radio_id, channel_index, limit, offset)
-        })
-    }
-
     pub fn fetch_last_messages(
         &self,
         radio_id: UuidBytes,
@@ -370,28 +299,6 @@ impl SqliteStore {
                         ],
                     )
                 }),
-            )
-        })
-    }
-
-    pub fn save_message_with_transport(
-        &self,
-        dto: &MessageDto,
-        transport: MessageTransport,
-    ) -> Result<(), StorageError> {
-        self.with_write_tx(|tx| insert_message_with_transport_tx(tx, dto, transport))
-    }
-
-    pub fn fetch_message_transport(
-        &self,
-        id: UuidBytes,
-    ) -> Result<Option<MessageTransport>, StorageError> {
-        self.with_read(|conn| {
-            query_opt(
-                conn,
-                "SELECT transport_raw_value FROM messages WHERE id = ?1 LIMIT 1;",
-                [&id[..]],
-                |r| Ok(MessageTransport::from_i64(r.get(0)?)),
             )
         })
     }
@@ -713,25 +620,6 @@ impl SqliteStore {
         })
     }
 
-    pub fn update_message_region(
-        &self,
-        id: UuidBytes,
-        region_scope: Option<&str>,
-        region_scope_matches: &[String],
-    ) -> Result<(), StorageError> {
-        let matches_json = serde_json::to_string(region_scope_matches)?;
-        let _ = self.exec_write(
-            UPDATE_MESSAGE_REGION_SQL,
-            params![
-                &id[..],
-                region_scope,
-                &matches_json,
-                i64::from(meshcore::RouteType::TcFlood.as_byte())
-            ],
-        )?;
-        Ok(())
-    }
-
     pub fn batch_update_message_regions(
         &self,
         updates: &[(UuidBytes, Option<String>, Vec<String>)],
@@ -794,7 +682,7 @@ impl SqliteStore {
     pub fn delete_message_with_parent_recompute(
         &self,
         id: UuidBytes,
-    ) -> Result<(usize, bool, bool), StorageError> {
+    ) -> Result<(Vec<UuidBytes>, bool, bool), StorageError> {
         self.with_write_tx(|tx| {
             let parent = query_opt(
                 tx,
@@ -802,10 +690,12 @@ impl SqliteStore {
                 [&id[..]],
                 |r| Ok((blob_uuid(r, 0)?, opt_blob_uuid(r, 1)?, r.get::<_, Option<u8>>(2)?)),
             )?;
-            let mut deleted_count = delete_outgoing_reactions_cascade_tx(tx, &[id])?;
+            let mut deleted_ids = delete_outgoing_reactions_cascade_tx(tx, &[id])?;
             let (mut touched_contact, mut touched_channel) = (false, false);
             if let Some((radio_id, contact_id, channel_index)) = parent {
-                deleted_count += tx.execute("DELETE FROM messages WHERE id = ?1;", [&id[..]])?;
+                if tx.execute("DELETE FROM messages WHERE id = ?1;", [&id[..]])? > 0 {
+                    deleted_ids.push(id);
+                }
                 if let Some(cid) = contact_id {
                     let newest = newest_visible_sort_date_tx(
                         tx,
@@ -827,7 +717,7 @@ impl SqliteStore {
                     touched_channel = true;
                 }
             }
-            Ok((deleted_count, touched_contact, touched_channel))
+            Ok((deleted_ids, touched_contact, touched_channel))
         })
     }
 }
@@ -885,23 +775,18 @@ fn fetch_current_dm_contact_tx(
     tx: &Transaction<'_>,
     captured_contact: &ContactDto,
     radio_id: UuidBytes,
-) -> Result<Option<(ContactDto, TextRulesOverride)>, StorageError> {
+) -> Result<Option<ContactDto>, StorageError> {
     if captured_contact.radio_id != radio_id {
         return Ok(None);
     }
-    let sql = format!(
-        "SELECT {CONTACT_SELECT_COLS}, text_rules_override FROM contacts WHERE id = ?1 LIMIT 1;"
-    );
-    let Some((dto, raw_override)) = query_opt(tx, &sql, [&captured_contact.id[..]], |r| {
-        Ok((map_contact_row(r)?, r.get::<_, Option<String>>(24)?))
-    })?
-    else {
+    let sql = format!("SELECT {CONTACT_SELECT_COLS} FROM contacts WHERE id = ?1 LIMIT 1;");
+    let Some(dto) = query_opt(tx, &sql, [&captured_contact.id[..]], map_contact_row)? else {
         return Ok(None);
     };
     if dto.radio_id != radio_id {
         return Ok(None);
     }
-    Ok(Some((dto, parse_opt_override(raw_override))))
+    Ok(Some(dto))
 }
 
 fn unique_dm_sender_tx(
@@ -1156,12 +1041,11 @@ impl SqliteStore {
     ) -> Result<(DirectMessageAdmission, bool), StorageError> {
         check_finite(message.created_at, "created_at")?;
         self.with_write_tx(|tx| {
-            let contact_and_override = if let Some(captured) = captured_contact {
-                let Some(pair) = fetch_current_dm_contact_tx(tx, captured, message.radio_id)?
-                else {
+            let contact = if let Some(captured) = captured_contact {
+                let Some(dto) = fetch_current_dm_contact_tx(tx, captured, message.radio_id)? else {
                     return Ok((DirectMessageAdmission::Discarded, false));
                 };
-                Some(pair)
+                Some(dto)
             } else {
                 None
             };
@@ -1181,10 +1065,6 @@ impl SqliteStore {
                 return Ok((DirectMessageAdmission::Discarded, false));
             }
 
-            let (contact, contact_override) = match contact_and_override {
-                Some((c, ovr)) => (Some(c), ovr),
-                None => (None, TextRulesOverride::Inherit),
-            };
             let is_reaction = contact.is_some() && is_reaction_text(&message.text, true);
             if contact.as_ref().is_none_or(|c| !c.is_blocked) {
                 let conv_name = contact.as_ref().map(|c| {
@@ -1203,7 +1083,6 @@ impl SqliteStore {
                         kind: TextRulesKind::DirectMessage,
                         conversation_id: contact.as_ref().map(|c| c.id),
                         recorded_conversation_id: None,
-                        text_rules_override: contact_override,
                         sender_prefix: message.sender_key_prefix.as_deref(),
                         sender_timestamp: wire_timestamp,
                         wire_text_type,
@@ -1249,7 +1128,6 @@ impl SqliteStore {
                     )?;
                 }
                 let updated = fetch_current_dm_contact_tx(tx, &current, message.radio_id)?
-                    .map(|(c, _)| c)
                     .unwrap_or(current);
                 return Ok((
                     DirectMessageAdmission::Saved(Some(Box::new(updated))),
@@ -1501,13 +1379,6 @@ impl SqliteStore {
             tx.execute("UPDATE pending_sends SET attempt_count = ?2 WHERE id = ?1;", params![&ps_id[..], next_count])?;
             Ok(Some((ps_id, next_count)))
         })
-    }
-
-    pub fn has_pending_send_for_message(
-        &self,
-        message_id: UuidBytes,
-    ) -> Result<bool, StorageError> {
-        self.has_pending_send(message_id)
     }
 }
 

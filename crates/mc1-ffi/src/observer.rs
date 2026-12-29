@@ -34,36 +34,123 @@ pub trait Mc1EventObserver: Send + Sync {
 
 pub(crate) type ProgressCallback = Box<dyn FnOnce() + Send>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LockEpoch(pub(crate) u64);
+
+#[derive(Default)]
+pub(crate) struct AtomicLockEpoch(AtomicU64);
+
+impl AtomicLockEpoch {
+    pub(crate) fn load(&self) -> LockEpoch {
+        LockEpoch(self.0.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn advance(&self) -> LockEpoch {
+        LockEpoch(self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1))
+    }
+}
+
+pub(crate) trait SecretScrub {
+    fn scrub_secrets(&mut self);
+}
+
+impl SecretScrub for OpCompletion {
+    fn scrub_secrets(&mut self) {
+        crate::runtime::zeroize_secret_completion(self);
+    }
+}
+
+pub(crate) struct SecretPayload<T: SecretScrub> {
+    value: Option<T>,
+    captured_at: LockEpoch,
+}
+
+impl<T: SecretScrub> SecretPayload<T> {
+    pub(crate) fn new(value: T, captured_at: LockEpoch) -> Self {
+        Self {
+            value: Some(value),
+            captured_at,
+        }
+    }
+
+    pub(crate) fn scrub_if_stale(&mut self, current: LockEpoch) {
+        if current != self.captured_at {
+            self.scrub();
+        }
+    }
+
+    pub(crate) fn scrub(&mut self) {
+        if let Some(mut v) = self.value.take() {
+            v.scrub_secrets();
+        }
+    }
+
+    pub(crate) fn deliver(mut self, current: LockEpoch) -> Option<T> {
+        if current == self.captured_at {
+            self.value.take()
+        } else {
+            self.scrub();
+            None
+        }
+    }
+}
+
+impl<T: SecretScrub> Drop for SecretPayload<T> {
+    fn drop(&mut self) {
+        self.scrub();
+    }
+}
+
+enum CompletionPayload {
+    Public(Result<OpCompletion, FfiError>),
+    Secret(SecretPayload<OpCompletion>),
+}
+
 pub(crate) struct QueuedCompletion {
-    pub(crate) complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
-    pub(crate) result: Result<OpCompletion, FfiError>,
-    pub(crate) secret_sensitive: bool,
-    pub(crate) lock_epoch: u64,
+    complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
+    payload: CompletionPayload,
 }
 
 impl QueuedCompletion {
-    pub(crate) fn redact_for_lock(&mut self) {
-        if self.secret_sensitive
-            && let Ok(ref mut op) = self.result
-        {
-            crate::runtime::zeroize_secret_completion(op);
-            self.result = Err(FfiError::DeviceLocked);
+    pub(crate) fn public(
+        complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
+        result: Result<OpCompletion, FfiError>,
+    ) -> Self {
+        Self {
+            complete,
+            payload: CompletionPayload::Public(result),
         }
     }
 
-    pub(crate) fn deliver(mut self, current_lock_epoch: u64) {
-        if self.secret_sensitive && current_lock_epoch != self.lock_epoch {
-            self.redact_for_lock();
+    pub(crate) fn secret(
+        complete: Box<dyn FnOnce(Result<OpCompletion, FfiError>) + Send>,
+        op: OpCompletion,
+        lock_epoch: LockEpoch,
+    ) -> Self {
+        Self {
+            complete,
+            payload: CompletionPayload::Secret(SecretPayload::new(op, lock_epoch)),
         }
-        (self.complete)(self.result);
     }
 
-    pub(crate) fn close(mut self) {
-        if self.secret_sensitive
-            && let Ok(ref mut op) = self.result
-        {
-            crate::runtime::zeroize_secret_completion(op);
+    pub(crate) fn scrub_if_stale(&mut self, current: LockEpoch) {
+        if let CompletionPayload::Secret(payload) = &mut self.payload {
+            payload.scrub_if_stale(current);
         }
+    }
+
+    pub(crate) fn deliver(self, current: LockEpoch) {
+        let res = match self.payload {
+            CompletionPayload::Public(res) => res,
+            CompletionPayload::Secret(payload) => {
+                payload.deliver(current).ok_or(FfiError::DeviceLocked)
+            }
+        };
+        (self.complete)(res);
+    }
+
+    pub(crate) fn close(self) {
+        drop(self.payload);
         (self.complete)(Err(FfiError::Closed));
     }
 }
@@ -71,7 +158,7 @@ impl QueuedCompletion {
 #[derive(Default)]
 struct DispatcherQueue {
     transport: VecDeque<TransportDirective>,
-    deadline_slot: Option<Option<u64>>,
+    deadline_slot: FfiDeadlineUpdate,
     callbacks: VecDeque<ProgressCallback>,
     completions: VecDeque<QueuedCompletion>,
     events: VecDeque<PushEvent>,
@@ -83,7 +170,7 @@ struct DispatcherQueue {
 impl DispatcherQueue {
     fn is_empty(&self) -> bool {
         self.transport.is_empty()
-            && self.deadline_slot.is_none()
+            && self.deadline_slot == FfiDeadlineUpdate::Unchanged
             && self.callbacks.is_empty()
             && self.completions.is_empty()
             && self.events.is_empty()
@@ -117,11 +204,8 @@ impl DispatcherQueue {
 
     fn drain_batch(&mut self) -> (FfiEventBatch, Vec<ProgressCallback>, Vec<QueuedCompletion>) {
         let transport_control: Vec<TransportDirective> = self.transport.drain(..).collect();
-        let deadline_update = match self.deadline_slot.take() {
-            None => FfiDeadlineUpdate::Unchanged,
-            Some(None) => FfiDeadlineUpdate::Cleared,
-            Some(Some(monotonic_ms)) => FfiDeadlineUpdate::At { monotonic_ms },
-        };
+        let deadline_update =
+            std::mem::replace(&mut self.deadline_slot, FfiDeadlineUpdate::Unchanged);
         let mut dirty = std::mem::take(&mut self.dirty_scopes);
         let mut events = Vec::with_capacity(self.events.len() + self.rx_log.len());
         for ev in self.events.drain(..) {
@@ -144,12 +228,15 @@ impl DispatcherQueue {
 
 pub(crate) struct EventDispatcher {
     queue: Arc<(Mutex<DispatcherQueue>, Condvar)>,
-    lock_epoch: Arc<AtomicU64>,
+    lock_epoch: Arc<AtomicLockEpoch>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl EventDispatcher {
-    pub(crate) fn start(observer: Arc<dyn Mc1EventObserver>, lock_epoch: Arc<AtomicU64>) -> Self {
+    pub(crate) fn start(
+        observer: Arc<dyn Mc1EventObserver>,
+        lock_epoch: Arc<AtomicLockEpoch>,
+    ) -> Self {
         let queue = Arc::new((Mutex::new(DispatcherQueue::default()), Condvar::new()));
         let wq = Arc::clone(&queue);
         let wl = Arc::clone(&lock_epoch);
@@ -178,7 +265,7 @@ impl EventDispatcher {
                 }
                 // Resolve OpFutures strictly after on_events and progress callbacks for causal ordering.
                 for comp in completions {
-                    let epoch = wl.load(Ordering::Acquire);
+                    let epoch = wl.load();
                     if catch_unwind(AssertUnwindSafe(|| comp.deliver(epoch))).is_err() {
                         mc1_log!(Level::ERROR, "mc1_op_completion panicked");
                     }
@@ -194,11 +281,9 @@ impl EventDispatcher {
 
     pub(crate) fn scrub_secret_completions_on_lock(&self) {
         let mut g = lock_unpoisoned(&self.queue.0);
-        let current_epoch = self.lock_epoch.load(Ordering::Acquire);
+        let current_epoch = self.lock_epoch.load();
         for comp in &mut g.completions {
-            if comp.secret_sensitive && comp.lock_epoch != current_epoch {
-                comp.redact_for_lock();
-            }
+            comp.scrub_if_stale(current_epoch);
         }
     }
 
@@ -209,14 +294,14 @@ impl EventDispatcher {
         callbacks: Vec<ProgressCallback>,
         completions: Vec<QueuedCompletion>,
         silent_dirty: DirtyScopes,
-        deadline: Option<Option<u64>>,
+        deadline: FfiDeadlineUpdate,
     ) {
         if transport.is_empty()
             && push.is_empty()
             && callbacks.is_empty()
             && completions.is_empty()
             && silent_dirty.is_empty()
-            && deadline.is_none()
+            && deadline == FfiDeadlineUpdate::Unchanged
         {
             return;
         }
@@ -233,15 +318,13 @@ impl EventDispatcher {
                 }
                 g.dirty_scopes |= silent_dirty;
                 g.callbacks.extend(callbacks);
-                let current_epoch = self.lock_epoch.load(Ordering::Acquire);
+                let current_epoch = self.lock_epoch.load();
                 for mut comp in completions {
-                    if comp.secret_sensitive && comp.lock_epoch != current_epoch {
-                        comp.redact_for_lock();
-                    }
+                    comp.scrub_if_stale(current_epoch);
                     g.completions.push_back(comp);
                 }
-                if let Some(dl) = deadline {
-                    g.deadline_slot = Some(dl);
+                if deadline != FfiDeadlineUpdate::Unchanged {
+                    g.deadline_slot = deadline;
                 }
                 if !g.is_empty() {
                     self.queue.1.notify_one();
@@ -261,7 +344,7 @@ impl EventDispatcher {
             Vec::new(),
             completions,
             DirtyScopes::NONE,
-            None,
+            FfiDeadlineUpdate::Unchanged,
         );
     }
 
@@ -496,7 +579,7 @@ mod tests {
                 slot: Arc::clone(&slot),
                 done: Arc::clone(&done),
             }),
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicLockEpoch::default()),
         ));
         *lock_unpoisoned(&slot) = Some(Arc::clone(&dispatcher));
         dispatcher.push_dirty_scopes(DirtyScopes::CONTACTS);
@@ -525,7 +608,7 @@ mod tests {
             }
         }
 
-        let lock_epoch = Arc::new(AtomicU64::new(0));
+        let lock_epoch = Arc::new(AtomicLockEpoch::default());
         let dispatcher = EventDispatcher::start(
             Arc::new(PausingObserver {
                 entered: Arc::clone(&entered),
@@ -541,35 +624,32 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![
-                QueuedCompletion {
-                    complete: Box::new(move |res| {
+                QueuedCompletion::secret(
+                    Box::new(move |res| {
                         let _ = secret_tx.send(res);
                     }),
-                    result: Ok(OpCompletion::SettingsOpCompleted {
+                    OpCompletion::SettingsOpCompleted {
                         op_id: RemoteOpId(1),
                         result: Ok(mc1_app::SettingsOutput::CliReply("top-secret-pwd".into())),
-                    }),
-                    secret_sensitive: true,
-                    lock_epoch: 0,
-                },
-                QueuedCompletion {
-                    complete: Box::new(move |res| {
+                    },
+                    LockEpoch(0),
+                ),
+                QueuedCompletion::public(
+                    Box::new(move |res| {
                         let _ = public_tx.send(res);
                     }),
-                    result: Ok(OpCompletion::SettingsOpCompleted {
+                    Ok(OpCompletion::SettingsOpCompleted {
                         op_id: RemoteOpId(2),
                         result: Ok(mc1_app::SettingsOutput::CliReply("NodeName".into())),
                     }),
-                    secret_sensitive: false,
-                    lock_epoch: 0,
-                },
+                ),
             ],
             DirtyScopes::CONTACTS,
-            None,
+            FfiDeadlineUpdate::Unchanged,
         );
 
         entered.wait();
-        lock_epoch.fetch_add(1, Ordering::AcqRel);
+        lock_epoch.advance();
         dispatcher.scrub_secret_completions_on_lock();
         release.wait();
 

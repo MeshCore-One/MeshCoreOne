@@ -7,14 +7,14 @@ use crate::db::{
     sweep_orphan_staging_files,
 };
 use crate::error::StorageError;
-use crate::store::discovered_nodes::PendingInboundHops;
+use crate::store::discovered_nodes::PreAdvertLogRxHops;
 use rusqlite::{
     Connection, OpenFlags, Params, Transaction, TransactionBehavior, functions::FunctionFlags,
 };
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
-    Arc, Condvar, Mutex, Weak,
+    Arc, Condvar, Mutex, MutexGuard, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -24,19 +24,31 @@ pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
 pub(crate) struct WriterState {
     pub(crate) conn: Connection,
-    pub(crate) pending_inbound_hops: PendingInboundHops,
+    pub(crate) pre_advert_log_rx_hops: PreAdvertLogRxHops,
     pub(crate) rx_log_inserts: HashMap<UuidBytes, usize>,
 }
 
 pub struct SqliteStore {
     paths: StoragePaths,
     vfs_name: Option<String>,
-    pub(crate) writer: Mutex<WriterState>,
-    ro_pool: Arc<RoPool>,
+    ro_pool: Option<Arc<RoPool>>,
+    writer: Option<Mutex<WriterState>>,
     next_token_id: AtomicU64,
     cancel_tokens: Mutex<Vec<(u64, Weak<AtomicBool>)>>,
-    // Dropped last so writer and ro_pool finish closing SQLite/WAL handles before releasing the path guard.
-    _open_guard: OpenStoreGuard,
+    open_guard: Option<OpenStoreGuard>,
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        if let Some(ro_pool) = self.ro_pool.take() {
+            if let Ok(mut inner) = ro_pool.state.lock() {
+                inner.available.clear();
+            }
+            drop(ro_pool);
+        }
+        drop(self.writer.take());
+        drop(self.open_guard.take());
+    }
 }
 
 pub struct CancelTokenGuard<'a> {
@@ -82,7 +94,7 @@ impl SqliteStore {
         paths: StoragePaths,
         vfs_name: Option<&str>,
     ) -> Result<Self, StorageError> {
-        let _open_guard = acquire_open_store_guard_with_vfs(&paths, vfs_name)?;
+        let open_guard = acquire_open_store_guard_with_vfs(&paths, vfs_name)?;
         if vfs_name.is_none() {
             sweep_orphan_staging_files(&paths)?;
         }
@@ -110,12 +122,7 @@ impl SqliteStore {
         Ok(Self {
             paths,
             vfs_name: vfs_name.map(ToOwned::to_owned),
-            writer: Mutex::new(WriterState {
-                conn: writer,
-                pending_inbound_hops: PendingInboundHops::default(),
-                rx_log_inserts: HashMap::new(),
-            }),
-            ro_pool: Arc::new(RoPool {
+            ro_pool: Some(Arc::new(RoPool {
                 state: Mutex::new(RoPoolInner {
                     available: ro_conns,
                     checked_out: 0,
@@ -123,11 +130,28 @@ impl SqliteStore {
                 }),
                 slot_cv: Condvar::new(),
                 idle_cv: Condvar::new(),
-            }),
+            })),
+            writer: Some(Mutex::new(WriterState {
+                conn: writer,
+                pre_advert_log_rx_hops: PreAdvertLogRxHops::default(),
+                rx_log_inserts: HashMap::new(),
+            })),
             next_token_id: AtomicU64::new(1),
             cancel_tokens: Mutex::new(Vec::new()),
-            _open_guard,
+            open_guard: Some(open_guard),
         })
+    }
+
+    pub(crate) fn lock_writer(&self) -> Result<MutexGuard<'_, WriterState>, StorageError> {
+        self.writer
+            .as_ref()
+            .ok_or(StorageError::PoisonedLock)?
+            .lock()
+            .map_err(|_| StorageError::PoisonedLock)
+    }
+
+    fn ro_pool(&self) -> Result<&Arc<RoPool>, StorageError> {
+        self.ro_pool.as_ref().ok_or(StorageError::PoisonedLock)
     }
 
     pub fn paths(&self) -> &StoragePaths {
@@ -160,7 +184,7 @@ impl SqliteStore {
         E: From<StorageError>,
         F: FnOnce(&mut Connection) -> Result<T, E>,
     {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let result = f(&mut writer.conn);
         if !writer.conn.is_autocommit() {
             let _ = writer.conn.execute_batch("ROLLBACK;");
@@ -179,7 +203,7 @@ impl SqliteStore {
     where
         F: FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
     {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let tx = writer
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -241,9 +265,9 @@ impl SqliteStore {
     ) -> Result<CheckpointReport, StorageError> {
         self.signal_cancel_tokens()?;
 
+        let ro_pool = self.ro_pool()?;
         let _drain_guard = {
-            let mut inner = self
-                .ro_pool
+            let mut inner = ro_pool
                 .state
                 .lock()
                 .map_err(|_| StorageError::PoisonedLock)?;
@@ -254,11 +278,10 @@ impl SqliteStore {
                 if remaining.is_zero() {
                     let active_readers = inner.checked_out;
                     inner.draining = false;
-                    self.ro_pool.slot_cv.notify_all();
+                    ro_pool.slot_cv.notify_all();
                     return Err(StorageError::BackgroundDrainTimeout { active_readers });
                 }
-                let (next_inner, wait_result) = self
-                    .ro_pool
+                let (next_inner, wait_result) = ro_pool
                     .idle_cv
                     .wait_timeout(inner, remaining)
                     .map_err(|_| StorageError::PoisonedLock)?;
@@ -266,16 +289,14 @@ impl SqliteStore {
                 if wait_result.timed_out() && inner.checked_out > 0 {
                     let active_readers = inner.checked_out;
                     inner.draining = false;
-                    self.ro_pool.slot_cv.notify_all();
+                    ro_pool.slot_cv.notify_all();
                     return Err(StorageError::BackgroundDrainTimeout { active_readers });
                 }
             }
-            DrainGuard {
-                pool: &self.ro_pool,
-            }
+            DrainGuard { pool: ro_pool }
         };
 
-        let writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let writer = self.lock_writer()?;
         if !writer.conn.is_autocommit() {
             return Err(StorageError::ActiveWriteTransaction);
         }
@@ -283,8 +304,8 @@ impl SqliteStore {
     }
 
     fn checkout_ro(&self) -> Result<RoSlotGuard<'_>, StorageError> {
-        let mut inner = self
-            .ro_pool
+        let ro_pool = self.ro_pool()?;
+        let mut inner = ro_pool
             .state
             .lock()
             .map_err(|_| StorageError::PoisonedLock)?;
@@ -294,12 +315,11 @@ impl SqliteStore {
             {
                 inner.checked_out += 1;
                 return Ok(RoSlotGuard {
-                    pool: &self.ro_pool,
+                    pool: ro_pool,
                     conn: Some(conn),
                 });
             }
-            inner = self
-                .ro_pool
+            inner = ro_pool
                 .slot_cv
                 .wait(inner)
                 .map_err(|_| StorageError::PoisonedLock)?;

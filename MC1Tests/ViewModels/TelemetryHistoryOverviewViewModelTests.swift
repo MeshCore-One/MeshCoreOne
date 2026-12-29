@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("TelemetryHistoryOverviewViewModel Tests")
@@ -205,7 +206,8 @@ struct TelemetryHistoryOverviewViewModelTests {
     #expect(!viewModel.hasTelemetryData, "Should be false with no telemetry entries")
 
     try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
-      id: snapshotID,
+      id: UUID(),
+      timestamp: Date().addingTimeInterval(60),
       nodePublicKey: testPublicKey,
       batteryMillivolts: 3800,
       telemetryEntries: [TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8)]
@@ -235,7 +237,8 @@ struct TelemetryHistoryOverviewViewModelTests {
     #expect(!viewModel.hasNeighborData, "Should be false with no neighbor snapshots")
 
     try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
-      id: snapshotID,
+      id: UUID(),
+      timestamp: Date().addingTimeInterval(60),
       nodePublicKey: testPublicKey,
       batteryMillivolts: 3800,
       neighborSnapshots: [NeighborSnapshotEntry(publicKeyPrefix: Data([0x01, 0x02]), snr: 6.5, secondsAgo: 30)]

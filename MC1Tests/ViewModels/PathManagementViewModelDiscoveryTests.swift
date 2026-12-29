@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("PathManagementViewModel Discovery", .timeLimit(.minutes(1)))
@@ -8,10 +9,10 @@ struct PathManagementViewModelDiscoveryTests {
   @Test
   @MainActor
   func `Response with hops presents a success result and refreshes contact`() async throws {
-    let fixture = try await DiscoveryFixture()
+    let key = Data(repeating: 0x11, count: 32)
+    let fixture = try await DiscoveryFixture(contactKey: key)
     do {
-      let key = Data(repeating: 0x11, count: 32)
-      let contact = try await fixture.seedContact(publicKey: key)
+      let contact = try #require(fixture.seededContact)
       var refreshed = false
       fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
@@ -49,10 +50,10 @@ struct PathManagementViewModelDiscoveryTests {
   @Test
   @MainActor
   func `Response without a decodable path presents no-path-found`() async throws {
-    let fixture = try await DiscoveryFixture()
+    let key = Data(repeating: 0x22, count: 32)
+    let fixture = try await DiscoveryFixture(contactKey: key)
     do {
-      let key = Data(repeating: 0x22, count: 32)
-      let contact = try await fixture.seedContact(publicKey: key)
+      let contact = try #require(fixture.seededContact)
       var refreshed = false
       fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
@@ -98,10 +99,10 @@ struct PathManagementViewModelDiscoveryTests {
   @Test
   @MainActor
   func `Discovery timeout presents no-path-found`() async throws {
-    let fixture = try await DiscoveryFixture()
+    let key = Data(repeating: 0x33, count: 32)
+    let fixture = try await DiscoveryFixture(contactKey: key)
     do {
-      let key = Data(repeating: 0x33, count: 32)
-      let contact = try await fixture.seedContact(publicKey: key)
+      let contact = try #require(fixture.seededContact)
       var refreshed = false
       fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
@@ -135,10 +136,10 @@ struct PathManagementViewModelDiscoveryTests {
   @Test
   @MainActor
   func `Cancel stops in-flight discovery without showing a result`() async throws {
-    let fixture = try await DiscoveryFixture()
+    let key = Data(repeating: 0x44, count: 32)
+    let fixture = try await DiscoveryFixture(contactKey: key)
     do {
-      let key = Data(repeating: 0x44, count: 32)
-      let contact = try await fixture.seedContact(publicKey: key)
+      let contact = try #require(fixture.seededContact)
       var refreshed = false
       fixture.vm.onContactNeedsRefresh = { refreshed = true }
 
@@ -197,19 +198,36 @@ struct PathManagementViewModelDiscoveryTests {
 @MainActor
 private final class DiscoveryFixture {
   let radioID: UUID
-  let transport = ConnectionTestRadioTransport()
+  let transport = TestRadioTransport()
   let clock = TestRustClock()
   let container: TestRustContainer
   let manager: ConnectionManager
   let store: PersistenceStore
   let services: ServiceContainer
   let vm: PathManagementViewModel
+  let seededContact: ContactDTO?
   private let suiteName: String
 
-  init() async throws {
+  init(contactKey: Data? = nil) async throws {
     suiteName = "PathDiscoveryVMTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
+
+    if let contactKey {
+      await transport.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: contactKey,
+        type: .repeater,
+        flags: [],
+        outPathLength: PacketBuilder.floodPathSentinel,
+        outPath: Data(),
+        advertisedName: "Node",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+    }
 
     container = try TestRustContainer(clock: clock)
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
@@ -228,6 +246,11 @@ private final class DiscoveryFixture {
       radioID = liveRadioID
       services = liveServices
       store = liveServices.dataStore
+      if let contactKey {
+        seededContact = try await store.fetchContact(radioID: liveRadioID, publicKey: contactKey)
+      } else {
+        seededContact = nil
+      }
       vm = PathManagementViewModel(defaults: defaults)
       vm.configure(
         dataStore: { [store] in store },
@@ -242,30 +265,6 @@ private final class DiscoveryFixture {
       UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
       throw error
     }
-  }
-
-  func seedContact(publicKey: Data) async throws -> ContactDTO {
-    await transport.setContact(MeshContact(
-      id: UUID().uuidString,
-      publicKey: publicKey,
-      type: .repeater,
-      flags: [],
-      outPathLength: PacketBuilder.floodPathSentinel,
-      outPath: Data(),
-      advertisedName: "Node",
-      lastAdvertisement: Date(timeIntervalSince1970: 0),
-      latitude: 0,
-      longitude: 0,
-      lastModified: Date(timeIntervalSince1970: 0)
-    ))
-    let contact = ContactDTO.fixture(
-      name: "Node",
-      publicKey: publicKey,
-      type: .repeater,
-      radioID: radioID
-    )
-    try await store.saveContact(contact)
-    return contact
   }
 
   func stop() async {

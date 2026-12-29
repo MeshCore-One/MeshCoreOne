@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// The registry on `AppState` keeps the same coordinator across disconnect
@@ -10,10 +11,10 @@ import Testing
 struct ChatCoordinatorRegistrySurvivalTests {
   @Test
   func `disconnect then reconnect wiring keeps the same coordinator instance`() async throws {
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(modelContainer: container, isPlaceholder: true)
-    defer { appState.shutdown() }
-    appState.connectionManager.testLastConnectedDeviceID = UUID()
+    let harness = try await ConnectedAppTestHarness(nodeName: "Fixture")
+    defer { Task { await harness.close() } }
+    let appState = harness.appState
+    appState.connectionManager.persistConnection(deviceID: harness.deviceID, radioID: UUID(), deviceName: "Fixture")
 
     let registry = try #require(appState.ensureChatCoordinatorRegistry())
     let conversationID = ChatConversationID.dm(radioID: UUID(), contactID: UUID())
@@ -24,17 +25,7 @@ struct ChatCoordinatorRegistrySurvivalTests {
     #expect(appState.chatCoordinatorRegistry === registry)
     #expect(appState.chatCoordinatorRegistry?.existingCoordinator(for: conversationID) === original)
 
-    let services = ServiceContainer.forTesting(
-      host: container.host,
-      dataStore: appState.connectionManager.persistenceStore
-    )
-    appState.connectionManager.setTestState(
-      connectionState: .ready,
-      services: services,
-      connectedDevice: DeviceDTO.testFixture(
-        radioID: UUID(), publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-      )
-    )
+    _ = try await harness.connect()
     await appState.wireServicesIfConnected()
 
     #expect(appState.chatCoordinatorRegistry === registry)

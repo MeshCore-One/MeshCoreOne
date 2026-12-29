@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ConversationRow: View {
   let contact: ContactDTO
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   var referenceDate: Date?
 
   var body: some View {

@@ -7,8 +7,8 @@ use crate::types::{OtherParamsIntent, PrivateKeyBytes, SecretString};
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 pub(crate) use meshcore::encode_hex_lower;
 use meshcore::{
-    Command, ContactFlags, ContactType, MAX_PATH_HASH_MODE, MeshContact, OtherParamsConfig,
-    SelfInfo, decode_hex, protocol_limits, utf8_prefix,
+    ChannelInfo, Command, ContactFlags, ContactType, MAX_PATH_HASH_MODE, MeshContact,
+    OtherParamsConfig, SelfInfo, decode_hex, protocol_limits, utf8_prefix,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, VecDeque};
@@ -200,21 +200,6 @@ pub struct ConfigImportPreview {
     pub channels_overwrite_existing: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceChannelSlot {
-    pub index: u8,
-    pub name: String,
-    pub secret: [u8; 16],
-    pub is_configured: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChannelWrite {
-    pub index: u8,
-    pub name: String,
-    pub secret: [u8; 16],
-}
-
 #[derive(Debug, Clone)]
 pub enum ImportAction {
     IdentitySwitchover(PrivateKeyBytes),
@@ -232,7 +217,7 @@ pub enum ImportAction {
         client_repeat: Option<bool>,
     },
     TxPower(i8),
-    Channel(ChannelWrite),
+    Channel(ChannelInfo),
     Contact(MeshContact),
 }
 
@@ -259,10 +244,10 @@ impl ImportAction {
                 client_repeat: *client_repeat,
             }),
             Self::TxPower(power) => Some(Command::SetTxPower { power: *power }),
-            Self::Channel(w) => Some(Command::SetChannel {
-                index: w.index,
-                name: truncate_node_name(&w.name),
-                secret: meshcore::Secret::new(w.secret),
+            Self::Channel(info) => Some(Command::SetChannel {
+                index: info.index,
+                name: truncate_node_name(&info.name),
+                secret: info.secret.clone(),
             }),
             Self::Contact(c) => Some(Command::UpdateContact(c.clone())),
             Self::IdentitySwitchover(_) => None,
@@ -277,7 +262,7 @@ pub fn plan_config_import(
     max_channels: u8,
     max_contacts: usize,
     max_tx_power: i8,
-    existing_channels: &[DeviceChannelSlot],
+    existing_channels: &[ChannelInfo],
     existing_contacts: &BTreeMap<[u8; 32], MeshContact>,
     live_self_public_key: Option<[u8; 32]>,
     current_self_info: Option<&SelfInfo>,
@@ -446,28 +431,27 @@ fn plan_radio_settings(
 pub fn plan_channel_writes(
     channels: &[NodeConfigChannel],
     max_channels: u8,
-    existing_channels: &[DeviceChannelSlot],
-) -> Result<(Vec<ChannelWrite>, bool), OpError> {
+    existing_channels: &[ChannelInfo],
+) -> Result<(Vec<ChannelInfo>, bool), OpError> {
     let mut hashtag_name_to_index: BTreeMap<String, u8> = BTreeMap::new();
     let mut secret_to_index: BTreeMap<[u8; 16], u8> = BTreeMap::new();
-    let mut empty_indices: VecDeque<u8> = VecDeque::new();
     let mut existing_by_index: BTreeMap<u8, (String, [u8; 16])> = BTreeMap::new();
 
     for slot in existing_channels {
-        if slot.index >= max_channels {
+        if slot.index >= max_channels || slot.name.is_empty() {
             continue;
         }
-        if slot.is_configured {
-            let truncated = utf8_prefix(&slot.name, protocol_limits::MAX_USABLE_NAME_BYTES);
-            existing_by_index.insert(slot.index, (slot.name.clone(), slot.secret));
-            secret_to_index.insert(slot.secret, slot.index);
-            if slot.name.starts_with('#') {
-                hashtag_name_to_index.insert(truncated.to_owned(), slot.index);
-            }
-        } else {
-            empty_indices.push_back(slot.index);
+        let secret = *slot.secret;
+        let truncated = utf8_prefix(&slot.name, protocol_limits::MAX_USABLE_NAME_BYTES);
+        existing_by_index.insert(slot.index, (slot.name.clone(), secret));
+        secret_to_index.insert(secret, slot.index);
+        if slot.name.starts_with('#') {
+            hashtag_name_to_index.insert(truncated.to_owned(), slot.index);
         }
     }
+    let mut empty_indices: VecDeque<u8> = (0..max_channels)
+        .filter(|index| !existing_by_index.contains_key(index))
+        .collect();
 
     let mut writes = Vec::new();
     let mut overwrite = false;
@@ -517,10 +501,10 @@ pub fn plan_channel_writes(
         record_slot(target_index);
         planned_by_index.insert(target_index, (lookup_name.to_owned(), secret));
 
-        writes.push(ChannelWrite {
+        writes.push(ChannelInfo {
             index: target_index,
             name: channel.name.clone(),
-            secret,
+            secret: meshcore::Secret::new(secret),
         });
     }
 

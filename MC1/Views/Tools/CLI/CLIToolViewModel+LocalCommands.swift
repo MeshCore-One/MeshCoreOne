@@ -160,7 +160,7 @@ extension CLIToolViewModel {
     do {
       _ = try await settingsService.setRadioParamsVerified(
         frequencyKHz: LocalCommandOutput.freqKHz(frequencyMHz),
-        bandwidthKHz: LocalCommandOutput.bandwidthHz(bandwidthKHz),
+        bandwidthHz: LocalCommandOutput.bandwidthHz(bandwidthKHz),
         spreadingFactor: spreadingFactor,
         codingRate: codingRate
       )

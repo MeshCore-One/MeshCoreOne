@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 extension ContactCleanupTests {
@@ -41,18 +42,8 @@ extension ContactCleanupTests {
   @Test
   func `automatic cleanup skips in background and runs on foreground return preserving shortcut publish`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 2)
+    let env = try await makeHardeningEnvironment(staleCount: 2, includeOpsChannel: true)
     defer { env.stop() }
-    try await env.services.dataStore.saveChannel(ChannelDTO(
-      id: UUID(),
-      radioID: env.radioID,
-      index: 0,
-      name: "Ops",
-      secret: Data(repeating: 0x5A, count: 16),
-      isEnabled: true,
-      lastMessageDate: nil,
-      unreadCount: 0
-    ))
 
     let appState = AppState(
       modelContainer: env.manager.modelContainer,
@@ -61,16 +52,15 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
 
-    appState.scenePhaseOverride = .background
+    appState.updateScenePhase(.background)
     await appState.handleDeviceSynced(hasCleanRecipientData: true)
     #expect(appState.staleNodeCleanupTask == nil)
     #expect(await env.radio.sentCount(for: .removeContact) == 0)
     let publishedBeforeCleanup = try #require(appState.lastPublishedRecipientIDs)
     #expect(publishedBeforeCleanup.count == 3)
 
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
     let responder = Task {
       for count in 1...2 {
         try await waitForRemoveCommands(count, radio: env.radio)
@@ -101,14 +91,13 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.setBLELifecycleOverridesForTesting(enterBackground: {}, becomeActive: {})
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
 
     #expect(appState.performStaleNodeCleanup())
     let running = try #require(appState.staleNodeCleanupTask)
     try await waitForRemoveCommands(1, radio: env.radio)
 
-    appState.scenePhaseOverride = .background
+    appState.updateScenePhase(.background)
     await replyOK(on: env.radio)
     await running.value
 
@@ -117,7 +106,7 @@ extension ContactCleanupTests {
     #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
     #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
 
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
     let responder = Task {
       for count in 2...3 {
         try await waitForRemoveCommands(count, radio: env.radio)
@@ -146,14 +135,14 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
 
     #expect(appState.performStaleNodeCleanup())
     let firstRun = try #require(appState.staleNodeCleanupTask)
     try await waitForRemoveCommands(1, radio: env.radio)
     await replyOK(on: env.radio)
     try await waitForRemoveCommands(2, radio: env.radio)
-    await replyError(code: ProtocolError.illegalArgument.rawValue, on: env.radio)
+    await replyError(code: ErrorCode.illegalArgument.rawValue, on: env.radio)
     await firstRun.value
 
     #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
@@ -189,7 +178,7 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
 
     let device = try #require(env.manager.connectedDevice)
     let request = try #require(env.manager.desiredRequest)
@@ -241,17 +230,20 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
 
     #expect(appState.performStaleNodeCleanup())
     let running = try #require(appState.staleNodeCleanupTask)
     try await waitForRemoveCommands(1, radio: env.radio)
 
     let request = try #require(env.manager.desiredRequest)
-    let receipt = ConnectionLossReceipt(requestID: request.id, retiredGeneration: env.manager.installedLink?.generation)
-    env.manager.currentLossReceipt = receipt
-    env.manager.setTestState(services: .some(nil), connectedDevice: .some(nil))
-    await env.manager.onAutoReconnectStarted?(receipt)
+    let barrier = env.manager.beginOwnedRetirement(
+      previousRequest: request,
+      phase: .connecting,
+      closePhysical: false
+    )
+    await env.manager.onAutoReconnectStarted?(barrier.receipt)
+    await barrier.value
     await running.value
 
     #expect(appState.staleNodeCleanupTask == nil)
@@ -271,7 +263,7 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.scenePhaseOverride = .active
+    appState.updateScenePhase(.active)
 
     let pass1Responder = Task {
       for count in 1...20 {
@@ -312,7 +304,7 @@ private extension ContactCleanupTests {
     let container: TestRustContainer
     let manager: ConnectionManager
     let services: ServiceContainer
-    let radio: ConnectionTestRadioTransport
+    let radio: TestRadioTransport
     let radioID: UUID
     let vContactKey: Data
     let staleTimestamps: [UInt32]
@@ -333,25 +325,42 @@ private extension ContactCleanupTests {
 
   func makeHardeningEnvironment(
     staleCount: Int,
-    includeVContact: Bool = false
+    includeVContact: Bool = false,
+    includeOpsChannel: Bool = false
   ) async throws -> HardeningEnvironment {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let selfKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
-    let radio = ConnectionTestRadioTransport(publicKey: selfKey)
+    let radioID = UUID()
+    let deviceID = UUID()
+    let stateMachine = MockBLEStateMachine()
+    let radio = TestRadioTransport(publicKey: selfKey)
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
-      stateMachine: MockBLEStateMachine(),
+      stateMachine: stateMachine,
       transport: radio,
       pairing: picker
     )
-    _ = try await manager.connect(to: UUID())
-    let services = try #require(manager.services)
-    let device = try #require(manager.connectedDevice)
-    let radioID = device.radioID
     let store = manager.persistenceStore
+    try await store.saveDevice(
+      DeviceDTO.testFixture(id: deviceID, radioID: radioID, publicKey: selfKey, nodeName: "TestRadio")
+    )
+    if includeOpsChannel {
+      let secret = Data(repeating: 0x5A, count: 16)
+      try await store.saveChannel(ChannelDTO(
+        id: UUID(),
+        radioID: radioID,
+        index: 0,
+        name: "Ops",
+        secret: secret,
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0
+      ))
+      await radio.setChannel(index: 0, name: "Ops", secret: secret)
+    }
 
     let baseTimestamp = UInt32(Date().addingTimeInterval(-30 * 86400).timeIntervalSince1970)
     var frames: [ContactFrame] = []
@@ -394,8 +403,25 @@ private extension ContactCleanupTests {
     }
 
     for frame in frames {
-      try await store.saveContact(radioID: radioID, from: frame)
+      let saved = try await store.saveContact(radioID: radioID, from: frame)
+      await radio.setContact(MeshContact(
+        id: saved.id.uuidString,
+        publicKey: frame.publicKey,
+        type: frame.type,
+        flags: ContactFlags(rawValue: frame.flags),
+        outPathLength: frame.outPathLength,
+        outPath: frame.outPath,
+        advertisedName: frame.name,
+        lastAdvertisement: Date(timeIntervalSince1970: TimeInterval(frame.lastAdvertTimestamp)),
+        latitude: frame.latitude,
+        longitude: frame.longitude,
+        lastModified: Date(timeIntervalSince1970: TimeInterval(frame.lastModified))
+      ))
     }
+    _ = try await manager.connect(to: deviceID)
+    await stateMachine.setStubbedIsConnected(true)
+    await stateMachine.setStubbedConnectedDeviceID(deviceID)
+    let services = try #require(manager.services)
     await radio.holdReplies(for: .removeContact)
     return HardeningEnvironment(
       container: container,

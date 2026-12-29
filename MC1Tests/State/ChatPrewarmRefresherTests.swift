@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Exercises the arrival-time refresh of warm chat coordinators. A coordinator
@@ -8,9 +9,9 @@ import Testing
 /// reopening would render the stale list on the first frame and the fresh
 /// fetch would land as an offset-preserving tail append, leaving the view
 /// scrolled above the new messages instead of at the bottom.
-@Suite("ChatPrewarmRefresher", .serialized)
+@Suite("ClosedChatTailSync", .serialized)
 @MainActor
-struct ChatPrewarmRefresherTests {
+struct ClosedChatTailSyncTests {
   // MARK: - Fixtures
 
   private func makeStore() throws -> PersistenceStore {
@@ -30,7 +31,6 @@ struct ChatPrewarmRefresherTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
     )
@@ -39,8 +39,8 @@ struct ChatPrewarmRefresherTests {
   private func makePrimerDependencies(
     registry: ChatCoordinatorRegistry,
     dataStore: PersistenceStore
-  ) -> ChatTimelinePrimer.Dependencies {
-    ChatTimelinePrimer.Dependencies(
+  ) -> ChatFirstFramePrimer.Dependencies {
+    ChatFirstFramePrimer.Dependencies(
       registry: { registry },
       dataStore: { dataStore },
       connectedDeviceNodeName: { nil },
@@ -52,10 +52,10 @@ struct ChatPrewarmRefresherTests {
   private func makeHooks(
     registry: ChatCoordinatorRegistry,
     dataStore: PersistenceStore,
-    isActive: @escaping @MainActor (ChatPrewarmRefresher.ConversationKind) -> Bool = { _ in false },
+    isActive: @escaping @MainActor (ClosedChatTailSync.ConversationKind) -> Bool = { _ in false },
     isInForeground: @escaping @MainActor () -> Bool = { true }
-  ) -> ChatPrewarmRefresher.Hooks {
-    ChatPrewarmRefresher.Hooks(
+  ) -> ClosedChatTailSync.Hooks {
+    ClosedChatTailSync.Hooks(
       registry: { registry },
       dependencies: { [self] in makePrimerDependencies(registry: registry, dataStore: dataStore) },
       envInputs: { _ in .default },
@@ -208,7 +208,7 @@ struct ChatPrewarmRefresherTests {
     let newMessage = makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new")
     try await dataStore.saveMessage(newMessage)
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
@@ -243,7 +243,7 @@ struct ChatPrewarmRefresherTests {
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 2000, text: "new")
     try await dataStore.saveMessage(newMessage)
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
@@ -278,7 +278,7 @@ struct ChatPrewarmRefresherTests {
     try await dataStore.saveMessage(newMessage)
     try await dataStore.saveContact(makeContact(radioID: radioID, id: contactID, unreadCount: 1))
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
@@ -311,7 +311,7 @@ struct ChatPrewarmRefresherTests {
 
     try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new"))
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore, isActive: { _ in true }),
       debounce: .zero
     )
@@ -327,7 +327,7 @@ struct ChatPrewarmRefresherTests {
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let radioID = UUID()
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),
       debounce: .zero
     )
@@ -351,7 +351,7 @@ struct ChatPrewarmRefresherTests {
     let warmed = try #require(registry.existingCoordinator(for: id))
     #expect(warmed.renderState.phase == .loaded)
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(
         registry: registry,
         dataStore: dataStore,
@@ -385,7 +385,7 @@ struct ChatPrewarmRefresherTests {
     let id = ChatConversationID.channel(radioID: radioID, channelIndex: 0)
     let original = try #require(registry.existingCoordinator(for: id))
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(
         registry: registry,
         dataStore: dataStore,
@@ -412,7 +412,7 @@ struct ChatPrewarmRefresherTests {
 
     try await dataStore.saveMessage(makeChannelMessage(radioID: radioID, channelIndex: 0, timestamp: 20, text: "FG"))
 
-    let refresher = ChatPrewarmRefresher(
+    let refresher = ClosedChatTailSync(
       hooks: makeHooks(
         registry: registry,
         dataStore: dataStore,
@@ -454,7 +454,7 @@ struct ChatPrewarmRefresherTests {
     var reachedFetchContinuation: CheckedContinuation<Void, Never>?
     var resumeFetchContinuation: CheckedContinuation<Void, Never>?
 
-    let hooks = ChatPrewarmRefresher.Hooks(
+    let hooks = ClosedChatTailSync.Hooks(
       registry: { registry },
       dependencies: { [self] in makePrimerDependencies(registry: registry, dataStore: dataStore) },
       envInputs: { _ in .default },
@@ -474,7 +474,7 @@ struct ChatPrewarmRefresherTests {
       linkPreviewCache: { nil }
     )
 
-    let refresher = ChatPrewarmRefresher(hooks: hooks, debounce: .zero)
+    let refresher = ClosedChatTailSync(hooks: hooks, debounce: .zero)
     refresher.noteDirectMessage(contact: contact)
 
     await withCheckedContinuation { continuation in

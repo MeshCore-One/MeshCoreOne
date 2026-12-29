@@ -214,7 +214,7 @@ public actor SettingsService {
   @discardableResult
   public func setRadioParamsVerified(
     frequencyKHz: UInt32,
-    bandwidthKHz: UInt32,
+    bandwidthHz: UInt32,
     spreadingFactor: UInt8,
     codingRate: UInt8,
     clientRepeat: Bool? = nil,
@@ -224,7 +224,7 @@ public actor SettingsService {
     try await applyRadioWrite(
       .setRadioParams(
         frequencyKhz: frequencyKHz,
-        bandwidthHz: bandwidthKHz,
+        bandwidthHz: bandwidthHz,
         spreadingFactor: spreadingFactor,
         codingRate: codingRate,
         clientRepeat: clientRepeat,
@@ -396,6 +396,42 @@ public actor SettingsService {
     eventHub.publish(.otherParamsUpdated(normalized))
   }
 
+  @MainActor
+  public static func repairTelemetryBaseGrants(
+    preWriteModes: TelemetryModes,
+    targetModes: TelemetryModes,
+    currentModes: @MainActor () -> TelemetryModes?,
+    fetchChatContacts: @MainActor () async throws -> [ContactDTO],
+    setPermissions: @MainActor (UUID, ContactFlags) async throws -> ContactDTO,
+    onUpdated: @MainActor (ContactDTO) -> Void
+  ) async throws {
+    guard targetModes.audience(for: .base) == .contacts else { return }
+
+    var observedTargetModes = false
+    func canContinue() -> Bool {
+      guard let modes = currentModes() else { return false }
+      if modes == targetModes {
+        observedTargetModes = true
+        return true
+      }
+      return !observedTargetModes && modes == preWriteModes
+    }
+
+    guard canContinue() else { return }
+
+    let candidates = try await fetchChatContacts()
+      .filter { TelemetryShareEdit.needsBaseGrant(flags: $0.flags, modes: targetModes) }
+      .sorted { $0.id.uuidString < $1.id.uuidString }
+
+    for contact in candidates {
+      guard canContinue() else { return }
+      let bits = ContactFlags(rawValue: contact.flags | ContactFlags.telemetryBase.rawValue)
+        .intersection(.telemetryAll)
+      let updated = try await setPermissions(contact.id, bits)
+      onUpdated(updated)
+    }
+  }
+
   public func setBlePin(_ pin: UInt32) async throws {
     try await applyRadioWrite(.setDevicePin(pin: pin))
   }
@@ -430,6 +466,32 @@ public actor SettingsService {
         associated: associated,
         ipAddress: ipAddress
       )
+    }
+  }
+
+  public enum RadioWiFiCredentialsError: Sendable, Equatable {
+    case emptySSID
+    case ssidTooLong
+    case passwordTooLong
+    case unsupportedCharacter
+  }
+
+  public static func validateRadioWiFiCredentials(
+    ssid: String,
+    password: String
+  ) -> RadioWiFiCredentialsError? {
+    guard let error = MC1FFIBindings.validateWifiCredentials(ssid: ssid, password: password) else {
+      return nil
+    }
+    switch error {
+    case .emptySsid:
+      return .emptySSID
+    case .ssidTooLong:
+      return .ssidTooLong
+    case .passwordTooLong:
+      return .passwordTooLong
+    case .unsupportedCharacter:
+      return .unsupportedCharacter
     }
   }
 
@@ -472,10 +534,6 @@ public actor SettingsService {
       continuation.onTermination = { _ in task.cancel() }
     }
     return (initial, filtered)
-  }
-
-  nonisolated func publishRadioWiFiChanged(radioID eventRadioID: UUID, rebootPending: Bool) {
-    host.applyRadioWiFiChanged(radioID: eventRadioID, rebootPending: rebootPending)
   }
 
   public func clearRadioWiFi() async throws {
@@ -709,14 +767,14 @@ public actor AdvertisementService {
 
   public func sendSelfAdvertisement(flood: Bool) async throws {
     if let monitoredRadioID, host.connectionState.radioIDOrNil != monitoredRadioID {
-      throw AdvertisementError.notConnected
+      throw MeshCoreError.notConnected
     }
     do {
       try await host.runAsyncOp { runtime, clock in
         try await runtime.applyRadioWrite(write: .sendAdvertisement(flood: flood), clock: clock)
       }
     } catch {
-      throw RustErrorBridge.mapAdvertisementError(error)
+      throw RustErrorBridge.mapMeshCoreError(error)
     }
   }
 
@@ -756,22 +814,6 @@ public actor AdvertisementService {
         eventHub.publish(.contactUpdated(contact: nil, scope: nil))
       }
 
-    case let .meshTraceData(ffiTraceInfo):
-      guard let radioID = resolvedTraceRadioID() else { return }
-      eventHub.publish(.traceResponse(traceInfo: MC1Services.TraceInfo(ffi: ffiTraceInfo), radioID: radioID))
-
-    case let .traceSnrObserved(tag, localSnr, remoteSnr, rawRadioID):
-      guard matchesMonitoredRadio(rawRadioID),
-            let radioID = UUID(ffiBytes: rawRadioID) else { return }
-      eventHub.publish(
-        .traceSnrObserved(
-          tag: tag,
-          localSnr: localSnr,
-          remoteSnr: remoteSnr,
-          radioID: radioID
-        )
-      )
-
     default:
       break
     }
@@ -781,24 +823,12 @@ public actor AdvertisementService {
     guard let monitoredRadioID else { return true }
     return UUID(ffiBytes: rawRadioID) == monitoredRadioID
   }
-
-  private func resolvedTraceRadioID() -> UUID? {
-    if let monitoredRadioID {
-      return monitoredRadioID
-    }
-    switch host.connectionPhase {
-    case let .syncing(_, radioID), let .ready(_, _, radioID, _):
-      return radioID
-    case .disconnected, .handshaking:
-      return nil
-    }
-  }
 }
 
-public actor RxLogService {
+public final class RxLogService: Sendable {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  private var monitoredRadioID: UUID?
+  private let monitoredRadioID: Mutex<UUID?>
   private let regionUpdateHub = StreamBroadcastHub<[UUID]>(bufferingPolicy: .unbounded)
 
   public init(
@@ -807,7 +837,7 @@ public actor RxLogService {
     dataStore: RustDataStore? = nil
   ) {
     self.host = host
-    monitoredRadioID = radioID
+    monitoredRadioID = Mutex(radioID)
     self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
@@ -815,12 +845,14 @@ public actor RxLogService {
     regionUpdateHub.close()
   }
 
-  public nonisolated func entryStream() -> AsyncStream<RxLogEntryDTO> {
+  public func entryStream() -> AsyncStream<RxLogEntryDTO> {
     let rawStream = host.rxLogEntries()
     return AsyncStream(bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)) { continuation in
       let task = Task {
         for await raw in rawStream {
-          continuation.yield(RxLogEntryDTO(ffi: raw))
+          if let entry = try? RxLogEntryDTO(ffi: raw) {
+            continuation.yield(entry)
+          }
         }
         continuation.finish()
       }
@@ -830,11 +862,11 @@ public actor RxLogService {
     }
   }
 
-  public nonisolated func regionUpdateEvents() -> AsyncStream<[UUID]> {
+  public func regionUpdateEvents() -> AsyncStream<[UUID]> {
     regionUpdateHub.makeStream()
   }
 
-  nonisolated func publishRegionUpdates(rawIDs: [Data]) {
+  func publishRegionUpdates(rawIDs: [Data]) {
     let ids = rawIDs.compactMap(UUID.init(ffiBytes:))
     if !ids.isEmpty {
       regionUpdateHub.publish(ids)
@@ -842,10 +874,10 @@ public actor RxLogService {
   }
 
   public func startEventMonitoring(radioID: UUID) {
-    monitoredRadioID = radioID
+    monitoredRadioID.withLock { $0 = radioID }
   }
 
-  public func stopEventMonitoring() async {
+  public func stopEventMonitoring() {
     regionUpdateHub.close()
   }
 
@@ -860,8 +892,8 @@ public actor RxLogService {
   }
 
   private func resolvedRadioID() -> UUID? {
-    if let monitoredRadioID {
-      return monitoredRadioID
+    if let radioID = monitoredRadioID.withLock({ $0 }) {
+      return radioID
     }
     switch host.connectionPhase {
     case let .syncing(_, radioID), let .ready(_, _, radioID, _):
@@ -872,29 +904,20 @@ public actor RxLogService {
   }
 }
 
-public actor HeardRepeatsService {
-  public let host: RustRuntimeHost
-  public let dataStore: RustDataStore
+public final class HeardRepeatsService: Sendable {
   private let eventHub = StreamBroadcastHub<HeardRepeatEvent>(bufferingPolicy: .unbounded)
 
-  public init(
-    host: RustRuntimeHost,
-    radioID _: UUID? = nil,
-    dataStore: RustDataStore? = nil
-  ) {
-    self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
-  }
+  public init() {}
 
   deinit {
     eventHub.close()
   }
 
-  public nonisolated func events() -> AsyncStream<HeardRepeatEvent> {
+  public func events() -> AsyncStream<HeardRepeatEvent> {
     eventHub.makeStream()
   }
 
-  nonisolated func publish(rawMessageID: Data, count: Int64) {
+  func publish(rawMessageID: Data, count: Int64) {
     guard let messageID = UUID(ffiBytes: rawMessageID) else { return }
     eventHub.publish(HeardRepeatEvent(messageID: messageID, count: Int(clamping: count)))
   }
@@ -1482,7 +1505,7 @@ public actor SyncCoordinator {
       }
     }
     dataEventHub.publish(
-      .roomMessageReceived(roomMessage, roomID: room?.textRulesID, scope: scope)
+      .roomMessageReceived(roomMessage, roomID: room?.id, scope: scope)
     )
     notifyConversationsChanged(scope: scope)
   }

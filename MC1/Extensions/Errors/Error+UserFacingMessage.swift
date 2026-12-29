@@ -11,7 +11,6 @@ extension Error {
   var userFacingMessage: String {
     switch self {
     case let error as MeshCoreError: error.userFacingMessage
-    case let error as ProtocolError: error.userFacingMessage
     case let error as TimeoutError: error.userFacingMessage
     case let error as AppBackupError: error.userFacingMessage
     case let error as RustBackupFailureReason: error.userFacingMessage
@@ -25,11 +24,7 @@ extension Error {
     case let error as MCOImageCodecError: error.userFacingMessage
     case let error as MeshSeqCodecError: error.userFacingMessage
     case let error as ChannelServiceError: error.userFacingMessage
-    case let error as ChatSendQueueServiceError: error.userFacingMessage
-    case let error as AdvertisementError: error.userFacingMessage
     case let error as RemoteNodeError: error.userFacingMessage
-    case let error as RoomServerError: error.userFacingMessage
-    case let error as BinaryProtocolError: error.userFacingMessage
     case let error as PersistenceStoreError: error.userFacingMessage
     case let error as ChatPinError: error.userFacingMessage
     case let error as DeviceServiceError: error.userFacingMessage

@@ -1,15 +1,13 @@
 use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppRes, CmdOut, Cx, Fx, Lq, push_ok};
 use crate::link_dispatch::CommandTag;
-use crate::link_types::SessionError;
-use crate::radio_link::{CommandHandle, CommandOutput};
+use crate::link_types::{MeshRequestPriority, SessionError};
+use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect};
 use mc1_codecs::MonotonicMillis;
-use mc1_store::mc1_log;
 use meshcore::{Command, ContactType, DiscoverResponse, ErrorCode, MeshPath};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use tracing::Level;
 
 pub const DISCOVER_REPEATERS_FILTER: u8 = 0x04;
 pub const REGION_DISCOVERY_LISTEN_MS: u64 = 15_000;
@@ -96,11 +94,12 @@ pub fn supports_ad_hoc_repeater_request(fw: u8, fw_str: &str) -> bool {
     fw >= AD_HOC_REGION_MIN_FIRMWARE_VERSION || firmware_version_at_least(fw_str, 1, 16)
 }
 
-pub(crate) enum QueryStage {
-    Snapshotting([u8; 32]),
-    WritingZeroHop([u8; 32], Command),
-    Querying(Option<Command>),
-    CleaningUp,
+#[derive(Debug, Default)]
+struct RegionQueryCounts {
+    succeeded: usize,
+    table_full: usize,
+    failed: usize,
+    rate_limited: usize,
 }
 
 pub(crate) struct RegionProbeRun {
@@ -114,13 +113,11 @@ pub(crate) struct RegionProbeRun {
 
 pub(crate) struct RegionQueryRun {
     op_id: RemoteOpId,
-    supports_ad_hoc: bool,
     known: BTreeSet<String>,
     remaining: VecDeque<[u8; 32]>,
     total: usize,
-    counts: [usize; 4], // [ok, table_full, err, rate_limited]
+    counts: RegionQueryCounts,
     regions: BTreeSet<String>,
-    stage: QueryStage,
     handle: CommandHandle,
 }
 
@@ -357,13 +354,11 @@ impl AppEngine {
         let total = targets.len();
         let run = Box::new(RegionQueryRun {
             op_id: p.op_id,
-            supports_ad_hoc: ad_hoc,
             known: p.known,
             total,
             remaining: targets,
-            counts: [0; 4],
+            counts: RegionQueryCounts::default(),
             regions: BTreeSet::new(),
-            stage: QueryStage::CleaningUp,
             handle: CommandHandle(0),
         });
         self.with_sq(clock, fx, |this, cx| this.advance_region_query(run, cx))
@@ -375,21 +370,47 @@ impl AppEngine {
                 .region_rate_limits
                 .can_allow_anon(&pk, cx.clock.monotonic)
             {
-                run.counts[3] += 1;
+                run.counts.rate_limited += 1;
                 continue;
             }
-            let cmd = Command::GetContactByKey { public_key: pk };
-            return self.enqueue_region_step(run, QueryStage::Snapshotting(pk), cmd, cx);
+            self.region_rate_limits.record_anon(pk, cx.clock.monotonic);
+            let zero_hop = MeshPath::direct(1, Vec::new()).expect("0-hop");
+            let cmd = Command::RequestRegions {
+                public_key: pk,
+                path: zero_hop,
+            };
+            let tag = CommandTag::RegionDiscovery { query_step: true };
+            let Ok(h) = self.enqueue_mesh_command_into(
+                tag,
+                cmd,
+                MeshRequestPriority::Interactive,
+                None,
+                RouteRepairPolicy::ZeroHopDirect,
+                cx.clock,
+                cx.sq,
+            ) else {
+                return self.finish_region(run.op_id, RegionDiscoveryOutcome::NotConnected, cx.fx);
+            };
+            run.handle = h;
+            if let Some(a) = self.active.as_mut() {
+                a.settings.region_discovery = RegionDiscoveryState::Querying(run);
+            }
+            return Ok(());
         }
-        let [ok, full, err, limited] = run.counts;
-        let out = if ok > 0 || full > 0 {
+        let RegionQueryCounts {
+            succeeded,
+            table_full,
+            failed,
+            rate_limited,
+        } = run.counts;
+        let out = if succeeded > 0 || table_full > 0 {
             let new_regions = run.regions.difference(&run.known).cloned().collect();
             RegionDiscoveryOutcome::Completed {
                 new_regions,
-                any_table_full: full > 0,
-                all_repeaters_table_full: full > 0 && full == run.total,
+                any_table_full: table_full > 0,
+                all_repeaters_table_full: table_full > 0 && table_full == run.total,
             }
-        } else if limited > 0 && err == 0 {
+        } else if rate_limited > 0 && failed == 0 {
             RegionDiscoveryOutcome::RateLimited
         } else {
             RegionDiscoveryOutcome::QueryFailed
@@ -409,135 +430,40 @@ impl AppEngine {
             }
             return Ok(());
         };
-        let stage = std::mem::replace(&mut run.stage, QueryStage::CleaningUp);
-        if matches!(&out, Err(e) if is_link_drop(e)) && !matches!(stage, QueryStage::CleaningUp) {
+        if matches!(&out, Err(e) if is_link_drop(e)) {
             return self.finish_region(run.op_id, RegionDiscoveryOutcome::NotConnected, cx.fx);
         }
-        let table_full = matches!(&out, Err(SessionError::DeviceError { code }) if *code == ErrorCode::TableFull.as_byte());
-        match stage {
-            QueryStage::Snapshotting(pk) => {
-                let Ok(CommandOutput::Contact(rc)) = out else {
-                    run.counts[2] += 1;
-                    return self.advance_region_query(run, cx);
-                };
-                match rc {
-                    Some(mut base) => {
-                        // Repeaters answer ANON_REQ_TYPE_REGIONS only when packet->isRouteDirect().
-                        if base.out_path.hop_count() != Some(0) {
-                            let cleanup = if !base.out_path.is_flood() {
-                                Command::UpdateContact(base.clone())
-                            } else {
-                                Command::ResetPath { public_key: pk }
-                            };
-                            base.out_path = MeshPath::direct(1, Vec::new()).expect("0-hop");
-                            let cmd = Command::UpdateContact(base);
-                            return self.enqueue_region_step(
-                                run,
-                                QueryStage::WritingZeroHop(pk, cleanup),
-                                cmd,
-                                cx,
-                            );
-                        }
-                        self.send_region_req(run, pk, base.out_path, None, cx)
-                    }
-                    None if run.supports_ad_hoc => {
-                        let zero_hop = MeshPath::direct(1, Vec::new()).expect("0-hop");
-                        self.send_region_req(run, pk, zero_hop, None, cx)
-                    }
-                    None => {
-                        run.counts[2] += 1;
-                        self.advance_region_query(run, cx)
-                    }
-                }
+        match out {
+            Ok(CommandOutput::Regions(r)) => {
+                run.counts.succeeded += 1;
+                run.regions.extend(r);
             }
-            QueryStage::WritingZeroHop(pk, cleanup) => {
-                if matches!(out, Ok(CommandOutput::Unit)) {
-                    let zero_hop = MeshPath::direct(1, Vec::new()).expect("0-hop");
-                    return self.send_region_req(run, pk, zero_hop, Some(cleanup), cx);
-                }
-                run.counts[if table_full { 1 } else { 2 }] += 1;
-                self.advance_region_query(run, cx)
+            Err(SessionError::DeviceError { code }) if code == ErrorCode::TableFull.as_byte() => {
+                run.counts.table_full += 1;
             }
-            QueryStage::Querying(cleanup) => {
-                match out {
-                    Ok(CommandOutput::Regions(r)) => {
-                        run.counts[0] += 1;
-                        run.regions.extend(r);
-                    }
-                    _ => run.counts[if table_full { 1 } else { 2 }] += 1,
-                }
-                match cleanup {
-                    Some(cmd) => self.enqueue_region_step(run, QueryStage::CleaningUp, cmd, cx),
-                    None => self.advance_region_query(run, cx),
-                }
-            }
-            QueryStage::CleaningUp => {
-                if let Err(err) = out {
-                    mc1_log!(Level::DEBUG, "region discovery temp contact cleanup failed", pub error = %err);
-                }
-                self.advance_region_query(run, cx)
+            _ => {
+                run.counts.failed += 1;
             }
         }
-    }
-
-    fn send_region_req(
-        &mut self,
-        run: Box<RegionQueryRun>,
-        public_key: [u8; 32],
-        path: MeshPath,
-        cleanup: Option<Command>,
-        cx: &mut Cx,
-    ) -> AppRes {
-        self.region_rate_limits
-            .record_anon(public_key, cx.clock.monotonic);
-        let cmd = Command::RequestRegions { public_key, path };
-        self.enqueue_region_step(run, QueryStage::Querying(cleanup), cmd, cx)
-    }
-
-    fn enqueue_region_step(
-        &mut self,
-        mut run: Box<RegionQueryRun>,
-        stage: QueryStage,
-        cmd: Command,
-        cx: &mut Cx,
-    ) -> AppRes {
-        let tag = CommandTag::RegionDiscovery { query_step: true };
-        let Ok(h) = self.enqueue_command_into(tag, cmd, cx.clock, cx.sq) else {
-            return self.finish_region(run.op_id, RegionDiscoveryOutcome::NotConnected, cx.fx);
-        };
-        (run.stage, run.handle) = (stage, h);
-        if let Some(a) = self.active.as_mut() {
-            a.settings.region_discovery = RegionDiscoveryState::Querying(run);
-        }
-        Ok(())
+        self.advance_region_query(run, cx)
     }
 
     pub(crate) fn abort_region_discovery(
         &mut self,
         outcome: RegionDiscoveryOutcome,
-        mut live_cancel: Option<(EngineClock, &mut Lq)>,
+        live_cancel: Option<(EngineClock, &mut Lq)>,
         effects: &mut Fx,
     ) {
         let Some(prev) = self.take_region_state() else {
             return;
         };
-        let (op_id, handle, cleanup) = match prev {
+        let (op_id, handle) = match prev {
             RegionDiscoveryState::Idle => return,
-            RegionDiscoveryState::Probing(p) => (p.op_id, p.handle, None),
-            RegionDiscoveryState::Querying(run) => {
-                let cmd = match run.stage {
-                    QueryStage::WritingZeroHop(_, c) | QueryStage::Querying(Some(c)) => Some(c),
-                    _ => None,
-                };
-                (run.op_id, Some(run.handle), cmd)
-            }
+            RegionDiscoveryState::Probing(p) => (p.op_id, p.handle),
+            RegionDiscoveryState::Querying(run) => (run.op_id, Some(run.handle)),
         };
-        if let (Some((clock, q)), Some(h)) = (&mut live_cancel, handle) {
-            self.cancel_session_handle_into(h, *clock, q);
-        }
-        if let (Some((clock, q)), Some(cmd)) = (live_cancel, cleanup) {
-            let tag = CommandTag::FireAndForget(Some("region discovery temp contact cleanup"));
-            let _ = self.enqueue_command_into(tag, cmd, clock, q);
+        if let (Some((clock, q)), Some(h)) = (live_cancel, handle) {
+            self.cancel_session_handle_into(h, clock, q);
         }
         let _ = self.finish_region(op_id, outcome, effects);
     }

@@ -4,7 +4,6 @@ use crate::backup::serde_codecs::{
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::error::StorageError;
-use crate::text_rules::TextRulesOverride;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeStruct,
 };
@@ -304,7 +303,6 @@ pub struct ContactDto {
     pub out_path_length: u8,
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
-    pub text_rules_override: TextRulesOverride,
     pub type_raw_value: u8,
     pub unread_count: i64,
     pub unread_mention_count: i64,
@@ -367,8 +365,6 @@ struct ContactDtoSerde {
     public_key: Vec<u8>,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
-    #[serde(skip)]
-    text_rules_override: TextRulesOverride,
     type_raw_value: u8,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -411,7 +407,6 @@ pub struct ChannelDto {
     pub radio_id: UuidBytes,
     pub region_scope: Option<String>,
     pub secret: Vec<u8>,
-    pub text_rules_override: TextRulesOverride,
     pub unread_count: i64,
     pub unread_mention_count: i64,
 }
@@ -442,8 +437,6 @@ struct ChannelDtoSerde {
     region_scope: Option<String>,
     #[serde(with = "base64_bytes")]
     secret: Vec<u8>,
-    #[serde(skip)]
-    text_rules_override: TextRulesOverride,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     unread_mention_count: i64,
@@ -972,7 +965,6 @@ pub struct RemoteNodeSessionDto {
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
     pub role: u8,
-    pub text_rules_override: TextRulesOverride,
     pub unread_count: i64,
 }
 
@@ -1012,8 +1004,6 @@ struct RemoteNodeSessionDtoSerde {
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     role: u8,
-    #[serde(skip)]
-    text_rules_override: TextRulesOverride,
     unread_count: i64,
 }
 

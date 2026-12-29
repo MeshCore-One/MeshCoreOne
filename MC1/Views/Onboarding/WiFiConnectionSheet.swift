@@ -156,8 +156,7 @@ struct WiFiConnectionSheet: View {
       do {
         let result = try await appState.connectViaWiFi(
           host: WiFiAddressFields.normalizedHost(ipAddress),
-          port: portNumber,
-          forceFullSync: true
+          port: portNumber
         )
         guard case let .operational(snapshot) = result, appState.connectionManager.isCurrent(snapshot) else {
           isConnecting = false

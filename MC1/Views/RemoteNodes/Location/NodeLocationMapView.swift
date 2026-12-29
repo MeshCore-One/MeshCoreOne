@@ -6,7 +6,7 @@ struct NodeLocationMapView: View {
   @Environment(\.appState) private var appState
   @State private var state: NodeLocationMapState
   @State private var rendererID = UUID()
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
 
   init(
     points: [MapPoint], lines: [MapLine],
@@ -17,19 +17,19 @@ struct NodeLocationMapView: View {
       points: points, lines: lines, reports: reports, title: title,
       initialSelectedReportID: initialSelectionID
     ))
-    rendererRevision = 0
+    containerSwapEpoch = 0
   }
 
   init(snapshots: [NodeStatusSnapshotDTO], initialSelectionID: UUID?) {
     _state = State(initialValue: NodeLocationMapState(
       snapshots: snapshots, initialSelectedReportID: initialSelectionID
     ))
-    rendererRevision = 0
+    containerSwapEpoch = 0
   }
 
-  init(state: NodeLocationMapState, rendererRevision: Int = 0) {
+  init(state: NodeLocationMapState, containerSwapEpoch: Int = 0) {
     _state = State(initialValue: state)
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
   }
 
   @AppStorage(AppStorageKey.mapStyleSelection.rawValue) private var mapStyleSelection: MapStyleSelection = .standard
@@ -108,14 +108,14 @@ struct NodeLocationMapView: View {
     .navigationTitle(state.title)
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      state.prepareRenderer(rendererID, revision: rendererRevision)
+      state.registerActiveViewInstance(rendererID, epoch: containerSwapEpoch)
       guard isCurrentRenderer else { return }
       if isStyleLoaded {
         state.fitInitially()
         selectionRequestVersion += 1
       }
     }
-    .onDisappear { state.invalidateRenderer(rendererID, revision: rendererRevision) }
+    .onDisappear { state.invalidateRenderer(rendererID, revision: containerSwapEpoch) }
     .onChange(of: isStyleLoaded) { _, loaded in
       guard loaded, isCurrentRenderer else { return }
       state.fitInitially()
@@ -128,7 +128,7 @@ struct NodeLocationMapView: View {
   }
 
   private var isCurrentRenderer: Bool {
-    state.rendererRevision == rendererRevision && state.rendererIsCurrent(rendererID)
+    state.containerSwapEpoch == containerSwapEpoch && state.rendererIsCurrent(rendererID)
   }
 
   private var centeredOnUserBinding: Binding<Bool> {

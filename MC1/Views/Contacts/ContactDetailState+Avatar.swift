@@ -8,7 +8,7 @@ extension ContactDetailState {
   private nonisolated static let avatarJPEGQuality: CGFloat = 0.8
 
   func loadAvatarPhoto(_ item: PhotosPickerItem?) {
-    guard hasPresentationOwnership, let item else { return }
+    guard isStillPresentedRoute, let item else { return }
     startAvatarOperation(isWrite: false) { await $0.loadPickedAvatarPhoto(item) }
   }
 
@@ -17,7 +17,7 @@ extension ContactDetailState {
   }
 
   func completeAvatarCrop(_ image: UIImage) {
-    guard hasPresentationOwnership, !avatarOperationIsWrite else { return }
+    guard isStillPresentedRoute, !avatarOperationIsWrite else { return }
     cropRequest = nil
     startAvatarOperation(isWrite: true) { await $0.saveAvatar(image: image) }
   }
@@ -78,7 +78,7 @@ extension ContactDetailState {
   }
 
   func presentPendingCropIfReady() {
-    guard hasPresentationOwnership, !showAvatarPhotosPicker, !showAvatarFileImporter, let image = pendingCropImage else { return }
+    guard isStillPresentedRoute, !showAvatarPhotosPicker, !showAvatarFileImporter, let image = pendingCropImage else { return }
     pendingCropImage = nil
     cropRequest = AvatarCropRequest(image: image)
   }
@@ -99,14 +99,12 @@ extension ContactDetailState {
       return
     }
     do {
-      try await runWriteCommand(.avatar) {
-        if let service {
-          try await service.updateContactAvatar(contactID: currentContact.id, imageData: processed)
-        } else if let store {
-          try await store.updateContactAvatar(contactID: currentContact.id, imageData: processed)
-          appState?.noteContactsChanged()
-          appState?.refreshConversations()
-        }
+      if let service {
+        try await service.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+      } else if let store {
+        try await store.updateContactAvatar(contactID: currentContact.id, imageData: processed)
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
       }
       guard accepts(context) else { return }
       appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)
@@ -128,14 +126,12 @@ extension ContactDetailState {
     let context = operationContext
     isSavingAvatar = true
     do {
-      try await runWriteCommand(.avatar) {
-        if let service {
-          try await service.updateContactAvatar(contactID: currentContact.id, imageData: nil)
-        } else if let store {
-          try await store.updateContactAvatar(contactID: currentContact.id, imageData: nil)
-          appState?.noteContactsChanged()
-          appState?.refreshConversations()
-        }
+      if let service {
+        try await service.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+      } else if let store {
+        try await store.updateContactAvatar(contactID: currentContact.id, imageData: nil)
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
       }
       guard accepts(context) else { return }
       appState?.avatarStore.invalidate(publicKey: currentContact.publicKey)

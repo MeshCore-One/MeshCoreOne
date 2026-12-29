@@ -60,11 +60,6 @@ final class RoomConversationViewModel {
   @ObservationIgnored var formattingStyle: MessageFormattingStyle?
   @ObservationIgnored var formattedProseCache: [UUID: (prose: String, isFromSelf: Bool, attributed: AttributedString)] = [:]
 
-  #if DEBUG
-    var testBeforeFetchHook: (@MainActor () async throws -> Void)?
-    var testAfterFetchBookkeepingHook: (@MainActor () async throws -> Void)?
-  #endif
-
   /// Error message if any
   var errorMessage: String?
 
@@ -192,9 +187,6 @@ final class RoomConversationViewModel {
 
     let fetched: [RoomMessageDTO]
     do {
-      #if DEBUG
-        try await testBeforeFetchHook?()
-      #endif
       if let roomServerService {
         fetched = try await roomServerService.fetchMessages(sessionID: session.id)
       } else if let dataStore {
@@ -220,9 +212,6 @@ final class RoomConversationViewModel {
     refreshTiledRows()
 
     do {
-      #if DEBUG
-        try await testAfterFetchBookkeepingHook?()
-      #endif
       if let roomServerService {
         try await roomServerService.markAsRead(sessionID: session.id)
         try await dataStore?.markFailedSendsSeen(roomSessionID: session.id)
@@ -318,7 +307,7 @@ final class RoomConversationViewModel {
       // immediately for unread tracking, then coalesce the reload so a
       // burst of incoming room messages triggers one DB sync, not N.
       guard sessionID == session.id,
-            roomID == nil || roomID == session.textRulesID,
+            roomID == nil || roomID == session.id,
             scope.isCurrent else { return }
       appendMessageIfNew(message)
       scheduleCoalescedReload()

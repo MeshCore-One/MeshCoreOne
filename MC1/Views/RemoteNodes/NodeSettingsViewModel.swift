@@ -90,8 +90,7 @@ final class NodeSettingsViewModel {
 
   // MARK: - Contact Info
 
-  /// Firmware limit on the `set owner.info` value length.
-  static let ownerInfoMaxLength = 119
+  static let ownerInfoMaxLength = NodeSettingsResponseParser.settingsLimits.ownerInfoMaxLength
 
   var ownerInfo: String?
   private(set) var originalOwnerInfo: String?
@@ -651,11 +650,9 @@ final class NodeSettingsViewModel {
 
   // MARK: - Shared Validation
 
-  /// Firmware-accepted ranges for the behavior fields; 0 means disabled for
-  /// the two intervals and is validated separately.
-  static let advertIntervalMinutesRange = 60...240
-  static let floodIntervalHoursRange = 3...168
-  static let floodMaxHopsRange = 0...64
+  static let advertIntervalMinutesRange = NodeSettingsResponseParser.settingsLimits.advertIntervalMinutesRange
+  static let floodIntervalHoursRange = NodeSettingsResponseParser.settingsLimits.floodIntervalHoursRange
+  static let floodMaxHopsRange = NodeSettingsResponseParser.settingsLimits.floodMaxHopsRange
 
   struct BehaviorValidationErrors {
     var advertInterval: String?
@@ -671,14 +668,19 @@ final class NodeSettingsViewModel {
     floodInterval: Int?,
     floodMaxHops: Int?
   ) -> BehaviorValidationErrors {
+    let validation = NodeSettingsResponseParser.validateBehaviorFields(
+      advertIntervalMinutes: advertInterval,
+      floodIntervalHours: floodInterval,
+      floodMaxHops: floodMaxHops
+    )
     var errors = BehaviorValidationErrors()
-    if let interval = advertInterval, interval != 0, !advertIntervalMinutesRange.contains(interval) {
+    if validation.advertIntervalInvalid {
       errors.advertInterval = L10n.RemoteNodes.RemoteNodes.Settings.advertIntervalValidation
     }
-    if let interval = floodInterval, interval != 0, !floodIntervalHoursRange.contains(interval) {
+    if validation.floodIntervalInvalid {
       errors.floodInterval = L10n.RemoteNodes.RemoteNodes.Settings.floodIntervalValidation
     }
-    if let hops = floodMaxHops, !floodMaxHopsRange.contains(hops) {
+    if validation.floodMaxHopsInvalid {
       errors.floodMaxHops = L10n.RemoteNodes.RemoteNodes.Settings.floodMaxValidation
     }
     return errors
@@ -693,22 +695,26 @@ final class NodeSettingsViewModel {
     }
   }
 
-  /// Rejects out-of-range coordinates rather than clamping, so a mistyped value surfaces to the
-  /// user instead of firmware silently normalizing it. Ranges and the name byte cap come from
-  /// `PacketBuilder` and `ProtocolLimits`, matching the binary write path.
   static func validateIdentityFields(
     name: String?,
     latitude: Double?,
     longitude: Double?
   ) -> IdentityValidationErrors {
+    let validation = NodeSettingsResponseParser.validateIdentityFields(
+      name: name,
+      latitude: latitude,
+      longitude: longitude
+    )
     var errors = IdentityValidationErrors()
-    if let name, name.utf8.count > ProtocolLimits.maxUsableNameBytes {
-      errors.name = L10n.RemoteNodes.RemoteNodes.Settings.nameValidation(ProtocolLimits.maxUsableNameBytes)
+    if validation.nameTooLong {
+      errors.name = L10n.RemoteNodes.RemoteNodes.Settings.nameValidation(
+        NodeSettingsResponseParser.settingsLimits.maxNodeNameBytes
+      )
     }
-    if let latitude, !latitude.isFinite || !ProtocolLimits.latitudeRange.contains(latitude) {
+    if validation.latitudeOutOfRange {
       errors.latitude = L10n.RemoteNodes.RemoteNodes.Settings.latitudeValidation
     }
-    if let longitude, !longitude.isFinite || !ProtocolLimits.longitudeRange.contains(longitude) {
+    if validation.longitudeOutOfRange {
       errors.longitude = L10n.RemoteNodes.RemoteNodes.Settings.longitudeValidation
     }
     return errors

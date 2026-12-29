@@ -1,13 +1,14 @@
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import StoreKit
 import StoreKitTest
 import SwiftUI
 import Testing
 
 @MainActor
-@Suite("StoreState error mapping")
-struct StoreStateErrorMappingTests {
+@Suite("StoreState reconciliation")
+struct StoreStateReconciliationTests {
   private func freshDefaults() -> UserDefaults {
     UserDefaults(suiteName: "test.\(UUID().uuidString)")!
   }
@@ -16,25 +17,6 @@ struct StoreStateErrorMappingTests {
     let service = StoreService()
     service.shutdown()
     return StoreState(service: service, defaults: defaults ?? freshDefaults())
-  }
-
-  @Test
-  func `every StoreServiceError maps to a non-empty localized message`() {
-    let state = makeState()
-    let cases: [StoreServiceError] = [
-      .productsNotLoaded, .productNotFound(productID: "x"),
-      .purchaseFailed(reason: "boom"), .verificationFailed,
-      .networkUnavailable, .storefrontUnavailable, .unsupported
-    ]
-    for error in cases {
-      #expect(state.localizedMessage(for: error).isEmpty == false)
-    }
-  }
-
-  @Test
-  func `purchaseFailed embeds the underlying reason`() {
-    let state = makeState()
-    #expect(state.localizedMessage(for: .purchaseFailed(reason: "boom")).contains("boom"))
   }
 
   @Test

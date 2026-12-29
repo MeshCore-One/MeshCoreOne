@@ -1,6 +1,7 @@
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 
@@ -35,7 +36,7 @@ struct ConnectionManagerPreferencesTests {
       #expect(store.legacyTextRulesURL?.standardizedFileURL == legacyURL.standardizedFileURL)
       #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
 
-      store.loadTextRules()
+      await store.loadTextRules()
       #expect(!store.isTextRulesLoading)
       #expect(store.textRulesPreference?.rules == [legacyRule])
       #expect(!FileManager.default.fileExists(atPath: expectedRustTextRulesURL.path))
@@ -61,7 +62,7 @@ struct ConnectionManagerPreferencesTests {
       }
 
       let newRule = TextRulesPreference.Rule(phrase: "PHISHING", lookIn: .message, match: .contains)
-      try store.updateTextRules { $0.append(newRule) }
+      try await store.updateTextRules { $0.append(newRule) }
       await Task { @MainActor in }.value
       try await harness.runtime.host.runWrite { _ in }
 
@@ -78,7 +79,7 @@ struct ConnectionManagerPreferencesTests {
         textRulesURL: expectedRustTextRulesURL,
         legacyTextRulesURL: legacyURL
       )
-      reopened.loadTextRules()
+      await reopened.loadTextRules()
       #expect(reopened.textRulesPreference?.rules == [legacyRule, newRule])
 
       harness.bleResponder.enqueueInboundMessages([

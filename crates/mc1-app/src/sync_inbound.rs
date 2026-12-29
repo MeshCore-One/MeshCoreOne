@@ -15,9 +15,8 @@ use mc1_store::backup::dto::{ContactDto, MessageDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::messages::{
-    ChannelMessageSaveOutcome, DirectMessageAdmission, IncomingCanonicalContext,
-    IncomingPathAdmission, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
-    MESSAGE_STATUS_DELIVERED,
+    DirectMessageAdmission, IncomingCanonicalContext, IncomingPathAdmission,
+    MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, MESSAGE_STATUS_DELIVERED,
 };
 use mc1_store::store::reactions::is_channel_datagram;
 use mc1_store::store::{ChannelTextRulesDecision, ChannelTextRulesInput};
@@ -156,7 +155,7 @@ pub(crate) fn new_incoming_message_dto(
 impl AppEngine {
     pub(crate) fn active_inbound_scope(&self) -> Option<(RadioId, String, bool)> {
         let a = self.active.as_ref()?;
-        if a.erase_in_progress || a.is_retiring() {
+        if a.erase_in_progress || (a.is_retiring() && !a.is_flushing_pre_import_queue()) {
             return None;
         }
         Some((
@@ -461,29 +460,7 @@ impl AppEngine {
         dto.sender_node_name = sender_opt.map(ToOwned::to_owned);
         dto.deduplication_key = Some(dedup_key.clone());
         dto.contains_self_mention = self_mention;
-        if let ChannelMessageSaveOutcome::Duplicate(existing_id) =
-            self.store.save_received_channel_message(&dto)?
-        {
-            if let Some(ref path) = rx_ctx.path_nodes {
-                let cctx = IncomingCanonicalContext {
-                    route_type: rx_ctx.route_type.map(i64::from),
-                    region_scope: rx_ctx.region_scope.clone(),
-                    region_scope_matches: rx_ctx.region_scope_matches.clone(),
-                };
-                let admission = self.store.admit_incoming_path(
-                    existing_id,
-                    path,
-                    rx_ctx.path_length_override.unwrap_or(msg.path_length),
-                    msg.snr(),
-                    rx_ctx.rssi,
-                    f64::from(clock.unix.0),
-                    None,
-                    Some(&cctx),
-                )?;
-                emit_incoming_path_admission(admission, existing_id, true, fx);
-            }
-            return Ok(());
-        }
+        let _ = self.store.save_received_channel_message(&dto)?;
         for entry in matching_rx.iter().skip(1) {
             self.admit_rx_entry_path(dto.id, entry, fx)?;
         }

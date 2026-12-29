@@ -21,21 +21,20 @@ final class GlobalChatSearchState {
 
   @ObservationIgnored private let debounceDuration: Duration
   @ObservationIgnored private let singleCharacterDebounceDuration: Duration
+  @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored private var searchGeneration: UInt64 = 0
   @ObservationIgnored private var searchTask: Task<Void, Never>?
   @ObservationIgnored private var lastQueryText = ""
   @ObservationIgnored private var lastFilter: ChatFilter = .all
 
-  #if DEBUG
-    @ObservationIgnored var testBeforeSearchHook: (@MainActor () async -> Void)?
-  #endif
-
   init(
     debounceDuration: Duration = GlobalChatSearchState.defaultDebounceDuration,
-    singleCharacterDebounceDuration: Duration = GlobalChatSearchState.singleCharacterDebounceDuration
+    singleCharacterDebounceDuration: Duration = GlobalChatSearchState.singleCharacterDebounceDuration,
+    clock: (any Clock<Duration>)? = nil
   ) {
     self.debounceDuration = debounceDuration
     self.singleCharacterDebounceDuration = singleCharacterDebounceDuration
+    self.clock = clock ?? ContinuousClock()
   }
 
   func configure(
@@ -114,7 +113,7 @@ final class GlobalChatSearchState {
       debounceDuration
     }
 
-    searchTask = Task { @MainActor [weak self] in
+    searchTask = Task { @MainActor [weak self, clock] in
       defer {
         if let self, generation == searchGeneration {
           isSearching = false
@@ -122,14 +121,9 @@ final class GlobalChatSearchState {
       }
 
       if delay > .zero {
-        try? await Task.sleep(for: delay)
+        try? await clock.sleep(for: delay)
       }
       guard let self, !Task.isCancelled, generation == searchGeneration else { return }
-
-      #if DEBUG
-        await testBeforeSearchHook?()
-        guard !Task.isCancelled, generation == searchGeneration else { return }
-      #endif
 
       guard let dataStore = dataStoreProvider(),
             let radioID = currentRadioIDProvider() else {

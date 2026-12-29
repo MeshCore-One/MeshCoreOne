@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -12,34 +13,21 @@ struct ChatTimelineOpeningCancellationTests {
     static let channelIndex: UInt8 = 1
   }
 
-  enum Cancellation: Sendable {
-    case fetchError
-    case task
-  }
-
   enum Retry: Sendable {
     case loaded
     case failed
     case noUnread
   }
 
-  private enum FetchError: Error {
-    case failed
-  }
-
-  @Test(arguments: [
-    (Cancellation.fetchError, Retry.loaded),
-    (.task, .loaded),
-    (.fetchError, .failed),
-    (.fetchError, .noUnread),
-  ])
+  @Test(arguments: [Retry.loaded, .failed, .noUnread])
   func `cancelled first unread open withholds cached items until a terminal retry`(
-    cancellation: Cancellation, retry: Retry
+    retry: Retry
   ) async throws {
     let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
     let radioID = UUID()
-    let channel = makeChannel(radioID: radioID)
-    try await store.saveChannel(channel)
+    let seededChannel = makeChannel(radioID: radioID)
+    try await store.saveChannel(seededChannel)
+    let channel = try #require(try await store.fetchChannel(radioID: radioID, index: Metrics.channelIndex))
     for index in 0..<(Metrics.readCount + Metrics.unreadCount) {
       let timestamp = Metrics.timestamp + UInt32(index)
       try await store.saveMessage(MessageDTO.testFixture(
@@ -63,21 +51,15 @@ struct ChatTimelineOpeningCancellationTests {
     await coordinator.buildItemsTask?.value
     prime.releaseOwnership()
 
+    var activeStore: PersistenceStore = store
     let timeline = ChatTimeline(role: .interactive)
     timeline.stageOpen(.channel(channel))
-    timeline.bind(coordinator, dataStore: { store }, senderTables: { .empty }, postApply: nil)
+    timeline.bind(coordinator, dataStore: { activeStore }, senderTables: { .empty }, postApply: nil)
     try #require(timeline.items.isEmpty == false)
     try #require(timeline.firstSnapshot == .withhold)
 
-    switch cancellation {
-    case .fetchError:
-      timeline.testPopulateFetchError = CancellationError()
-    case .task:
-      coordinator.testPopulateAfterFetchHook = {
-        withUnsafeCurrentTask { $0?.cancel() }
-      }
-    }
-    let cancelled = await Task {
+    let cancelled = await Task { @MainActor in
+      withUnsafeCurrentTask { $0?.cancel() }
       let outcome = await timeline.open(.channel(channel), populateMode: .refreshWindow)
       if case .cancelled = outcome { return true }
       return false
@@ -87,13 +69,11 @@ struct ChatTimelineOpeningCancellationTests {
     #expect(timeline.firstSnapshot == .withhold,
             "A cancelled first open must not present cached items at the bottom before its retry")
 
-    timeline.testPopulateFetchError = nil
-    coordinator.testPopulateAfterFetchHook = nil
     switch retry {
     case .loaded:
       break
     case .failed:
-      timeline.testPopulateFetchError = FetchError.failed
+      activeStore = RustDataStore(host: nil)
     case .noUnread:
       try await store.clearChannelUnreadCount(channelID: channel.id)
     }

@@ -38,10 +38,14 @@ fn discovered_nodes_cap_stale_received_at_and_clear() {
     let nodes = store.fetch_discovered_nodes(rid).unwrap();
     assert_eq!(nodes.len(), MAX_DISCOVERED_NODES);
     let stale = store
-        .upsert_discovered_node(rid, &frames[1].0, 1.0)
+        .batch_upsert_discovered_nodes(rid, &[(&frames[1].0, 1.0)])
+        .unwrap()
+        .pop()
         .unwrap();
     assert_eq!(stale.0.last_heard, 11.0);
-    store.delete_discovered_node(nodes[0].id).unwrap();
+    store
+        .delete_discovered_node_by_public_key(rid, &nodes[0].public_key)
+        .unwrap();
     store.clear_discovered_nodes(rid).unwrap();
     assert!(store.fetch_discovered_nodes(rid).unwrap().is_empty());
 }
@@ -239,7 +243,7 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
     store.save_contact_from_frame(rid, &frame_existing).unwrap();
     store.save_contact_from_frame(rid, &frame_fresh).unwrap();
     store
-        .upsert_discovered_node(rid, &frame_existing, 10_000.0)
+        .batch_upsert_discovered_nodes(rid, &[(&frame_existing, 10_000.0)])
         .unwrap();
 
     let before = store.fetch_discovered_nodes(rid).unwrap();

@@ -83,7 +83,6 @@ pub fn contact_row(id: UuidBytes, rid: UuidBytes, pk: Vec<u8>) -> ContactMigrati
     ContactMigrationRow {
         id,
         radio_id: rid,
-        text_rules_override: "inherit".to_owned(),
         public_key: pk,
         name: "Peer".to_owned(),
         type_raw_value: 1,
@@ -115,7 +114,6 @@ pub fn channel_row(id: UuidBytes, rid: UuidBytes, idx: u8) -> ChannelMigrationRo
     ChannelMigrationRow {
         id,
         radio_id: rid,
-        text_rules_override: "inherit".to_owned(),
         channel_index: idx,
         name: format!("Ch{idx}"),
         secret: vec![0xAA; 16],
@@ -210,7 +208,6 @@ pub fn session_row(id: UuidBytes, rid: UuidBytes, pk: Vec<u8>) -> RemoteNodeSess
     RemoteNodeSessionMigrationRow {
         id,
         radio_id: rid,
-        text_rules_override: "custom".to_owned(),
         public_key: pk,
         name: "Room".to_owned(),
         role_raw_value: 2,

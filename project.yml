@@ -109,11 +109,11 @@ targets:
     platform: iOS
     sources:
       - path: MC1Tests
-      - path: MC1Services/Tests/MC1ServicesTests/Mocks/MockBLEStateMachine.swift
-      - path: MC1Services/Tests/MC1ServicesTests/Helpers/TestRustSupport.swift
-      - path: MC1Services/Tests/MC1ServicesTests/Helpers/TestWireProtocol.swift
     dependencies:
       - target: MC1
+      - package: MC1Services
+        products:
+          - MC1TestSupport
     settings:
       base:
         INFOPLIST_FILE: MC1Tests/Info.plist

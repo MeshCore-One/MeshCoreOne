@@ -33,12 +33,7 @@ extension AppState {
     } catch {
       guard connectionUI.pairingFailureEpisodeID == episodeID,
             let failure = currentConnectionFailure(error) else { return }
-      if case BLEError.deviceConnectedToOtherApp = failure {
-        connectionUI.failedPairingDeviceID = nil
-        connectionUI.presentPairingFailure(.deviceConnectedToOtherApp(deviceID: deviceID))
-      } else {
-        connectionUI.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: failure))
-      }
+      connectionUI.presentPairingFailure(.connectionFailed(deviceID: deviceID, underlying: failure))
     }
   }
 
@@ -72,15 +67,7 @@ extension AppState {
       throw CancellationError()
     }
     connectionLinkSwitch = nil
-    #if DEBUG
-      if let powerOffEndActivityOverride {
-        await powerOffEndActivityOverride()
-      } else {
-        await liveActivityManager.endActivity()
-      }
-    #else
-      await liveActivityManager.endActivity()
-    #endif
+    await liveActivityManager.endActivity()
     guard connectionManager.isCurrent(receipt),
           connectionManager.services == nil || connectionManager.services === originalServices else {
       throw CancellationError()
@@ -88,17 +75,16 @@ extension AppState {
     tearDownAppStateSessionState()
   }
 
-  /// Connect to a device via WiFi/TCP.
   @discardableResult
-  func connectViaWiFi(host: String, port: UInt16, forceFullSync: Bool = false) async throws -> ConnectionResult {
+  func connectViaWiFi(host: String, port: UInt16) async throws -> ConnectionResult {
     connectionUI.hideDisconnectedPill()
-    return try await connectionManager.connectViaWiFi(host: host, port: port, forceFullSync: forceFullSync)
+    return try await connectionManager.connectViaWiFi(host: host, port: port)
   }
 
   @discardableResult
-  func connectViaBluetooth(peripheralID: UUID, forceFullSync: Bool = false) async throws -> ConnectionResult {
+  func connectViaBluetooth(peripheralID: UUID) async throws -> ConnectionResult {
     connectionUI.hideDisconnectedPill()
-    return try await connectionManager.connectViaBluetooth(peripheralID: peripheralID, forceFullSync: forceFullSync)
+    return try await connectionManager.connectViaBluetooth(peripheralID: peripheralID)
   }
 
   /// Starts one link switch. A declined start does not connect and does not change the token.
@@ -194,7 +180,7 @@ extension AppState {
       await updateLocationFromGPS(source: source, allowLocationPrompt: allowLocationPrompt)
     }
     guard let advertisementService = services?.advertisementService else {
-      throw AdvertisementError.notConnected
+      throw MeshCoreError.notConnected
     }
     try await advertisementService.sendSelfAdvertisement(flood: flood)
   }

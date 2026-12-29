@@ -42,19 +42,14 @@ struct RxLogEntryDTOChannelTextTests {
     packetPayload: Data = Data(),
     decodedText: String? = nil
   ) -> RxLogEntryDTO {
-    let parsed = ParsedRxLogData(
-      snr: nil,
-      rssi: nil,
-      rawPayload: packetPayload,
+    RxLogEntryDTO(
+      radioID: UUID(),
       routeType: .flood,
       payloadType: payloadType,
-      payloadVersion: 0,
+      packetPayload: packetPayload,
+      rawPayload: packetPayload,
       payloadTypeBits: payloadType.rawValue & 0x0F,
-      transportCode: nil,
-      pathLength: 0,
-      pathNodes: [],
-      packetPayload: packetPayload
+      decodedText: decodedText
     )
-    return RxLogEntryDTO(radioID: UUID(), from: parsed, decodedText: decodedText)
   }
 }

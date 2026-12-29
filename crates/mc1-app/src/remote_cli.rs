@@ -17,7 +17,7 @@ use crate::types::{EngineClock, EngineEffect, SecretString};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::rooms::{REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_ADMIN};
-use mc1_store::{LogRedaction, mc1_log};
+use mc1_store::{log_redaction, mc1_log};
 use meshcore::protocol_limits::MAX_DIRECT_MESSAGE_LENGTH;
 use meshcore::{
     CliResponse, Command, InboundPacket, TextType, is_plausible_response, is_read_only_query,
@@ -204,29 +204,20 @@ impl AppEngine {
         if session.permission_level != ROOM_PERMISSION_ADMIN {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::PermissionDenied));
         }
-        let is_sensor = session.role == REMOTE_NODE_ROLE_SENSOR;
-        let is_space_only_blank =
-            !raw_command.as_str().is_empty() && raw_command.as_str().bytes().all(|b| b == b' ');
         let rewritten = SecretString::from(rewrite_remote_cli_command(
             raw_command.as_str(),
             i64::from(clock.unix.0),
         ));
-        if is_remote_region_load_command(raw_command.as_str())
-            || is_remote_region_load_command(rewritten.as_str())
-        {
+        if is_remote_region_load_command(raw_command.as_str()) {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::InvalidInput));
         }
-        let sensor_check_input = if is_space_only_blank {
-            raw_command.as_str()
-        } else {
-            rewritten.as_str()
-        };
-        if is_sensor && let Err(err) = validate_sensor_command(sensor_check_input) {
+        if session.role == REMOTE_NODE_ROLE_SENSOR
+            && let Err(err) = validate_sensor_command(raw_command.as_str())
+        {
             return emit_cli_done(fx, op_id, public_key, Err(err));
         }
         let is_no_reply = classify_no_reply_command(rewritten.as_str()).is_some();
-        let is_secret = is_secret_cli_command(raw_command.as_str())
-            || is_secret_cli_command(rewritten.as_str());
+        let is_secret = is_secret_cli_command(raw_command.as_str());
         let op = QueuedCliOp {
             op_id,
             radio_id,
@@ -240,7 +231,7 @@ impl AppEngine {
             } else {
                 timeout_ms.unwrap_or(DEFAULT_CLI_TIMEOUT_MS)
             },
-            accepts_any_response: is_sensor || accepts_any_response,
+            accepts_any_response,
             is_no_reply,
         };
         self.with_sq(clock, fx, |this, cx| this.enqueue_or_start_cli_op(op, cx))
@@ -325,7 +316,7 @@ impl AppEngine {
         let prefix6 = op.prefix6();
         let stripped = strip_leading_cli_spaces(op.command.as_str());
         let is_blank = op.raw_command.as_str().trim().is_empty();
-        mc1_log!(Level::INFO, "sending remote CLI command", pub cmd = %LogRedaction::cli_command(stripped));
+        mc1_log!(Level::INFO, "sending remote CLI command", pub cmd = %log_redaction::cli_command(stripped));
         let Some(active) = self.active.as_mut() else {
             return emit_cli_done(cx.fx, op.op_id, op.public_key, Err(OpError::NotConnected));
         };
@@ -460,8 +451,16 @@ impl AppEngine {
         let Some(ex) = self.take_cli(sender_prefix) else {
             return Ok(());
         };
-        // Log response byte length only; replies can contain secrets (e.g. get guest.password).
-        mc1_log!(Level::INFO, "received remote CLI response", pub len = response_body.len());
+        mc1_log!(
+            Level::INFO,
+            "received remote CLI response",
+            pub len = response_body.len(),
+            pub reply = %log_redaction::cli_response(
+                &response_body,
+                Some(ex.op.raw_command.as_str()),
+                log_redaction::MAX_UNREDACTED_CMD_GRAPHEMES,
+            )
+        );
         let attempted_flood_recovery = match ex.stage {
             CliExchangeStage::WaitingReply {
                 attempted_flood_recovery,

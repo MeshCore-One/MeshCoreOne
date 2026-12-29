@@ -17,6 +17,199 @@ struct OscLayer {
 }
 
 #[derive(Debug, Clone)]
+enum PitchMod {
+    None,
+    FastArp(FastArp),
+    Glide { cents_start: f64, samples: usize },
+    Bend { cents_current: f64, coeff: f64 },
+}
+
+impl PitchMod {
+    fn new(
+        fast_arp: Option<FastArp>,
+        from_pitch: Option<u8>,
+        pitch: u8,
+        duration: f64,
+        sample_rate: f64,
+        recipe: &InstrumentRecipe,
+    ) -> Self {
+        if let Some(arp) = fast_arp {
+            return if arp.semitone_offsets.is_empty() {
+                Self::None
+            } else {
+                Self::FastArp(arp)
+            };
+        }
+        if let Some(fp) = from_pitch
+            && fp != pitch
+        {
+            let semis = i32::from(fp) - i32::from(pitch);
+            let cents_start = f64::from(semis) * ActiveVoice::CENTS_PER_SEMITONE;
+            let g_time = (ActiveVoice::GLIDE_BASE_SECONDS
+                + ActiveVoice::GLIDE_PER_SEMITONE * f64::from(semis.abs()))
+            .min(ActiveVoice::MAX_GLIDE_SECONDS)
+            .min(duration * 0.5);
+            let samples = ((g_time * sample_rate).round() as usize).max(1);
+            return Self::Glide {
+                cents_start,
+                samples,
+            };
+        }
+        if recipe.has_bend() {
+            return Self::Bend {
+                cents_current: f64::from(recipe.bend_semitones) * ActiveVoice::CENTS_PER_SEMITONE,
+                coeff: AudioCurves::exp_target_coeff(
+                    f64::from(recipe.bend_time) / 3.0,
+                    sample_rate,
+                ),
+            };
+        }
+        Self::None
+    }
+
+    fn cents_at(&mut self, idx: usize, sample_rate: f64) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::FastArp(fast_arp) => {
+                let elapsed_seconds = (idx as f64) / sample_rate;
+                let raw_step = (elapsed_seconds / fast_arp.step_seconds).floor() as usize;
+                let step_index = raw_step.min(SynthConstants::MAX_FAST_ARP_STEPS - 1);
+                let semitones =
+                    fast_arp.semitone_offsets[step_index % fast_arp.semitone_offsets.len()];
+                f64::from(semitones) * ActiveVoice::CENTS_PER_SEMITONE
+            }
+            Self::Glide {
+                cents_start,
+                samples,
+            } if idx < *samples => *cents_start * (1.0 - (idx as f64) / (*samples as f64)),
+            Self::Glide { .. } => 0.0,
+            Self::Bend {
+                cents_current,
+                coeff,
+            } if *cents_current != 0.0 => {
+                let current = *cents_current;
+                *cents_current += (0.0 - *cents_current) * *coeff;
+                current
+            }
+            Self::Bend { .. } => 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum VoiceFilter {
+    None,
+    Static(Biquad),
+    FadeSweep {
+        main: Biquad,
+        bright: Biquad,
+        bright_weight: f64,
+        coeff: f64,
+    },
+    CutoffSweep {
+        filter: Biquad,
+        kind: BiquadKind,
+        q: f64,
+        current_cutoff: f64,
+        target_cutoff: f64,
+        coeff: f64,
+    },
+}
+
+impl VoiceFilter {
+    fn new(base_freq: f64, sample_rate: f64, recipe: &InstrumentRecipe) -> Self {
+        if recipe.lowpass_multiplier <= 0.0 {
+            return Self::None;
+        }
+        let lowpass_offset = if recipe.is_bandpass {
+            0.0
+        } else {
+            SynthConstants::LOWPASS_OFFSET_HZ
+        };
+        let cut = (base_freq * f64::from(recipe.lowpass_multiplier) + lowpass_offset)
+            .min(SynthConstants::LOWPASS_CEILING_HZ);
+        let kind = if recipe.is_bandpass {
+            BiquadKind::Bandpass
+        } else {
+            BiquadKind::Lowpass
+        };
+        let q = f64::from(
+            recipe
+                .resonance
+                .unwrap_or(if recipe.is_bandpass { 1.0 } else { 0.7 }),
+        );
+        if recipe.filter_env_amount == 0.0 {
+            return Self::Static(Biquad::new(kind, cut, q, sample_rate));
+        }
+        let coeff =
+            AudioCurves::exp_target_coeff(f64::from(recipe.filter_env_time) / 3.0, sample_rate);
+        let opened = cut * (1.0 + f64::from(recipe.filter_env_amount));
+        let bright_cut = opened.clamp(
+            SynthConstants::MINIMUM_CUTOFF_HZ,
+            SynthConstants::OPENED_LOWPASS_CEILING_HZ,
+        );
+        if recipe.uses_fade_sweep() {
+            Self::FadeSweep {
+                main: Biquad::new(kind, cut, q, sample_rate),
+                bright: Biquad::new(kind, bright_cut, q, sample_rate),
+                bright_weight: 1.0,
+                coeff,
+            }
+        } else {
+            Self::CutoffSweep {
+                filter: Biquad::new(kind, bright_cut, q, sample_rate),
+                kind,
+                q,
+                current_cutoff: bright_cut,
+                target_cutoff: cut,
+                coeff,
+            }
+        }
+    }
+
+    fn process(&mut self, signal: f32, idx: usize, sample_rate: f64) -> f32 {
+        match self {
+            Self::None => signal,
+            Self::Static(filter) => filter.process(signal),
+            Self::FadeSweep {
+                main,
+                bright,
+                bright_weight,
+                coeff,
+            } => {
+                let bright_out = bright.process(signal);
+                let dark_out = main.process(signal);
+                let bw = *bright_weight as f32;
+                *bright_weight += (0.0 - *bright_weight) * *coeff;
+                bright_out * bw + dark_out * (1.0 - bw)
+            }
+            Self::CutoffSweep {
+                filter,
+                kind,
+                q,
+                current_cutoff,
+                target_cutoff,
+                coeff,
+            } => {
+                *current_cutoff += (*target_cutoff - *current_cutoff) * *coeff;
+                if (idx & ActiveVoice::FILTER_SWEEP_UPDATE_MASK) == 0 {
+                    filter.configure(*kind, *current_cutoff, *q, sample_rate);
+                }
+                filter.process(signal)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NoiseBurst {
+    filter: Biquad,
+    env: f64,
+    coeff: f64,
+    cursor: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct ActiveVoice {
     pub mix_gain: f32,
     recipe: &'static InstrumentRecipe,
@@ -40,26 +233,11 @@ pub struct ActiveVoice {
     partial_env: f64,
     partial_coeff: f64,
 
-    fast_arp: Option<FastArp>,
-    glide_cents_start: f64,
-    glide_samples: usize,
-    bend_cents_current: f64,
-    bend_coeff: f64,
+    pitch_mod: PitchMod,
     fm_coeff: f64,
     fm_depth_ratio: f64,
-
-    main_filter: Option<Biquad>,
-    bright_filter: Option<Biquad>,
-    fade_bright_weight: f64,
-    fade_sweep_coeff: f64,
-    current_sweep_cutoff: f64,
-    target_cutoff: f64,
-    sweep_coeff: f64,
-
-    noise_burst_filter: Option<Biquad>,
-    noise_burst_env: f64,
-    noise_burst_coeff: f64,
-    noise_burst_cursor: usize,
+    filter: VoiceFilter,
+    noise_burst: Option<NoiseBurst>,
     pitched_noise_acc_phase: f64,
 
     echo_buffer: Vec<f32>,
@@ -170,30 +348,7 @@ impl ActiveVoice {
             });
         }
 
-        let (glide_cents_start, glide_samples, bend_cents_current, bend_coeff) =
-            if fast_arp.is_some() {
-                (0.0, 0, 0.0, 0.0)
-            } else if let Some(fp) = from_pitch
-                && fp != pitch
-            {
-                let semis = i32::from(fp) - i32::from(pitch);
-                let cents = f64::from(semis) * Self::CENTS_PER_SEMITONE;
-                let g_time = (Self::GLIDE_BASE_SECONDS
-                    + Self::GLIDE_PER_SEMITONE * f64::from(semis.abs()))
-                .min(Self::MAX_GLIDE_SECONDS)
-                .min(duration * 0.5);
-                let g_samples = ((g_time * sample_rate).round() as usize).max(1);
-                (cents, g_samples, 0.0, 0.0)
-            } else if recipe.has_bend() {
-                (
-                    0.0,
-                    0,
-                    f64::from(recipe.bend_semitones) * Self::CENTS_PER_SEMITONE,
-                    AudioCurves::exp_target_coeff(f64::from(recipe.bend_time) / 3.0, sample_rate),
-                )
-            } else {
-                (0.0, 0, 0.0, 0.0)
-            };
+        let pitch_mod = PitchMod::new(fast_arp, from_pitch, pitch, duration, sample_rate, recipe);
 
         let fm_coeff = if recipe.has_fm() {
             AudioCurves::exp_target_coeff(f64::from(recipe.fm_decay) / 3.0, sample_rate)
@@ -202,68 +357,29 @@ impl ActiveVoice {
         };
         let fm_depth_ratio = f64::from(recipe.fm_index);
 
-        let partial_env = if recipe.has_percussive_partial() {
-            f64::from(recipe.partial_level)
-        } else {
-            0.0
-        };
-        let partial_coeff = if recipe.has_percussive_partial() {
-            AudioCurves::exp_target_coeff(f64::from(recipe.partial_decay) / 3.0, sample_rate)
-        } else {
-            0.0
-        };
-
-        let lowpass_offset = if recipe.is_bandpass {
-            0.0
-        } else {
-            SynthConstants::LOWPASS_OFFSET_HZ
-        };
-        let cut = (base_freq * f64::from(recipe.lowpass_multiplier) + lowpass_offset)
-            .min(SynthConstants::LOWPASS_CEILING_HZ);
-        let fade_sweep_coeff =
-            AudioCurves::exp_target_coeff(f64::from(recipe.filter_env_time) / 3.0, sample_rate);
-
-        let mut main_filter = None;
-        let mut bright_filter = None;
-        let mut current_sweep_cutoff = 0.0;
-        if recipe.lowpass_multiplier > 0.0 {
-            let kind = if recipe.is_bandpass {
-                BiquadKind::Bandpass
-            } else {
-                BiquadKind::Lowpass
-            };
-            let q =
-                f64::from(
-                    recipe
-                        .resonance
-                        .unwrap_or(if recipe.is_bandpass { 1.0 } else { 0.7 }),
-                );
-            let opened = cut * (1.0 + f64::from(recipe.filter_env_amount));
-            let bright_cut = opened.clamp(
-                SynthConstants::MINIMUM_CUTOFF_HZ,
-                SynthConstants::OPENED_LOWPASS_CEILING_HZ,
-            );
-            if recipe.filter_env_amount != 0.0 && recipe.uses_fade_sweep() {
-                bright_filter = Some(Biquad::new(kind, bright_cut, q, sample_rate));
-                main_filter = Some(Biquad::new(kind, cut, q, sample_rate));
-            } else if recipe.filter_env_amount != 0.0 {
-                current_sweep_cutoff = bright_cut;
-                main_filter = Some(Biquad::new(kind, bright_cut, q, sample_rate));
-            } else {
-                main_filter = Some(Biquad::new(kind, cut, q, sample_rate));
-            }
-        }
-
-        let (noise_burst_filter, noise_burst_env, noise_burst_coeff) = if recipe.has_noise_burst() {
-            let nz_freq = (base_freq * f64::from(recipe.noise_filter_multiplier)).min(15_000.0);
+        let (partial_env, partial_coeff) = if recipe.has_percussive_partial() {
             (
-                Some(Biquad::new(BiquadKind::Bandpass, nz_freq, 0.8, sample_rate)),
-                f64::from(recipe.noise_level),
-                AudioCurves::exp_target_coeff(f64::from(recipe.noise_decay) / 3.0, sample_rate),
+                f64::from(recipe.partial_level),
+                AudioCurves::exp_target_coeff(f64::from(recipe.partial_decay) / 3.0, sample_rate),
             )
         } else {
-            (None, 0.0, 0.0)
+            (0.0, 0.0)
         };
+
+        let filter = VoiceFilter::new(base_freq, sample_rate, recipe);
+
+        let noise_burst = recipe.has_noise_burst().then(|| {
+            let nz_freq = (base_freq * f64::from(recipe.noise_filter_multiplier)).min(15_000.0);
+            NoiseBurst {
+                filter: Biquad::new(BiquadKind::Bandpass, nz_freq, 0.8, sample_rate),
+                env: f64::from(recipe.noise_level),
+                coeff: AudioCurves::exp_target_coeff(
+                    f64::from(recipe.noise_decay) / 3.0,
+                    sample_rate,
+                ),
+                cursor: noise_offset,
+            }
+        });
 
         let echo_buffer = if recipe.has_echo() {
             let delay_samples =
@@ -294,24 +410,11 @@ impl ActiveVoice {
             partial_phase: 0.0,
             partial_env,
             partial_coeff,
-            fast_arp,
-            glide_cents_start,
-            glide_samples,
-            bend_cents_current,
-            bend_coeff,
+            pitch_mod,
             fm_coeff,
             fm_depth_ratio,
-            main_filter,
-            bright_filter,
-            fade_bright_weight: 1.0,
-            fade_sweep_coeff,
-            current_sweep_cutoff,
-            target_cutoff: cut,
-            sweep_coeff: fade_sweep_coeff,
-            noise_burst_filter,
-            noise_burst_env,
-            noise_burst_coeff,
-            noise_burst_cursor: noise_offset,
+            filter,
+            noise_burst,
             pitched_noise_acc_phase: 0.0,
             echo_buffer,
             echo_cursor: 0,
@@ -336,58 +439,26 @@ impl ActiveVoice {
         let pitch_ratio = self.compute_pitch_ratio(idx);
         let mut signal = self.synthesize_source(pitch_ratio, noise);
 
-        if self.noise_burst_env > 1e-6
-            && let Some(filter) = &mut self.noise_burst_filter
+        if let Some(burst) = &mut self.noise_burst
+            && burst.env > 1e-6
         {
             let sample = if noise.is_empty() {
                 0.0
             } else {
-                let s = noise[self.noise_burst_cursor % noise.len()];
-                self.noise_burst_cursor = self.noise_burst_cursor.wrapping_add(1);
+                let s = noise[burst.cursor % noise.len()];
+                burst.cursor = burst.cursor.wrapping_add(1);
                 s
             };
-            let filtered_noise = filter.process(sample);
-            signal += filtered_noise * (self.noise_burst_env as f32);
-            let target = if idx < self.end_sample {
-                f64::from(self.recipe.noise_level) * 0.35
+            signal += burst.filter.process(sample) * (burst.env as f32);
+            let (target, coeff) = if idx < self.end_sample {
+                (f64::from(self.recipe.noise_level) * 0.35, burst.coeff)
             } else {
-                0.0
+                (0.0, self.release_coeff)
             };
-            let coeff = if idx < self.end_sample {
-                self.noise_burst_coeff
-            } else {
-                self.release_coeff
-            };
-            self.noise_burst_env += (target - self.noise_burst_env) * coeff;
+            burst.env += (target - burst.env) * coeff;
         }
 
-        if let (Some(bright), Some(main)) = (&mut self.bright_filter, &mut self.main_filter) {
-            let bright_out = bright.process(signal);
-            let dark_out = main.process(signal);
-            let bw = self.fade_bright_weight as f32;
-            signal = bright_out * bw + dark_out * (1.0 - bw);
-            self.fade_bright_weight += (0.0 - self.fade_bright_weight) * self.fade_sweep_coeff;
-        } else if let Some(main) = &mut self.main_filter {
-            if self.recipe.filter_env_amount != 0.0 {
-                self.current_sweep_cutoff +=
-                    (self.target_cutoff - self.current_sweep_cutoff) * self.sweep_coeff;
-                if (idx & Self::FILTER_SWEEP_UPDATE_MASK) == 0 {
-                    let kind = if self.recipe.is_bandpass {
-                        BiquadKind::Bandpass
-                    } else {
-                        BiquadKind::Lowpass
-                    };
-                    let q =
-                        f64::from(self.recipe.resonance.unwrap_or(if self.recipe.is_bandpass {
-                            1.0
-                        } else {
-                            0.7
-                        }));
-                    main.configure(kind, self.current_sweep_cutoff, q, self.sample_rate);
-                }
-            }
-            signal = main.process(signal);
-        }
+        signal = self.filter.process(signal, idx, self.sample_rate);
 
         if self.recipe.drive > 0.0 {
             let norm = self.recipe.drive.tanh();
@@ -419,24 +490,7 @@ impl ActiveVoice {
     }
 
     fn compute_pitch_ratio(&mut self, idx: usize) -> f64 {
-        let mut cents = 0.0;
-        if let Some(fast_arp) = &self.fast_arp
-            && !fast_arp.semitone_offsets.is_empty()
-        {
-            let elapsed_seconds = (idx as f64) / self.sample_rate;
-            let raw_step = (elapsed_seconds / fast_arp.step_seconds).floor() as usize;
-            let step_index = raw_step.min(SynthConstants::MAX_FAST_ARP_STEPS - 1);
-            let semitones = fast_arp.semitone_offsets[step_index % fast_arp.semitone_offsets.len()];
-            cents += f64::from(semitones) * Self::CENTS_PER_SEMITONE;
-        } else if self.glide_samples > 0 {
-            if idx < self.glide_samples {
-                cents +=
-                    self.glide_cents_start * (1.0 - (idx as f64) / (self.glide_samples as f64));
-            }
-        } else if self.bend_cents_current != 0.0 {
-            cents += self.bend_cents_current;
-            self.bend_cents_current += (0.0 - self.bend_cents_current) * self.bend_coeff;
-        }
+        let mut cents = self.pitch_mod.cents_at(idx, self.sample_rate);
 
         if self.recipe.has_vibrato() {
             self.vib_phase =

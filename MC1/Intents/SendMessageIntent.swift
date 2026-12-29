@@ -169,28 +169,16 @@ struct SendMessageIntent: AppIntent {
       senderName: nodeName
     )
 
-    let admission: ChatSendAdmission
     do {
       switch recipient {
       case let .contact(dto):
-        admission = try await services.chatSendQueueService.enqueueDirectMessage(text: message, to: dto)
+        _ = try await services.messageService.enqueueDirectMessage(text: message, to: dto)
       case let .channel(dto):
-        admission = try await services.chatSendQueueService.enqueueChannelMessage(
-          text: message,
-          to: dto,
-          localNodeName: appState.connectedDevice?.nodeName
-        )
+        _ = try await services.messageService.enqueueChannelMessage(text: message, to: dto)
       }
     } catch {
       throw mapToIntentError(error)
     }
-
-    if case let .enqueueFailed(_, error) = admission {
-      throw mapToIntentError(error)
-    }
-    // A headless send never crosses the chat view model that an in-app send
-    // refreshes through, so announce the change here or the Chats list keeps
-    // its cached preview until an unrelated reload fires.
     appState.refreshConversations()
     return .queued
   }

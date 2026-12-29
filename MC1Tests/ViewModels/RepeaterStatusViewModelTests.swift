@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("RepeaterStatusViewModel Enrichment Tests")
@@ -24,7 +25,7 @@ struct RepeaterStatusViewModelTests {
   }
 
   private func createTestService() async throws -> TestContext {
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     await transport.setContact(MeshContact(
       id: testPublicKey.hexString,
       publicKey: testPublicKey,

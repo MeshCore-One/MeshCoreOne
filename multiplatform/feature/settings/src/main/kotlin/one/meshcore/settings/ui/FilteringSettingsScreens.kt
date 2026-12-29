@@ -89,8 +89,8 @@ internal fun BlocksAndFiltersScreen(
     val loading by store.isLoading.collectAsStateWithLifecycle()
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var inventory by remember(store) { mutableStateOf<List<TextRulesPreference.Conversation>>(emptyList()) }
-    val blocked by remember(store) { store.recentlyBlocked.catch { emit(emptyList()) } }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val blockedCount by remember(store) { store.recentlyBlockedCount.catch { emit(0) } }
+        .collectAsStateWithLifecycle(initialValue = 0)
     val loadFailed = stringResource(R.string.localizable_common_error_failed_to_load)
     LaunchedEffect(store) {
         try {
@@ -123,7 +123,7 @@ internal fun BlocksAndFiltersScreen(
                     onClick = onOpenRecentlyBlocked,
                     shapes = ListItemDefaults.segmentedShapes(index = 0, count = 3),
                     colors = segmentedColors,
-                    trailingContent = { Text(blocked.size.toString()) },
+                    trailingContent = { Text(blockedCount.toString()) },
                 ) {
                     Text(stringResource(R.string.settings_text_rules_archive_title))
                 }

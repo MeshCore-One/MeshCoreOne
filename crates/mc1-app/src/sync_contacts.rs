@@ -1,24 +1,73 @@
 use crate::engine::AppEngine;
-use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, Lq};
+use crate::error::{AppRes, CmdOut, Cx, Lq};
 use crate::link_dispatch::CommandTag;
-use crate::link_types::SessionError;
 use crate::radio_link::{CommandOutput, ContactFetchResult};
 use crate::sync::{ActiveSyncWork, SyncRunStage};
 use crate::types::{
-    AdoptedContactMessages, AdvertContactSyncOutcome, ContactWatermarkKind, EngineClock,
-    EngineEffect, INCREMENTAL_SINCE_OVERLAP_SECS, NO_CONTACT_WATERMARK, SyncPhaseStatus,
+    AdoptedContactMessages, ContactWatermarkKind, EngineClock, EngineEffect,
+    INCREMENTAL_SINCE_OVERLAP_SECS, NO_CONTACT_WATERMARK, SyncPhaseStatus,
 };
 use mc1_codecs::{PublicKey, RadioId};
+use mc1_store::backup::dto::ContactDto;
 use mc1_store::mc1_log;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
-use meshcore::{Command, ContactFlags, ErrorCode};
-use std::collections::{BTreeSet, VecDeque};
+use meshcore::{Command, ContactFlags, MeshContact};
+use std::collections::BTreeSet;
 use tracing::Level;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FullSnapshotOrphanPlan {
+    pub(crate) orphan_public_keys: BTreeSet<Vec<u8>>,
+}
+
+pub(crate) const fn omitted_by_strict_gt_zero_filter(last_modified: u32) -> bool {
+    last_modified == 0
+}
+
+pub(crate) fn plan_full_snapshot_contact_orphans(
+    stored_contacts: &[ContactDto],
+    fetched_contacts: &[MeshContact],
+    reported_total: Option<u32>,
+    self_pk: PublicKey,
+) -> FullSnapshotOrphanPlan {
+    let Some(total) = reported_total.and_then(|t| usize::try_from(t).ok()) else {
+        return FullSnapshotOrphanPlan::default();
+    };
+    let device_pks: BTreeSet<[u8; 32]> = fetched_contacts.iter().map(|c| c.public_key).collect();
+    let vkey = zc_vcontact_public_key(&self_pk.0);
+    let mut missing_zero = Vec::new();
+    let mut orphans = BTreeSet::new();
+    for c in stored_contacts {
+        let reported =
+            <[u8; 32]>::try_from(c.public_key.as_slice()).is_ok_and(|pk| device_pks.contains(&pk));
+        if reported
+            || vkey
+                .as_ref()
+                .is_some_and(|vk| c.public_key.as_slice() == vk.as_slice())
+        {
+            continue;
+        }
+        if omitted_by_strict_gt_zero_filter(c.last_modified) {
+            missing_zero.push(c.public_key.clone());
+        } else {
+            orphans.insert(c.public_key.clone());
+        }
+    }
+    let fetched_len = fetched_contacts.len();
+    if total == fetched_len {
+        orphans.extend(missing_zero);
+    } else if total != fetched_len.saturating_add(missing_zero.len()) {
+        orphans.clear();
+    }
+    FullSnapshotOrphanPlan {
+        orphan_public_keys: orphans,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct AdvertSyncRun {
     pub(crate) since_secs: Option<u32>,
-    pub(crate) auto_unknown: Option<BTreeSet<[u8; 32]>>,
+    pub(crate) auto_unknown: BTreeSet<[u8; 32]>,
 }
 
 pub const fn classify_contact_watermark(stored: Option<u32>) -> ContactWatermarkKind {
@@ -45,15 +94,6 @@ pub const fn incremental_since(stored: u32) -> u32 {
     stored.saturating_sub(INCREMENTAL_SINCE_OVERLAP_SECS)
 }
 
-fn emit_advert_sync_done(
-    fx: &mut Fx,
-    _radio_id: RadioId,
-    _outcome: AdvertContactSyncOutcome,
-) -> AppRes {
-    fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
-    Ok(())
-}
-
 impl AppEngine {
     pub(crate) fn start_contact_sync_stage(&mut self, cx: &mut Cx) -> AppRes {
         if self
@@ -74,25 +114,12 @@ impl AppEngine {
         clock: EngineClock,
         sq: &mut Lq,
     ) -> AppRes {
-        let needs_iter_reset = self
-            .active
-            .as_mut()
-            .is_some_and(|a| std::mem::replace(&mut a.sync.contacts_iter_may_be_dirty, false));
-        let (tag, cmd) = if needs_iter_reset {
-            (
-                CommandTag::SyncResetContactsIter {
-                    for_advert,
-                    since_secs,
-                },
-                Command::Start { client_id: None },
-            )
-        } else {
-            (
-                CommandTag::GetContacts { for_advert },
-                Command::GetContacts { since_secs },
-            )
-        };
-        self.enqueue_command_into(tag, cmd, clock, sq)?;
+        self.enqueue_command_into(
+            CommandTag::GetContacts { for_advert },
+            Command::GetContacts { since_secs },
+            clock,
+            sq,
+        )?;
         Ok(())
     }
 
@@ -128,48 +155,6 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn on_sync_reset_contacts_iter_finished(
-        &mut self,
-        for_advert: bool,
-        since_secs: Option<u32>,
-        out: CmdOut,
-        cx: &mut Cx,
-    ) -> AppRes {
-        if let Err(err) = out {
-            mc1_log!(Level::WARN, "CMD_APP_START contacts iterator reset failed", pub error = %err);
-            if let Some(a) = self.active.as_mut() {
-                a.sync.contacts_iter_may_be_dirty = true;
-            }
-            return if for_advert {
-                self.on_advert_get_contacts_finished(Err(err), cx)
-            } else {
-                self.on_sync_get_contacts_finished(Err(err), cx)
-            };
-        }
-        if let Err(err) = self.enqueue_command_into(
-            CommandTag::GetContacts { for_advert },
-            Command::GetContacts { since_secs },
-            cx.clock,
-            cx.sq,
-        ) {
-            mc1_log!(Level::WARN, "failed to enqueue GetContacts after iterator reset", pub error = %err);
-            return if for_advert {
-                self.on_advert_get_contacts_finished(Err(SessionError::NotConnected), cx)
-            } else {
-                self.on_sync_get_contacts_finished(Err(SessionError::NotConnected), cx)
-            };
-        }
-        Ok(())
-    }
-
-    fn note_contact_fetch_error(&mut self, err: &SessionError) {
-        let dirty = matches!(err, SessionError::Timeout)
-            || matches!(err, SessionError::DeviceError { code } if *code == ErrorCode::BadState.as_byte());
-        if dirty && let Some(a) = self.active.as_mut() {
-            a.sync.contacts_iter_may_be_dirty = true;
-        }
-    }
-
     pub(crate) fn on_sync_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
         let Some((radio_id, self_pk)) = self.active.as_ref().and_then(|a| {
             let SyncRunStage::SyncingContacts = a.sync.active_run()?.stage else {
@@ -182,7 +167,6 @@ impl AppEngine {
         let fetch_result = match out {
             Ok(CommandOutput::Contacts(r)) => r,
             Err(err) => {
-                self.note_contact_fetch_error(&err);
                 mc1_log!(Level::WARN, "contact sync failed", pub error = %err);
                 if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
                     run.contacts_status = SyncPhaseStatus::Failed;
@@ -204,56 +188,6 @@ impl AppEngine {
         self.start_channel_sync_stage(cx)
     }
 
-    pub(crate) fn handle_trigger_advert_contact_sync(
-        &mut self,
-        full_refetch: bool,
-        clock: EngineClock,
-        fx: &mut Fx,
-    ) -> AppRes {
-        let Some((radio_id, is_ready, busy)) = self.active.as_ref().and_then(|a| {
-            Some((
-                a.radio_id?,
-                matches!(a.lifecycle, crate::engine::ConnectionLifecycle::Ready),
-                !a.sync.is_idle(),
-            ))
-        }) else {
-            return Err(AppEngineError::NotConnected);
-        };
-        if !is_ready {
-            return emit_advert_sync_done(fx, radio_id, AdvertContactSyncOutcome::NotReady);
-        }
-        if busy {
-            return emit_advert_sync_done(fx, radio_id, AdvertContactSyncOutcome::Busy);
-        }
-        let stored = self
-            .store
-            .fetch_device_by_radio_id(radio_id.0)?
-            .map(|d| d.last_contact_sync);
-        let since_secs =
-            plan_advert_contact_sync_since(classify_contact_watermark(stored), full_refetch);
-        if let Some(a) = self.active.as_mut() {
-            a.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
-                since_secs,
-                auto_unknown: None,
-            });
-        }
-        let mut sq = VecDeque::new();
-        if let Err(err) = self.enqueue_contact_fetch(true, since_secs, clock, &mut sq) {
-            if let Some(a) = self.active.as_mut() {
-                a.sync.work = ActiveSyncWork::Idle;
-            }
-            mc1_log!(Level::WARN, "failed to enqueue advert contact sync", pub error = %err);
-            emit_advert_sync_done(fx, radio_id, AdvertContactSyncOutcome::Failed)?;
-            self.maybe_promote_waiting_ordinary_sync(&mut Cx {
-                clock,
-                sq: &mut sq,
-                fx,
-            })?;
-            return self.drain_link_queue(sq, clock, fx);
-        }
-        self.drain_link_queue(sq, clock, fx)
-    }
-
     pub(crate) fn on_advert_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
         let Some((radio_id, self_pk, run)) = self.active.as_mut().and_then(|a| {
             let run = match std::mem::take(&mut a.sync.work) {
@@ -268,32 +202,22 @@ impl AppEngine {
             return Ok(());
         };
         let mut fetched_for_advert = Vec::new();
-        let result_outcome = match out {
+        let synced = match out {
             Ok(CommandOutput::Contacts(fetch_result)) => {
-                if run.auto_unknown.is_some() {
-                    fetched_for_advert = fetch_result.contacts.clone();
-                }
+                fetched_for_advert = fetch_result.contacts.clone();
                 self.apply_fetched_contacts(radio_id, self_pk, run.since_secs, fetch_result, cx)?;
-                AdvertContactSyncOutcome::Synced
+                true
             }
-            Err(err) => {
-                self.note_contact_fetch_error(&err);
-                AdvertContactSyncOutcome::Failed
-            }
-            Ok(_) => AdvertContactSyncOutcome::Failed,
+            Err(_) | Ok(_) => false,
         };
-        if let Some(unknown) = run.auto_unknown {
-            self.finish_auto_advert_delta_round(
-                radio_id,
-                unknown,
-                &fetched_for_advert,
-                cx.clock,
-                matches!(result_outcome, AdvertContactSyncOutcome::Synced),
-                cx.fx,
-            )?;
-        } else {
-            emit_advert_sync_done(cx.fx, radio_id, result_outcome)?;
-        }
+        self.finish_auto_advert_delta_round(
+            radio_id,
+            run.auto_unknown,
+            &fetched_for_advert,
+            cx.clock,
+            synced,
+            cx.fx,
+        )?;
         self.maybe_promote_waiting_ordinary_sync(cx)
     }
 
@@ -311,11 +235,9 @@ impl AppEngine {
             .into_iter()
             .map(|c| c.public_key)
             .collect();
-        if !blocked_pks.is_empty() {
-            for contact in &mut fetch_result.contacts {
-                if blocked_pks.contains(contact.public_key.as_slice()) {
-                    self.strip_blocked_remote_cli_flag(contact, cx);
-                }
+        for contact in &mut fetch_result.contacts {
+            if blocked_pks.contains(contact.public_key.as_slice()) {
+                self.strip_blocked_remote_cli_flag(contact, cx);
             }
         }
         let _ = self.store.batch_save_contacts_from_frames(
@@ -370,44 +292,21 @@ impl AppEngine {
             self.store
                 .update_device_last_contact_sync(radio_id.0, max_mod)?;
         }
-        if since_secs.is_none()
-            && fetch_result.is_complete_snapshot
-            && let Some(total) = fetch_result
-                .reported_total
-                .and_then(|t| usize::try_from(t).ok())
-        {
-            let device_pks: BTreeSet<[u8; 32]> =
-                fetch_result.contacts.iter().map(|c| c.public_key).collect();
-            let vkey = zc_vcontact_public_key(&self_pk.0);
-            let mut missing_zero = Vec::new();
-            let mut orphans = BTreeSet::new();
-            for c in self.store.fetch_contacts_without_avatars(radio_id.0)? {
-                let reported = <[u8; 32]>::try_from(c.public_key.as_slice())
-                    .is_ok_and(|pk| device_pks.contains(&pk));
-                if reported
-                    || vkey
-                        .as_ref()
-                        .is_some_and(|vk| c.public_key.as_slice() == vk.as_slice())
-                {
-                    continue;
-                }
-                if c.last_modified == 0 {
-                    missing_zero.push(c.public_key);
-                } else {
-                    orphans.insert(c.public_key);
-                }
-            }
-            let fetched_len = fetch_result.contacts.len();
-            if total == fetched_len {
-                orphans.extend(missing_zero);
-            } else if total != fetched_len.saturating_add(missing_zero.len()) {
-                orphans.clear();
-            }
-            if !orphans.is_empty() {
-                let deleted_ids = self.store.delete_contacts(radio_id.0, &orphans)?;
+        if since_secs.is_none() && fetch_result.is_complete_snapshot {
+            let stored = self.store.fetch_contacts_without_avatars(radio_id.0)?;
+            let plan = plan_full_snapshot_contact_orphans(
+                &stored,
+                &fetch_result.contacts,
+                fetch_result.reported_total,
+                self_pk,
+            );
+            if !plan.orphan_public_keys.is_empty() {
+                let deleted_ids = self
+                    .store
+                    .delete_contacts(radio_id.0, &plan.orphan_public_keys)?;
                 self.cancel_watchlist_for_contacts_into(radio_id, &deleted_ids, cx)?;
                 for sess in self.store.fetch_remote_node_sessions(radio_id.0)? {
-                    if orphans.contains(&sess.public_key) {
+                    if plan.orphan_public_keys.contains(&sess.public_key) {
                         self.remove_remote_node_session_internal(sess.id, cx)?;
                     }
                 }

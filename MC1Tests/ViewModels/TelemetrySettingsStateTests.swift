@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Observation
 import Testing
 
@@ -86,14 +87,99 @@ struct TelemetrySettingsStateTests {
     )
   }
 
+  @MainActor
+  private final class Harness {
+    let container: TestRustContainer
+    let transport: TestRadioTransport
+    let manager: ConnectionManager
+    let defaults: UserDefaults
+    let suiteName: String
+    let radioID: UUID
+    let services: ServiceContainer
+
+    init(contacts: [MeshContact] = []) async throws {
+      suiteName = "test.telemetrysettings.\(UUID().uuidString)"
+      defaults = try #require(UserDefaults(suiteName: suiteName))
+      defaults.removePersistentDomain(forName: suiteName)
+      container = try TestRustContainer()
+      transport = TestRadioTransport()
+      for contact in contacts {
+        await transport.setContact(contact)
+      }
+      let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
+      pairing.isSessionActive = false
+      manager = ConnectionManager(
+        modelContainer: container,
+        defaults: defaults,
+        stateMachine: MockBLEStateMachine(),
+        transport: transport,
+        pairing: pairing
+      )
+      do {
+        _ = try await manager.connect(to: UUID())
+        services = try #require(manager.services)
+        radioID = try #require(manager.connectedDevice?.radioID)
+      } catch {
+        await transport.releaseAllGates()
+        _ = await manager.disconnect(reason: .userInitiated)
+        container.shutdown()
+        defaults.removePersistentDomain(forName: suiteName)
+        throw error
+      }
+    }
+
+    func close() async {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+  }
+
+  private func withHarness(
+    contacts: [MeshContact] = [],
+    _ body: (Harness) async throws -> Void
+  ) async throws {
+    let harness = try await Harness(contacts: contacts)
+    do {
+      try await body(harness)
+      await harness.close()
+    } catch {
+      await harness.close()
+      throw error
+    }
+  }
+
+  private func makeMeshChatContact(
+    keyByte: UInt8,
+    name: String,
+    flags: ContactFlags
+  ) -> MeshContact {
+    MeshContact(
+      id: UUID().uuidString,
+      publicKey: Data(repeating: keyByte, count: ProtocolLimits.publicKeySize),
+      type: .chat,
+      flags: flags,
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: name,
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    )
+  }
+
   private func configure(
     _ state: TelemetrySettingsState,
+    settingsService: @escaping @MainActor () -> SettingsService? = { nil },
+    contactService: @escaping @MainActor () -> ContactService? = { nil },
     device: @escaping @MainActor () -> DeviceDTO?,
     connectionState: @escaping @MainActor () -> DeviceConnectionState = { .ready }
   ) {
     state.configure(
-      settingsService: { nil },
-      contactService: { nil },
+      settingsService: settingsService,
+      contactService: contactService,
       connectedDevice: device,
       connectionState: connectionState
     )
@@ -101,270 +187,283 @@ struct TelemetrySettingsStateTests {
 
   @Test
   func `location everyone prompts first captures base audience and cancel leaves stored mode unchanged`() async throws {
-    let radioID = UUID()
-    var device = makeDevice(radioID: radioID, base: 2, location: 0, environment: 0)
-    var writes: [(TelemetryCategory, UInt8)] = []
+    try await withHarness { harness in
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 0, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
+      state.activate()
 
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { category, value in
-      writes.append((category, value))
+      state.selectAudience(.everyone, for: .location)
+      let firstConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      #expect(firstConfirmation.baseAudience == .everyone)
+      #expect(await harness.transport.appliedOtherParamsIntents.isEmpty)
+      #expect(!state.isSaving)
+
+      state.cancelLocationEveryone(firstConfirmation)
+      #expect(state.pendingLocationEveryoneConfirmation == nil)
+      #expect(await harness.transport.appliedOtherParamsIntents.isEmpty)
+
+      device = makeDevice(radioID: harness.radioID, base: 1, location: 0, environment: 0)
+      state.selectAudience(.everyone, for: .location)
+      let contactsConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      #expect(contactsConfirmation.baseAudience == .contacts)
+      state.cancelLocationEveryone(contactsConfirmation)
+      #expect(await harness.transport.appliedOtherParamsIntents.isEmpty)
+
+      device = makeDevice(radioID: harness.radioID, base: 2, location: 0, environment: 0)
+      state.selectAudience(.everyone, for: .location)
+      let secondConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      state.confirmLocationEveryone(secondConfirmation)
+      #expect(state.pendingLocationEveryoneConfirmation == nil)
+
+      try await waitUntil("location mode write completes") {
+        let count = await harness.transport.appliedOtherParamsIntents.count
+        return !state.isSaving && count == 1
+      }
+      let written = try #require(await harness.transport.appliedOtherParamsIntents.first)
+      #expect(written.telemetryModeLocation == TelemetryAudience.everyone.rawValue)
     }
-    state.activate()
-
-    state.selectAudience(.everyone, for: .location)
-    let firstConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    #expect(firstConfirmation.baseAudience == .everyone)
-    #expect(writes.isEmpty)
-    #expect(!state.isSaving)
-
-    state.cancelLocationEveryone(firstConfirmation)
-    #expect(state.pendingLocationEveryoneConfirmation == nil)
-    #expect(writes.isEmpty)
-
-    device = makeDevice(radioID: radioID, base: 1, location: 0, environment: 0)
-    state.selectAudience(.everyone, for: .location)
-    let contactsConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    #expect(contactsConfirmation.baseAudience == .contacts)
-    state.cancelLocationEveryone(contactsConfirmation)
-    #expect(writes.isEmpty)
-
-    device = makeDevice(radioID: radioID, base: 2, location: 0, environment: 0)
-    state.selectAudience(.everyone, for: .location)
-    let secondConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    state.confirmLocationEveryone(secondConfirmation)
-    #expect(state.pendingLocationEveryoneConfirmation == nil)
-
-    try await waitUntil("location mode write completes") {
-      !state.isSaving && writes.count == 1
-    }
-    #expect(writes.first?.0 == .location)
-    #expect(writes.first?.1 == TelemetryAudience.everyone.rawValue)
   }
 
   @Test
   func `disappear during mode write resets isSaving ignores stale failure and allows post return edits`() async throws {
-    let radioID = UUID()
-    let device = makeDevice(radioID: radioID, base: 2, location: 0, environment: 0)
-    var writes: [(TelemetryCategory, UInt8)] = []
-    var releaseFirstWrite: CheckedContinuation<Void, Error>?
-    var firstEntered = false
+    try await withHarness { harness in
+      let device = makeDevice(radioID: harness.radioID, base: 2, location: 0, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
+      state.activate()
 
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { category, value in
-      writes.append((category, value))
-      if writes.count == 1 {
-        firstEntered = true
-        try await withCheckedThrowingContinuation { continuation in
-          releaseFirstWrite = continuation
-        }
+      await harness.transport.holdReplies(for: .setOtherParams)
+      await harness.transport.rejectNext(.setOtherParams, count: 1, code: ErrorCode.illegalArgument.rawValue)
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("first mode write starts") {
+        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
       }
+      #expect(state.isSaving)
+
+      state.deactivate()
+      #expect(!state.isSaving)
+
+      state.activate()
+      await harness.transport.releaseReplies(for: .setOtherParams)
+      try await waitUntil("held setOtherParams releases") {
+        await harness.transport.heldReplyCount(for: .setOtherParams) == 0
+      }
+      await Task.yield()
+      await Task.yield()
+
+      #expect(state.errorMessage == nil)
+      #expect(!state.isSaving)
+
+      state.selectAudience(.everyone, for: .location)
+      let confirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      state.confirmLocationEveryone(confirmation)
+      try await waitUntil("post-return edit finishes") {
+        let count = await harness.transport.appliedOtherParamsIntents.count
+        return !state.isSaving && count == 1
+      }
+      let written = try #require(await harness.transport.appliedOtherParamsIntents.first)
+      #expect(written.telemetryModeLocation == TelemetryAudience.everyone.rawValue)
+      #expect(state.errorMessage == nil)
     }
-    state.activate()
-
-    state.selectAudience(.contacts, for: .base)
-    try await waitUntil("first mode write starts") { firstEntered }
-    #expect(state.isSaving)
-
-    state.deactivate()
-    #expect(!state.isSaving)
-
-    state.activate()
-    releaseFirstWrite?.resume(throwing: SettingsServiceError.sendFailed)
-    await Task.yield()
-
-    #expect(state.errorMessage == nil)
-    #expect(!state.isSaving)
-
-    state.selectAudience(.everyone, for: .location)
-    let confirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    state.confirmLocationEveryone(confirmation)
-    try await waitUntil("post-return edit finishes") {
-      !state.isSaving && writes.count == 2
-    }
-    #expect(writes[1].0 == .location)
-    #expect(writes[1].1 == TelemetryAudience.everyone.rawValue)
-    #expect(state.errorMessage == nil)
   }
 
   @Test
   func `mid repair disappear stops before next contact and post return repair completes`() async throws {
-    let radioID = UUID()
-    var device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 1)
-    let idA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
-    let idB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
-    var storedContacts = [
-      makeChatContact(id: idB, radioID: radioID, name: "Bob", flags: 0x08),
-      makeChatContact(id: idA, radioID: radioID, name: "Alice", flags: 0x04)
-    ]
+    let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
+    let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryEnvironment])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 1)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
 
-    var repairedIDs: [UUID] = []
-    var holdFirstRepair = true
-    var releaseFirstRepair: CheckedContinuation<Void, Never>?
+      await harness.transport.holdReplies(for: .updateContact)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
 
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { _, value in
-      device = makeDevice(radioID: radioID, base: value, location: 1, environment: 1)
-    }
-    state.fetchContactsForTesting = { _ in storedContacts }
-    state.setPermissionsForTesting = { contactID, bits in
-      repairedIDs.append(contactID)
-      if holdFirstRepair {
-        holdFirstRepair = false
-        await withCheckedContinuation { continuation in
-          releaseFirstRepair = continuation
-        }
+      try await waitUntil("first repair starts") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 1
       }
-      if let idx = storedContacts.firstIndex(where: { $0.id == contactID }) {
-        storedContacts[idx] = makeChatContact(
-          id: storedContacts[idx].id,
-          radioID: radioID,
-          name: storedContacts[idx].name,
-          flags: bits.rawValue
-        )
-        return storedContacts[idx]
+      device = makeDevice(radioID: harness.radioID, base: 1, location: 1, environment: 1)
+      state.deactivate()
+      #expect(!state.isSaving)
+
+      await harness.transport.releaseReplies(for: .updateContact)
+      try await waitUntil("first repair finishes") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 0
       }
-      throw ContactServiceError.contactNotFound
+      await Task.yield()
+      await Task.yield()
+      #expect(await harness.transport.sentCount(for: .updateContact) == 1)
+
+      device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 1)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
+
+      try await waitUntil("post-return repair finishes") {
+        let count = await harness.transport.sentCount(for: .updateContact)
+        return !state.isSaving && count == 2
+      }
+      let stored = try await harness.services.dataStore.fetchContacts(radioID: harness.radioID)
+      let chatContacts = stored.filter { $0.type == .chat }
+      #expect(chatContacts.count == 2)
+      #expect(chatContacts.allSatisfy { ($0.flags & ContactFlags.telemetryBase.rawValue) != 0 })
     }
-
-    state.activate()
-    state.selectAudience(.contacts, for: .base)
-
-    try await waitUntil("first repair starts") { repairedIDs == [idA] }
-    state.deactivate()
-    #expect(!state.isSaving)
-
-    releaseFirstRepair?.resume()
-    await Task.yield()
-    await Task.yield()
-    #expect(repairedIDs == [idA])
-
-    device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 1)
-    state.activate()
-    state.selectAudience(.contacts, for: .base)
-
-    try await waitUntil("post-return repair finishes") {
-      !state.isSaving && repairedIDs.contains(idB)
-    }
-    #expect(repairedIDs == [idA, idB])
-    #expect(storedContacts.allSatisfy { ($0.flags & ContactFlags.telemetryBase.rawValue) != 0 })
   }
 
   @Test
   func `lagged connectedDevice holding preWriteModes allows repair to complete`() async throws {
-    let radioID = UUID()
-    var device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 0)
-    let idA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
-    let idB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
-    let contacts = [
-      makeChatContact(id: idA, radioID: radioID, name: "Alice", flags: 0x04),
-      makeChatContact(id: idB, radioID: radioID, name: "Bob", flags: 0x04)
-    ]
+    let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
+    let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
 
-    var repairedIDs: [UUID] = []
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { _, _ in }
-    state.fetchContactsForTesting = { _ in contacts }
-    state.setPermissionsForTesting = { contactID, bits in
-      repairedIDs.append(contactID)
-      if contactID == idA {
-        device = makeDevice(radioID: radioID, base: 1, location: 1, environment: 0)
+      await harness.transport.holdReplies(for: .updateContact)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
+
+      try await waitUntil("first repair begins while connectedDevice still lags at preWriteModes") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 1
       }
-      return makeChatContact(id: contactID, radioID: radioID, name: "Updated", flags: bits.rawValue)
-    }
+      device = makeDevice(radioID: harness.radioID, base: 1, location: 1, environment: 0)
+      await harness.transport.releaseReplies(for: .updateContact)
 
-    state.activate()
-    state.selectAudience(.contacts, for: .base)
-
-    try await waitUntil("both contacts repair despite lagged device update") {
-      !state.isSaving && repairedIDs == [idA, idB]
+      try await waitUntil("both contacts repair despite lagged device update") {
+        let count = await harness.transport.sentCount(for: .updateContact)
+        return !state.isSaving && count == 2
+      }
+      #expect(state.errorMessage == nil)
     }
-    #expect(state.errorMessage == nil)
   }
 
   @Test
   func `external mode divergence stops repair after observed target and on unrelated jump`() async throws {
-    let radioID = UUID()
-    var device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 0)
-    let idA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
-    let idB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
-    let contacts = [
-      makeChatContact(id: idA, radioID: radioID, name: "Alice", flags: 0x04),
-      makeChatContact(id: idB, radioID: radioID, name: "Bob", flags: 0x04)
-    ]
+    let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
+    let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
 
-    var repairedIDs: [UUID] = []
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { _, value in
-      device = makeDevice(radioID: radioID, base: value, location: 1, environment: 0)
-    }
-    state.fetchContactsForTesting = { _ in contacts }
-    state.setPermissionsForTesting = { contactID, bits in
-      repairedIDs.append(contactID)
-      device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 0)
-      return makeChatContact(id: contactID, radioID: radioID, name: "Updated", flags: bits.rawValue)
+      await harness.transport.holdReplies(for: .setOtherParams)
+      await harness.transport.holdReplies(for: .updateContact)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("setOtherParams holds before updating observed modes") {
+        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
+      }
+      device = makeDevice(radioID: harness.radioID, base: 1, location: 1, environment: 0)
+      await harness.transport.releaseReplies(for: .setOtherParams)
+      try await waitUntil("first contact repair holds after target modes observed") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 1
+      }
+      device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      await harness.transport.releaseReplies(for: .updateContact)
+      try await waitUntil("repair stops after divergence") { !state.isSaving }
+      #expect(await harness.transport.sentCount(for: .updateContact) == 1)
     }
 
-    state.activate()
-    state.selectAudience(.contacts, for: .base)
-    try await waitUntil("repair stops after divergence") { !state.isSaving }
-    #expect(repairedIDs == [idA])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
+      state.activate()
 
-    repairedIDs = []
-    device = makeDevice(radioID: radioID, base: 2, location: 1, environment: 0)
-    state.writeModeForTesting = { _, _ in
-      device = makeDevice(radioID: radioID, base: 0, location: 1, environment: 0)
+      await harness.transport.holdReplies(for: .setOtherParams)
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("setOtherParams holds") {
+        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
+      }
+      device = makeDevice(radioID: harness.radioID, base: 0, location: 1, environment: 0)
+      await harness.transport.releaseReplies(for: .setOtherParams)
+      try await waitUntil("repair stops on unrelated mode jump") { !state.isSaving }
+      #expect(await harness.transport.sentCount(for: .updateContact) == 0)
     }
-    state.selectAudience(.contacts, for: .base)
-    try await waitUntil("repair stops on unrelated mode jump") { !state.isSaving }
-    #expect(repairedIDs.isEmpty)
   }
 
   @Test
   func `radioID change or non-ready connection stops repair mid loop`() async throws {
-    let radioA = UUID()
-    let radioB = UUID()
-    var device = makeDevice(radioID: radioA, base: 2, location: 1, environment: 0)
-    var connectionState: DeviceConnectionState = .ready
-    let idA = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
-    let idB = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
-    let contacts = [
-      makeChatContact(id: idA, radioID: radioA, name: "Alice", flags: 0x04),
-      makeChatContact(id: idB, radioID: radioA, name: "Bob", flags: 0x04)
-    ]
+    let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
+    let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      let radioA = harness.radioID
+      let radioB = UUID()
+      var device = makeDevice(radioID: radioA, base: 2, location: 1, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
 
-    var repairedIDs: [UUID] = []
-    let state = TelemetrySettingsState()
-    configure(state, device: { device }, connectionState: { connectionState })
-    state.writeModeForTesting = { _, value in
-      device = makeDevice(radioID: radioA, base: value, location: 1, environment: 0)
-    }
-    state.fetchContactsForTesting = { _ in contacts }
-    state.setPermissionsForTesting = { contactID, bits in
-      repairedIDs.append(contactID)
+      await harness.transport.holdReplies(for: .updateContact)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("first contact repair holds before radio switch") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 1
+      }
       device = makeDevice(radioID: radioB, base: 1, location: 1, environment: 0)
-      return makeChatContact(id: contactID, radioID: radioA, name: "Updated", flags: bits.rawValue)
+      await harness.transport.releaseReplies(for: .updateContact)
+      try await waitUntil("repair stops on radioID change") { !state.isSaving }
+      #expect(await harness.transport.sentCount(for: .updateContact) == 1)
     }
 
-    state.activate()
-    state.selectAudience(.contacts, for: .base)
-    try await waitUntil("repair stops on radioID change") { !state.isSaving }
-    #expect(repairedIDs == [idA])
+    try await withHarness(contacts: [contactA, contactB]) { harness in
+      let device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      var connectionState: DeviceConnectionState = .ready
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device },
+        connectionState: { connectionState }
+      )
 
-    repairedIDs = []
-    device = makeDevice(radioID: radioA, base: 2, location: 1, environment: 0)
-    state.setPermissionsForTesting = { contactID, bits in
-      repairedIDs.append(contactID)
+      await harness.transport.holdReplies(for: .updateContact)
+      state.activate()
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("repair holds before connection state drops") {
+        await harness.transport.heldReplyCount(for: .updateContact) == 1
+      }
       connectionState = .syncing
-      return makeChatContact(id: contactID, radioID: radioA, name: "Updated", flags: bits.rawValue)
+      await harness.transport.releaseReplies(for: .updateContact)
+      try await waitUntil("repair stops on non-ready connection") { !state.isSaving }
+      #expect(await harness.transport.sentCount(for: .updateContact) == 1)
     }
-    state.selectAudience(.contacts, for: .base)
-    try await waitUntil("repair stops on non-ready connection") { !state.isSaving }
-    #expect(repairedIDs == [idA])
   }
 
   @Test
@@ -401,51 +500,55 @@ struct TelemetrySettingsStateTests {
 
   @Test
   func `clearing presentation item before Share action still writes once and ignores cancel or stale tokens`() async throws {
-    let radioA = UUID()
-    let radioB = UUID()
-    var device = makeDevice(radioID: radioA, base: 2, location: 0, environment: 0)
-    var writes: [(TelemetryCategory, UInt8)] = []
+    try await withHarness { harness in
+      let radioA = harness.radioID
+      let radioB = UUID()
+      var device = makeDevice(radioID: radioA, base: 2, location: 0, environment: 0)
 
-    let state = TelemetrySettingsState()
-    configure(state, device: { device })
-    state.writeModeForTesting = { category, value in
-      writes.append((category, value))
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device }
+      )
+      state.activate()
+
+      state.selectAudience(.everyone, for: .location)
+      let shareConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      state.pendingLocationEveryoneConfirmation = nil
+      state.confirmLocationEveryone(shareConfirmation)
+      try await waitUntil("location write completes after pre-action dismissal") {
+        let count = await harness.transport.appliedOtherParamsIntents.count
+        return !state.isSaving && count == 1
+      }
+      state.confirmLocationEveryone(shareConfirmation)
+      await Task.yield()
+      #expect(await harness.transport.appliedOtherParamsIntents.count == 1)
+
+      state.selectAudience(.everyone, for: .location)
+      let cancelledConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      state.pendingLocationEveryoneConfirmation = nil
+      state.cancelLocationEveryone(cancelledConfirmation)
+      state.confirmLocationEveryone(cancelledConfirmation)
+      await Task.yield()
+      #expect(await harness.transport.appliedOtherParamsIntents.count == 1)
+
+      state.selectAudience(.everyone, for: .location)
+      let expiredGenerationConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      state.deactivate()
+      state.activate()
+      state.confirmLocationEveryone(expiredGenerationConfirmation)
+      await Task.yield()
+      #expect(await harness.transport.appliedOtherParamsIntents.count == 1)
+
+      state.selectAudience(.everyone, for: .location)
+      let staleRadioConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
+      device = makeDevice(radioID: radioB, base: 2, location: 0, environment: 0)
+      state.confirmLocationEveryone(staleRadioConfirmation)
+      await Task.yield()
+      #expect(await harness.transport.appliedOtherParamsIntents.count == 1)
     }
-    state.activate()
-
-    state.selectAudience(.everyone, for: .location)
-    let shareConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    state.pendingLocationEveryoneConfirmation = nil
-    state.confirmLocationEveryone(shareConfirmation)
-    try await waitUntil("location write completes after pre-action dismissal") {
-      !state.isSaving && writes.count == 1
-    }
-    state.confirmLocationEveryone(shareConfirmation)
-    await Task.yield()
-    #expect(writes.count == 1)
-
-    state.selectAudience(.everyone, for: .location)
-    let cancelledConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    state.pendingLocationEveryoneConfirmation = nil
-    state.cancelLocationEveryone(cancelledConfirmation)
-    state.confirmLocationEveryone(cancelledConfirmation)
-    await Task.yield()
-    #expect(writes.count == 1)
-
-    state.selectAudience(.everyone, for: .location)
-    let expiredGenerationConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    state.deactivate()
-    state.activate()
-    state.confirmLocationEveryone(expiredGenerationConfirmation)
-    await Task.yield()
-    #expect(writes.count == 1)
-
-    state.selectAudience(.everyone, for: .location)
-    let staleRadioConfirmation = try #require(state.pendingLocationEveryoneConfirmation)
-    device = makeDevice(radioID: radioB, base: 2, location: 0, environment: 0)
-    state.confirmLocationEveryone(staleRadioConfirmation)
-    await Task.yield()
-    #expect(writes.count == 1)
   }
 
   @Test

@@ -4,10 +4,9 @@ use crate::error::{AppRes, CmdOut, Cx, Fx, Lq, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::node_config_planner::{
-    ConfigImportPreview, ConfigImportStep, ConfigSections, DeviceChannelSlot, ImportAction,
-    NodeConfig, NodeConfigChannel, NodeConfigPositionSettings, build_contact_config,
-    build_other_settings, build_radio_settings, encode_hex_lower, plan_channel_writes,
-    plan_config_import,
+    ConfigImportPreview, ConfigImportStep, ConfigSections, ImportAction, NodeConfig,
+    NodeConfigChannel, NodeConfigPositionSettings, build_contact_config, build_other_settings,
+    build_radio_settings, encode_hex_lower, plan_channel_writes, plan_config_import,
 };
 use crate::radio_link::{CommandHandle, CommandOutput, ContactFetchResult};
 use crate::secret_store::RemoteOpId;
@@ -335,28 +334,19 @@ impl AppEngine {
         emit_exported(cx.fx, op_id, Ok(exp.config))
     }
 
-    fn sqlite_channel_slots(
-        &self,
-        radio_id: RadioId,
-        max_ch: u8,
-    ) -> AppRes<Vec<DeviceChannelSlot>> {
-        let persisted: BTreeMap<_, _> = self
+    fn sqlite_channel_slots(&self, radio_id: RadioId, max_ch: u8) -> AppRes<Vec<ChannelInfo>> {
+        Ok(self
             .store
             .fetch_channels(radio_id.0)?
             .into_iter()
-            .map(|c| (c.index, c))
-            .collect();
-        Ok((0..max_ch)
-            .map(|index| {
-                let c = persisted.get(&index).filter(|c| !c.name.is_empty());
-                DeviceChannelSlot {
-                    index,
-                    name: c.map(|x| x.name.clone()).unwrap_or_default(),
-                    secret: c
-                        .and_then(|x| x.secret.get(..16)?.try_into().ok())
-                        .unwrap_or([0; 16]),
-                    is_configured: c.is_some(),
-                }
+            .filter(|c| c.index < max_ch && !c.name.is_empty())
+            .filter_map(|c| {
+                let secret: [u8; 16] = c.secret.get(..16)?.try_into().ok()?;
+                Some(ChannelInfo {
+                    index: c.index,
+                    name: c.name,
+                    secret: meshcore::Secret::new(secret),
+                })
             })
             .collect())
     }
@@ -366,7 +356,6 @@ impl AppEngine {
         op_id: RemoteOpId,
         config: NodeConfig,
         sections: ConfigSections,
-        _clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
         let result = match self.require_ready_node_config_op(op_id) {
@@ -549,14 +538,14 @@ impl AppEngine {
                 self.commit_tx_power(p, cx.fx)?;
                 imp.emit_progress(ConfigImportStep::TxPower, cx.fx);
             }
-            ImportAction::Channel(w) => {
-                let name = truncate_node_name(&w.name);
+            ImportAction::Channel(info) => {
+                let name = truncate_node_name(&info.name);
                 self.commit_written_channel_slot(
                     radio_id,
                     ChannelInfo {
-                        index: w.index,
+                        index: info.index,
                         name: name.clone(),
-                        secret: meshcore::Secret::new(w.secret),
+                        secret: info.secret,
                     },
                     !needs_sync,
                     cx.fx,
@@ -565,9 +554,6 @@ impl AppEngine {
             }
             ImportAction::Contact(c) => {
                 imp.contacts_written = true;
-                if let Some(a) = self.active.as_mut() {
-                    a.note_contact_write(cx.clock.monotonic);
-                }
                 if let Err(err) = self.store.save_contact_from_frame(radio_id.0, &c) {
                     mc1_log!(Level::WARN, "imported contact local save failed; next sync will reconcile", pub error = %err);
                 }
@@ -712,14 +698,6 @@ impl AppEngine {
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
         let recover_rid = self.active.as_ref().and_then(|a| match &a.lifecycle {
             ConnectionLifecycle::PostSwitchoverImport => post_rid,
-            ConnectionLifecycle::Switchover(sw)
-                if matches!(
-                    sw.stage,
-                    crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
-                ) =>
-            {
-                a.radio_id
-            }
             _ => None,
         });
         if resume_post_switchover

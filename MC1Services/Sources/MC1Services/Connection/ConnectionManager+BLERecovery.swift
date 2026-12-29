@@ -121,9 +121,6 @@ extension ConnectionManager {
   }
 
   func handleBLELifecycleEvent(_ event: BLELifecycleEvent) async {
-    #if DEBUG
-      defer { testBLELifecycleEventHandled?(event) }
-    #endif
     let origin = event.origin
     guard let request = desiredRequest, request.target == .bluetooth(origin.deviceID),
           connectionIntent.wantsConnection,
@@ -164,7 +161,7 @@ extension ConnectionManager {
     request.handedOff = true
     request.revokeAttempt()
     let recovery = beginBLERecovery(deviceID: origin.deviceID, requestID: request.id)
-    let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: false, retainMembership: true)
+    let barrier = beginOwnedRetirement(previousRequest: request, phase: .connecting, closePhysical: false)
     await onAutoReconnectStarted?(barrier.receipt)
     await barrier.value
     guard owns(request), isCurrentBLERecovery(recovery), installedLink == nil else { return }
@@ -196,7 +193,7 @@ extension ConnectionManager {
        consecutiveRebuildFailures > Self.maxRebuildFailuresPreservingLink {
       persistDisconnectDiagnostic("source=ble.preserveBudgetExhausted, device=\(recovery.deviceID.uuidString.prefix(8))")
     }
-    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: !preserve, retainMembership: true)
+    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: !preserve)
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
     await onConnectionLost?(barrier.receipt)
@@ -208,7 +205,7 @@ extension ConnectionManager {
     guard owns(request), !radioEraseBlocksReconnect else { return }
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return }
     clearBLERecovery()
-    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: false, retainMembership: true)
+    let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: false)
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
     await onConnectionLost?(barrier.receipt)

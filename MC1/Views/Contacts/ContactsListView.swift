@@ -54,15 +54,15 @@ struct ContactsListView: View {
         .presentationSizing(.page)
       }
       .onChange(of: sizeClass, initial: true) { _, value in
-        routes.changePresentation(to: value == .regular ? .regular : .compact) { revision in
-          sidebar.prepareRenderer(revision: revision)
-          blocked?.prepareRenderer(revision: revision)
-          discovery?.prepareRenderer(revision: revision)
-          contact?.prepareRenderer(revision: revision)
-          history?.prepareRenderer(revision: revision)
-          map?.prepareRenderer(revision: revision)
+        routes.changeContainerMode(to: value == .regular ? .regularSplit : .compactStack) { revision in
+          sidebar.beginContainerSwap(epoch: revision)
+          blocked?.beginContainerSwap(epoch: revision)
+          discovery?.beginContainerSwap(epoch: revision)
+          contact?.beginContainerSwap(epoch: revision)
+          history?.beginContainerSwap(epoch: revision)
+          map?.beginContainerSwap(epoch: revision)
         }
-        if routes.presentation == .regular { columnVisibility = .all }
+        if routes.containerMode == .regularSplit { columnVisibility = .all }
       }
       .onChange(of: NodesNavigationState.stamp(in: navigation), initial: true) { _, _ in
         reconcileScreens()
@@ -110,13 +110,13 @@ struct ContactsListView: View {
 
   @ViewBuilder
   private var navigationContent: some View {
-    switch routes.presentation {
-    case .compact:
+    switch routes.containerMode {
+    case .compactStack:
       NavigationStack(path: routes.compactBinding(in: navigation)) {
         sidebarContent
           .navigationDestination(for: NodesRoute.self) { destination($0) }
       }
-    case .regular:
+    case .regularSplit:
       NavigationSplitView(columnVisibility: $columnVisibility) {
         NavigationStack(path: routes.sidebarBinding()) {
           sidebarContent
@@ -140,7 +140,7 @@ struct ContactsListView: View {
     ContactsContentColumn(
       state: sidebar,
       blockedContactsRoute: .blockedContacts,
-      rendererRevision: routes.layoutRevision
+      containerSwapEpoch: routes.containerSwapEpoch
     )
     .sectionSplitColumnChrome()
   }
@@ -158,12 +158,12 @@ struct ContactsListView: View {
     Group {
       switch route {
       case .blockedContacts:
-        if let blocked { BlockedContactsView(state: blocked, rendererRevision: routes.layoutRevision) }
+        if let blocked { BlockedContactsView(state: blocked, containerSwapEpoch: routes.containerSwapEpoch) }
       case let .contact(id, revision):
         if navigation.nodesSelection?.contact?.id == id, navigation.nodesPresentationRevision == revision,
            rootRevision == revision, let contact, contact.currentContact.id == id {
           ContactDetailContent(
-            state: contact, historyRoute: NodesRoute.savedHistory, rendererRevision: routes.layoutRevision
+            state: contact, historyRoute: NodesRoute.savedHistory, containerSwapEpoch: routes.containerSwapEpoch
           )
         }
       case let .watchlist(radioID, revision):
@@ -185,11 +185,11 @@ struct ContactsListView: View {
       case let .discovery(revision):
         if navigation.nodesSelection == .discovery, navigation.nodesPresentationRevision == revision,
            rootRevision == revision, let discovery {
-          DiscoveryView(state: discovery, rendererRevision: routes.layoutRevision)
+          DiscoveryView(state: discovery, containerSwapEpoch: routes.containerSwapEpoch)
         }
       case let .savedHistory(route):
         if rootRevision == navigation.nodesPresentationRevision, historyRoute == route, let history {
-          TelemetryHistoryOverviewView(state: history, rendererRevision: routes.layoutRevision) { snapshots, selectedID in
+          TelemetryHistoryOverviewView(state: history, containerSwapEpoch: routes.containerSwapEpoch) { snapshots, selectedID in
             openMap(snapshots: snapshots, selectedID: selectedID, from: history)
           }
           .navigationBarTitleDisplayMode(.inline)
@@ -197,11 +197,11 @@ struct ContactsListView: View {
       case let .locationMap(presentationID):
         if rootRevision == navigation.nodesPresentationRevision,
            let map, map.presentationID == presentationID {
-          NodeLocationMapView(state: map, rendererRevision: routes.layoutRevision)
+          NodeLocationMapView(state: map, containerSwapEpoch: routes.containerSwapEpoch)
         }
       }
     }
-    .id(routes.layoutRevision)
+    .id(routes.containerSwapEpoch)
     .toolbarVisibility(.visible, for: .navigationBar)
   }
 
@@ -223,7 +223,7 @@ struct ContactsListView: View {
       rootRevision = navigation.nodesPresentationRevision
       if navigation.nodesSelection == .discovery {
         discovery = DiscoveryState()
-        discovery?.prepareRenderer(revision: routes.layoutRevision)
+        discovery?.beginContainerSwap(epoch: routes.containerSwapEpoch)
       }
     }
     reconcileContact()
@@ -234,7 +234,7 @@ struct ContactsListView: View {
     }
     if !routes.sidebarPath.isEmpty, blocked == nil {
       blocked = BlockedContactsState()
-      blocked?.prepareRenderer(revision: routes.layoutRevision)
+      blocked?.beginContainerSwap(epoch: routes.containerSwapEpoch)
     }
     let nextHistory: ContactRoute.TelemetryHistory? = detailPath.compactMap { route in
       if case let .savedHistory(value) = route { return value }
@@ -246,7 +246,7 @@ struct ContactsListView: View {
       history = nextHistory.map(TelemetryHistoryOverviewState.init(history:))
       historyRoute = nextHistory
       map = nil
-      history?.prepareRenderer(revision: routes.layoutRevision)
+      history?.beginContainerSwap(epoch: routes.containerSwapEpoch)
       history?.configure(appState: appState)
     }
     if !detailPath.contains(where: {
@@ -264,7 +264,7 @@ struct ContactsListView: View {
     if contact?.currentContact.id != selected?.id {
       contact?.end()
       contact = selected.map(ContactDetailState.init(contact:))
-      contact?.prepareRenderer(revision: routes.layoutRevision)
+      contact?.beginContainerSwap(epoch: routes.containerSwapEpoch)
       configureContact()
     } else if let selected {
       contact?.updateContact(selected)
@@ -277,13 +277,13 @@ struct ContactsListView: View {
   #if DEBUG
     private func consumePendingContactDetailActionIfReady() {
       guard let contact,
-            contact.hasPresentationOwnership,
+            contact.isStillPresentedRoute,
             let action = navigation.takePendingContactDetailAction(for: contact.currentContact.id) else {
         return
       }
       Task { @MainActor in
         await Task.yield()
-        guard contact.hasPresentationOwnership else { return }
+        guard contact.isStillPresentedRoute else { return }
         switch action {
         case .adminAuth:
           contact.showAdminAccess()
@@ -325,7 +325,7 @@ struct ContactsListView: View {
           detailPath.last == .savedHistory(source.history) else { return }
     map?.end()
     let entry = NodeLocationMapState(snapshots: snapshots, initialSelectedReportID: selectedID)
-    entry.prepareRenderer(revision: routes.layoutRevision)
+    entry.beginContainerSwap(epoch: routes.containerSwapEpoch)
     map = entry
     routes.openMap(presentationID: entry.presentationID, in: navigation)
   }

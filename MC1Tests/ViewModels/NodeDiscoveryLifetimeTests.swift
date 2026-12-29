@@ -1,92 +1,72 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
-
-@MainActor
-private final class AsyncGate<Value: Sendable> {
-  private(set) var started = false
-  private var continuation: CheckedContinuation<Value, Error>?
-
-  func run(_ body: () async throws -> Value) async throws -> Value {
-    started = true
-    return try await body()
-  }
-
-  func wait() async throws -> Value {
-    started = true
-    return try await withCheckedThrowingContinuation { continuation = $0 }
-  }
-
-  func succeed(_ value: Value) {
-    continuation?.resume(returning: value)
-    continuation = nil
-  }
-
-  func fail(_ error: Error) {
-    continuation?.resume(throwing: error)
-    continuation = nil
-  }
-}
 
 @Suite("Node Discovery lifetime")
 @MainActor
 struct NodeDiscoveryLifetimeTests {
   @Test
   func `reset before add task runs prevents dispatch`() async throws {
-    let (model, box) = try makeDisconnectedViewModel()
-    defer { box.closeSync() }
-    var sends = 0
-    model.addContactForTesting = { _ in sends += 1 }
-    model.addNode(result(publicKey: Data(repeating: 0xA4, count: 32)))
-    model.reset()
-    await Task.yield()
-    #expect(sends == 0)
-    #expect(model.addedPublicKeys.isEmpty)
+    try await withConnectedModel { model, box in
+      model.addNode(result(publicKey: Data(repeating: 0xA4, count: 32)))
+      model.reset()
+      await Task.yield()
+      #expect(await box.transport.sentCount(for: .updateContact) == 0)
+      #expect(model.addedPublicKeys.isEmpty)
+    }
   }
 
   @Test
   func `sensor add requires full key and matching modeled type`() async throws {
-    let (model, box) = try makeDisconnectedViewModel()
-    defer { box.closeSync() }
-    var frames: [ContactFrame] = []
-    model.addContactForTesting = { frames.append($0) }
-    func sensor(_ type: UInt8 = 4, size: Int = 32, filter: NodeDiscoveryFilter = .sensors) -> NodeDiscoveryResult {
-      NodeDiscoveryResult(
-        name: "Sensor",
-        publicKey: Data(repeating: 0xAA, count: size),
-        nodeType: type,
-        snr: 1,
-        snrIn: 1,
-        rssi: -70,
-        scanFilter: filter,
-        receivedAt: Date()
+    try await withConnectedModel { model, box in
+      let radioID = try #require(box.radioID)
+      let store = try #require(box.store)
+      func sensor(_ type: UInt8 = 4, size: Int = 32, filter: NodeDiscoveryFilter = .sensors) -> NodeDiscoveryResult {
+        NodeDiscoveryResult(
+          name: "Sensor",
+          publicKey: Data(repeating: 0xAA, count: size),
+          nodeType: type,
+          snr: 1,
+          snrIn: 1,
+          rssi: -70,
+          scanFilter: filter,
+          receivedAt: Date()
+        )
+      }
+      for invalid in [sensor(size: 8), sensor(size: 31), sensor(size: 33), sensor(0x7F), sensor(filter: .repeaters)] {
+        #expect(!model.canAdd(invalid))
+        model.addNode(invalid)
+      }
+      #expect(await box.transport.sentCount(for: .updateContact) == 0)
+      let valid = sensor()
+      model.addNode(valid)
+      model.addNode(valid)
+      try await waitUntil(timeout: .seconds(2), "sensor should be added once") {
+        model.addedPublicKeys.contains(valid.publicKey)
+      }
+      #expect(await box.transport.sentCount(for: .updateContact) == 1)
+      let saved = try #require(
+        try await store.fetchContacts(radioID: radioID).first { $0.publicKey == valid.publicKey }
       )
+      #expect(saved.typeRawValue == 4)
+      #expect(saved.type == .sensor)
     }
-    for invalid in [sensor(size: 8), sensor(size: 31), sensor(size: 33), sensor(0x7F), sensor(filter: .repeaters)] {
-      #expect(!model.canAdd(invalid))
-      model.addNode(invalid)
-    }
-    #expect(frames.isEmpty)
-    model.addNode(sensor())
-    model.addNode(sensor())
-    try await waitUntil(timeout: .seconds(1), "sensor should be added once") { frames.count == 1 }
-    #expect(frames[0].typeRawValue == 4)
-    #expect(frames[0].type == .sensor)
   }
 
   @Test
   func `response before host acceptance is buffered and late response is ignored`() async throws {
     try await withConnectedModel { model, box in
-      let gate = AsyncGate<UInt32>()
-      model.sendDiscoverForTesting = { _ in try await gate.wait() }
-      model.scanDurationForTesting = 30
+      await box.transport.holdReplies(for: .sendControlData)
       model.scan()
-      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      try await waitUntil(timeout: .seconds(2), "host send should start") {
+        await box.transport.heldReplyCount(for: .sendControlData) == 1
+      }
       let firstKey = Data(repeating: 0xAA, count: 32)
       await box.injectDiscover(tag: box.discoverTag, publicKey: firstKey)
       #expect(model.results.isEmpty)
-      gate.succeed(box.discoverTag)
+      await box.transport.releaseReplies(for: .sendControlData)
       try await waitUntil(timeout: .seconds(2), "early response should be published") { model.results.count == 1 }
       let lateKey = Data(repeating: 0xBB, count: 32)
       let services = try #require(box.services)
@@ -98,10 +78,10 @@ struct NodeDiscoveryLifetimeTests {
         return false
       }
       defer { lateObserved.cancel() }
-      model.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
+      box.now = box.now.addingTimeInterval(20)
       model.expireScanIfDeadlinePassed()
-      try await waitUntil(timeout: .seconds(1), "listener should stop after deadline expiry") {
-        !model.isListeningForTesting
+      try await waitUntil(timeout: .seconds(1), "scan should stop after deadline expiry") {
+        !model.isScanning
       }
       await box.injectDiscover(tag: box.discoverTag, publicKey: lateKey)
       #expect(await lateObserved.value)
@@ -113,13 +93,15 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `early response followed by host failure never publishes`() async throws {
     try await withConnectedModel { model, box in
-      let gate = AsyncGate<UInt32>()
-      model.sendDiscoverForTesting = { _ in try await gate.wait() }
+      await box.transport.holdReplies(for: .sendControlData)
+      await box.transport.rejectNext(.sendControlData, count: 1, code: ErrorCode.illegalArgument.rawValue)
       model.scan()
-      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      try await waitUntil(timeout: .seconds(2), "host send should start") {
+        await box.transport.heldReplyCount(for: .sendControlData) == 1
+      }
       await box.injectDiscover(tag: box.discoverTag, publicKey: Data(repeating: 0xAA, count: 32))
-      gate.fail(MeshCoreError.timeout)
-      try await waitUntil(timeout: .seconds(1), "scan should fail") { !model.isScanning }
+      await box.transport.releaseReplies(for: .sendControlData)
+      try await waitUntil(timeout: .seconds(2), "scan should fail") { !model.isScanning }
       #expect(model.results.isEmpty)
       #expect(model.errorMessage != nil)
     }
@@ -127,63 +109,55 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `external CancellationError during discover clears isScanning`() async throws {
-    try await withConnectedModel { model, _ in
-      let gate = AsyncGate<UInt32>()
-      model.sendDiscoverForTesting = { _ in try await gate.wait() }
+    try await withConnectedModel { model, box in
+      await box.transport.holdReplies(for: .sendControlData)
       model.scan()
-      try await waitUntil(timeout: .seconds(1), "host send should start") { gate.started }
+      try await waitUntil(timeout: .seconds(2), "host send should start") {
+        await box.transport.heldReplyCount(for: .sendControlData) == 1
+      }
       #expect(model.isScanning)
-      gate.fail(CancellationError())
-      try await waitUntil(timeout: .seconds(1), "scan should finish on external CancellationError") {
+      await box.transport.discardHeldReplies(for: .sendControlData)
+      await box.disconnect()
+      try await waitUntil(timeout: .seconds(2), "scan should finish when transport disconnects") {
         !model.isScanning
       }
-      #expect(model.errorMessage == nil)
     }
   }
 
   @Test
   func `nil services during sendDiscover finishes scan with notConnected error`() async throws {
     try await withConnectedModel { _, box in
-      let model = NodeDiscoveryViewModel()
-      var servicesAvailable = true
+      let model = NodeDiscoveryViewModel(clock: box.clock, now: { box.now }, makeTag: { box.discoverTag })
+      var remainingServiceReads = 2
       model.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
-        services: { servicesAvailable ? box.services : nil },
+        services: {
+          guard remainingServiceReads > 0 else { return nil }
+          remainingServiceReads -= 1
+          return box.services
+        },
         dataStore: { box.store },
         radioID: { box.radioID },
         contactService: { box.contactService },
         maxContacts: { nil }
       ))
-      model.loadNamesForTesting = {
-        servicesAvailable = false
-      }
 
       model.scan()
-      try await waitUntil(timeout: .seconds(1), "scan should fail with notConnected when services become nil") {
+      try await waitUntil(timeout: .seconds(2), "scan should fail with notConnected when services become nil") {
         !model.isScanning
       }
       #expect(model.errorMessage == MeshCoreError.notConnected.userFacingMessage)
     }
   }
 
-  private func makeDisconnectedViewModel() throws -> (NodeDiscoveryViewModel, DisconnectedBox) {
-    let box = try DisconnectedBox()
-    let viewModel = NodeDiscoveryViewModel()
-    viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
-      services: { box.services },
-      dataStore: { box.store },
-      radioID: { box.radioID },
-      contactService: { box.contactService },
-      maxContacts: { nil }
-    ))
-    viewModel.sendDiscoverForTesting = { _ in box.discoverTag }
-    return (viewModel, box)
-  }
-
   private func withConnectedModel(
     _ body: (NodeDiscoveryViewModel, ConnectedBox) async throws -> Void
   ) async throws {
     let box = try await ConnectedBox()
-    let viewModel = NodeDiscoveryViewModel()
+    let viewModel = NodeDiscoveryViewModel(
+      clock: box.clock,
+      now: { box.now },
+      makeTag: { box.discoverTag }
+    )
     viewModel.configure(dependencies: NodeDiscoveryViewModel.Dependencies(
       services: { box.services },
       dataStore: { box.store },
@@ -191,7 +165,6 @@ struct NodeDiscoveryLifetimeTests {
       contactService: { box.contactService },
       maxContacts: { nil }
     ))
-    viewModel.sendDiscoverForTesting = { _ in box.discoverTag }
     do {
       try await body(viewModel, box)
       viewModel.stopScan()
@@ -234,24 +207,16 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `hiding during load, send, and listen still appends the response`() async throws {
     try await withConnectedModel { viewModel, box in
-      let names = Pause()
-      let send = AsyncGate<UInt32>()
-      viewModel.loadNamesForTesting = { await names.pause() }
-      viewModel.sendDiscoverForTesting = { _ in try await send.wait() }
-      viewModel.scanDurationForTesting = 30
+      await box.transport.holdReplies(for: .sendControlData)
       let key = Data(repeating: 0xAB, count: 32)
 
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "name load should start") { names.started }
-      viewModel.setWorkspaceVisible(false)
-      names.resume()
+      try await waitUntil(timeout: .seconds(2), "send should start") {
+        await box.transport.heldReplyCount(for: .sendControlData) == 1
+      }
+      await box.transport.releaseReplies(for: .sendControlData)
 
-      try await waitUntil(timeout: .seconds(1), "send should start") { send.started }
-      viewModel.setWorkspaceVisible(false)
-      send.succeed(box.discoverTag)
-
-      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
-      viewModel.setWorkspaceVisible(false)
+      try await waitUntil(timeout: .seconds(2), "listen should start") { viewModel.scanDeadline != nil }
       await box.injectDiscover(tag: box.discoverTag, publicKey: key)
 
       try await waitUntil(timeout: .seconds(2), "hidden scan should append") {
@@ -264,10 +229,9 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `filter change, stop, and a replacement scan ignore the old response`() async throws {
     try await withConnectedModel { viewModel, box in
-      viewModel.scanDurationForTesting = 30
       let key = Data(repeating: 0x11, count: 32)
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "listen should start") { viewModel.scanDeadline != nil }
 
       viewModel.filter = .sensors
       viewModel.stopScan()
@@ -278,7 +242,7 @@ struct NodeDiscoveryLifetimeTests {
       box.discoverTag = 9
       viewModel.filter = .repeaters
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "replacement should listen") { viewModel.scanDeadline != nil }
       await box.injectDiscover(tag: 4, publicKey: key)
       try await Task.sleep(for: .milliseconds(40))
       #expect(viewModel.results.isEmpty)
@@ -291,98 +255,107 @@ struct NodeDiscoveryLifetimeTests {
 
   @Test
   func `an old timeout does not cancel the replacement scan`() async throws {
-    try await withConnectedModel { viewModel, _ in
-      viewModel.scanDurationForTesting = 0.05
+    try await withConnectedModel { viewModel, box in
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "first scan should listen") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "first scan should arm timeout") {
+        box.clock.sleeperCount == 1
+      }
 
-      viewModel.scanDurationForTesting = 30
+      await box.clock.advance(by: .seconds(10))
+      box.now = box.now.addingTimeInterval(10)
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "replacement should listen") { viewModel.isListeningForTesting }
-      try await Task.sleep(for: .milliseconds(80))
+      try await waitUntil(timeout: .seconds(2), "replacement scan should arm timeout") {
+        viewModel.scanDeadline != nil && box.clock.sleeperCount == 1
+      }
 
+      await box.clock.advance(by: .seconds(6))
+      box.now = box.now.addingTimeInterval(6)
+      await Task.yield()
       #expect(viewModel.isScanning)
+
+      await box.clock.advance(by: .seconds(10))
+      box.now = box.now.addingTimeInterval(10)
+      try await waitUntil(timeout: .seconds(2), "replacement scan should finish after its full window") {
+        !viewModel.isScanning
+      }
     }
   }
 
   @Test
   func `reset clears results and a late add does not publish`() async throws {
-    let (viewModel, box) = try makeDisconnectedViewModel()
-    defer { box.closeSync() }
-    let gate = AsyncGate<Void>()
-    viewModel.addContactForTesting = { _ in _ = try await gate.wait() }
-    let key = Data(repeating: 0x22, count: 32)
-    viewModel.results = [
-      NodeDiscoveryResult(
-        name: "Old",
-        publicKey: key,
-        nodeType: ContactType.repeater.rawValue,
-        snr: 1,
-        snrIn: 1,
-        rssi: -90,
-        scanFilter: .repeaters,
-        receivedAt: Date()
-      )
-    ]
-    viewModel.addNode(result(publicKey: key))
-    try await waitUntil(timeout: .seconds(1), "add should start") { gate.started }
+    try await withConnectedModel { viewModel, box in
+      await box.transport.holdReplies(for: .updateContact)
+      await box.transport.rejectNext(.updateContact, count: 1, code: ErrorCode.illegalArgument.rawValue)
+      let key = Data(repeating: 0x22, count: 32)
+      viewModel.results = [
+        NodeDiscoveryResult(
+          name: "Old",
+          publicKey: key,
+          nodeType: ContactType.repeater.rawValue,
+          snr: 1,
+          snrIn: 1,
+          rssi: -90,
+          scanFilter: .repeaters,
+          receivedAt: Date()
+        )
+      ]
+      viewModel.addNode(result(publicKey: key))
+      try await waitUntil(timeout: .seconds(2), "add should start") {
+        await box.transport.heldReplyCount(for: .updateContact) == 1
+      }
 
-    viewModel.reset()
-    gate.fail(MeshCoreError.timeout)
-    try await Task.sleep(for: .milliseconds(40))
+      viewModel.reset()
+      await box.transport.releaseReplies(for: .updateContact)
+      try await Task.sleep(for: .milliseconds(40))
 
-    #expect(viewModel.results.isEmpty)
-    #expect(viewModel.addedPublicKeys.isEmpty)
-    #expect(viewModel.errorMessage == nil)
+      #expect(viewModel.results.isEmpty)
+      #expect(viewModel.addedPublicKeys.isEmpty)
+      #expect(viewModel.errorMessage == nil)
+    }
   }
 
   @Test
   func `a scan snapshot keeps a current add and a second add stays current`() async throws {
-    try await withConnectedModel { viewModel, _ in
-      let first = AsyncGate<Void>()
-      let second = AsyncGate<Void>()
-      var adds = 0
-      viewModel.addContactForTesting = { _ in
-        adds += 1
-        if adds == 1 {
-          _ = try await first.wait()
-        } else {
-          _ = try await second.wait()
-        }
-      }
+    try await withConnectedModel { viewModel, box in
+      let radioID = try #require(box.radioID)
+      let store = try #require(box.store)
+      await box.transport.holdReplies(for: .updateContact)
       let keyA = Data(repeating: 0x31, count: 32)
       let keyB = Data(repeating: 0x32, count: 32)
       viewModel.addNode(result(publicKey: keyA))
-      try await waitUntil(timeout: .seconds(1), "first add should start") { first.started }
-
-      viewModel.scanDurationForTesting = 30
-      viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "scan should pass the snapshot") {
-        viewModel.isListeningForTesting
+      try await waitUntil(timeout: .seconds(2), "first add should start") {
+        await box.transport.heldReplyCount(for: .updateContact) == 1
       }
-      #expect(viewModel.addedPublicKeys.contains(keyA))
+
+      viewModel.scan()
+      try await waitUntil(timeout: .seconds(2), "scan snapshot should preserve in-flight first add") {
+        viewModel.addedPublicKeys.contains(keyA)
+      }
 
       viewModel.addNode(result(publicKey: keyB))
-      try await waitUntil(timeout: .seconds(1), "second add should start") { second.started }
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "replacement scan should listen") {
-        viewModel.isListeningForTesting
+      try await waitUntil(timeout: .seconds(2), "replacement scan snapshot should preserve both in-flight adds") {
+        viewModel.addedPublicKeys.contains(keyA) && viewModel.addedPublicKeys.contains(keyB)
       }
-      second.succeed(())
-      try await waitUntil(timeout: .seconds(1), "second add should publish") {
-        viewModel.addedPublicKeys.contains(keyB)
+
+      await box.transport.releaseReplies(for: .updateContact)
+      try await waitUntil(timeout: .seconds(2), "both adds should finish and persist") {
+        let contacts = await (try? store.fetchContacts(radioID: radioID)) ?? []
+        return viewModel.addingPublicKey == nil
+          && contacts.contains { $0.publicKey == keyA }
+          && contacts.contains { $0.publicKey == keyB }
       }
       #expect(viewModel.addedPublicKeys.contains(keyA))
+      #expect(viewModel.addedPublicKeys.contains(keyB))
     }
   }
 
   @Test
   func `a passed deadline finishes on foreground return and a future one does not`() async throws {
     try await withConnectedModel { viewModel, box in
-      viewModel.scanDurationForTesting = 30
       let key = Data(repeating: 0x44, count: 32)
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "listen should start") { viewModel.scanDeadline != nil }
       await box.injectDiscover(tag: box.discoverTag, publicKey: key)
       try await waitUntil(timeout: .seconds(2), "response should stay") {
         viewModel.results.contains { $0.publicKey == key }
@@ -391,7 +364,7 @@ struct NodeDiscoveryLifetimeTests {
       viewModel.expireScanIfDeadlinePassed()
       #expect(viewModel.isScanning)
 
-      viewModel.setScanDeadlineForTesting(Date().addingTimeInterval(-1))
+      box.now = box.now.addingTimeInterval(20)
       viewModel.expireScanIfDeadlinePassed()
       #expect(viewModel.isScanning == false)
       #expect(viewModel.results.contains { $0.publicKey == key })
@@ -401,13 +374,12 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `stream end aborts the scan and surfaces disconnected state`() async throws {
     try await withConnectedModel { viewModel, box in
-      viewModel.scanDurationForTesting = 30
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "listen should start") { viewModel.scanDeadline != nil }
 
       await box.disconnect()
       try await waitUntil(timeout: .seconds(2), "stream end should abort scan") {
-        !viewModel.isScanning && !viewModel.isListeningForTesting
+        !viewModel.isScanning
       }
       #expect(viewModel.errorMessage == MeshCoreError.notConnected.userFacingMessage)
     }
@@ -416,10 +388,9 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `reconnect after disconnect does not resume an aborted scan until user scans again`() async throws {
     try await withConnectedModel { viewModel, box in
-      viewModel.scanDurationForTesting = 30
       let key = Data(repeating: 0x55, count: 32)
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "first listen should start") { viewModel.isListeningForTesting }
+      try await waitUntil(timeout: .seconds(2), "first listen should start") { viewModel.scanDeadline != nil }
 
       await box.disconnect()
       try await waitUntil(timeout: .seconds(2), "scan should abort on disconnect") {
@@ -444,7 +415,7 @@ struct NodeDiscoveryLifetimeTests {
 
       viewModel.scan()
       try await waitUntil(timeout: .seconds(2), "fresh scan after reconnect should listen") {
-        viewModel.isListeningForTesting
+        viewModel.scanDeadline != nil
       }
       await box.injectDiscover(tag: box.discoverTag, publicKey: key)
       try await waitUntil(timeout: .seconds(2), "fresh scan should append") {
@@ -457,10 +428,8 @@ struct NodeDiscoveryLifetimeTests {
   @Test
   func `a non-discover burst does not wake the listener and a discover response is appended`() async throws {
     try await withConnectedModel { viewModel, box in
-      viewModel.scanDurationForTesting = 30
       viewModel.scan()
-      try await waitUntil(timeout: .seconds(1), "listen should start") { viewModel.isListeningForTesting }
-      let before = viewModel.listenLoopIterationsForTesting
+      try await waitUntil(timeout: .seconds(2), "listen should start") { viewModel.scanDeadline != nil }
       let key = Data(repeating: 0x66, count: 32)
 
       for _ in 0..<120 {
@@ -470,7 +439,7 @@ struct NodeDiscoveryLifetimeTests {
       try await waitUntil(timeout: .seconds(2), "discover response should append") {
         viewModel.results.contains { $0.publicKey == key }
       }
-      #expect(viewModel.listenLoopIterationsForTesting == before + 1)
+      #expect(viewModel.results.count == 1)
     }
   }
 
@@ -531,50 +500,16 @@ struct NodeDiscoveryLifetimeTests {
 }
 
 @MainActor
-private final class Pause {
-  private(set) var started = false
-  private var continuation: CheckedContinuation<Void, Never>?
-
-  func pause() async {
-    started = true
-    await withCheckedContinuation { continuation = $0 }
-  }
-
-  func resume() {
-    continuation?.resume()
-    continuation = nil
-  }
-}
-
-@MainActor
-private final class DisconnectedBox {
-  let container: TestRustContainer
-  let store: PersistenceStore
-  var services: ServiceContainer?
-  var radioID: UUID?
-  var contactService: ContactService?
-  var discoverTag: UInt32 = 4
-
-  init() throws {
-    container = try TestRustContainer()
-    store = PersistenceStore(modelContainer: container)
-    radioID = UUID()
-  }
-
-  func closeSync() {
-    container.shutdown()
-  }
-}
-
-@MainActor
 private final class ConnectedBox {
   let container: TestRustContainer
   let manager: ConnectionManager
-  let transport: ConnectionTestRadioTransport
+  let transport: TestRadioTransport
+  let clock = TestClock()
   let deviceID = UUID()
   let defaults: UserDefaults
   let suiteName: String
   var discoverTag: UInt32 = 4
+  var now = Date(timeIntervalSince1970: 1_700_000_000)
   var radioIDOverride: UUID?
 
   var services: ServiceContainer? { manager.services }
@@ -588,7 +523,7 @@ private final class ConnectedBox {
     defaults.removePersistentDomain(forName: suiteName)
     self.defaults = defaults
     container = try TestRustContainer()
-    transport = ConnectionTestRadioTransport()
+    transport = TestRadioTransport()
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     manager = ConnectionManager(

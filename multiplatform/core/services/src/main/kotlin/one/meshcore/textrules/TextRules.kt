@@ -31,6 +31,7 @@ class TextRulesStore(private val preferences: PreferencesStore, private val rust
     val isLoading = mutableLoading.asStateFlow()
     val loadError = mutableLoadError.asStateFlow()
     val recentlyBlocked = rustRepository.observeRecentlyBlocked()
+    val recentlyBlockedCount = rustRepository.observeRecentlyBlockedCount()
 
     suspend fun load() = mutex.withLock {
         if (!hasLoaded) readPreferences()

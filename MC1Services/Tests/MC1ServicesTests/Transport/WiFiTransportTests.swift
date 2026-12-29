@@ -1,3 +1,4 @@
+@testable import MC1TestSupport
 #if canImport(Network)
   import Foundation
   @testable import MC1Services
@@ -417,6 +418,120 @@
         Issue.record("Expected disconnectionHandler to receive .sendTimeout")
         return
       }
+    }
+
+    @Test
+    func `WaitingStateDisposition awaits route during establishment and tears down post-ready loss`() async throws {
+      #expect(
+        WiFiTransport.waitingStateDisposition(isEstablishing: true)
+          == .awaitLocalNetworkPermissionOrRouteDuringEstablishment
+      )
+      #expect(
+        WiFiTransport.waitingStateDisposition(isEstablishing: false)
+          == .tearDownEstablishedLink
+      )
+
+      let listener = try await startLocalListener { _ in }
+      defer { listener.cancel() }
+      let port = try #require(listener.port?.rawValue)
+
+      let preReady = WiFiTransport(connectionTimeout: .seconds(2), writeTimeout: WiFiTransport.writeTimeout)
+      let preReadyDisconnected = CallTracker()
+      await preReady.setDisconnectionHandler { _, _ in preReadyDisconnected.markCalled() }
+      await preReady.setConnectionInfo(host: "192.0.2.1", port: 9)
+
+      let connectTask = Task { try await preReady.connect() }
+      try await waitUntil(timeout: .seconds(2), "pre-ready connect should park awaiting .ready") {
+        await preReady.isAwaitingConnectionReady
+      }
+      await preReady.applyStateChange(.waiting(.posix(.ENETDOWN)))
+      #expect(await preReady.isAwaitingConnectionReady)
+      #expect(!preReadyDisconnected.wasCalled)
+      await preReady.applyStateChange(.ready)
+      try await connectTask.value
+      #expect(await preReady.isConnected)
+      await preReady.disconnect()
+
+      let established = WiFiTransport()
+      let postReadyDisconnected = CallTracker()
+      await established.setDisconnectionHandler { _, _ in postReadyDisconnected.markCalled() }
+      await established.setConnectionInfo(host: "127.0.0.1", port: port)
+      try await established.connect()
+      await established.applyStateChange(.waiting(.posix(.ENETDOWN)))
+      #expect(await established.isConnected == false)
+      #expect(postReadyDisconnected.callCount == 1)
+      await established.disconnect()
+    }
+
+    @Test
+    func `Trailing RX frame before peer FIN is preserved and reconnect mints a fresh stream`() async throws {
+      let accepted = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+      let listener = try await startLocalListener { conn in
+        accepted.withLock { $0.append(conn) }
+      }
+      defer {
+        accepted.withLock { $0.forEach { $0.cancel() } }
+        listener.cancel()
+      }
+      let port = try #require(listener.port?.rawValue)
+
+      let transport = WiFiTransport()
+      await transport.setConnectionInfo(host: "127.0.0.1", port: port)
+
+      let firstPayload = Data([0xAA, 0xBB, 0xCC])
+      let firstWire = Data([0x3E, UInt8(firstPayload.count), 0x00]) + firstPayload
+
+      try await transport.connect()
+      let firstStream = await transport.receivedData
+      let firstCollector = Task<[Data], Never> {
+        var frames: [Data] = []
+        for await frame in firstStream {
+          frames.append(frame)
+        }
+        return frames
+      }
+
+      try await waitUntil(timeout: .seconds(2), "server should accept first connection") {
+        accepted.withLock { $0.count == 1 }
+      }
+      let firstServer = try #require(accepted.withLock { $0.first })
+      firstServer.send(
+        content: firstWire,
+        contentContext: .finalMessage,
+        isComplete: true,
+        completion: .contentProcessed { _ in }
+      )
+
+      let firstFrames = await firstCollector.value
+      #expect(firstFrames == [firstPayload])
+
+      await transport.disconnect()
+      try await transport.connect()
+      let secondStream = await transport.receivedData
+      let secondPayload = Data([0x11, 0x22, 0x33, 0x44])
+      let secondWire = Data([0x3E, UInt8(secondPayload.count), 0x00]) + secondPayload
+      let secondCollector = Task<[Data], Never> {
+        var frames: [Data] = []
+        for await frame in secondStream {
+          frames.append(frame)
+        }
+        return frames
+      }
+
+      try await waitUntil(timeout: .seconds(2), "server should accept second connection") {
+        accepted.withLock { $0.count == 2 }
+      }
+      let secondServer = try #require(accepted.withLock { $0.last })
+      secondServer.send(
+        content: secondWire,
+        contentContext: .finalMessage,
+        isComplete: true,
+        completion: .contentProcessed { _ in }
+      )
+
+      let secondFrames = await secondCollector.value
+      #expect(secondFrames == [secondPayload])
+      await transport.disconnect()
     }
   }
 

@@ -27,10 +27,9 @@ public actor InlineImageDimensionsStore {
   private var entries: [String: Entry] = [:]
   private let aspectMirror: OSAllocatedUnfairLock<[String: Double]>
 
-  /// Multicast source for resolution events: every subscriber receives
-  /// every saved URL, so coexisting consumers (iPad split view) never
-  /// steal each other's events.
-  private let resolutionBroadcaster = EventBroadcaster<URL>()
+  private let resolutionBroadcaster = StreamBroadcastHub<URL>(
+    bufferingPolicy: .bufferingNewest(InlineImageDimensionsStore.resolutionStreamBufferDepth)
+  )
 
   /// Production initializer using the default Application Support path.
   public init() {
@@ -75,7 +74,7 @@ public actor InlineImageDimensionsStore {
 
     entries[key] = entry
     aspectMirror.withLock { $0[key] = aspect }
-    resolutionBroadcaster.yield(url)
+    resolutionBroadcaster.publish(url)
 
     persist()
   }
@@ -92,13 +91,11 @@ public actor InlineImageDimensionsStore {
   /// split view) never split the event stream between them. Per-subscriber
   /// buffering keeps the newest events when a consumer stalls.
   public nonisolated func resolutionUpdates() -> AsyncStream<URL> {
-    resolutionBroadcaster.subscribe(
-      bufferingPolicy: .bufferingNewest(Self.resolutionStreamBufferDepth)
-    )
+    resolutionBroadcaster.makeStream()
   }
 
   deinit {
-    resolutionBroadcaster.finish()
+    resolutionBroadcaster.close()
   }
 
   private func persist() {

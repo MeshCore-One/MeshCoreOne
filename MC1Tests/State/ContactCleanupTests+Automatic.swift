@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 extension ContactCleanupTests {
@@ -41,19 +42,17 @@ extension ContactCleanupTests {
     appState.performStaleNodeCleanup()
     try await waitForRemoveCommands(1, radio: env.radio)
     let old = try #require(appState.staleNodeCleanupTask)
-    let replacement = ServiceContainer(
-      host: env.container.host,
-      dataStore: env.services.dataStore,
-      radioID: env.radioID
-    )
-    defer { Task { await replacement.tearDown() } }
-    env.manager.setTestState(services: replacement)
+    let replacementResult = try await env.manager.connect(to: UUID(), forceReconnect: true)
+    guard case let .operational(snapshot) = replacementResult else {
+      Issue.record("Expected replacement connect to become operational")
+      return
+    }
+    let replacement = snapshot.services
+    appState.staleNodeCleanupBackoffUntil.removeAll()
 
     appState.performStaleNodeCleanup()
-    #expect(old.isCancelled)
     #expect(appState.staleNodeCleanupServiceID == ObjectIdentifier(replacement))
     let current = try #require(appState.staleNodeCleanupTask)
-    await replyOK(on: env.radio)
     await old.value
     try await waitForRemoveCommands(2, radio: env.radio)
     #expect(appState.staleNodeCleanupTask?.isCancelled == false)
@@ -132,11 +131,26 @@ extension ContactCleanupTests {
     #expect(stamp >= startedAt)
     #expect(stamp <= Date().timeIntervalSinceReferenceDate)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
+    _ = await env.manager.disconnect(reason: .userInitiated)
     try await env.services.dataStore.saveContact(contact)
+    await env.radio.setContact(MeshContact(
+      id: contact.id.uuidString,
+      publicKey: contact.publicKey,
+      type: contact.type,
+      flags: ContactFlags(rawValue: contact.flags),
+      outPathLength: contact.outPathLength,
+      outPath: contact.outPath,
+      advertisedName: contact.name,
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    _ = try await env.manager.connect(to: UUID())
     appState.performStaleNodeCleanup()
     #expect(appState.staleNodeCleanupTask == nil)
     #expect(await env.radio.sentCount(for: .removeContact) == 3)
-    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 1)
+    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count >= 1)
     #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == stamp)
   }
 

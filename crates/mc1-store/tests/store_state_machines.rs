@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use mc1_codecs::{ChannelId, ChannelSlotIndex, PublicKey, RadioId, parse_uuid};
 use mc1_store::{
@@ -336,12 +336,242 @@ fn apply_plan_to_prior(
     by_slot.into_values().collect()
 }
 
+fn expected_matched_map(
+    seq: &[BackupDeviceCandidate],
+    local: &BTreeMap<PublicKey, RadioId>,
+) -> BTreeMap<RadioId, RadioId> {
+    let (mut first, mut out) = (BTreeMap::new(), BTreeMap::new());
+    for c in seq {
+        if let Some(&loc) = local.get(&c.public_key) {
+            if let Some(&f) = first.get(&c.public_key) {
+                if c.radio_id != f
+                    && let Some(&w) = out.get(&f)
+                {
+                    out.entry(c.radio_id).or_insert(w);
+                }
+            } else {
+                first.insert(c.public_key, c.radio_id);
+                out.entry(c.radio_id).or_insert(loc);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn radio_id_mapping_small_world_permutations() {
+    let (r1, r2, k1, k2) = (radio(1), radio(2), PublicKey([1; 32]), PublicKey([2; 32]));
+    let cands = [(r1, k1), (r1, k2), (r2, k1), (r2, k2)].map(|(radio_id, public_key)| {
+        BackupDeviceCandidate {
+            radio_id,
+            public_key,
+        }
+    });
+    let maps = [
+        BTreeMap::new(),
+        BTreeMap::from([(k1, r1)]),
+        BTreeMap::from([(k1, r2)]),
+        BTreeMap::from([(k2, r2)]),
+        BTreeMap::from([(k1, r2), (k2, r1)]),
+    ];
+    let sets = [
+        BTreeSet::new(),
+        BTreeSet::from([r1]),
+        BTreeSet::from([r1, r2]),
+    ];
+    let mut seqs = vec![vec![]];
+    for &a in &cands {
+        seqs.push(vec![a]);
+        for &b in &cands {
+            seqs.push(vec![a, b]);
+            seqs.extend(cands.iter().map(|&c| vec![a, b, c]));
+        }
+    }
+    let (mut ok_witnesses, mut collision_witnesses) = (0usize, 0usize);
+    for seq in &seqs {
+        for lm in &maps {
+            for ls in &sets {
+                let mut first_pk_by_rid = BTreeMap::new();
+                let expected_collision =
+                    seq.iter()
+                        .find_map(|c| match first_pk_by_rid.get(&c.radio_id) {
+                            Some(&first_pk) if first_pk != c.public_key => {
+                                Some((c.radio_id, first_pk, c.public_key))
+                            }
+                            None => {
+                                first_pk_by_rid.insert(c.radio_id, c.public_key);
+                                None
+                            }
+                            Some(_) => None,
+                        });
+                match build_radio_id_mapping(seq, lm, ls) {
+                    Err(RadioIdMappingError::CollidingRadioId {
+                        radio_id,
+                        first_public_key,
+                        colliding_public_key,
+                    }) => {
+                        assert_eq!(
+                            expected_collision,
+                            Some((radio_id, first_public_key, colliding_public_key))
+                        );
+                        collision_witnesses += 1;
+                    }
+                    Err(RadioIdMappingError::UuidGenerationFailed) => {
+                        panic!("unexpected uuid generation failure");
+                    }
+                    Ok(plan) => {
+                        assert!(expected_collision.is_none());
+                        for (br, el) in expected_matched_map(seq, lm) {
+                            assert_eq!(
+                                (
+                                    plan.mapping.get(&br).copied(),
+                                    remap_radio_id(&plan.mapping, br)
+                                ),
+                                (Some(el), el)
+                            );
+                        }
+                        assert!(plan.unmatched_indices.iter().all(|&i| {
+                            let mapped = plan.mapping[&seq[i].radio_id];
+                            !lm.contains_key(&seq[i].public_key)
+                                && !ls.contains(&mapped)
+                                && !lm.values().any(|&v| v == mapped)
+                        }));
+                        assert_eq!(remap_radio_id(&plan.mapping, radio(99)), radio(99));
+                        ok_witnesses += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(ok_witnesses > 0 && collision_witnesses > 0);
+}
+
+#[test]
+fn diff_channel_slots_state_space_bfs() {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Tag {
+        S1,
+        S2,
+    }
+    impl Tag {
+        fn info(self) -> (u8, &'static str) {
+            match self {
+                Self::S1 => (0x11, "ChanS1"),
+                Self::S2 => (0x22, "ChanS2"),
+            }
+        }
+        fn from_byte(b: u8) -> Self {
+            if b == 0x11 { Self::S1 } else { Self::S2 }
+        }
+    }
+    #[derive(Clone, Copy)]
+    enum SlotObs {
+        Unconfigured,
+        Configured(Tag),
+    }
+
+    let persisted_vec = |p: &[Option<(Tag, u8)>; 2]| -> Vec<PersistedChannelSlot> {
+        p.iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                e.map(|(t, c)| {
+                    let (b, name) = t.info();
+                    pslot(cid(c), i as u8, name, &[b; 16])
+                })
+            })
+            .collect()
+    };
+    let alloc_id = |slot: &mut Option<(Tag, u8)>, ncid: &mut u8, tag: Tag| {
+        let id = slot.map_or_else(
+            || {
+                let x = *ncid;
+                *ncid = if *ncid >= 100 { 1 } else { *ncid + 1 };
+                x
+            },
+            |(_, old)| old,
+        );
+        *slot = Some((tag, id));
+    };
+
+    let init: [Option<(Tag, u8)>; 2] = [None, None];
+    let (mut vis, mut q) = (BTreeSet::from([init]), VecDeque::from([(init, 1u8)]));
+    let (mut w_ins, mut w_upd, mut w_re, mut w_del) = (0usize, 0usize, 0usize, 0usize);
+
+    while let Some((persisted, ncid)) = q.pop_front() {
+        let prior = persisted_vec(&persisted);
+        for obs in [
+            [Some(SlotObs::Configured(Tag::S1)), None],
+            [
+                Some(SlotObs::Configured(Tag::S2)),
+                Some(SlotObs::Unconfigured),
+            ],
+            [None, Some(SlotObs::Configured(Tag::S1))],
+            [
+                Some(SlotObs::Unconfigured),
+                Some(SlotObs::Configured(Tag::S2)),
+            ],
+        ] {
+            let (mut cfg, mut unconf) = (Vec::new(), Vec::new());
+            for (s, e) in obs.iter().enumerate() {
+                match e {
+                    Some(SlotObs::Configured(t)) => {
+                        let (b, n) = t.info();
+                        cfg.push(cinfo(s as u8, n, vec![b; 16]));
+                    }
+                    Some(SlotObs::Unconfigured) => unconf.push(ChannelSlotIndex(s as u8)),
+                    None => {}
+                }
+            }
+            let plan = diff_channel_slots(&prior, &cfg, &unconf, None);
+            let (mut next, mut next_id) = (persisted, ncid);
+            for u in &plan.upserts {
+                match u {
+                    ChannelSlotUpsert::InsertNew { slot, secret, .. } => {
+                        w_ins += 1;
+                        assert!(!plan.occupant_changed_slots.contains(slot));
+                        alloc_id(
+                            &mut next[slot.0 as usize],
+                            &mut next_id,
+                            Tag::from_byte(secret[0]),
+                        );
+                    }
+                    ChannelSlotUpsert::UpdateSameSecret { slot, .. } => {
+                        w_upd += 1;
+                        assert!(!plan.occupant_changed_slots.contains(slot));
+                    }
+                    ChannelSlotUpsert::ReassignExisting { slot, secret, .. } => {
+                        w_re += 1;
+                        assert!(plan.occupant_changed_slots.contains(slot));
+                        alloc_id(
+                            &mut next[slot.0 as usize],
+                            &mut next_id,
+                            Tag::from_byte(secret[0]),
+                        );
+                    }
+                }
+            }
+            for d in &plan.deletions {
+                w_del += 1;
+                assert!(plan.occupant_changed_slots.contains(&d.slot));
+                next[d.slot.0 as usize] = None;
+            }
+            let second = diff_channel_slots(&persisted_vec(&next), &cfg, &unconf, None);
+            assert!(second.occupant_changed_slots.is_empty() && second.deletions.is_empty());
+            if vis.insert(next) {
+                q.push_back((next, next_id));
+            }
+        }
+    }
+    assert!(vis.len() >= 9 && w_ins > 0 && w_upd > 0 && w_re > 0 && w_del > 0);
+}
+
 proptest! {
     #[test]
     fn proptest_backup_mapping_collision_rejection_and_partition_safety(
         raw_cands in prop::collection::vec((1u8..6, 1u8..6), 0..10),
         raw_local_map in prop::collection::vec((1u8..6, 1u8..6), 0..5),
         raw_local_set in prop::collection::vec(1u8..6, 0..5),
+        probe_rid in 1u8..8,
     ) {
         let backup: Vec<_> = raw_cands
             .into_iter()
@@ -381,6 +611,24 @@ proptest! {
                 for c in &backup {
                     prop_assert!(plan.mapping.contains_key(&c.radio_id));
                 }
+                for (br, el) in expected_matched_map(&backup, &lm) {
+                    prop_assert_eq!(plan.mapping.get(&br).copied(), Some(el));
+                }
+                let mut seen = BTreeSet::new();
+                for &i in &plan.unmatched_indices {
+                    let mapped = plan.mapping[&backup[i].radio_id];
+                    prop_assert!(
+                        !lm.contains_key(&backup[i].public_key)
+                            && !ls.contains(&mapped)
+                            && !lm.values().any(|&v| v == mapped)
+                            && seen.insert(mapped)
+                    );
+                }
+                let p = radio(probe_rid);
+                prop_assert_eq!(
+                    remap_radio_id(&plan.mapping, p),
+                    plan.mapping.get(&p).copied().unwrap_or(p)
+                );
             }
         }
     }

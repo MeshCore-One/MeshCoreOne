@@ -151,14 +151,12 @@ struct LegacySwiftDataMigratorTests {
 
     let preCheck = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
+      dbDirectory: workspace.paths.dbDirectory
     )
-    guard case let .needsMigration(expectedFingerprint, priorFp) = preCheck else {
+    guard case let .needsMigration(expectedFingerprint) = preCheck else {
       Issue.record("Expected needsMigration before migration, got \(preCheck)")
       return
     }
-    #expect(priorFp == nil)
 
     let progressRecorder = ProgressRecorder()
     let migrator = LegacySwiftDataMigrator()
@@ -197,9 +195,7 @@ struct LegacySwiftDataMigratorTests {
     let migratedTextRules = try JSONDecoder().decode(TextRulesPreference.self, from: migratedTextRulesData)
     #expect(migratedTextRules.rules.count == 1)
     #expect(migratedTextRules.rules.first?.id == fixture.textRuleID)
-    #expect(migratedTextRules.selection(for: .hashtagChannel) == .fixed([
-      TextRulesPreference.Key(radioID: migratedRadioID, conversationID: fixture.channelID)
-    ]))
+    #expect(migratedTextRules.selection(for: .hashtagChannel) == .fixed([]))
     #expect(migratedTextRules.selection(for: .directMessage) == .fixed([
       TextRulesPreference.Key(radioID: migratedRadioID, conversationID: fixture.canonicalContactID)
     ]))
@@ -245,8 +241,7 @@ struct LegacySwiftDataMigratorTests {
 
     let absentStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
+      dbDirectory: workspace.paths.dbDirectory
     )
     #expect(absentStatus == .noLegacyStore)
     #expect(!FileManager.default.fileExists(atPath: workspace.paths.legacyStoreURL.path))
@@ -261,10 +256,9 @@ struct LegacySwiftDataMigratorTests {
 
     let upToDateStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
+      dbDirectory: workspace.paths.dbDirectory
     )
-    #expect(upToDateStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
+    #expect(upToDateStatus == .upToDate(fingerprint: firstResult.fingerprint))
 
     try executeSQLite(
       at: workspace.paths.legacyStoreURL,
@@ -276,10 +270,9 @@ struct LegacySwiftDataMigratorTests {
 
     let postMutationStatus = try SwiftDataFingerprint.check(
       legacyStoreURL: workspace.paths.legacyStoreURL,
-      dbDirectory: workspace.paths.dbDirectory,
-      stagingDirectory: workspace.paths.stagingDirectory
+      dbDirectory: workspace.paths.dbDirectory
     )
-    #expect(postMutationStatus == .upToDate(fingerprint: firstResult.fingerprint, usedFastPath: true))
+    #expect(postMutationStatus == .upToDate(fingerprint: firstResult.fingerprint))
     #expect(
       SwiftDataFingerprint.probeBootstrap(
         legacyStoreURL: workspace.paths.legacyStoreURL,
@@ -323,6 +316,55 @@ struct LegacySwiftDataMigratorTests {
     #expect(!FileManager.default.fileExists(atPath: sqliteURL.path))
     let stagingEntries = (try? FileManager.default.contentsOfDirectory(atPath: workspace.paths.stagingDirectory.path)) ?? []
     #expect(!stagingEntries.contains(where: { $0.hasPrefix("swiftdata-clone-") }))
+  }
+
+  @Test
+  func `cancellation during finalize leaves TextRules.json and UserDefaults byte-for-byte untouched`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+    let fixture = try seedHistoricalStore(workspace: workspace)
+
+    let sentinelTextRules = Data("{\"sentinel\":\"untouched-before-finalize\"}".utf8)
+    let rustTextRulesDir = workspace.paths.rustTextRulesURL.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: rustTextRulesDir, withIntermediateDirectories: true)
+    try sentinelTextRules.write(to: workspace.paths.rustTextRulesURL)
+
+    let sentinelRadioID = UUID().uuidString
+    workspace.defaults.set(sentinelRadioID, forKey: PersistenceKeys.lastConnectedRadioID)
+    let hadPopulatedRadioIDsBefore = workspace.defaults.bool(forKey: "hasPopulatedRadioIDs")
+
+    let cancelHandle = LegacyMigrationCancelHandle()
+    let progressRecorder = ProgressRecorder()
+    let migrator = LegacySwiftDataMigrator()
+
+    do {
+      _ = try await migrator.migrate(
+        paths: workspace.paths,
+        defaultsSuiteName: workspace.defaultsSuiteName,
+        now: Date(timeIntervalSince1970: 1_750_000_000),
+        cancelHandle: cancelHandle,
+        onProgress: { progress in
+          progressRecorder.record(progress)
+          if progress.phase == .finalizing {
+            cancelHandle.cancel()
+          }
+        }
+      )
+      Issue.record("Expected cancellation during finalize to throw LegacyMigrationError.cancelled")
+    } catch let error as LegacyMigrationError {
+      #expect(error == .cancelled)
+    }
+
+    #expect(progressRecorder.phases.contains(.migratingTextRules))
+    #expect(progressRecorder.phases.contains(.finalizing))
+    #expect(!progressRecorder.phases.contains(.completed))
+
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    #expect(!FileManager.default.fileExists(atPath: sqliteURL.path))
+    #expect(try Data(contentsOf: workspace.paths.rustTextRulesURL) == sentinelTextRules)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == sentinelRadioID)
+    #expect(workspace.defaults.bool(forKey: "hasPopulatedRadioIDs") == hadPopulatedRadioIDsBefore)
+    #expect(workspace.defaults.object(forKey: "device.\(fixture.oldDeviceID.uuidString).autoUpdateLocation") != nil)
   }
 
   @Test
@@ -560,9 +602,7 @@ struct LegacySwiftDataMigratorTests {
       from: Data(contentsOf: workspace.paths.rustTextRulesURL)
     )
     #expect(committedTextRules.rules.first?.id == fixture.textRuleID)
-    #expect(committedTextRules.selection(for: .hashtagChannel) == .fixed([
-      TextRulesPreference.Key(radioID: committedRadioID, conversationID: fixture.channelID)
-    ]))
+    #expect(committedTextRules.selection(for: .hashtagChannel) == .fixed([]))
   }
 
   // MARK: - Modern Store Flags & Duplicate Device Dedup
@@ -2652,7 +2692,6 @@ struct LegacySwiftDataMigratorTests {
     #expect(contacts.count == 2)
     let alice = try #require(contacts.first(where: { $0.id == fixture.canonicalContactID.ffiBytes }))
     #expect(alice.hasAvatar == true)
-    #expect(alice.textRulesOverride == .on)
     #expect(alice.outPathLength == 255)
     #expect(alice.isFavorite == true)
     #expect(alice.isPinned == true)
@@ -2680,7 +2719,6 @@ struct LegacySwiftDataMigratorTests {
     #expect(ch.floodScopeModeRawValue == "specific")
     #expect(ch.regionScope == "BayArea")
     #expect(ch.isPinned == true)
-    #expect(ch.textRulesOverride == .off)
 
     // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, incoming nil dedup key backfilled while outgoing stays nil).
     let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes))
@@ -2955,6 +2993,142 @@ struct LegacySwiftDataMigratorTests {
       sqlite3_free(errMsg)
       throw TestSQLiteError.queryFailed(code: execRC, message: msg)
     }
+  }
+
+  @Test
+  func `folds legacy 1.x textRulesOverride values into TextRules.json selections`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let radioID = UUID()
+    let deviceID = UUID()
+    let dmOnID = UUID()
+    let dmInheritID = UUID()
+    let keptChannelID = UUID()
+    let excludedChannelID = UUID()
+    let roomFixedKeptID = UUID()
+    let roomFixedRemovedID = UUID()
+    let roomFixedAddedID = UUID()
+    let roomFixedKeptTextRulesID = UUID()
+    let roomFixedRemovedTextRulesID = UUID()
+    let ruleID = UUID()
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: deviceID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x11, count: 32),
+        nodeName: "Override Radio"
+      ))
+
+      let dmOn = MC1LegacyMigration.Contact(
+        id: dmOnID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x21, count: 32),
+        name: "Alice",
+        typeRawValue: 1
+      )
+      dmOn.textRulesOverrideRawValue = "on"
+      context.insert(dmOn)
+
+      let dmInherit = MC1LegacyMigration.Contact(
+        id: dmInheritID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x22, count: 32),
+        name: "Bob",
+        typeRawValue: 1
+      )
+      context.insert(dmInherit)
+
+      let keptChannel = MC1LegacyMigration.Channel(
+        id: keptChannelID,
+        radioID: radioID,
+        index: 1,
+        name: "#general",
+        secret: Data(repeating: 0x31, count: 16)
+      )
+      context.insert(keptChannel)
+
+      let excludedChannel = MC1LegacyMigration.Channel(
+        id: excludedChannelID,
+        radioID: radioID,
+        index: 2,
+        name: "#noisy",
+        secret: Data(repeating: 0x32, count: 16)
+      )
+      excludedChannel.textRulesOverrideRawValue = "off"
+      context.insert(excludedChannel)
+
+      let roomKept = MC1LegacyMigration.RemoteNodeSession(
+        id: roomFixedKeptID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x41, count: 32),
+        name: "Room Kept",
+        roleRawValue: RemoteNodeRole.roomServer.rawValue
+      )
+      roomKept.textRulesID = roomFixedKeptTextRulesID
+      context.insert(roomKept)
+
+      let roomRemoved = MC1LegacyMigration.RemoteNodeSession(
+        id: roomFixedRemovedID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x42, count: 32),
+        name: "Room Removed",
+        roleRawValue: RemoteNodeRole.roomServer.rawValue
+      )
+      roomRemoved.textRulesID = roomFixedRemovedTextRulesID
+      roomRemoved.textRulesOverrideRawValue = "off"
+      context.insert(roomRemoved)
+
+      let roomAdded = MC1LegacyMigration.RemoteNodeSession(
+        id: roomFixedAddedID,
+        radioID: radioID,
+        publicKey: Data(repeating: 0x43, count: 32),
+        name: "Room Added",
+        roleRawValue: RemoteNodeRole.roomServer.rawValue
+      )
+      roomAdded.textRulesOverrideRawValue = "on"
+      context.insert(roomAdded)
+
+      try context.save()
+    }
+
+    var rulesPref = TextRulesPreference()
+    rulesPref.append(TextRulesPreference.Rule(id: ruleID, phrase: "mute", lookIn: .message, match: .contains))
+    rulesPref.setSelection(.off, for: .directMessage)
+    rulesPref.setSelection(.all, for: .hashtagChannel)
+    rulesPref.setSelection(.fixed([
+      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedKeptTextRulesID),
+      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedRemovedTextRulesID)
+    ]), for: .room)
+    try JSONEncoder().encode(rulesPref).write(to: workspace.paths.legacyTextRulesURL, options: .atomic)
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    let migrator = LegacySwiftDataMigrator()
+    _ = try await migrator.migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_000_000)
+    )
+
+    let migratedRules = try JSONDecoder().decode(
+      TextRulesPreference.self,
+      from: Data(contentsOf: workspace.paths.rustTextRulesURL)
+    )
+    #expect(migratedRules.selection(for: .directMessage) == .fixed([
+      TextRulesPreference.Key(radioID: radioID, conversationID: dmOnID)
+    ]))
+    #expect(migratedRules.selection(for: .hashtagChannel) == .fixed([
+      TextRulesPreference.Key(radioID: radioID, conversationID: keptChannelID)
+    ]))
+    #expect(migratedRules.selection(for: .room) == .fixed([
+      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedKeptID),
+      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedAddedID)
+    ]))
   }
 
   private func sha256OfFile(_ url: URL) throws -> String {

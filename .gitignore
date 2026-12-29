@@ -36,6 +36,7 @@ scripts/
 !/scripts/test-app-ci.py
 !/scripts/check-ffi-wiring.py
 !/scripts/ffi-wiring-allowlist.json
+!/scripts/check-complexity.py
 
 ## User settings
 xcuserdata/

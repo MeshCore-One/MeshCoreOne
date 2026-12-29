@@ -87,8 +87,9 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     };
     assert!(
         store
-            .insert_received_room_post(&post, r1, false)
+            .insert_received_room_post_with_rules(&post, r1, false, None)
             .unwrap()
+            .saved
             .is_some()
     );
     assert_eq!(
@@ -320,7 +321,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     assert_eq!(kept.name, "AlphaRoomUpdated");
     assert_eq!(
         store
-            .fetch_room_messages(keep_sess.id, Some(10), Some(0))
+            .fetch_room_messages_for_radio(r1, keep_sess.id, Some(10), Some(0))
             .unwrap()
             .len(),
         2
@@ -342,7 +343,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
         .unwrap();
 
     let saved_r1 = store
-        .insert_received_room_post(
+        .insert_received_room_post_with_rules(
             &RoomMessageDto {
                 id: seed_uuid(95_201),
                 session_id: keep_sess.id,
@@ -362,15 +363,17 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
             },
             r1,
             false,
+            None,
         )
-        .unwrap();
+        .unwrap()
+        .saved;
     assert_eq!(
         saved_r1.unwrap().author_name.as_deref(),
         Some("RadioOneAuthor")
     );
 
     let saved_r2 = store
-        .insert_received_room_post(
+        .insert_received_room_post_with_rules(
             &RoomMessageDto {
                 id: seed_uuid(95_202),
                 session_id: keep_sess.id,
@@ -390,8 +393,10 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
             },
             r1,
             false,
+            None,
         )
-        .unwrap();
+        .unwrap()
+        .saved;
     assert_eq!(
         saved_r2.unwrap().author_name,
         None,
@@ -469,7 +474,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     store.insert_outgoing_room_message(&p2).unwrap();
     assert_eq!(
         store
-            .fetch_room_messages(sess.id, Some(10), Some(0))
+            .fetch_room_messages_for_radio(rid, sess.id, Some(10), Some(0))
             .unwrap()
             .len(),
         2

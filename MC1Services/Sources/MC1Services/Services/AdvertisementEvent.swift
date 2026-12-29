@@ -25,10 +25,4 @@ public enum AdvertisementEvent: Sendable {
   case nodeStorageFullChanged(isFull: Bool)
   /// Overwrite-oldest deletions. Observers drop notifications and refresh the badge.
   case contactDeletedCleanup(contactIDs: [UUID])
-  /// A trace response arrived; `traceInfo.tag` correlates it with the
-  /// trace that requested it.
-  case traceResponse(traceInfo: TraceInfo, radioID: UUID)
-  /// The RX log reported reception of a trace packet, carrying the SNR the
-  /// local radio measured and, when present, the far end's measured SNR.
-  case traceSnrObserved(tag: UInt32, localSnr: Double, remoteSnr: Double?, radioID: UUID)
 }

@@ -78,7 +78,7 @@ struct RepeaterStatusView: View {
       }
     }
     .onDisappear {
-      viewModel.pauseDiscoveryPolls()
+      viewModel.stopPollingOnViewDismissKeepingCountdown()
     }
     .presentationDetents([.large])
   }

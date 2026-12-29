@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import os
 import Testing
 import UIKit
@@ -128,38 +129,47 @@ struct AppBackupViewModelTests {
 
   @Test
   func `Export uses the active services store when one is available`() async throws {
-    let manager = try ConnectionManager(modelContainer: PersistenceStore.createContainer(inMemory: true))
     let radioID = UUID()
-    let services = try ServiceContainer.forTesting(
-      dataStore: manager.persistenceStore,
-      radioID: radioID
+    let harness = try await ConnectedAppTestHarness(preSeededRadioID: radioID)
+    defer { Task { await harness.close() } }
+    let contact = ContactDTO(
+      id: UUID(),
+      radioID: radioID,
+      publicKey: Data(repeating: 0xAB, count: 32),
+      name: "Backed Up Contact",
+      typeRawValue: ContactType.chat.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
     )
-    try await services.dataStore.saveContact(
-      ContactDTO(
-        id: UUID(),
-        radioID: radioID,
-        publicKey: Data(repeating: 0xAB, count: 32),
-        name: "Backed Up Contact",
-        typeRawValue: ContactType.chat.rawValue,
-        flags: 0,
-        outPathLength: 0,
-        outPath: Data(),
-        lastAdvertTimestamp: 0,
-        latitude: 0,
-        longitude: 0,
-        lastModified: 0,
-        lastHeardTimestamp: nil,
-        nickname: nil,
-        isBlocked: false,
-        isMuted: false,
-        isFavorite: false,
-        lastMessageDate: nil,
-        unreadCount: 0
-      )
-    )
-    manager.setTestState(services: services)
+    try await harness.manager.persistenceStore.saveContact(contact)
+    await harness.radio.setContact(MeshContact(
+      id: contact.id.uuidString,
+      publicKey: contact.publicKey,
+      type: contact.type,
+      flags: ContactFlags(rawValue: contact.flags),
+      outPathLength: contact.outPathLength,
+      outPath: contact.outPath,
+      advertisedName: contact.name,
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    _ = try await harness.connect()
 
-    let viewModel = AppBackupViewModel(connectionManager: manager)
+    let viewModel = AppBackupViewModel(connectionManager: harness.manager)
     viewModel.performExport()
 
     try await waitUntil("Backup export never completed") {
@@ -177,14 +187,12 @@ struct AppBackupViewModelTests {
 
   @Test
   func `performImport aborts and dismisses when the radio is connected`() async throws {
-    // The VM's `connectionManager` is private, so drive connection state on the manager
-    // after staging the preview, using the existing test seam.
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let manager = ConnectionManager(modelContainer: container)
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
     let backupURL = try writeBackupFile()
     defer { try? FileManager.default.removeItem(at: backupURL) }
 
-    let vm = AppBackupViewModel(connectionManager: manager)
+    let vm = AppBackupViewModel(connectionManager: harness.manager)
     vm.loadAndParseBackup(from: backupURL)
     try await waitUntil("Backup preview never loaded") {
       vm.stagedBackup != nil || vm.errorMessage != nil
@@ -192,7 +200,7 @@ struct AppBackupViewModelTests {
     let staged = try #require(vm.stagedBackup)
     #expect(!staged.isConsumed)
 
-    manager.setTestState(connectionState: .ready)
+    _ = try await harness.connect()
     vm.performImport()
     // Aborted: no import ran, staged file was discarded, and the sheet was dismissed back to idle.
     #expect(vm.backupPreview == nil)
@@ -217,20 +225,15 @@ struct AppBackupViewModelTests {
     )
 
     let backupURL = try writeBackupFile(
-      envelope: AppBackupEnvelope(
-        appVersion: "test",
-        appBuild: "1",
-        manifest: BackupManifest(contactCount: 1),
-        contacts: [
-          makeContact(
-            radioID: radioID,
-            publicKey: publicKey,
-            nickname: "Field Ops",
-            isBlocked: true,
-            unreadCount: 7
-          )
-        ]
-      )
+      contacts: [
+        contactJSON(
+          radioID: radioID,
+          publicKey: publicKey,
+          nickname: "Field Ops",
+          isBlocked: true,
+          unreadCount: 7
+        )
+      ]
     )
     defer { try? FileManager.default.removeItem(at: backupURL) }
 
@@ -272,154 +275,120 @@ struct AppBackupViewModelTests {
     let tracePathID = UUID()
     let traceRunID = UUID()
 
-    let device = DeviceDTO(
-      id: UUID(),
-      radioID: radioID,
-      publicKey: devicePublicKey,
-      nodeName: "Legacy Backup Radio",
-      firmwareVersion: 8,
-      firmwareVersionString: "v1.10.0",
-      manufacturerName: "MeshCore",
-      buildDate: "01 Jan 2025",
-      maxContacts: 100,
-      maxChannels: 8,
-      frequency: 915_000,
-      bandwidth: 250_000,
-      spreadingFactor: 10,
-      codingRate: 5,
-      txPower: 20,
-      maxTxPower: 20,
-      latitude: 0,
-      longitude: 0,
-      blePin: 0,
-      manualAddContacts: false,
-      multiAcks: 2,
-      telemetryModeBase: 2,
-      telemetryModeLoc: 0,
-      telemetryModeEnv: 0,
-      advertLocationPolicy: 0,
-      lastConnected: Date(timeIntervalSince1970: 1_700_000_000),
-      lastContactSync: 0,
-      isActive: false,
-      ocvPreset: nil,
-      customOCVArrayString: nil
-    )
-    let channel = ChannelDTO(
-      id: UUID(),
-      radioID: radioID,
-      index: 0,
-      name: "Public",
-      secret: Data(repeating: 0x11, count: 16),
-      isEnabled: true,
-      lastMessageDate: nil,
-      unreadCount: 0
-    )
-    let message = MessageDTO(
-      id: messageID,
-      radioID: radioID,
-      contactID: nil,
-      channelIndex: 0,
-      text: "Cross-platform image frame",
-      timestamp: 1_700_000_100,
-      createdAt: Date(timeIntervalSince1970: 1_700_000_100),
-      direction: .incoming,
-      status: .delivered,
-      textType: .plain,
-      ackCode: nil,
-      pathLength: 1,
-      snr: 5.5,
-      senderKeyPrefix: nil,
-      senderNodeName: "AndroidPeer",
-      isRead: true,
-      replyToID: nil,
-      roundTripTime: nil,
-      heardRepeats: 0,
-      retryAttempt: 0,
-      maxRetryAttempts: 0
-    )
-    let tracePath = SavedTracePathDTO(
-      id: tracePathID,
-      radioID: radioID,
-      name: "Ridge Hop",
-      pathBytes: Data([0xAA, 0xBB]),
-      hashSize: 1,
-      createdDate: Date(timeIntervalSince1970: 1_700_000_050),
-      runs: [
-        TracePathRunDTO(
-          id: traceRunID,
-          date: Date(timeIntervalSince1970: 1_700_000_060),
-          success: true,
-          roundTripMs: 180,
-          hopsSNR: [6.0, 2.5]
-        )
+    let deviceJSON: [String: Any] = [
+      "id": UUID().uuidString,
+      "radioID": radioID.uuidString,
+      "publicKey": devicePublicKey.base64EncodedString(),
+      "nodeName": "Legacy Backup Radio",
+      "firmwareVersion": 8,
+      "firmwareVersionString": "v1.10.0",
+      "manufacturerName": "MeshCore",
+      "buildDate": "01 Jan 2025",
+      "maxContacts": 100,
+      "maxChannels": 8,
+      "frequency": 915_000,
+      "bandwidth": 250_000,
+      "spreadingFactor": 10,
+      "codingRate": 5,
+      "txPower": 20,
+      "maxTxPower": 20,
+      "latitude": 0.0,
+      "longitude": 0.0,
+      "blePin": 0,
+      "manualAddContacts": false,
+      "multiAcks": 2,
+      "telemetryModeBase": 2,
+      "telemetryModeLoc": 0,
+      "telemetryModeEnv": 0,
+      "advertLocationPolicy": 0,
+      "lastConnected": 1_700_000_000.0,
+      "lastContactSync": 0,
+      "isActive": false
+    ]
+    let channelJSON: [String: Any] = [
+      "id": UUID().uuidString,
+      "radioID": radioID.uuidString,
+      "index": 0,
+      "name": "Public",
+      "secret": Data(repeating: 0x11, count: 16).base64EncodedString(),
+      "isEnabled": true,
+      "unreadCount": 0,
+      "unreadMentionCount": 0,
+      "notificationLevel": 0,
+      "isPinned": false,
+      "floodScopeModeRawValue": "inherit"
+    ]
+    let messageJSON: [String: Any] = [
+      "id": messageID.uuidString,
+      "radioID": radioID.uuidString,
+      "channelIndex": 0,
+      "text": "Cross-platform image frame",
+      "timestamp": 1_700_000_100,
+      "createdAt": 1_700_000_100.0,
+      "sortDate": 1_700_000_100.0,
+      "direction": MessageDirection.incoming.rawValue,
+      "status": MessageStatus.delivered.rawValue,
+      "textType": TextType.plain.rawValue,
+      "pathLength": 1,
+      "snr": 5.5,
+      "senderNodeName": "AndroidPeer",
+      "isRead": true,
+      "heardRepeats": 0,
+      "sendCount": 1,
+      "retryAttempt": 0,
+      "maxRetryAttempts": 0,
+      "linkPreviewFetched": false,
+      "containsSelfMention": false,
+      "mentionSeen": false,
+      "failureSeen": false,
+      "timestampCorrected": false,
+      "regionScopeMatches": [],
+      "transportRawValue": 1
+    ]
+    let tracePathJSON: [String: Any] = [
+      "id": tracePathID.uuidString,
+      "radioID": radioID.uuidString,
+      "name": "Ridge Hop",
+      "pathBytes": Data([0xAA, 0xBB]).base64EncodedString(),
+      "hashSize": 1,
+      "createdDate": 1_700_000_050.0,
+      "runs": [
+        [
+          "id": traceRunID.uuidString,
+          "date": 1_700_000_060.0,
+          "success": true,
+          "roundTripMs": 180,
+          "hopsSNR": [6.0, 2.5],
+          "endSNR": -4.25
+        ]
       ]
-    )
-    let session = RemoteNodeSessionDTO(
-      id: UUID(),
-      radioID: radioID,
-      publicKey: sessionPublicKey,
-      name: "Summit Room",
-      role: .roomServer
-    )
+    ]
+    let sessionJSON: [String: Any] = [
+      "id": UUID().uuidString,
+      "radioID": radioID.uuidString,
+      "publicKey": sessionPublicKey.base64EncodedString(),
+      "name": "Summit Room",
+      "role": RemoteNodeRole.roomServer.rawValue,
+      "latitude": 0.0,
+      "longitude": 0.0,
+      "isConnected": false,
+      "permissionLevel": RoomPermissionLevel.guest.rawValue,
+      "unreadCount": 0,
+      "isPinned": false,
+      "neighborCount": 0,
+      "lastSyncTimestamp": 0
+    ]
 
-    let baseEnvelope = AppBackupEnvelope(
+    let backupURL = try writeBackupFile(
       exportDate: Date(timeIntervalSince1970: 1_700_000_200),
       appVersion: "android-1.10.0",
       appBuild: "99",
-      manifest: BackupManifest(
-        deviceCount: 1,
-        channelCount: 1,
-        messageCount: 1,
-        remoteNodeSessionCount: 1,
-        savedTracePathCount: 1
-      ),
-      devices: [device],
-      channels: [channel],
-      messages: [message],
-      remoteNodeSessions: [session],
-      savedTracePaths: [tracePath]
+      devices: [deviceJSON],
+      channels: [channelJSON],
+      messages: [messageJSON],
+      remoteNodeSessions: [sessionJSON],
+      savedTracePaths: [tracePathJSON]
     )
-
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .secondsSince1970
-    encoder.outputFormatting = .sortedKeys
-    let encodedEnvelope = try encoder.encode(baseEnvelope)
-    var rootJSON = try #require(
-      JSONSerialization.jsonObject(with: encodedEnvelope) as? [String: Any]
-    )
-
-    var devicesJSON = try #require(rootJSON["devices"] as? [[String: Any]])
-    for legacyOmittedKey in [
-      "clientRepeat",
-      "pathHashMode",
-      "autoAddConfig",
-      "autoAddMaxHops",
-      "connectionMethods",
-      "knownRegions"
-    ] {
-      devicesJSON[0].removeValue(forKey: legacyOmittedKey)
-    }
-    rootJSON["devices"] = devicesJSON
-
-    var sessionsJSON = try #require(rootJSON["remoteNodeSessions"] as? [[String: Any]])
-    sessionsJSON[0].removeValue(forKey: "notificationLevel")
-    rootJSON["remoteNodeSessions"] = sessionsJSON
-
-    var messagesJSON = try #require(rootJSON["messages"] as? [[String: Any]])
-    messagesJSON[0]["transportRawValue"] = 1
-    rootJSON["messages"] = messagesJSON
-
-    var tracesJSON = try #require(rootJSON["savedTracePaths"] as? [[String: Any]])
-    var runsJSON = try #require(tracesJSON[0]["runs"] as? [[String: Any]])
-    runsJSON[0]["endSNR"] = -4.25
-    tracesJSON[0]["runs"] = runsJSON
-    rootJSON["savedTracePaths"] = tracesJSON
-
-    let rawJSON = try JSONSerialization.data(withJSONObject: rootJSON)
-    let rawCompressed = try (rawJSON as NSData).compressed(using: .zlib) as Data
-    let backupURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("cross-platform-\(UUID().uuidString).mc1backup")
-    try rawCompressed.write(to: backupURL, options: .atomic)
     defer { try? FileManager.default.removeItem(at: backupURL) }
 
     let vm = AppBackupViewModel(connectionManager: manager)
@@ -481,12 +450,8 @@ struct AppBackupViewModelTests {
     let host = try manager.persistenceStore.requireHost()
     let stagingDir = host.paths.stagingDirectory
 
-    let firstURL = try writeBackupFile(
-      envelope: AppBackupEnvelope(appVersion: "first", appBuild: "1", manifest: BackupManifest())
-    )
-    let secondURL = try writeBackupFile(
-      envelope: AppBackupEnvelope(appVersion: "second", appBuild: "2", manifest: BackupManifest())
-    )
+    let firstURL = try writeBackupFile(appVersion: "first")
+    let secondURL = try writeBackupFile(appVersion: "second")
     defer {
       try? FileManager.default.removeItem(at: firstURL)
       try? FileManager.default.removeItem(at: secondURL)
@@ -573,20 +538,15 @@ struct AppBackupViewModelTests {
     let radioID = UUID()
     let publicKey = Data(repeating: 0x33, count: ProtocolLimits.publicKeySize)
     let backupURL = try writeBackupFile(
-      envelope: AppBackupEnvelope(
-        appVersion: "test",
-        appBuild: "1",
-        manifest: BackupManifest(contactCount: 1),
-        contacts: [
-          makeContact(
-            radioID: radioID,
-            publicKey: publicKey,
-            nickname: nil,
-            isBlocked: false,
-            unreadCount: 0
-          )
-        ]
-      )
+      contacts: [
+        contactJSON(
+          radioID: radioID,
+          publicKey: publicKey,
+          nickname: nil,
+          isBlocked: false,
+          unreadCount: 0
+        )
+      ]
     )
     defer { try? FileManager.default.removeItem(at: backupURL) }
 
@@ -690,17 +650,84 @@ struct AppBackupViewModelTests {
     )
   }
 
+  private func contactJSON(
+    radioID: UUID,
+    publicKey: Data,
+    nickname: String?,
+    isBlocked: Bool,
+    unreadCount: Int
+  ) -> [String: Any] {
+    var dict: [String: Any] = [
+      "id": UUID().uuidString,
+      "radioID": radioID.uuidString,
+      "publicKey": publicKey.base64EncodedString(),
+      "name": "Alice",
+      "typeRawValue": ContactType.chat.rawValue,
+      "flags": 0,
+      "outPathLength": 0,
+      "outPath": Data().base64EncodedString(),
+      "lastAdvertTimestamp": 0,
+      "latitude": 0.0,
+      "longitude": 0.0,
+      "lastModified": 0,
+      "isBlocked": isBlocked,
+      "isMuted": false,
+      "isFavorite": false,
+      "isPinned": false,
+      "unreadCount": unreadCount,
+      "unreadMentionCount": 0,
+      "isMyNode": false
+    ]
+    if let nickname {
+      dict["nickname"] = nickname
+    }
+    return dict
+  }
+
   private func writeBackupFile(
-    envelope: AppBackupEnvelope = AppBackupEnvelope(
-      appVersion: "test",
-      appBuild: "1",
-      manifest: BackupManifest()
-    )
+    exportDate: Date = .now,
+    appVersion: String = "test",
+    appBuild: String = "1",
+    devices: [[String: Any]] = [],
+    contacts: [[String: Any]] = [],
+    channels: [[String: Any]] = [],
+    messages: [[String: Any]] = [],
+    remoteNodeSessions: [[String: Any]] = [],
+    savedTracePaths: [[String: Any]] = []
   ) throws -> URL {
-    let encoder = JSONEncoder()
-    encoder.dateEncodingStrategy = .secondsSince1970
-    encoder.outputFormatting = .sortedKeys
-    let jsonData = try encoder.encode(envelope)
+    let payload: [String: Any] = [
+      "version": 2,
+      "exportDate": exportDate.timeIntervalSince1970,
+      "appVersion": appVersion,
+      "appBuild": appBuild,
+      "manifest": [
+        "deviceCount": devices.count,
+        "contactCount": contacts.count,
+        "channelCount": channels.count,
+        "messageCount": messages.count,
+        "messageRepeatCount": 0,
+        "reactionCount": 0,
+        "roomMessageCount": 0,
+        "remoteNodeSessionCount": remoteNodeSessions.count,
+        "savedTracePathCount": savedTracePaths.count,
+        "blockedChannelSenderCount": 0,
+        "nodeStatusSnapshotCount": 0,
+        "discoveredNodeCount": 0
+      ],
+      "devices": devices,
+      "contacts": contacts,
+      "channels": channels,
+      "messages": messages,
+      "messageRepeats": [],
+      "reactions": [],
+      "roomMessages": [],
+      "remoteNodeSessions": remoteNodeSessions,
+      "savedTracePaths": savedTracePaths,
+      "blockedChannelSenders": [],
+      "nodeStatusSnapshots": [],
+      "discoveredNodes": []
+    ]
+    let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("test-backup-\(UUID().uuidString).mc1backup")

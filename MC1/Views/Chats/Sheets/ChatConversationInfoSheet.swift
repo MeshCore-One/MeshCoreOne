@@ -4,7 +4,6 @@ import SwiftUI
 /// Info sheet content for chat conversations, configured per conversation type.
 struct ChatConversationInfoSheet: View {
   let conversationType: ChatConversationType
-  let chatViewModel: ChatViewModel
   let onClearChannelMessages: () async -> Void
   let onClearDirectMessages: () async -> Void
   let onDeleteChannel: () -> Void
@@ -30,7 +29,6 @@ struct ChatConversationInfoSheet: View {
           onDeleteChannel()
         }
       )
-      .environment(\.chatViewModel, chatViewModel)
     }
   }
 }

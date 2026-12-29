@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Watchlist directory and readings")

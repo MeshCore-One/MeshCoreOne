@@ -89,7 +89,7 @@ final class RemoteAdminWorkspaces {
     return models
   }
 
-  func reset() {
+  func resetAllOnTerminalDisconnect() {
     for models in repeaters.values {
       models.settings.reset()
       models.status.reset()
@@ -109,8 +109,7 @@ final class RemoteAdminWorkspaces {
     rooms.removeAll()
   }
 
-  /// Same-device ready. Rebinds providers on the models that are still live.
-  func rebind(
+  func rebindLiveModelsAfterInPlaceReconnect(
     radioID: UUID,
     repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?,
     roomAdminService: @escaping @MainActor () -> RoomAdminService?,
@@ -139,8 +138,6 @@ final class RemoteAdminWorkspaces {
         dataStore: snapshotDataStore,
         deviceHashSize: deviceHashSize
       )
-      await models.status.registerHandlers()
-      guard isCurrent() else { return }
       if let send = models.settings.makeNodeCLISendClosure(session: models.session) {
         models.cli.configure(
           sessionName: models.session.name,
@@ -160,8 +157,6 @@ final class RemoteAdminWorkspaces {
         contactService: contactService,
         dataStore: snapshotDataStore
       )
-      await models.status.registerHandlers()
-      guard isCurrent() else { return }
       if let send = models.settings.makeNodeCLISendClosure(session: models.session) {
         models.cli.configure(
           sessionName: models.session.name,

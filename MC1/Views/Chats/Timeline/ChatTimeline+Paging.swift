@@ -54,15 +54,6 @@ extension ChatTimeline {
     if role == .interactive, !openAnchorState.hasUnread, !isCentered {
       bake.dividerComputed = true
     }
-    #if DEBUG
-      if let error = testPopulateError {
-        coordinator.beginLoading(owner: self)
-        coordinator.markLoaded(owner: self)
-        outcome = .failed(error)
-        return outcome
-      }
-      coordinator.testPopulateFetchError = testPopulateFetchError
-    #endif
     let isDM = if case .dm = conversation { true } else { false }
     do {
       outcome = try await coordinator.performWindowOperation {
@@ -150,12 +141,6 @@ extension ChatTimeline {
     coordinator.updateRenderState(owner: self) { $0.with(isLoadingOlder: false, isLoadingNewer: false) }
 
     do {
-      #if DEBUG
-        if let error = coordinator.testPopulateFetchError {
-          throw error
-        }
-      #endif
-
       let isDM: Bool
       let rawMessages: [MessageDTO]
       let hasMoreOlder: Bool
@@ -229,9 +214,6 @@ extension ChatTimeline {
         newestCursor = boundaries.newest
       }
 
-      #if DEBUG
-        await coordinator.testPopulateAfterFetchHook?()
-      #endif
       try Task.checkCancellation()
       guard self.coordinator === coordinator, coordinator.isCurrentOwner(self) else {
         throw CancellationError()
@@ -488,7 +470,7 @@ extension ChatTimeline {
     conversation: ChatConversationType,
     dataStore: DataStore
   ) async throws -> MessageCursorPage {
-    let page: MessageCursorPage = switch (conversation, direction) {
+    switch (conversation, direction) {
     case let (.dm(contact), .older):
       try await dataStore.fetchMessagesOlderThan(
         cursor: cursor,
@@ -518,16 +500,6 @@ extension ChatTimeline {
         limit: ChatCoordinator.pageSize
       )
     }
-
-    #if DEBUG
-      switch direction {
-      case .older:
-        if let error = loadOlderTestError { throw error }
-      case .newer:
-        if let error = loadNewerTestError { throw error }
-      }
-    #endif
-    return page
   }
 
   private func drainNewerPageArrivals(

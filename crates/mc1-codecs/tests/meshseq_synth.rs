@@ -13,12 +13,12 @@ use mc1_codecs::meshseq::tables::{
 use mc1_codecs::meshseq::{
     MeshSeqDrumPattern, MeshSeqDrums, MeshSeqNote, MeshSeqPastedBody, MeshSeqSong, MeshSeqVoice,
     PreparedSynthPlan, RenderPlan, SynthStream, TEXT_PREFIX, WAVEFORM_BAR_COUNT, WaveformLoudness,
-    build_waveform_bars, decode_song, parse_pasted_mesh_seq, parse_pasted_summary,
+    build_waveform_bars, decode_song, inspect_pasted_mesh_seq, parse_pasted_summary,
 };
 use serde_json::Value;
 
 fn decode_text(text: &str) -> MeshSeqSong {
-    let MeshSeqPastedBody::Valid { raw_payload, .. } = parse_pasted_mesh_seq(text, None).unwrap()
+    let MeshSeqPastedBody::Valid { raw_payload, .. } = inspect_pasted_mesh_seq(text, None).unwrap()
     else {
         panic!("expected valid sq1 text");
     };

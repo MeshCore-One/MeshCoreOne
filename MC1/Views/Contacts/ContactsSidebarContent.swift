@@ -13,7 +13,7 @@ struct ContactsSidebarContent: View {
   let selectedContact: ContactDTO?
   @Binding var sortOrder: NodeSortOrder
   let blockedContactsRoute: NodesRoute?
-  let rendererRevision: Int
+  let containerSwapEpoch: Int
   let onSelect: (ContactDTO) -> Void
 
   var body: some View {
@@ -29,7 +29,7 @@ struct ContactsSidebarContent: View {
       viewModel: state.viewModel,
       scrollPositionID: Binding(
         get: { state.scrollPositionID },
-        set: { state.updateScrollPosition($0, rendererRevision: rendererRevision) }
+        set: { state.updateScrollPosition($0, containerSwapEpoch: containerSwapEpoch) }
       ),
       onRefresh: {
         await state.synchronize(appState: appState)
@@ -40,7 +40,7 @@ struct ContactsSidebarContent: View {
       geometry.contentOffset.y <= -geometry.contentInsets.top
     } action: { wasAtTop, isAtTop in
       guard !wasAtTop, isAtTop, isMounted else { return }
-      state.clearScrollPosition(rendererRevision: rendererRevision)
+      state.clearScrollPosition(containerSwapEpoch: containerSwapEpoch)
     }
     .navigationTitle(L10n.Contacts.Contacts.List.title)
     .navigationDestination(for: ContactRoute.self) { route in
@@ -52,21 +52,21 @@ struct ContactsSidebarContent: View {
     .searchable(
       text: Binding(
         get: { state.searchText },
-        set: { state.updateSearchText($0, rendererRevision: rendererRevision) }
+        set: { state.updateSearchText($0, containerSwapEpoch: containerSwapEpoch) }
       ),
       placement: .navigationBarDrawer(displayMode: .always),
       prompt: searchPrompt
     )
     .searchFocused($isSearchFocused)
     .task {
-      guard state.rendererRevision == rendererRevision else { return }
+      guard state.containerSwapEpoch == containerSwapEpoch else { return }
       isMounted = true
       isSearchFocused = state.isSearchFocused
     }
     .onDisappear { isMounted = false }
     .onChange(of: isSearchFocused) { _, focused in
       guard isMounted else { return }
-      state.updateSearchFocus(focused, rendererRevision: rendererRevision)
+      state.updateSearchFocus(focused, containerSwapEpoch: containerSwapEpoch)
     }
     .toolbar {
       bleStatusToolbarItem()

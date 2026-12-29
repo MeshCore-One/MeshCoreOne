@@ -4,11 +4,9 @@ import Foundation
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of RemoteNodeSession for cross-actor transfers
-public struct RemoteNodeSessionDTO: Sendable, Equatable, Identifiable, Hashable, Codable {
+public struct RemoteNodeSessionDTO: Sendable, Equatable, Identifiable, Hashable {
   public let id: UUID
   public var radioID: UUID
-  public internal(set) var textRulesID: UUID?
-  public internal(set) var textRulesOverride: TextRulesPreference.Override = .inherit
   public let publicKey: Data
   public let name: String
   public let role: RemoteNodeRole

@@ -29,24 +29,6 @@ public enum LPPSensorType: UInt8, Sendable, CaseIterable {
   case gps = 136
   case switchValue = 142
 
-  public var dataSize: Int {
-    switch self {
-    case .digitalInput, .digitalOutput, .presence, .humidity, .percentage, .switchValue:
-      1
-    case .analogInput, .analogOutput, .illuminance, .temperature, .barometer,
-         .voltage, .current, .altitude, .concentration, .power, .direction:
-      2
-    case .colour, .load:
-      3
-    case .genericSensor, .frequency, .distance, .energy, .unixTime:
-      4
-    case .accelerometer, .gyrometer:
-      6
-    case .gps:
-      9
-    }
-  }
-
   public var name: String {
     switch self {
     case .digitalInput: "Digital Input"

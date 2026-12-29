@@ -1,4 +1,4 @@
-pub use mc1_codecs::log_redaction::LogRedaction;
+pub use mc1_codecs::log_redaction;
 
 pub const fn contains_braces(s: &str) -> bool {
     let bytes = s.as_bytes();

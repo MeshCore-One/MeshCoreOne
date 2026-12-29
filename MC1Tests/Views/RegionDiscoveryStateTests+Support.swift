@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 extension RegionDiscoveryStateTests {
@@ -55,6 +56,7 @@ extension RegionDiscoveryStateTests {
     let owner = RegionDiscoveryState()
     let radioID: UUID
     let sessions: SessionBox
+    let radio: TestRadioTransport
     private let defaults: UserDefaults
     private let suiteName: String
     private var containers: [ServiceContainer] = []
@@ -67,27 +69,31 @@ extension RegionDiscoveryStateTests {
       defaults.removePersistentDomain(forName: suiteName)
       self.defaults = defaults
       let modelContainer = try PersistenceStore.createContainer(inMemory: true)
-      let seedTransport = ConnectionTestRadioTransport(
+      let radio = TestRadioTransport(
         publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
         firmwareVersion: 11,
         nodeName: "Relay"
       )
-      let (seedBridge, seededRadioID) = try await modelContainer.connectTestRadio(seedTransport)
-      seedBridge.close()
-      radioID = seededRadioID
+      self.radio = radio
+      let picker = MockAccessorySetupKitService(requiresActiveSession: false)
+      picker.isSessionActive = false
       let manager = ConnectionManager(
-        modelContainer: modelContainer, defaults: defaults, stateMachine: MockBLEStateMachine(), transport: MockMeshTransport()
+        modelContainer: modelContainer,
+        defaults: defaults,
+        stateMachine: MockBLEStateMachine(),
+        transport: radio,
+        pairing: picker
       )
       appState = AppState(
         modelContainer: modelContainer, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager
       )
       sessions = SessionBox()
-      do {
-        try await install(device: device())
-      } catch {
-        await tearDown()
-        throw error
+      let initialConnect = try await manager.connect(to: UUID())
+      guard case let .operational(initialSnapshot) = initialConnect else {
+        throw DiscoveryFixtureError.defaultsUnavailable
       }
+      radioID = initialSnapshot.device.radioID
+      sessions.services = initialSnapshot.services
       let box = sessions
       let state = appState
       owner.configure(
@@ -101,49 +107,39 @@ extension RegionDiscoveryStateTests {
 
     func install(device: DeviceDTO) async throws {
       let store = appState.connectionManager.persistenceStore
-      if let existingDevice = try await store.fetchDevice(radioID: device.radioID) {
-        let targetRegions = Set(device.knownRegions)
-        for existingRegion in existingDevice.knownRegions where !targetRegions.contains(existingRegion) {
-          try await store.removeDeviceKnownRegion(radioID: device.radioID, region: existingRegion)
+      await radio.configureSelfInfo(publicKey: device.publicKey, nodeName: device.nodeName)
+      if let live = appState.connectedDevice, live.radioID == device.radioID {
+        if live.knownRegions != device.knownRegions {
+          for existingRegion in live.knownRegions {
+            appState.connectionManager.removeKnownRegion(existingRegion)
+          }
+          for region in device.knownRegions {
+            appState.connectionManager.addKnownRegion(region)
+          }
         }
-        let existingRegions = Set(existingDevice.knownRegions)
-        for region in device.knownRegions where !existingRegions.contains(region) {
-          try await store.addDeviceKnownRegion(radioID: device.radioID, region: region)
+        if live.nodeName != device.nodeName {
+          try await sessions.services?.settingsService.refreshDeviceInfo()
         }
+        return
       }
-      let services: ServiceContainer
-      if let existing = sessions.services,
-         existing.radioID == device.radioID,
-         existing.connectionGeneration == sessions.generation {
-        services = existing
-      } else {
-        if let previous = sessions.services {
-          await previous.tearDown()
-        }
-        let host = try #require(store.attachedHost)
-        let created = ServiceContainer.forTesting(
-          host: host,
-          radioID: device.radioID,
-          connectionGeneration: sessions.generation,
-          dataStore: store
-        )
-        sessions.services = created
-        containers.append(created)
-        services = created
+      _ = await appState.connectionManager.disconnect(reason: .userInitiated)
+      if try await store.fetchDevice(radioID: device.radioID) == nil {
+        try await store.saveDevice(device)
       }
-      appState.connectionManager.setTestState(
-        connectionState: .ready,
-        services: .some(services),
-        connectedDevice: .some(device),
-        currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection(),
-        connectingDeviceID: .some(device.id)
-      )
+      let connected = try await appState.connectionManager.connect(to: device.id, forceReconnect: true)
+      guard case let .operational(snapshot) = connected else {
+        throw DiscoveryFixtureError.defaultsUnavailable
+      }
+      sessions.services = snapshot.services
     }
 
     func replaceSession() async throws {
-      sessions.generation &+= 1
-      try await install(device: #require(appState.connectedDevice))
+      let device = try #require(appState.connectedDevice)
+      let connected = try await appState.connectionManager.connect(to: device.id, forceReconnect: true)
+      guard case let .operational(snapshot) = connected else {
+        throw DiscoveryFixtureError.defaultsUnavailable
+      }
+      sessions.services = snapshot.services
     }
 
     func device(

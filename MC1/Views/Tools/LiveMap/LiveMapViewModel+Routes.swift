@@ -35,11 +35,9 @@ extension LiveMapViewModel {
 
   /// Nil while disconnected.
   private func fetchIndexNodes(radioID: UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])? {
-    #if DEBUG
-      if let fetchIndexNodesForTesting {
-        return try await fetchIndexNodesForTesting(radioID)
-      }
-    #endif
+    if let indexNodeLoader {
+      return try await indexNodeLoader(radioID)
+    }
     guard let dataStore else { return nil }
     let contacts = try await dataStore.fetchContacts(radioID: radioID)
     try Task.checkCancellation()
@@ -74,10 +72,4 @@ extension LiveMapViewModel {
     routeCache[entry.id] = route
     return route
   }
-
-  #if DEBUG
-    var routeCacheCountForTesting: Int {
-      routeCache.count
-    }
-  #endif
 }

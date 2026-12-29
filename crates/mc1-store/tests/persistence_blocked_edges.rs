@@ -4,30 +4,13 @@ mod common;
 
 use common::persistence_seeds::{make_device, open_temp_store, seed_pubkey, seed_uuid};
 use mc1_store::backup::dto::BlockedChannelSenderDto;
-use mc1_store::store::RecentlyBlockedMessageDto;
-use mc1_store::store::text_rules::RECENTLY_BLOCKED_RETENTION_LIMIT;
+use mc1_store::store::text_rules::{ChannelTextRulesInput, RECENTLY_BLOCKED_RETENTION_LIMIT};
+use mc1_store::store::{
+    TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKind, TextRulesPreference,
+    TextRulesSelection,
+};
 use rusqlite::params;
-
-fn make_rb(idx: u32, rid: [u8; 16], arrived_at: f64) -> RecentlyBlockedMessageDto {
-    let mut id = [0u8; 16];
-    id[12..16].copy_from_slice(&idx.to_be_bytes());
-    RecentlyBlockedMessageDto {
-        id,
-        radio_id: rid,
-        conversation_id: None,
-        sender_prefix: None,
-        sender_timestamp: idx,
-        text_type_raw_value: Some(0),
-        wire_text: format!("m{idx}").into_bytes(),
-        arrived_at,
-        body: format!("m{idx}"),
-        sender: None,
-        conversation_name: None,
-        radio_name: None,
-        rule_match: None,
-        contact_id: None,
-    }
-}
+use std::collections::BTreeMap;
 
 #[test]
 fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
@@ -79,9 +62,32 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
         .unwrap();
     assert_eq!(rem, 1);
 
+    let pref = TextRulesPreference::new(
+        BTreeMap::from([(TextRulesKind::PublicChannel, TextRulesSelection::All)]),
+        vec![TextRule {
+            id: seed_uuid(99),
+            phrase: "blocked".to_owned(),
+            look_in: TextRuleLookIn::Message,
+            match_kind: TextRuleMatchKind::Contains,
+        }],
+    );
     for i in 0..=(RECENTLY_BLOCKED_RETENTION_LIMIT as u32 + 4) {
-        store
-            .record_recently_blocked_message(&make_rb(i, rid, 500.0))
+        let text = format!("blocked-{i}");
+        let _ = store
+            .admit_channel_text_rules(
+                &ChannelTextRulesInput {
+                    radio_id: rid,
+                    channel_index: 0,
+                    sender_timestamp: i,
+                    wire_text_type: 0,
+                    wire_text: text.as_bytes(),
+                    field_sender: Some("Spam"),
+                    field_body: &text,
+                    arrived_at: 500.0 + f64::from(i),
+                    is_reaction: false,
+                },
+                Some(&pref),
+            )
             .unwrap();
     }
     let kept = store.recently_blocked_messages().unwrap();

@@ -162,7 +162,7 @@ struct NotificationServiceTests {
   @Test
   @MainActor
   func `low battery notification is keyed by radio and uses the current message`() async throws {
-    let fixture = try LowBatteryNotificationFixture()
+    let fixture = try await LowBatteryNotificationFixture()
     defer { fixture.cleanup() }
     let radioID = UUID()
     let posted = await fixture.service.postLowBatteryNotification(
@@ -183,7 +183,7 @@ struct NotificationServiceTests {
   @Test
   @MainActor
   func `low battery notification follows a fresh enabled flag`() async throws {
-    let fixture = try LowBatteryNotificationFixture()
+    let fixture = try await LowBatteryNotificationFixture()
     defer { fixture.cleanup() }
     // Contact messages off returns after the preference cache fills, before UserNotifications.
     fixture.defaults.set(false, forKey: AppStorageKey.notifyContactMessages.rawValue)
@@ -207,9 +207,10 @@ struct NotificationServiceTests {
   @Test
   @MainActor
   func `low battery notification is skipped when unauthorized or the system rejects it`() async throws {
-    let fixture = try LowBatteryNotificationFixture()
+    let fixture = try await LowBatteryNotificationFixture()
     defer { fixture.cleanup() }
-    fixture.service.setAuthorizedForTesting(false)
+    fixture.recorder.authorizationStatus = .denied
+    await fixture.service.checkAuthorizationStatus()
     let unauthorized = await fixture.service.postLowBatteryNotification(
       radioID: UUID(),
       deviceName: "Field Radio",
@@ -218,7 +219,8 @@ struct NotificationServiceTests {
     #expect(!unauthorized)
     #expect(fixture.recorder.requests.isEmpty)
 
-    fixture.service.setAuthorizedForTesting(true)
+    fixture.recorder.authorizationStatus = .authorized
+    await fixture.service.checkAuthorizationStatus()
     fixture.recorder.shouldFail = true
     let rejected = await fixture.service.postLowBatteryNotification(
       radioID: UUID(),
@@ -262,6 +264,44 @@ struct NotificationServiceTests {
     #expect(service.authorizationStatus == .denied)
     #expect(!service.isAuthorized)
   }
+
+  @Test
+  @MainActor
+  func `message notifications route through systemOperations without setting content badge`() async throws {
+    let fixture = try await LowBatteryNotificationFixture()
+    defer { fixture.cleanup() }
+    let contactID = UUID()
+    let radioID = UUID()
+    let sessionID = UUID()
+    await fixture.service.postDirectMessageNotification(
+      from: "Alice",
+      contactID: contactID,
+      messageText: "Hello",
+      messageID: UUID()
+    )
+    await fixture.service.postChannelMessageNotification(
+      channelName: "Public",
+      channelIndex: 0,
+      radioID: radioID,
+      senderName: "Bob",
+      messageText: "Broadcast",
+      messageID: UUID(),
+      notificationLevel: .all,
+      hasSelfMention: false,
+      scope: ReceiveScope(radioID: radioID, link: CancellationToken(), partition: CancellationToken())
+    )
+    await fixture.service.postRoomMessageNotification(
+      roomName: "Camp",
+      sessionID: sessionID,
+      senderName: "Carol",
+      messageText: "Ready",
+      messageID: UUID(),
+      notificationLevel: .all
+    )
+
+    #expect(fixture.recorder.requests.count == 3)
+    #expect(fixture.recorder.requests.allSatisfy { $0.content.badge == nil })
+  }
 }
 
 @MainActor
@@ -277,6 +317,7 @@ private final class AuthorizationStatusBox {
 private final class LowBatteryNotificationRecorder {
   var requests: [UNNotificationRequest] = []
   var shouldFail = false
+  var authorizationStatus: UNAuthorizationStatus = .authorized
   private(set) var operations: NotificationService.SystemOperations!
 
   init() {
@@ -290,6 +331,9 @@ private final class LowBatteryNotificationRecorder {
           throw LowBatteryNotificationPostError()
         }
         self.requests.append(request)
+      },
+      authorizationStatus: { [weak self] in
+        self?.authorizationStatus ?? .notDetermined
       }
     )
   }
@@ -304,13 +348,13 @@ private struct LowBatteryNotificationFixture {
   let recorder: LowBatteryNotificationRecorder
   let service: NotificationService
 
-  init() throws {
+  init() async throws {
     let suiteName = "test.low-battery-notification.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
     let recorder = LowBatteryNotificationRecorder()
     let service = NotificationService(notificationDefaults: defaults, systemOperations: recorder.operations)
-    service.setAuthorizedForTesting(true)
+    await service.checkAuthorizationStatus()
     self.defaults = defaults
     self.suiteName = suiteName
     self.recorder = recorder

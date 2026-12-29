@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// A cold prime `ChatViewModel` sharing a live conversation's `ChatCoordinator`
@@ -46,7 +47,7 @@ struct ChatTimelineClobberRegressionTests {
   /// ownership and rebuild hooks installed as one act.
   @discardableResult
   private func bind(_ viewModel: ChatViewModel, to coordinator: ChatCoordinator, role: ChatWriterRole) -> Bool {
-    viewModel.bindCoordinatorForTesting(coordinator, role: role)
+    viewModel.bindTestCoordinator(coordinator, role: role)
   }
 
   @Test
@@ -168,8 +169,8 @@ struct ChatTimelineClobberRegressionTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // A warm-coordinator cell fired its fetch before the load task ran,
     // matching the open-time ordering: cells render from the warm

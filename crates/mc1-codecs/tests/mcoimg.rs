@@ -3,11 +3,10 @@
 use mc1_codecs::mcoimg::{
     McoDrawOp, McoImageChannelDraft, McoImageContent, McoImageError, McoImageRaster,
     McoImageV4Point, McoImageV4Style, McoRasterTransport, V3_SUBTYPE, V4_SUBTYPE,
-    app_payload_from_text,
     bits::LsbBitWriter,
     channel_app_payload, decode_text, decode_v3_body, decode_v3_body_without_nonce, decode_v4_body,
-    encode_channel_data, encode_raster, encode_v3, evaluate_channel_draft, palette, palettes,
-    refresh_nonce, text, text_from_app_payload,
+    encode_channel_data, encode_raster, encode_v3, evaluate_channel_draft,
+    mco_image_app_payload_from_text, palette, palettes, refresh_nonce, text, text_from_app_payload,
     v4::{V4AstPoint, V4Figure, decode_body_ast},
     wrap_v3_body,
 };
@@ -95,7 +94,7 @@ fn v3_golden_fixtures_decode_truncate_and_trailing_reject() {
         let mut expected_payload = vec![V3_SUBTYPE];
         expected_payload.extend_from_slice(&body);
         assert_eq!(
-            app_payload_from_text(text_str).unwrap(),
+            mco_image_app_payload_from_text(text_str).unwrap(),
             expected_payload,
             "{name} app_payload"
         );
@@ -193,10 +192,7 @@ fn v3_encode_roundtrips_all_profiles_and_rejects_invalid_inputs() {
     ] {
         assert_eq!(encode_v3(&invalid, 0), Err(McoImageError::Damaged));
     }
-    assert_eq!(
-        app_payload_from_text("im3:A\\"),
-        Err(McoImageError::Damaged)
-    );
+    assert_eq!(mco_image_app_payload_from_text("im3:A\\"), None);
 }
 
 fn dump_style(style: McoImageV4Style) -> Value {
@@ -1016,6 +1012,12 @@ fn channel_draft_evaluation_owns_165_datagram_and_139_text_budgets() {
         ));
     }
 
+    let clamped_v3 = evaluate_channel_draft(sample_v3, 40, Some(false)).unwrap();
+    assert!(matches!(
+        clamped_v3,
+        McoImageChannelDraft::GroupText { max_bytes: 106, .. }
+    ));
+
     for damaged in ["im4:!", "im3:!", "im4:A"] {
         assert_eq!(
             evaluate_channel_draft(damaged, 5, Some(true)),
@@ -1088,21 +1090,24 @@ fn channel_draft_evaluation_owns_165_datagram_and_139_text_budgets() {
 #[test]
 fn refresh_nonce_changes_nonce_and_preserves_decoded_content() {
     let sample_v3 = "im3:g/5WjAL`NA";
-    let orig_payload = app_payload_from_text(sample_v3).unwrap();
+    let orig_payload = mco_image_app_payload_from_text(sample_v3).unwrap();
     let orig_nonce = orig_payload[1];
 
     let same_candidate = refresh_nonce(sample_v3, orig_nonce).unwrap();
-    let refreshed_payload = app_payload_from_text(&same_candidate).unwrap();
+    let refreshed_payload = mco_image_app_payload_from_text(&same_candidate).unwrap();
     assert_eq!(refreshed_payload[1], orig_nonce.wrapping_add(1));
     assert_eq!(decode_text(&same_candidate), decode_text(sample_v3));
 
     let v4_with_ff = text_from_app_payload(&[V4_SUBTYPE, 0xFF, 0x00, 0x00, 0x00]).unwrap();
     let wrapped_ff = refresh_nonce(&v4_with_ff, 0xFF).unwrap();
-    assert_eq!(app_payload_from_text(&wrapped_ff).unwrap()[1], 0x00);
+    assert_eq!(
+        mco_image_app_payload_from_text(&wrapped_ff).unwrap()[1],
+        0x00
+    );
     assert_eq!(decode_text(&wrapped_ff), decode_text(&v4_with_ff));
 
     let explicit = refresh_nonce(&v4_with_ff, 0x42).unwrap();
-    assert_eq!(app_payload_from_text(&explicit).unwrap()[1], 0x42);
+    assert_eq!(mco_image_app_payload_from_text(&explicit).unwrap()[1], 0x42);
 
     assert_eq!(refresh_nonce("im3:!", 1), Err(McoImageError::Damaged));
     let single_v3 = text_from_app_payload(&[V3_SUBTYPE]).unwrap();

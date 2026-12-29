@@ -115,16 +115,35 @@ public final class RustBackupService: Sendable {
     appBuild: String? = nil,
     exportDate: Date = .now
   ) async throws -> ExportResult {
-    nonisolated(unsafe) let threadSafeDefaults = defaults
-    return try await withStagedExportFile(
-      defaults: threadSafeDefaults,
-      appVersion: appVersion,
-      appBuild: appBuild,
-      exportDate: exportDate
-    ) { stagingURL, manifest in
-      let data = try Data(contentsOf: stagingURL)
+    let stagingURL = host.paths.stagingDirectory
+      .appendingPathComponent("export-\(UUID().uuidString).mc1backup")
+    defer { try? FileManager.default.removeItem(at: stagingURL) }
+
+    let resolvedVersion = appVersion ?? Bundle.main.appVersion
+    let resolvedBuild = appBuild ?? Bundle.main.appBuild
+    let defaultsSnapshot = BackupUserDefaults.snapshot(from: defaults).ffiValue
+    let exportEpoch = exportDate.timeIntervalSince1970
+
+    do {
+      let (data, ffiManifest) = try await host.runCancellableBackup { runtime, cancel in
+        let manifest = try runtime.exportBackupToPath(
+          outputPath: stagingURL.path,
+          exportDate: exportEpoch,
+          appVersion: resolvedVersion,
+          appBuild: resolvedBuild,
+          userDefaults: defaultsSnapshot,
+          cancel: cancel
+        )
+        let data = try Data(contentsOf: stagingURL)
+        return (data, manifest)
+      }
+      let manifest = BackupManifest(ffi: ffiManifest.manifest)
       logger.info("Rust backup exported: \(data.count) bytes compressed")
       return ExportResult(data: data, manifest: manifest)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      throw Self.mapExportError(error)
     }
   }
 
@@ -138,27 +157,6 @@ public final class RustBackupService: Sendable {
     } catch is CancellationError {
       throw CancellationError()
     } catch FfiError.Cancelled {
-      throw CancellationError()
-    } catch {
-      throw Self.mapImportError(error)
-    }
-  }
-
-  public func stageImport(data: Data) async throws -> RustStagedBackup {
-    guard data.count <= maxBackupCompressedBytes else {
-      throw AppBackupError.fileTooLarge(
-        actualBytes: data.count,
-        maxBytes: maxBackupCompressedBytes
-      )
-    }
-    let stagingCopyURL = host.paths.stagingDirectory
-      .appendingPathComponent("import-data-\(UUID().uuidString).mc1backup")
-    defer { try? FileManager.default.removeItem(at: stagingCopyURL) }
-
-    do {
-      try data.write(to: stagingCopyURL, options: .atomic)
-      return try await stageFromLocalStagingPath(stagingCopyURL.path)
-    } catch is CancellationError {
       throw CancellationError()
     } catch {
       throw Self.mapImportError(error)
@@ -203,50 +201,6 @@ public final class RustBackupService: Sendable {
       throw CancellationError()
     } catch {
       throw Self.mapImportError(error)
-    }
-  }
-
-  private func stageFromLocalStagingPath(_ path: String) async throws -> RustStagedBackup {
-    let ffiStaged = try await host.runCancellableBackup { runtime, cancel in
-      try runtime.stageBackupFromPath(path: path, cancel: cancel)
-    }
-    let preview = RustBackupPreview(ffi: ffiStaged.manifest())
-    return RustStagedBackup(staged: ffiStaged, preview: preview)
-  }
-
-  private func withStagedExportFile<T: Sendable>(
-    defaults: UserDefaults,
-    appVersion: String?,
-    appBuild: String?,
-    exportDate: Date,
-    consume: @Sendable (URL, BackupManifest) async throws -> T
-  ) async throws -> T {
-    let stagingURL = host.paths.stagingDirectory
-      .appendingPathComponent("export-\(UUID().uuidString).mc1backup")
-    defer { try? FileManager.default.removeItem(at: stagingURL) }
-
-    let resolvedVersion = appVersion ?? Bundle.main.appVersion
-    let resolvedBuild = appBuild ?? Bundle.main.appBuild
-    let defaultsSnapshot = BackupUserDefaults.snapshot(from: defaults).ffiValue
-    let exportEpoch = exportDate.timeIntervalSince1970
-
-    do {
-      let ffiManifest = try await host.runCancellableBackup { runtime, cancel in
-        try runtime.exportBackupToPath(
-          outputPath: stagingURL.path,
-          exportDate: exportEpoch,
-          appVersion: resolvedVersion,
-          appBuild: resolvedBuild,
-          userDefaults: defaultsSnapshot,
-          cancel: cancel
-        )
-      }
-      let manifest = BackupManifest(ffi: ffiManifest.manifest)
-      return try await consume(stagingURL, manifest)
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      throw Self.mapExportError(error)
     }
   }
 

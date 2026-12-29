@@ -18,6 +18,13 @@ publish = false
 [workspace.dependencies]
 meshcore = { path = "crates/meshcore" }
 
+[workspace.lints.rust]
+unused_variables = "deny"
+
+[workspace.lints.clippy]
+option_option = "deny"
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 opt-level = "s"
 lto = "thin"

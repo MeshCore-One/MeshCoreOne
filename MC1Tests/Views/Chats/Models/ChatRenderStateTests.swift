@@ -78,7 +78,7 @@ struct ChatRenderStateTests {
   @Test
   func `updatingItem preserves phase`() async {
     let (viewModel, coordinator) = await makeChatSetup(messageCount: 3)
-    coordinator.markLoadedForTesting()
+    coordinator.markLoadedFixture()
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -93,7 +93,7 @@ struct ChatRenderStateTests {
   func `removingItem preserves phase`() async {
     let messages = (0..<2).map { makeMessage(index: $0) }
     let (viewModel, coordinator) = await makeChatSetup(messages: messages)
-    coordinator.markLoadedForTesting()
+    coordinator.markLoadedFixture()
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -206,9 +206,9 @@ private func makeChatSetup(messageCount: Int) async -> (ChatViewModel, ChatCoord
 @MainActor
 private func makeChatSetup(messages: [MessageDTO]) async -> (ChatViewModel, ChatCoordinator) {
   let viewModel = ChatViewModel()
-  let coordinator = ChatCoordinator.makeForTesting()
-  viewModel.bindCoordinatorForTesting(coordinator)
-  coordinator.replaceAllForTesting(messages)
+  let coordinator = ChatCoordinator.makeTestFixture()
+  viewModel.bindTestCoordinator(coordinator)
+  coordinator.seedMessages(messages)
   viewModel.buildItems()
   await coordinator.buildItemsTask?.value
   return (viewModel, coordinator)

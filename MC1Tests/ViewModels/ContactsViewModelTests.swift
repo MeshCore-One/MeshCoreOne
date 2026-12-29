@@ -2,6 +2,7 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Test Helpers
@@ -752,7 +753,7 @@ struct ContactsViewModelTests {
     let selfKey = Data(repeating: 0x22, count: ProtocolLimits.publicKeySize)
     let companionKey = Data(repeating: 0x56, count: ProtocolLimits.publicKeySize)
     let container = try TestRustContainer()
-    let transport = ConnectionTestRadioTransport(publicKey: selfKey)
+    let transport = TestRadioTransport(publicKey: selfKey)
     await transport.setContact(MeshContact(
       id: UUID().uuidString,
       publicKey: companionKey,

@@ -17,6 +17,8 @@ import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.TransportType
 import one.meshcore.model.Uuid
 import one.meshcore.settings.ui.resolveSettingsErrorText
+import uniffi.mc1_app.WiFiCredentialsError
+import uniffi.mc1_ffi.validateWifiCredentials
 
 @Suppress("TooManyFunctions")
 @ContributesIntoMap(AppScope::class)
@@ -88,14 +90,12 @@ class RadioWifiViewModel(
     val canEditNetwork: Boolean get() = canRunCommands && stateStore.credentialsConfirmed
     val canClear: Boolean get() = canRunCommands && stateStore.networkConfirmed && state.value.networkName != null
     val editorValidation: RadioWifiEditorValidation
-        get() = when {
-            state.value.ssidField.encodeToByteArray().size < MIN_SSID_BYTES -> RadioWifiEditorValidation.EMPTY_NAME
-            state.value.ssidField.encodeToByteArray().size > MAX_SSID_BYTES -> RadioWifiEditorValidation.NAME_LENGTH
-            state.value.passwordField.encodeToByteArray().size > MAX_PASSWORD_BYTES ->
-                RadioWifiEditorValidation.PASSWORD_LENGTH
-            hasUnsupportedWifiChar(state.value.ssidField) || hasUnsupportedWifiChar(state.value.passwordField) ->
-                RadioWifiEditorValidation.UNSUPPORTED_CHARACTER
-            else -> RadioWifiEditorValidation.VALID
+        get() = when (validateWifiCredentials(state.value.ssidField, state.value.passwordField)) {
+            null -> RadioWifiEditorValidation.VALID
+            WiFiCredentialsError.EMPTY_SSID -> RadioWifiEditorValidation.EMPTY_NAME
+            WiFiCredentialsError.SSID_TOO_LONG -> RadioWifiEditorValidation.NAME_LENGTH
+            WiFiCredentialsError.PASSWORD_TOO_LONG -> RadioWifiEditorValidation.PASSWORD_LENGTH
+            WiFiCredentialsError.UNSUPPORTED_CHARACTER -> RadioWifiEditorValidation.UNSUPPORTED_CHARACTER
         }
     val canSave: Boolean
         get() = canEditNetwork &&
@@ -148,11 +148,4 @@ class RadioWifiViewModel(
     internal fun captureRadioId(): Uuid? = radioId?.takeIf(::matches)
 
     internal fun matches(targetRadioId: Uuid): Boolean = isReady && settingsService != null && radioId == targetRadioId
-
-    private companion object {
-        const val MIN_SSID_BYTES = 1
-        const val MAX_SSID_BYTES = 32
-        const val MAX_PASSWORD_BYTES = 63
-        fun hasUnsupportedWifiChar(value: String): Boolean = value.any { it == '\u0000' || it == '\r' || it == '\n' }
-    }
 }

@@ -18,7 +18,7 @@ public extension RoomMessageDTO {
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of RoomMessage for cross-actor transfers
-public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable, Codable {
+public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let id: UUID
   public var sessionID: UUID
   public let authorKeyPrefix: Data

@@ -4,6 +4,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Danger Zone removal ownership")
@@ -79,10 +80,10 @@ struct DangerZoneRemovalTests {
     let gate = Gate()
     var forgetting: Task<Bool, Never>?
     var connecting: Task<ConnectionResult, Error>?
-    let sourceID = env.device.id
+    let sourceRadioID = env.device.radioID
     let accepted = env.manager.enqueueMetadata { store in
       await gate.wait()
-      try await store.updateConnectionDevice(id: sourceID) { $0.copy { $0.nodeName = "Accepted before removal" } }
+      try await store.addDeviceKnownRegion(radioID: sourceRadioID, region: "Accepted before removal")
     }
     do {
       try await waitUntil { gate.entered }
@@ -102,7 +103,7 @@ struct DangerZoneRemovalTests {
       #expect(model.errorMessage == nil)
       let ghost = try #require(try await env.manager.persistenceStore.fetchDevice(publicKey: env.device.publicKey))
       #expect(ghost.radioID == env.device.radioID)
-      #expect(ghost.nodeName == "Accepted before removal")
+      #expect(ghost.knownRegions.contains("Accepted before removal"))
       #expect(ghost.connectionMethods.isEmpty)
       let observedTime = try await #require(env.manager.services).settingsService.getTime()
       #expect(observedTime.timeIntervalSince1970 > 0)

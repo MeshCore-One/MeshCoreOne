@@ -32,14 +32,12 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     public let kind: Kind
     public let name: String
     public let radioName: String
-    public let override: Override
 
-    public init(key: Key, kind: Kind, name: String, radioName: String, override: Override) {
+    public init(key: Key, kind: Kind, name: String, radioName: String) {
       self.key = key
       self.kind = kind
       self.name = name
       self.radioName = radioName
-      self.override = override
     }
   }
 
@@ -67,17 +65,10 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     }
   }
 
-  public enum Override: String, CaseIterable, Sendable, Codable {
-    case inherit = "inherit"
-    case on = "on"
-    case off = "off"
-  }
-
   public struct Effective: Sendable, Equatable {
     public enum Source: Sendable, Equatable {
       case type
       case fixedExclusion
-      case explicit
     }
 
     public let isOn: Bool
@@ -170,24 +161,17 @@ public struct TextRulesPreference: Sendable, Codable, Equatable {
     selections[kind] ?? .off
   }
 
-  public func effective(for kind: Kind, key: Key?, override: Override) -> Effective {
-    switch override {
-    case .on:
-      Effective(isOn: true, source: .explicit)
+  public func effective(for kind: Kind, key: Key?) -> Effective {
+    switch selection(for: kind) {
     case .off:
-      Effective(isOn: false, source: .explicit)
-    case .inherit:
-      switch selection(for: kind) {
-      case .off:
-        Effective(isOn: false, source: .type)
-      case .all:
+      Effective(isOn: false, source: .type)
+    case .all:
+      Effective(isOn: true, source: .type)
+    case let .fixed(keys):
+      if let key, keys.contains(key) {
         Effective(isOn: true, source: .type)
-      case let .fixed(keys):
-        if let key, keys.contains(key) {
-          Effective(isOn: true, source: .type)
-        } else {
-          Effective(isOn: false, source: .fixedExclusion)
-        }
+      } else {
+        Effective(isOn: false, source: .fixedExclusion)
       }
     }
   }

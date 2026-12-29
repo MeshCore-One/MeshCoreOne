@@ -110,7 +110,7 @@ private func connectHandshake(
   let unix: UInt32 = 1_700_000_000
   _ = try runtime.transportConnected(
     transportId: transportId, connectionMethod: .bluetooth(displayName: nodeName, peripheralUuid: transportId),
-    utcOffsetSecs: nil, forceFullSync: false, monotonicMs: mono, unixSecs: unix
+    utcOffsetSecs: nil, monotonicMs: mono, unixSecs: unix
   )
   var readyGen: UInt64?, readyRadio: Data?, syncDone = false, clockDone = false
   while !(readyGen != nil && syncDone && clockDone) {
@@ -211,8 +211,6 @@ private func sessionMigrationJson(id: Data, radioId: Data, pk: Data, name: Strin
   [{
     "id":\(jsonBytes(id)),
     "radio_id":\(jsonBytes(radioId)),
-    "text_rules_id":null,
-    "text_rules_override":"inherit",
     "public_key":\(jsonBytes(pk)),
     "name":"\(name)",
     "role_raw_value":3,
@@ -279,7 +277,7 @@ private func seedMigratedStore(dbDir: String, stagingDir: String, cancel: FfiCan
   _ = try writer.ingestJsonBatch(table: .contactAvatars, rowsJson: avatarJson, cancel: cancel)
   let contactJson = """
   [{
-    "id":\(jsonBytes(contactId)),"radio_id":\(jsonBytes(radioId)),"text_rules_id":null,"text_rules_override":"inherit",
+    "id":\(jsonBytes(contactId)),"radio_id":\(jsonBytes(radioId)),
     "public_key":\(jsonBytes(Data(repeating: 0x22, count: 32))),"name":"Alice","type_raw_value":1,"flags":0,"out_path_length":255,
     "out_path":[],"last_advert_timestamp":0,"latitude":0.0,"longitude":0.0,"last_modified":0,"last_heard_timestamp":0,
     "nickname":null,"is_blocked":false,"is_muted":false,"is_favorite":false,"is_pinned":false,"last_message_date":1700000100.0,
@@ -338,11 +336,17 @@ struct MC1FFIContractTests {
         includeMecpCandidates: false, limit: 50, cancel: cancel
       ).count == 2)
 
-      try runtime.applyMutation(
-        mutation: .setConversationReadState(kind: .direct, id: contactId, isRead: true),
-        monotonicMs: 500, unixSecs: 1_700_000_300
+      try runtime.applyPureStoreMutation(
+        mutation: .setConversationReadState(kind: .direct, id: contactId, isRead: true)
       )
       #expect(observer.waitDirtyScopes { ($0 & 0x02) != 0 } != nil)
+      #expect(try runtime.countRecentlyBlockedMessages() == 0)
+      #expect(parseRegionTree(response: "* F\n on^ F\n").count == 2)
+      #expect(parseDefaultScopeReply(response: "default scope is <null>") == .cleared)
+      #expect(remoteNodeSettingsLimits().ownerInfoMaxLength == 119)
+      #expect(validateRemoteBehaviorFields(advertIntervalMinutes: 59, floodIntervalHours: nil, floodMaxHops: nil).advertIntervalInvalid)
+      #expect(validateRemoteIdentityFields(name: String(repeating: "a", count: 32), latitude: nil, longitude: nil).nameTooLong)
+      #expect(validateWifiCredentials(ssid: "", password: "") == .emptySsid)
 
       let backupURL = tmp.appendingPathComponent("swift.mc1backup")
       #expect(try runtime.exportBackupToPath(outputPath: backupURL.path, exportDate: 1_700_000_400, appVersion: "1.9.0", appBuild: "190", userDefaults: nil, cancel: cancel).manifest.deviceCount == 1)

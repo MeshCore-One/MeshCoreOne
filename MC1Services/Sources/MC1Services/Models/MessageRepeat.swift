@@ -3,7 +3,7 @@ import Foundation
 // MARK: - DTO
 
 /// Sendable DTO for cross-actor transfer of MessageRepeat data.
-public struct MessageRepeatDTO: Sendable, Identifiable, Equatable, Hashable, Codable {
+public struct MessageRepeatDTO: Sendable, Identifiable, Equatable, Hashable {
   public let id: UUID
   public var messageID: UUID
   public let receivedAt: Date

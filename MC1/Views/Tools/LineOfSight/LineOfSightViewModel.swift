@@ -282,7 +282,7 @@ final class LineOfSightViewModel {
 
   // MARK: - Analysis State
 
-  private(set) var analysisStatus: AnalysisStatus = .idle {
+  var analysisStatus: AnalysisStatus = .idle {
     didSet {
       rebuildMapPoints()
       rebuildMapLines()
@@ -290,7 +290,7 @@ final class LineOfSightViewModel {
   }
 
   private(set) var isAnalyzing = false
-  private(set) var elevationProfile: [ElevationSample] = []
+  var elevationProfile: [ElevationSample] = []
 
   /// Profile samples for primary segment (A→B or A→R when repeater active)
   private(set) var profileSamples: [ProfileSample] = []
@@ -1314,18 +1314,4 @@ final class LineOfSightViewModel {
 
     return RFCalculator.interpolateCoordinate(from: lower, to: upper, fraction: indices.t)
   }
-
-  // MARK: - Testing Helpers
-
-  #if DEBUG
-    /// Testing helper to set analysis status directly
-    func setAnalysisStatusForTesting(_ result: PathAnalysisResult) {
-      analysisStatus = .result(result)
-    }
-
-    /// Testing helper to set elevation profile directly
-    func setElevationProfileForTesting(_ profile: [ElevationSample]) {
-      elevationProfile = profile
-    }
-  #endif
 }

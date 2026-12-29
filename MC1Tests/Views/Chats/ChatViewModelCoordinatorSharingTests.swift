@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Verifies that two `ChatViewModel`s pointing at the same conversation
@@ -26,8 +27,8 @@ struct ChatViewModelCoordinatorSharingTests {
 
     let viewModelA = ChatViewModel()
     let viewModelB = ChatViewModel()
-    viewModelA.bindCoordinatorForTesting(registry.coordinator(for: id))
-    viewModelB.bindCoordinatorForTesting(registry.coordinator(for: id))
+    viewModelA.bindTestCoordinator(registry.coordinator(for: id))
+    viewModelB.bindTestCoordinator(registry.coordinator(for: id))
 
     let message = makeDirectMessage(radioID: radioID, contactID: contactID)
     _ = viewModelA.coordinator?.append(message)
@@ -71,8 +72,8 @@ struct ChatViewModelCoordinatorSharingTests {
 
     let viewModelA = ChatViewModel()
     let viewModelB = ChatViewModel()
-    viewModelA.bindCoordinatorForTesting(registry.coordinator(for: .dm(radioID: radioID, contactID: contactA)))
-    viewModelB.bindCoordinatorForTesting(registry.coordinator(for: .dm(radioID: radioID, contactID: contactB)))
+    viewModelA.bindTestCoordinator(registry.coordinator(for: .dm(radioID: radioID, contactID: contactA)))
+    viewModelB.bindTestCoordinator(registry.coordinator(for: .dm(radioID: radioID, contactID: contactB)))
 
     let messageForA = makeDirectMessage(radioID: radioID, contactID: contactA)
     _ = viewModelA.coordinator?.append(messageForA)

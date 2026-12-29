@@ -66,11 +66,7 @@ pub fn validate_payload(payload: &[u8]) -> Result<(), MeshSeqCodecError> {
     decode_song_capped(payload, DEFAULT_SYNCHRONOUS_EVENT_CAP).map(|_| ())
 }
 
-pub fn is_valid_v4_song(payload: &[u8]) -> bool {
-    validate_payload(payload).is_ok()
-}
-
-pub fn parse_pasted_mesh_seq(
+pub(crate) fn parse_pasted_mesh_seq(
     text: &str,
     max_body_bytes: Option<usize>,
 ) -> Option<MeshSeqPastedBody> {
@@ -143,12 +139,8 @@ pub fn parse_channel_mesh_seq(text: &str) -> Option<(String, Vec<u8>)> {
     Some((format!("{TEXT_PREFIX}{cleaned}"), raw))
 }
 
-pub fn mesh_seq_raw_payload_from_text(text: &str) -> Option<Vec<u8>> {
-    parse_channel_mesh_seq(text).map(|(_, raw)| raw)
-}
-
 pub fn mesh_seq_data_field(text: &str, sender_name: &str, send_time: u32) -> Option<Vec<u8>> {
-    let raw = mesh_seq_raw_payload_from_text(text)?;
+    let (_, raw) = parse_channel_mesh_seq(text)?;
     let mut payload = Vec::with_capacity(5 + raw.len());
     payload.push(FORMAT_BYTE);
     payload.extend_from_slice(&send_time.to_le_bytes());
@@ -156,18 +148,12 @@ pub fn mesh_seq_data_field(text: &str, sender_name: &str, send_time: u32) -> Opt
     Some(encode_channel_app_data_envelope(&payload, sender_name))
 }
 
-pub fn find_mesh_seq_spans(text: &str) -> Vec<(usize, usize)> {
-    scan_decoded_spans(text)
-        .into_iter()
-        .map(|span| (span.start, span.end))
-        .collect()
-}
-
 pub fn prose_excluding_sequences(raw: &str) -> Option<Cow<'_, str>> {
     if !raw.contains(TEXT_PREFIX) {
         return Some(Cow::Borrowed(raw));
     }
-    let matches = find_mesh_seq_spans(raw);
+    let mut matches = Vec::new();
+    for_each_sq1_span(raw, |start, end, _, _, _| matches.push((start, end)));
     if matches.is_empty() {
         return Some(Cow::Borrowed(raw));
     }
@@ -280,6 +266,22 @@ struct DecodedSpan {
 
 fn scan_decoded_spans(text: &str) -> Vec<DecodedSpan> {
     let mut matches = Vec::new();
+    for_each_sq1_span(text, |start, end, cleaned, raw_payload, song| {
+        matches.push(DecodedSpan {
+            start,
+            end,
+            cleaned,
+            raw_payload,
+            song,
+        });
+    });
+    matches
+}
+
+fn for_each_sq1_span(
+    text: &str,
+    mut on_match: impl FnMut(usize, usize, String, Vec<u8>, MeshSeqSong),
+) {
     let mut cur = 0usize;
     while cur < text.len() {
         cur += prefix_len(&text[cur..], is_token_whitespace_scalar);
@@ -297,13 +299,7 @@ fn scan_decoded_spans(text: &str) -> Vec<DecodedSpan> {
             continue;
         }
         if let Some((cleaned, raw_payload, song)) = parse_sq1_body(&text[body..cur]) {
-            matches.push(DecodedSpan {
-                start,
-                end: cur,
-                cleaned,
-                raw_payload,
-                song,
-            });
+            on_match(start, cur, cleaned, raw_payload, song);
             continue;
         }
         let vis_end = cur
@@ -319,16 +315,9 @@ fn scan_decoded_spans(text: &str) -> Vec<DecodedSpan> {
             && let Some((cleaned, raw_payload, song)) =
                 parse_sq1_body(&text[body..vis_end - last.len_utf8()])
         {
-            matches.push(DecodedSpan {
-                start,
-                end: vis_end - last.len_utf8(),
-                cleaned,
-                raw_payload,
-                song,
-            });
+            on_match(start, vis_end - last.len_utf8(), cleaned, raw_payload, song);
         }
     }
-    matches
 }
 
 fn strip_sq1_body(text: &str) -> Option<&str> {

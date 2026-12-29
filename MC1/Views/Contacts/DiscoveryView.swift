@@ -9,7 +9,7 @@ struct DiscoveryView: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var ownedState: DiscoveryState
   private let suppliedState: DiscoveryState?
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
   @FocusState private var isSearchFocused: Bool
   @State private var isMounted = false
   @AppStorage(AppStorageKey.discoverySortOrder.rawValue) private var sortOrder: NodeSortOrder = .lastHeard
@@ -17,13 +17,13 @@ struct DiscoveryView: View {
   init() {
     _ownedState = State(initialValue: DiscoveryState())
     suppliedState = nil
-    rendererRevision = 0
+    containerSwapEpoch = 0
   }
 
-  init(state: DiscoveryState, rendererRevision: Int = 0) {
+  init(state: DiscoveryState, containerSwapEpoch: Int = 0) {
     _ownedState = State(initialValue: state)
     suppliedState = state
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
   }
 
   private var state: DiscoveryState {
@@ -74,32 +74,32 @@ struct DiscoveryView: View {
     .searchable(
       text: Binding(
         get: { state.searchText },
-        set: { state.updateSearchText($0, rendererRevision: rendererRevision) }
+        set: { state.updateSearchText($0, containerSwapEpoch: containerSwapEpoch) }
       ),
       placement: .navigationBarDrawer(displayMode: .always),
       prompt: L10n.Contacts.Contacts.Discovery.searchPrompt
     )
     .searchFocused($isSearchFocused)
     .task {
-      guard state.rendererRevision == rendererRevision else { return }
+      guard state.containerSwapEpoch == containerSwapEpoch else { return }
       isMounted = true
       isSearchFocused = state.isSearchFocused
     }
     .onDisappear {
       isMounted = false
-      state.updateScrollPhase(.idle, rendererRevision: rendererRevision)
+      state.updateScrollPhase(.idle, containerSwapEpoch: containerSwapEpoch)
     }
     .onChange(of: isSearchFocused) { _, focused in
       guard isMounted else { return }
-      state.updateSearchFocus(focused, rendererRevision: rendererRevision)
+      state.updateSearchFocus(focused, containerSwapEpoch: containerSwapEpoch)
     }
   }
 
   private var clearConfirmationPresented: Binding<Bool> {
     Binding(
-      get: { state.rendererRevision == rendererRevision && state.showClearConfirmation },
+      get: { state.containerSwapEpoch == containerSwapEpoch && state.showClearConfirmation },
       set: { value in
-        guard state.rendererRevision == rendererRevision else { return }
+        guard state.containerSwapEpoch == containerSwapEpoch else { return }
         state.showClearConfirmation = value
       }
     )
@@ -149,16 +149,16 @@ struct DiscoveryView: View {
     }
     .scrollPosition(id: Binding(
       get: { state.scrollPositionID },
-      set: { state.updateScrollPosition($0, rendererRevision: rendererRevision) }
+      set: { state.updateScrollPosition($0, containerSwapEpoch: containerSwapEpoch) }
     ), anchor: .top)
     .onScrollPhaseChange { _, newPhase in
-      state.updateScrollPhase(newPhase, rendererRevision: rendererRevision)
+      state.updateScrollPhase(newPhase, containerSwapEpoch: containerSwapEpoch)
     }
     .onScrollGeometryChange(for: Bool.self) { geometry in
       geometry.contentOffset.y <= -geometry.contentInsets.top
     } action: { wasAtTop, isAtTop in
       guard !wasAtTop, isAtTop, isMounted else { return }
-      state.clearScrollPosition(rendererRevision: rendererRevision)
+      state.clearScrollPosition(containerSwapEpoch: containerSwapEpoch)
     }
   }
 

@@ -4,7 +4,7 @@ struct ContactDetailContent: View {
   @Environment(\.appTheme) private var theme
   @Bindable var state: ContactDetailState
   var historyRoute: ((ContactRoute.TelemetryHistory) -> NodesRoute)?
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
   @State private var headerHeight: CGFloat = 150
   @State private var rendererID = UUID()
   @State private var restoredScroll = false
@@ -15,11 +15,11 @@ struct ContactDetailContent: View {
   init(
     state: ContactDetailState,
     historyRoute: ((ContactRoute.TelemetryHistory) -> NodesRoute)? = nil,
-    rendererRevision: Int = 0
+    containerSwapEpoch: Int = 0
   ) {
     self.state = state
     self.historyRoute = historyRoute
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
   }
 
   var body: some View {
@@ -64,7 +64,7 @@ struct ContactDetailContent: View {
         .themedRowBackground(theme)
 
         ContactDetailInfoSection(
-          state: state, rendererID: rendererID, rendererRevision: rendererRevision,
+          state: state, rendererID: rendererID, containerSwapEpoch: containerSwapEpoch,
           onRowPosition: recordRowPosition
         )
         .themedRowBackground(theme)
@@ -127,10 +127,10 @@ struct ContactDetailContent: View {
       .onChange(of: rowPositions) { _, _ in updateVisibleSection() }
       .onChange(of: viewport) { _, _ in updateVisibleSection() }
       .onAppear {
-        state.mountRenderer(rendererID, revision: rendererRevision)
+        state.registerActiveViewInstance(rendererID, epoch: containerSwapEpoch)
       }
       .onDisappear {
-        state.unmountRenderer(rendererID, revision: rendererRevision)
+        state.unregisterViewInstance(rendererID, epoch: containerSwapEpoch)
         restoredScroll = false
       }
     }
@@ -142,7 +142,7 @@ struct ContactDetailContent: View {
   }
 
   private var isCurrentRenderer: Bool {
-    state.rendererRevision == rendererRevision && state.rendererID == rendererID && state.hasPresentationOwnership
+    state.containerSwapEpoch == containerSwapEpoch && state.rendererID == rendererID && state.isStillPresentedRoute
   }
 
   private var avatarSourceMenuPresented: Binding<Bool> {

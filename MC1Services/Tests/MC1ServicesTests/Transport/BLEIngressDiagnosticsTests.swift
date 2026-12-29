@@ -1,6 +1,7 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("BLE native ingress diagnostic correlation", .serialized)

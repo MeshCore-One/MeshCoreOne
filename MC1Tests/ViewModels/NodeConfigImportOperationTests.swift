@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Node config import operation ownership", .serialized)
@@ -198,7 +199,7 @@ struct NodeConfigImportOperationTests {
     try #require(model.errorMessage == nil)
   }
 
-  private func positionWriteCount(_ transport: ConnectionTestRadioTransport) async -> Int {
+  private func positionWriteCount(_ transport: TestRadioTransport) async -> Int {
     await transport.sentData.filter { $0.first == CommandCode.setCoordinates.rawValue }.count
   }
 

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Test Helpers
@@ -56,46 +57,26 @@ private func createTestContact() -> ContactDTO {
 @MainActor
 struct PathEditClearsSavedPathTests {
   @Test
-  func `addRepeater clears activeSavedPath`() {
+  func `add, remove, and move clear activeSavedPath and errorMessage`() {
     let viewModel = TracePathViewModel()
     viewModel.activeSavedPath = createTestSavedPath(runs: [])
-
-    #expect(viewModel.activeSavedPath != nil)
-
+    viewModel.setError("Test error")
     viewModel.addNode(createTestContact())
-
     #expect(viewModel.activeSavedPath == nil)
-  }
+    #expect(viewModel.errorMessage == nil)
 
-  @Test
-  func `removeRepeater clears activeSavedPath`() {
-    let viewModel = TracePathViewModel()
-    viewModel.activeSavedPath = createTestSavedPath(runs: [])
-    viewModel.addNode(createTestContact())
-    // Re-set since addRepeater clears it
-    viewModel.activeSavedPath = createTestSavedPath(runs: [])
-
-    #expect(viewModel.activeSavedPath != nil)
-
-    viewModel.removeRepeater(at: 0)
-
-    #expect(viewModel.activeSavedPath == nil)
-  }
-
-  @Test
-  func `moveRepeater clears activeSavedPath`() {
-    let viewModel = TracePathViewModel()
-
-    // Add two repeaters
-    viewModel.addNode(createTestContact())
     viewModel.addNode(createTestContact())
     viewModel.activeSavedPath = createTestSavedPath(runs: [])
-
-    #expect(viewModel.activeSavedPath != nil)
-
+    viewModel.setError("Test error")
     viewModel.moveRepeater(from: IndexSet(integer: 0), to: 2)
-
     #expect(viewModel.activeSavedPath == nil)
+    #expect(viewModel.errorMessage == nil)
+
+    viewModel.activeSavedPath = createTestSavedPath(runs: [])
+    viewModel.setError("Test error")
+    viewModel.removeRepeater(at: 0)
+    #expect(viewModel.activeSavedPath == nil)
+    #expect(viewModel.errorMessage == nil)
   }
 }
 
@@ -104,75 +85,34 @@ struct PathEditClearsSavedPathTests {
 @Suite("Previous Run Comparison")
 @MainActor
 struct PreviousRunComparisonTests {
-  @Test
-  func `previousRun returns nil when no runs exist`() {
-    let viewModel = TracePathViewModel()
-    viewModel.activeSavedPath = createTestSavedPath(runs: [])
-
-    #expect(viewModel.previousRun == nil)
+  struct RunSpec: Sendable {
+    let success: Bool
+    let rttMs: Int
   }
 
-  @Test
-  func `previousRun returns nil when only one run exists`() {
+  @Test(arguments: [
+    ([] as [RunSpec], nil as Int?),
+    ([RunSpec(success: true, rttMs: 100)], nil),
+    ([RunSpec(success: true, rttMs: 150), RunSpec(success: true, rttMs: 100)], 150),
+    ([RunSpec(success: true, rttMs: 200), RunSpec(success: true, rttMs: 150), RunSpec(success: true, rttMs: 100)], 150),
+    ([RunSpec(success: true, rttMs: 200), RunSpec(success: false, rttMs: 0), RunSpec(success: true, rttMs: 100)], 200),
+    ([RunSpec(success: false, rttMs: 0), RunSpec(success: false, rttMs: 0), RunSpec(success: true, rttMs: 100)], nil)
+  ])
+  func `previousRun returns the second-most-recent successful run`(
+    specs: [RunSpec],
+    expectedRTT: Int?
+  ) {
     let viewModel = TracePathViewModel()
-    let run = createTestRun(date: Date())
-    viewModel.activeSavedPath = createTestSavedPath(runs: [run])
-
-    #expect(viewModel.previousRun == nil)
-  }
-
-  @Test
-  func `previousRun returns second-to-last run when two runs exist`() {
-    let viewModel = TracePathViewModel()
-    let olderRun = createTestRun(date: Date().addingTimeInterval(-60), roundTripMs: 150)
-    let newerRun = createTestRun(date: Date(), roundTripMs: 100)
-    viewModel.activeSavedPath = createTestSavedPath(runs: [olderRun, newerRun])
-
-    let previous = viewModel.previousRun
-    #expect(previous != nil)
-    #expect(previous?.roundTripMs == 150)
-  }
-
-  @Test
-  func `previousRun returns second-to-last run when multiple runs exist`() {
-    let viewModel = TracePathViewModel()
-    let run1 = createTestRun(date: Date().addingTimeInterval(-120), roundTripMs: 200)
-    let run2 = createTestRun(date: Date().addingTimeInterval(-60), roundTripMs: 150)
-    let run3 = createTestRun(date: Date(), roundTripMs: 100)
-    viewModel.activeSavedPath = createTestSavedPath(runs: [run1, run2, run3])
-
-    let previous = viewModel.previousRun
-    #expect(previous != nil)
-    #expect(previous?.roundTripMs == 150) // Second-to-last (run2)
-  }
-
-  @Test
-  func `previousRun skips failed runs when finding comparison`() {
-    let viewModel = TracePathViewModel()
-    // Oldest: success @ 200ms
-    let run1 = createTestRun(date: Date().addingTimeInterval(-120), roundTripMs: 200)
-    // Middle: failed (roundTripMs = 0)
-    let run2 = createTestRun(date: Date().addingTimeInterval(-60), success: false)
-    // Newest: success @ 100ms
-    let run3 = createTestRun(date: Date(), roundTripMs: 100)
-    viewModel.activeSavedPath = createTestSavedPath(runs: [run1, run2, run3])
-
-    let previous = viewModel.previousRun
-    #expect(previous != nil)
-    // Should skip the failed run2 and return run1 (200ms)
-    #expect(previous?.roundTripMs == 200)
-  }
-
-  @Test
-  func `previousRun returns nil when only one successful run exists among failures`() {
-    let viewModel = TracePathViewModel()
-    let failedRun1 = createTestRun(date: Date().addingTimeInterval(-120), success: false)
-    let failedRun2 = createTestRun(date: Date().addingTimeInterval(-60), success: false)
-    let successRun = createTestRun(date: Date(), roundTripMs: 100)
-    viewModel.activeSavedPath = createTestSavedPath(runs: [failedRun1, failedRun2, successRun])
-
-    // Only one successful run, so no previous successful run exists
-    #expect(viewModel.previousRun == nil)
+    let base = Date()
+    let runs = specs.enumerated().map { index, spec in
+      createTestRun(
+        date: base.addingTimeInterval(TimeInterval(index * 60)),
+        roundTripMs: spec.rttMs,
+        success: spec.success
+      )
+    }
+    viewModel.activeSavedPath = createTestSavedPath(runs: runs)
+    #expect(viewModel.previousRun?.roundTripMs == expectedRTT)
   }
 }
 
@@ -182,99 +122,11 @@ struct PreviousRunComparisonTests {
 @MainActor
 struct TraceResponseHopParsingTests {
   @Test
-  func `handleTraceResponse creates correct hops with receiver SNR attribution`() {
+  func `buildTraceResult creates correct hops with receiver SNR attribution`() {
     let viewModel = TracePathViewModel()
 
-    // Create a TraceInfo with one repeater hop + final nil node
-    // SNR values: 5.0 = what repeater measured, 3.0 = what we measured on return
     let traceInfo = TraceInfo(
       tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0), // Repeater received at 5.0 dB
-        TraceNode(hash: nil, snr: 3.0) // We received return at 3.0 dB
-      ]
-    )
-
-    // Set up pending tag to match
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
-
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    #expect(result.success == true)
-    #expect(result.hops.count == 3) // Start + 1 repeater + End
-
-    // Start node has no SNR (it transmitted first, didn't receive)
-    #expect(result.hops[0].isStartNode == true)
-    #expect(result.hops[0].hashBytes == nil)
-    #expect(result.hops[0].snr == 0) // Receiver attribution: start didn't receive
-
-    // Intermediate hop shows SNR it measured when receiving
-    #expect(result.hops[1].isStartNode == false)
-    #expect(result.hops[1].isEndNode == false)
-    #expect(result.hops[1].hashBytes == Data([0xAB]))
-    #expect(result.hops[1].snr == 5.0) // Receiver attribution: what repeater measured
-
-    // End node shows SNR it measured when receiving
-    #expect(result.hops[2].isEndNode == true)
-    #expect(result.hops[2].hashBytes == nil)
-    #expect(result.hops[2].snr == 3.0) // Receiver attribution: what we measured
-  }
-
-  @Test
-  func `handleTraceResponse creates correct hops for multi-hop trace with receiver SNR attribution`() {
-    let viewModel = TracePathViewModel()
-
-    // Path: Start → AA → BB → CC → End
-    // SNR values represent what each node recorded when receiving
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 3,
-      path: [
-        TraceNode(hash: 0xAA, snr: 6.0), // AA heard Start at 6.0 dB
-        TraceNode(hash: 0xBB, snr: 4.0), // BB heard AA at 4.0 dB
-        TraceNode(hash: 0xCC, snr: 2.0), // CC heard BB at 2.0 dB
-        TraceNode(hash: nil, snr: -1.0) // End heard CC at -1.0 dB
-      ]
-    )
-
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
-
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    #expect(result.hops.count == 5) // Start + 3 repeaters + End
-
-    // Receiver attribution: each node shows what it measured when receiving
-    #expect(result.hops[0].snr == 0) // Start: didn't receive (transmitted first)
-    #expect(result.hops[1].snr == 6.0) // AA: what AA measured
-    #expect(result.hops[2].snr == 4.0) // BB: what BB measured
-    #expect(result.hops[3].snr == 2.0) // CC: what CC measured
-    #expect(result.hops[4].snr == -1.0) // End: what End measured
-
-    // Verify all intermediate hops are present
-    #expect(result.hops[1].hashBytes == Data([0xAA]))
-    #expect(result.hops[2].hashBytes == Data([0xBB]))
-    #expect(result.hops[3].hashBytes == Data([0xCC]))
-  }
-
-  @Test
-  func `handleTraceResponse ignores non-matching tags`() {
-    let viewModel = TracePathViewModel()
-
-    let traceInfo = TraceInfo(
-      tag: 99999, // Different tag
       authCode: 0,
       flags: 0,
       pathLength: 1,
@@ -284,10 +136,60 @@ struct TraceResponseHopParsingTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(12345) // Different from traceInfo.tag
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 120,
+      tracedPathBytes: [0xAB],
+      hashSize: 1
+    )
 
-    #expect(viewModel.result == nil)
+    #expect(result.success == true)
+    #expect(result.hops.count == 3)
+    #expect(result.hops[0].isStartNode == true)
+    #expect(result.hops[0].hashBytes == nil)
+    #expect(result.hops[0].snr == 0)
+    #expect(result.hops[1].isStartNode == false)
+    #expect(result.hops[1].isEndNode == false)
+    #expect(result.hops[1].hashBytes == Data([0xAB]))
+    #expect(result.hops[1].snr == 5.0)
+    #expect(result.hops[2].isEndNode == true)
+    #expect(result.hops[2].hashBytes == nil)
+    #expect(result.hops[2].snr == 3.0)
+  }
+
+  @Test
+  func `buildTraceResult creates correct hops for multi-hop trace with receiver SNR attribution`() {
+    let viewModel = TracePathViewModel()
+
+    let traceInfo = TraceInfo(
+      tag: 12345,
+      authCode: 0,
+      flags: 0,
+      pathLength: 3,
+      path: [
+        TraceNode(hash: 0xAA, snr: 6.0),
+        TraceNode(hash: 0xBB, snr: 4.0),
+        TraceNode(hash: 0xCC, snr: 2.0),
+        TraceNode(hash: nil, snr: -1.0)
+      ]
+    )
+
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 240,
+      tracedPathBytes: [0xAA, 0xBB, 0xCC],
+      hashSize: 1
+    )
+
+    #expect(result.hops.count == 5)
+    #expect(result.hops[0].snr == 0)
+    #expect(result.hops[1].snr == 6.0)
+    #expect(result.hops[2].snr == 4.0)
+    #expect(result.hops[3].snr == 2.0)
+    #expect(result.hops[4].snr == -1.0)
+    #expect(result.hops[1].hashBytes == Data([0xAA]))
+    #expect(result.hops[2].hashBytes == Data([0xBB]))
+    #expect(result.hops[3].hashBytes == Data([0xCC]))
   }
 }
 
@@ -296,11 +198,26 @@ struct TraceResponseHopParsingTests {
 @Suite("Result ID Behavior")
 @MainActor
 struct ResultIDBehaviorTests {
-  @Test
-  func `resultID is set on successful trace`() {
+  private func makeConfiguredViewModel(response: TraceInfo) -> TracePathViewModel {
     let viewModel = TracePathViewModel()
+    viewModel.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil },
+      executeTrace: { _, _ in .traceData(trace: response, roundTripMs: 100) }
+    ))
+    viewModel.addNode(ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data([0xAB] + Array(repeating: 0, count: 31)),
+      name: "Tower",
+      typeRawValue: ContactType.repeater.rawValue
+    ))
+    return viewModel
+  }
 
-    // Simulate successful trace response
+  @Test
+  func `resultID is set on successful trace`() async {
     let traceInfo = TraceInfo(
       tag: 12345,
       authCode: 0,
@@ -311,19 +228,16 @@ struct ResultIDBehaviorTests {
         TraceNode(hash: nil, snr: 3.0)
       ]
     )
-
-    viewModel.setPendingTraceForTesting(12345)
+    let viewModel = makeConfiguredViewModel(response: traceInfo)
     #expect(viewModel.resultID == nil)
 
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    await viewModel.runTrace()
 
     #expect(viewModel.resultID != nil)
   }
 
   @Test
-  func `resultID changes on each successful trace`() {
-    let viewModel = TracePathViewModel()
-
+  func `resultID changes on each successful trace`() async {
     let traceInfo = TraceInfo(
       tag: 12345,
       authCode: 0,
@@ -334,24 +248,12 @@ struct ResultIDBehaviorTests {
         TraceNode(hash: nil, snr: 3.0)
       ]
     )
+    let viewModel = makeConfiguredViewModel(response: traceInfo)
 
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    await viewModel.runTrace()
     let firstID = viewModel.resultID
 
-    // Run another trace
-    viewModel.setPendingTraceForTesting(12346)
-    let traceInfo2 = TraceInfo(
-      tag: 12346,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-    viewModel.handleTraceResponse(traceInfo2, radioID: nil)
+    await viewModel.runTrace()
 
     #expect(viewModel.resultID != firstID)
   }
@@ -362,78 +264,6 @@ struct ResultIDBehaviorTests {
 @Suite("Error Handling")
 @MainActor
 struct ErrorHandlingTests {
-  @Test
-  func `setError sets errorMessage`() {
-    let viewModel = TracePathViewModel()
-
-    #expect(viewModel.errorMessage == nil)
-
-    viewModel.setError("Test error")
-
-    #expect(viewModel.errorMessage == "Test error")
-  }
-
-  @Test
-  func `clearError clears errorMessage`() {
-    let viewModel = TracePathViewModel()
-    viewModel.setError("Test error")
-
-    #expect(viewModel.errorMessage != nil)
-
-    viewModel.clearError()
-
-    #expect(viewModel.errorMessage == nil)
-  }
-
-  @Test
-  func `setError replaces previous error`() {
-    let viewModel = TracePathViewModel()
-
-    viewModel.setError("First error")
-    viewModel.setError("Second error")
-
-    #expect(viewModel.errorMessage == "Second error")
-  }
-
-  @Test
-  func `addRepeater clears error`() {
-    let viewModel = TracePathViewModel()
-    viewModel.setError("Test error")
-
-    #expect(viewModel.errorMessage != nil)
-
-    viewModel.addNode(createTestContact())
-
-    #expect(viewModel.errorMessage == nil)
-  }
-
-  @Test
-  func `removeRepeater clears error`() {
-    let viewModel = TracePathViewModel()
-    viewModel.addNode(createTestContact())
-    viewModel.setError("Test error")
-
-    #expect(viewModel.errorMessage != nil)
-
-    viewModel.removeRepeater(at: 0)
-
-    #expect(viewModel.errorMessage == nil)
-  }
-
-  @Test
-  func `moveRepeater clears error`() {
-    let viewModel = TracePathViewModel()
-    viewModel.addNode(createTestContact())
-    viewModel.addNode(createTestContact())
-    viewModel.setError("Test error")
-
-    #expect(viewModel.errorMessage != nil)
-
-    viewModel.moveRepeater(from: IndexSet(integer: 0), to: 2)
-
-    #expect(viewModel.errorMessage == nil)
-  }
-
   @Test
   func `error auto-clears after delay`() async throws {
     let clock = TestClock()
@@ -519,19 +349,15 @@ struct MultiByteHashTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 100,
+      tracedPathBytes: [0xAB, 0xCD],
+      hashSize: 2
+    )
 
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    // Intermediate hop should have full 2-byte hash
     #expect(result.hops[1].hashBytes == Data([0xAB, 0xCD]))
-    // Multi-byte hash cannot be resolved
     #expect(result.hops[1].resolvedName == nil)
-    // Display string shows both bytes
     #expect(result.hops[1].hashDisplayString == "ABCD")
   }
 
@@ -550,15 +376,13 @@ struct MultiByteHashTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 100,
+      tracedPathBytes: [0xAB],
+      hashSize: 1
+    )
 
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    // Single-byte hash stored correctly
     #expect(result.hops[1].hashBytes == Data([0xAB]))
     #expect(result.hops[1].hashDisplayString == "AB")
   }
@@ -681,116 +505,14 @@ struct SavedPathLoadTests {
   }
 }
 
-// MARK: - Device ID Validation Tests
-
-@Suite("Device ID Validation")
-@MainActor
-struct DeviceIDValidationTests {
-  @Test
-  func `response from different device is ignored`() {
-    let viewModel = TracePathViewModel()
-    let pendingDevice = UUID()
-    let differentDevice = UUID()
-
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-
-    viewModel.setPendingTraceForTesting(12345, radioID: pendingDevice)
-    viewModel.handleTraceResponse(traceInfo, radioID: differentDevice)
-
-    // Result should be nil - response was ignored
-    #expect(viewModel.result == nil)
-  }
-
-  @Test
-  func `response accepted when device IDs match`() {
-    let viewModel = TracePathViewModel()
-    let deviceID = UUID()
-
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-
-    viewModel.setPendingTraceForTesting(12345, radioID: deviceID)
-    viewModel.handleTraceResponse(traceInfo, radioID: deviceID)
-
-    #expect(viewModel.result != nil)
-    #expect(viewModel.result?.success == true)
-  }
-
-  @Test
-  func `tag-only matching works when pendingDeviceID is nil`() {
-    let viewModel = TracePathViewModel()
-
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-
-    viewModel.setPendingTraceForTesting(12345, radioID: nil)
-    viewModel.handleTraceResponse(traceInfo, radioID: UUID())
-
-    // Should accept - pendingDeviceID is nil so skip device check
-    #expect(viewModel.result != nil)
-  }
-
-  @Test
-  func `tag-only matching works when received deviceID is nil`() {
-    let viewModel = TracePathViewModel()
-
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-
-    viewModel.setPendingTraceForTesting(12345, radioID: UUID())
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
-
-    // Should accept - received deviceID is nil so skip device check
-    #expect(viewModel.result != nil)
-  }
-}
-
 // MARK: - Path Capture Tests
 
 @Suite("Path Capture in Result")
 @MainActor
 struct PathCaptureTests {
   @Test
-  func `result contains original path even if outboundPath modified`() {
+  func `result contains original path even if outboundPath modified`() async {
     let viewModel = TracePathViewModel()
-
-    // Set up pending path hash (simulating what runTrace does)
-    let originalPath: [UInt8] = [0xAA, 0xBB, 0xAA]
-    viewModel.setPendingTraceForTesting(12345, path: originalPath)
-
     let traceInfo = TraceInfo(
       tag: 12345,
       authCode: 0,
@@ -801,27 +523,42 @@ struct PathCaptureTests {
         TraceNode(hash: nil, snr: 3.0)
       ]
     )
+    viewModel.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil },
+      executeTrace: { _, _ in .traceData(trace: traceInfo, roundTripMs: 100) }
+    ))
+    viewModel.addNode(ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
+      name: "A",
+      typeRawValue: ContactType.repeater.rawValue
+    ))
+    viewModel.addNode(ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data([0xBB] + Array(repeating: 0, count: 31)),
+      name: "B",
+      typeRawValue: ContactType.repeater.rawValue
+    ))
+    let originalPath: [UInt8] = [0xAA, 0xBB, 0xAA]
+    #expect(viewModel.fullPathBytes == originalPath)
 
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    await viewModel.runTrace()
 
     guard let result = viewModel.result else {
       Issue.record("Result should not be nil")
       return
     }
 
-    // Result should contain the original path
     #expect(result.tracedPathBytes == originalPath)
     #expect(result.tracedPathString == "AA,BB,AA")
   }
 
   @Test
-  func `canSavePath is false when path modified after trace`() {
+  func `canSavePath is false when path modified after trace`() async {
     let viewModel = TracePathViewModel()
-
-    // Simulate a completed trace with path [0xAA, 0xAA]
-    let originalPath: [UInt8] = [0xAA, 0xAA]
-    viewModel.setPendingTraceForTesting(12345, path: originalPath)
-
     let traceInfo = TraceInfo(
       tag: 12345,
       authCode: 0,
@@ -832,13 +569,25 @@ struct PathCaptureTests {
         TraceNode(hash: nil, snr: 3.0)
       ]
     )
+    viewModel.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil },
+      executeTrace: { _, _ in .traceData(trace: traceInfo, roundTripMs: 100) }
+    ))
+    viewModel.addNode(ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
+      name: "Initial",
+      typeRawValue: ContactType.repeater.rawValue
+    ))
+    let originalPath = viewModel.fullPathBytes
 
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    await viewModel.runTrace()
 
-    // Verify result exists and has correct path
     #expect(viewModel.result?.tracedPathBytes == originalPath)
 
-    // Now modify the outbound path (simulate user adding another hop)
     let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
@@ -862,16 +611,30 @@ struct PathCaptureTests {
     )
     viewModel.addNode(contact)
 
-    // fullPathBytes is now different from result.tracedPathBytes
-    // canSavePath should be false
     #expect(viewModel.canSavePath == false)
   }
 
   @Test
-  func `canSavePath is true when path unchanged after trace`() {
+  func `canSavePath is true when path unchanged after trace`() async {
     let viewModel = TracePathViewModel()
+    let traceInfo = TraceInfo(
+      tag: 12345,
+      authCode: 0,
+      flags: 0,
+      pathLength: 1,
+      path: [
+        TraceNode(hash: 0xAA, snr: 5.0),
+        TraceNode(hash: nil, snr: 3.0)
+      ]
+    )
+    viewModel.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil },
+      executeTrace: { _, _ in .traceData(trace: traceInfo, roundTripMs: 100) }
+    ))
 
-    // Add a repeater first so fullPathBytes is populated
     let contact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
@@ -895,26 +658,8 @@ struct PathCaptureTests {
     )
     viewModel.addNode(contact)
 
-    // Get the current full path bytes
-    let currentPath = viewModel.fullPathBytes
+    await viewModel.runTrace()
 
-    // Simulate trace with same path
-    viewModel.setPendingTraceForTesting(12345, path: currentPath)
-
-    let traceInfo = TraceInfo(
-      tag: 12345,
-      authCode: 0,
-      flags: 0,
-      pathLength: 1,
-      path: [
-        TraceNode(hash: 0xAA, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
-      ]
-    )
-
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
-
-    // Path unchanged, result successful - canSavePath should be true
     #expect(viewModel.canSavePath == true)
   }
 }
@@ -926,49 +671,29 @@ struct PathCaptureTests {
 @Suite("Failure Result Path Display")
 @MainActor
 struct FailureResultTests {
-  @Test
-  func `timeout result contains attempted path`() {
-    let attemptedPath: [UInt8] = [0xAA, 0xBB, 0xAA]
-    let result = TraceResult.timeout(attemptedPath: attemptedPath, hashSize: 1)
-
-    #expect(result.success == false)
+  @Test(arguments: [
+    ([UInt8]([0xAA, 0xBB, 0xAA]), 1, "AA,BB,AA"),
+    ([], 1, ""),
+    ([0xAA, 0xBB, 0xCC, 0xDD, 0xAA, 0xBB], 2, "AABB,CCDD,AABB"),
+    ([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0xAA, 0xBB, 0xCC], 3, "AABBCC,DDEEFF,AABBCC")
+  ])
+  func `timeout result chunks attempted path by hash size`(
+    attemptedPath: [UInt8],
+    hashSize: Int,
+    expectedString: String
+  ) {
+    let result = TraceResult.timeout(attemptedPath: attemptedPath, hashSize: hashSize)
+    #expect(!result.success)
     #expect(result.tracedPathBytes == attemptedPath)
-    #expect(result.tracedPathString == "AA,BB,AA")
+    #expect(result.tracedPathString == expectedString)
   }
 
   @Test
-  func `sendFailed result contains attempted path`() {
-    let attemptedPath: [UInt8] = [0xCC, 0xDD, 0xCC]
-    let result = TraceResult.sendFailed("Connection lost", attemptedPath: attemptedPath, hashSize: 1)
-
-    #expect(result.success == false)
+  func `sendFailed result preserves error message and attempted path`() {
+    let result = TraceResult.sendFailed("Connection lost", attemptedPath: [0xCC, 0xDD, 0xCC], hashSize: 1)
+    #expect(!result.success)
     #expect(result.errorMessage == "Connection lost")
-    #expect(result.tracedPathBytes == attemptedPath)
     #expect(result.tracedPathString == "CC,DD,CC")
-  }
-
-  @Test
-  func `empty path produces empty tracedPathString`() {
-    let result = TraceResult.timeout(attemptedPath: [], hashSize: 1)
-
-    #expect(result.tracedPathBytes.isEmpty)
-    #expect(result.tracedPathString == "")
-  }
-
-  @Test
-  func `tracedPathString chunks by 2-byte hash size`() {
-    let attemptedPath: [UInt8] = [0xAA, 0xBB, 0xCC, 0xDD, 0xAA, 0xBB]
-    let result = TraceResult.timeout(attemptedPath: attemptedPath, hashSize: 2)
-
-    #expect(result.tracedPathString == "AABB,CCDD,AABB")
-  }
-
-  @Test
-  func `tracedPathString chunks by 3-byte hash size`() {
-    let attemptedPath: [UInt8] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0xAA, 0xBB, 0xCC]
-    let result = TraceResult.timeout(attemptedPath: attemptedPath, hashSize: 3)
-
-    #expect(result.tracedPathString == "AABBCC,DDEEFF,AABBCC")
   }
 }
 
@@ -977,302 +702,111 @@ struct FailureResultTests {
 @Suite("Total Path Distance")
 @MainActor
 struct TotalPathDistanceTests {
-  @Test
-  func `calculates full path distance when device has location`() throws {
-    let viewModel = TracePathViewModel()
-
-    // San Francisco to Oakland to Berkeley and back (full path)
-    let sf = (lat: 37.7749, lon: -122.4194)
-    let oakland = (lat: 37.8044, lon: -122.2712)
-    let berkeley = (lat: 37.8716, lon: -122.2727)
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: sf.lat, longitude: sf.lon),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Oakland", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: oakland.lat, longitude: oakland.lon),
-      TraceHop(hashBytes: Data([0x4F]), resolvedName: "Berkeley", snr: 4.0, isStartNode: false, isEndNode: false,
-               latitude: berkeley.lat, longitude: berkeley.lon),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: sf.lat, longitude: sf.lon)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F, 0x4F], hashSize: 1)
-
-    let distance = viewModel.totalPathDistance
-    #expect(distance != nil)
-    // SF→Oakland ~13km, Oakland→Berkeley ~8km, Berkeley→SF ~17km ≈ 38km total
-    #expect(try #require(distance) > 30000) // > 30km
-    #expect(try #require(distance) < 50000) // < 50km
+  private static func hop(
+    _ hash: UInt8? = nil,
+    name: String? = "Device",
+    lat: Double?,
+    lon: Double?,
+    start: Bool = false,
+    end: Bool = false
+  ) -> TraceHop {
+    TraceHop(
+      hashBytes: hash.map { Data([$0]) },
+      resolvedName: name,
+      snr: start ? 0 : 4.0,
+      isStartNode: start,
+      isEndNode: end,
+      latitude: lat,
+      longitude: lon
+    )
   }
 
   @Test
-  func `falls back to intermediate-only distance when device lacks location`() throws {
+  func `totalPathDistance calculates full path, falls back to intermediate hops, and rejects missing coordinates`() throws {
     let viewModel = TracePathViewModel()
+    let sf = (37.7749, -122.4194)
+    let oakland = (37.8044, -122.2712)
+    let berkeley = (37.8716, -122.2727)
 
-    let oakland = (lat: 37.8044, lon: -122.2712)
-    let berkeley = (lat: 37.8716, lon: -122.2727)
+    viewModel.result = TraceResult(
+      hops: [
+        Self.hop(lat: sf.0, lon: sf.1, start: true),
+        Self.hop(0x3F, name: "Oakland", lat: oakland.0, lon: oakland.1),
+        Self.hop(0x4F, name: "Berkeley", lat: berkeley.0, lon: berkeley.1),
+        Self.hop(lat: sf.0, lon: sf.1, end: true)
+      ],
+      durationMs: 100,
+      success: true,
+      errorMessage: nil,
+      tracedPathBytes: [0x3F, 0x4F],
+      hashSize: 1
+    )
+    let fullDistance = try #require(viewModel.totalPathDistance)
+    #expect(fullDistance > 30000 && fullDistance < 50000)
+    #expect(!viewModel.isDistanceUsingFallback)
 
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil), // No device location
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Oakland", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: oakland.lat, longitude: oakland.lon),
-      TraceHop(hashBytes: Data([0x4F]), resolvedName: "Berkeley", snr: 4.0, isStartNode: false, isEndNode: false,
-               latitude: berkeley.lat, longitude: berkeley.lon),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil) // No device location
+    viewModel.result = TraceResult(
+      hops: [
+        Self.hop(lat: nil, lon: nil, start: true),
+        Self.hop(0x3F, name: "Oakland", lat: oakland.0, lon: oakland.1),
+        Self.hop(0x4F, name: "Berkeley", lat: berkeley.0, lon: berkeley.1),
+        Self.hop(lat: nil, lon: nil, end: true)
+      ],
+      durationMs: 100,
+      success: true,
+      errorMessage: nil,
+      tracedPathBytes: [0x3F, 0x4F],
+      hashSize: 1
+    )
+    let fallbackDistance = try #require(viewModel.totalPathDistance)
+    #expect(fallbackDistance > 7000 && fallbackDistance < 9000)
+    #expect(viewModel.isDistanceUsingFallback)
+
+    let nilCases: [[TraceHop]] = [
+      [
+        Self.hop(lat: sf.0, lon: sf.1, start: true),
+        Self.hop(0x3F, name: "Unknown", lat: nil, lon: nil),
+        Self.hop(lat: sf.0, lon: sf.1, end: true)
+      ],
+      [
+        Self.hop(lat: sf.0, lon: sf.1, start: true),
+        Self.hop(0x3F, name: "Zero", lat: 0, lon: 0),
+        Self.hop(lat: sf.0, lon: sf.1, end: true)
+      ],
+      [
+        Self.hop(lat: nil, lon: nil, start: true),
+        Self.hop(0x3F, name: "Single", lat: 37.8, lon: -122.3),
+        Self.hop(lat: nil, lon: nil, end: true)
+      ]
     ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F, 0x4F], hashSize: 1)
-
-    let distance = viewModel.totalPathDistance
-    #expect(distance != nil)
-    // Falls back to Oakland→Berkeley only ≈ 7.5km
-    #expect(try #require(distance) > 7000) // > 7km
-    #expect(try #require(distance) < 9000) // < 9km
-  }
-
-  @Test
-  func `returns nil when hop missing location`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: 37.7749, longitude: -122.4194),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Unknown", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: nil, longitude: nil),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: 37.7749, longitude: -122.4194)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    #expect(viewModel.totalPathDistance == nil)
-  }
-
-  @Test
-  func `returns nil when hop has zero location`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: 37.7749, longitude: -122.4194),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: 0, longitude: 0),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: 37.7749, longitude: -122.4194)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    #expect(viewModel.totalPathDistance == nil)
-  }
-
-  @Test
-  func `returns nil for failed result`() {
-    let viewModel = TracePathViewModel()
+    for hops in nilCases {
+      viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
+      #expect(viewModel.totalPathDistance == nil)
+      #expect(!viewModel.isDistanceUsingFallback)
+    }
 
     viewModel.result = TraceResult(hops: [], durationMs: 0, success: false, errorMessage: "Timeout", tracedPathBytes: [], hashSize: 1)
     #expect(viewModel.totalPathDistance == nil)
   }
 
   @Test
-  func `calculates distance for single repeater when device has location`() {
+  func `repeatersWithoutLocation lists missing intermediate hops by name or hex and ignores endpoints`() {
     let viewModel = TracePathViewModel()
-
-    let sf = (lat: 37.7749, lon: -122.4194)
-    let tower = (lat: 37.8, lon: -122.3)
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: sf.lat, longitude: sf.lon),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: tower.lat, longitude: tower.lon),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: sf.lat, longitude: sf.lon)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    // Full path: SF→Tower→SF should calculate (device has location)
-    #expect(viewModel.totalPathDistance != nil)
-  }
-
-  @Test
-  func `returns nil with single repeater and no device location`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil), // No device location
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: 37.8, longitude: -122.3),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil) // No device location
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    // Only 1 intermediate repeater, device has no location - can't calculate distance
-    #expect(viewModel.totalPathDistance == nil)
-  }
-
-  @Test
-  func `isDistanceUsingFallback is false when device has location`() {
-    let viewModel = TracePathViewModel()
-
-    let sf = (lat: 37.7749, lon: -122.4194)
-    let oakland = (lat: 37.8044, lon: -122.2712)
-    let berkeley = (lat: 37.8716, lon: -122.2727)
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: sf.lat, longitude: sf.lon),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Oakland", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: oakland.lat, longitude: oakland.lon),
-      TraceHop(hashBytes: Data([0x4F]), resolvedName: "Berkeley", snr: 4.0, isStartNode: false, isEndNode: false,
-               latitude: berkeley.lat, longitude: berkeley.lon),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: sf.lat, longitude: sf.lon)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F, 0x4F], hashSize: 1)
-
-    #expect(viewModel.isDistanceUsingFallback == false)
-  }
-
-  @Test
-  func `isDistanceUsingFallback is true when device lacks location`() {
-    let viewModel = TracePathViewModel()
-
-    let oakland = (lat: 37.8044, lon: -122.2712)
-    let berkeley = (lat: 37.8716, lon: -122.2727)
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil), // No device location
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Oakland", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: oakland.lat, longitude: oakland.lon),
-      TraceHop(hashBytes: Data([0x4F]), resolvedName: "Berkeley", snr: 4.0, isStartNode: false, isEndNode: false,
-               latitude: berkeley.lat, longitude: berkeley.lon),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil) // No device location
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F, 0x4F], hashSize: 1)
-
-    #expect(viewModel.isDistanceUsingFallback == true)
-  }
-
-  @Test
-  func `isDistanceUsingFallback is false when distance is nil`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: nil, longitude: nil), // Repeater also missing location
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 3.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    // Distance is nil because repeater lacks location, so fallback flag is false
-    #expect(viewModel.totalPathDistance == nil)
-    #expect(viewModel.isDistanceUsingFallback == false)
-  }
-}
-
-// MARK: - Repeaters Without Location Tests
-
-@Suite("Repeaters Without Location")
-@MainActor
-struct RepeatersWithoutLocationTests {
-  @Test
-  func `returns names of hops missing locations`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: 37.7749, longitude: -122.4194),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower A", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: nil, longitude: nil),
-      TraceHop(hashBytes: Data([0x4F]), resolvedName: "Tower B", snr: 4.0, isStartNode: false, isEndNode: false,
-               latitude: 37.8, longitude: -122.3),
-      TraceHop(hashBytes: Data([0x5F]), resolvedName: "Tower C", snr: 3.0, isStartNode: false, isEndNode: false,
-               latitude: 0, longitude: 0),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 2.0, isStartNode: false, isEndNode: true,
-               latitude: 37.7749, longitude: -122.4194)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F, 0x4F, 0x5F], hashSize: 1)
-
-    let missing = viewModel.repeatersWithoutLocation
-    #expect(missing.count == 2)
-    #expect(missing.contains("Tower A"))
-    #expect(missing.contains("Tower C"))
-    #expect(!missing.contains("Tower B"))
-  }
-
-  @Test
-  func `uses hash display for unresolved names`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: 37.7749, longitude: -122.4194),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: nil, snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: nil, longitude: nil),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 2.0, isStartNode: false, isEndNode: true,
-               latitude: 37.7749, longitude: -122.4194)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    let missing = viewModel.repeatersWithoutLocation
-    #expect(missing.count == 1)
-    #expect(missing[0] == "3F") // hex display
-  }
-
-  @Test
-  func `excludes start and end nodes`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil), // Start node missing - excluded
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: 37.8, longitude: -122.3),
-      TraceHop(hashBytes: nil, resolvedName: "Device", snr: 2.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil) // End node missing - excluded
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    let missing = viewModel.repeatersWithoutLocation
-    #expect(missing.count == 0) // Only intermediate hops count
-  }
-
-  @Test
-  func `returns empty when device location missing but no intermediate repeaters affected`() {
-    let viewModel = TracePathViewModel()
-
-    let hops = [
-      TraceHop(hashBytes: nil, resolvedName: "My Device", snr: 0, isStartNode: true, isEndNode: false,
-               latitude: nil, longitude: nil),
-      TraceHop(hashBytes: Data([0x3F]), resolvedName: "Tower", snr: 5.0, isStartNode: false, isEndNode: false,
-               latitude: 37.8, longitude: -122.3),
-      TraceHop(hashBytes: nil, resolvedName: "My Device", snr: 2.0, isStartNode: false, isEndNode: true,
-               latitude: nil, longitude: nil)
-    ]
-
-    viewModel.result = TraceResult(hops: hops, durationMs: 100, success: true, errorMessage: nil, tracedPathBytes: [0x3F], hashSize: 1)
-
-    let missing = viewModel.repeatersWithoutLocation
-    #expect(missing.count == 0)
+    viewModel.result = TraceResult(
+      hops: [
+        Self.hop(lat: nil, lon: nil, start: true),
+        Self.hop(0x3F, name: "Tower A", lat: nil, lon: nil),
+        Self.hop(0x4F, name: "Tower B", lat: 37.8, lon: -122.3),
+        Self.hop(0x5F, name: nil, lat: 0, lon: 0),
+        Self.hop(lat: nil, lon: nil, end: true)
+      ],
+      durationMs: 100,
+      success: true,
+      errorMessage: nil,
+      tracedPathBytes: [0x3F, 0x4F, 0x5F],
+      hashSize: 1
+    )
+    #expect(viewModel.repeatersWithoutLocation == ["Tower A", "5F"])
   }
 }
 
@@ -1282,198 +816,68 @@ struct RepeatersWithoutLocationTests {
 @MainActor
 struct CodeInputParsingTests {
   private func createContact(prefix: UInt8, name: String) -> ContactDTO {
-    ContactDTO(
-      id: UUID(),
+    ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 0,
-      lastHeardTimestamp: 0,
-      nickname: nil,
-      isBlocked: false,
-      isMuted: false,
-      isFavorite: false,
-      lastMessageDate: nil,
-      unreadCount: 0
+      typeRawValue: ContactType.repeater.rawValue
     )
   }
 
-  @Test
-  func `parses valid comma-separated codes and adds repeaters`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha"),
-      createContact(prefix: 0xB7, name: "Bravo"),
-      createContact(prefix: 0xF2, name: "Foxtrot")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3, B7")
-
-    #expect(result.added == ["A3", "B7"])
-    #expect(result.notFound.isEmpty)
-    #expect(result.alreadyInPath.isEmpty)
-    #expect(viewModel.outboundPath.count == 2)
-    #expect(viewModel.outboundPath[0].hashBytes == Data([0xA3]))
-    #expect(viewModel.outboundPath[1].hashBytes == Data([0xB7]))
+  struct CodeCase: Sendable {
+    let input: String
+    let preAdded: Bool
+    let added: [String]
+    let notFound: [String]
+    let alreadyInPath: [String]
+    let invalidFormat: [String]
+    let hasErrors: Bool
   }
 
-  @Test
-  func `handles case insensitive input`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("a3")
-
-    #expect(result.added == ["A3"])
-    #expect(viewModel.outboundPath.count == 1)
-  }
-
-  @Test
-  func `handles codes without spaces after commas`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha"),
-      createContact(prefix: 0xB7, name: "Bravo")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3,B7")
-
-    #expect(result.added.count == 2)
-    #expect(viewModel.outboundPath.count == 2)
-  }
-
-  @Test
-  func `reports codes not found in available repeaters`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3, 11, FF")
-
-    #expect(result.added == ["A3"])
-    #expect(result.notFound == ["11", "FF"])
-    #expect(viewModel.outboundPath.count == 1)
-  }
-
-  @Test
-  func `reports codes already in outbound path`() {
+  @Test(arguments: [
+    CodeCase(input: "A3, B7", preAdded: false, added: ["A3", "B7"], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false),
+    CodeCase(input: "a3", preAdded: false, added: ["A3"], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false),
+    CodeCase(input: "A3,B7", preAdded: false, added: ["A3", "B7"], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false),
+    CodeCase(input: "A3, 11, FF", preAdded: false, added: ["A3"], notFound: ["11", "FF"], alreadyInPath: [], invalidFormat: [], hasErrors: true),
+    CodeCase(input: "A3", preAdded: true, added: [], notFound: [], alreadyInPath: ["A3"], invalidFormat: [], hasErrors: true),
+    CodeCase(input: "A3, A3, a3", preAdded: false, added: ["A3"], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false),
+    CodeCase(input: "A3, ZZ, 123, X", preAdded: false, added: ["A3"], notFound: [], alreadyInPath: [], invalidFormat: ["ZZ", "123", "X"], hasErrors: true),
+    CodeCase(input: "", preAdded: false, added: [], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false),
+    CodeCase(input: "   ,  , ", preAdded: false, added: [], notFound: [], alreadyInPath: [], invalidFormat: [], hasErrors: false)
+  ])
+  func `addRepeatersFromCodes parses, deduplicates, and reports errors`(_ tc: CodeCase) {
     let viewModel = TracePathViewModel()
     let alpha = createContact(prefix: 0xA3, name: "Alpha")
-    viewModel.availableRepeaters = [alpha]
-    viewModel.addNode(alpha)
+    let bravo = createContact(prefix: 0xB7, name: "Bravo")
+    viewModel.availableRepeaters = [alpha, bravo]
+    if tc.preAdded {
+      viewModel.addNode(alpha)
+    }
 
-    let result = viewModel.addRepeatersFromCodes("A3")
+    let result = viewModel.addRepeatersFromCodes(tc.input)
 
-    #expect(result.added.isEmpty)
-    #expect(result.alreadyInPath == ["A3"])
-    #expect(viewModel.outboundPath.count == 1)
+    #expect(result.added == tc.added)
+    #expect(result.notFound == tc.notFound)
+    #expect(result.alreadyInPath == tc.alreadyInPath)
+    #expect(result.invalidFormat == tc.invalidFormat)
+    #expect(result.hasErrors == tc.hasErrors)
   }
 
   @Test
-  func `deduplicates codes in input`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3, A3, a3")
-
-    #expect(result.added == ["A3"])
-    #expect(viewModel.outboundPath.count == 1)
-  }
-
-  @Test
-  func `reports invalid hex format`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3, ZZ, 123, X")
-
-    #expect(result.added == ["A3"])
-    #expect(result.invalidFormat == ["ZZ", "123", "X"])
-  }
-
-  @Test
-  func `handles empty input`() {
-    let viewModel = TracePathViewModel()
-
-    let result = viewModel.addRepeatersFromCodes("")
-
-    #expect(result.added.isEmpty)
-    #expect(result.notFound.isEmpty)
-    #expect(result.invalidFormat.isEmpty)
-  }
-
-  @Test
-  func `handles whitespace-only input`() {
-    let viewModel = TracePathViewModel()
-
-    let result = viewModel.addRepeatersFromCodes("   ,  , ")
-
-    #expect(result.added.isEmpty)
-  }
-
-  @Test
-  func `hasErrors returns false when all codes are valid and new`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-
-    let result = viewModel.addRepeatersFromCodes("A3")
-
-    #expect(result.hasErrors == false)
-    #expect(result.errorMessage == nil)
-  }
-
-  @Test
-  func `hasErrors returns true when errors exist`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = []
-
-    let result = viewModel.addRepeatersFromCodes("A3")
-
-    #expect(result.hasErrors == true)
-    #expect(result.errorMessage != nil)
-  }
-
-  @Test
-  func `errorMessage formats multiple error types with separator`() {
+  func `errorMessage combines multiple error types and adding codes clears saved path`() {
     let viewModel = TracePathViewModel()
     let alpha = createContact(prefix: 0xA3, name: "Alpha")
-    viewModel.availableRepeaters = [alpha]
+    let bravo = createContact(prefix: 0xB7, name: "Bravo")
+    viewModel.availableRepeaters = [alpha, bravo]
     viewModel.addNode(alpha)
+    viewModel.activeSavedPath = createTestSavedPath(runs: [])
 
-    let result = viewModel.addRepeatersFromCodes("ZZ, 11, A3")
+    let result = viewModel.addRepeatersFromCodes("B7, ZZ, 11, A3")
 
+    #expect(viewModel.activeSavedPath == nil)
     #expect(result.errorMessage?.contains("Invalid format: ZZ") == true)
     #expect(result.errorMessage?.contains("11 not found") == true)
     #expect(result.errorMessage?.contains("A3 already in path") == true)
-  }
-
-  @Test
-  func `clears saved path state when repeaters are added`() {
-    let viewModel = TracePathViewModel()
-    viewModel.availableRepeaters = [
-      createContact(prefix: 0xA3, name: "Alpha")
-    ]
-    viewModel.activeSavedPath = createTestSavedPath(runs: [])
-
-    _ = viewModel.addRepeatersFromCodes("A3")
-
-    #expect(viewModel.activeSavedPath == nil)
   }
 }
 
@@ -1482,10 +886,16 @@ struct CodeInputParsingTests {
 @Suite("OutboundPath Name Resolution")
 @MainActor
 struct OutboundPathNameResolutionTests {
-  private func createContact(prefix: UInt8, name: String, lat: Double = 0, lon: Double = 0) -> ContactDTO {
+  private func createContact(
+    prefix: UInt8,
+    name: String,
+    radioID: UUID = UUID(),
+    lat: Double = 0,
+    lon: Double = 0
+  ) -> ContactDTO {
     ContactDTO(
       id: UUID(),
-      radioID: UUID(),
+      radioID: radioID,
       publicKey: Data([prefix] + Array(repeating: UInt8(0), count: 31)),
       name: name,
       typeRawValue: ContactType.repeater.rawValue,
@@ -1506,13 +916,30 @@ struct OutboundPathNameResolutionTests {
     )
   }
 
+  private func loadContacts(_ contacts: [ContactDTO], radioID: UUID, into viewModel: TracePathViewModel) async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    for contact in contacts {
+      try await store.saveContact(contact)
+    }
+    viewModel.configure(dependencies: .init(
+      dataStore: { store },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil }
+    ))
+    await viewModel.loadContacts(radioID: radioID)
+  }
+
   @Test
-  func `resolves name using best match when contact collision exists`() {
+  func `resolves name using best match when contact collision exists`() async throws {
     let viewModel = TracePathViewModel()
+    let radioID = UUID()
 
     // Two contacts with same first byte (collision)
-    let contact1 = createContact(prefix: 0x3F, name: "Flint Hill")
-    let contact2 = createContact(prefix: 0x3F, name: "Other Tower")
+    let contact1 = createContact(prefix: 0x3F, name: "Flint Hill", radioID: radioID)
+    let contact2 = createContact(prefix: 0x3F, name: "Other Tower", radioID: radioID)
     // Make contact2 have different second byte so they're distinct
     var contact2Key = contact2.publicKey
     contact2Key = Data([0x3F, 0x01] + Array(repeating: UInt8(0), count: 30))
@@ -1559,7 +986,7 @@ struct OutboundPathNameResolutionTests {
       unreadCount: contact2.unreadCount
     )
 
-    viewModel.setContactsForTesting([contact1Modified, contact2Modified])
+    try await loadContacts([contact1Modified, contact2Modified], radioID: radioID, into: viewModel)
 
     // User selects contact1 for their path
     viewModel.addNode(contact1Modified)
@@ -1576,15 +1003,13 @@ struct OutboundPathNameResolutionTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 100,
+      tracedPathBytes: [0x3F],
+      hashSize: 1
+    )
 
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    // With full public key stored, resolves to the exact repeater the user selected
     #expect(result.hops[1].resolvedName == "Flint Hill")
   }
 
@@ -1601,13 +1026,13 @@ struct OutboundPathNameResolutionTests {
   }
 
   @Test
-  func `handleTraceResponse resolves correct repeater when hash collision exists using stored key`() {
+  func `buildTraceResult resolves correct repeater when hash collision exists using stored key`() async throws {
     let viewModel = TracePathViewModel()
+    let radioID = UUID()
 
-    // Two repeaters with same first byte
     let nearRepeater = ContactDTO(
       id: UUID(),
-      radioID: UUID(),
+      radioID: radioID,
       publicKey: Data([0x3F, 0x01] + Array(repeating: UInt8(0), count: 30)),
       name: "Near Tower",
       typeRawValue: ContactType.repeater.rawValue,
@@ -1628,7 +1053,7 @@ struct OutboundPathNameResolutionTests {
     )
     let farRepeater = ContactDTO(
       id: UUID(),
-      radioID: UUID(),
+      radioID: radioID,
       publicKey: Data([0x3F, 0x02] + Array(repeating: UInt8(0), count: 30)),
       name: "Far Tower",
       typeRawValue: ContactType.repeater.rawValue,
@@ -1648,9 +1073,7 @@ struct OutboundPathNameResolutionTests {
       unreadCount: 0
     )
 
-    viewModel.setContactsForTesting([nearRepeater, farRepeater])
-
-    // User explicitly selects the near repeater
+    try await loadContacts([nearRepeater, farRepeater], radioID: radioID, into: viewModel)
     viewModel.addNode(nearRepeater)
 
     let traceInfo = TraceInfo(
@@ -1664,28 +1087,23 @@ struct OutboundPathNameResolutionTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(42)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 100,
+      tracedPathBytes: [0x3F],
+      hashSize: 1
+    )
 
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    // Should resolve to the exact repeater the user selected, not the one with higher advert timestamp
     #expect(result.hops[1].resolvedName == "Near Tower")
   }
 
   @Test
-  func `falls back to contact lookup when hop not in outboundPath`() {
+  func `falls back to contact lookup when hop not in outboundPath`() async throws {
     let viewModel = TracePathViewModel()
+    let radioID = UUID()
 
-    // Single contact (no collision)
-    let contact = createContact(prefix: 0xAB, name: "Test Tower")
-    viewModel.setContactsForTesting([contact])
-
-    // Empty outboundPath - user didn't select any repeaters
-    // (simulating an unexpected hop in the trace response)
+    let contact = createContact(prefix: 0xAB, name: "Test Tower", radioID: radioID)
+    try await loadContacts([contact], radioID: radioID, into: viewModel)
 
     let traceInfo = TraceInfo(
       tag: 12345,
@@ -1698,15 +1116,13 @@ struct OutboundPathNameResolutionTests {
       ]
     )
 
-    viewModel.setPendingTraceForTesting(12345)
-    viewModel.handleTraceResponse(traceInfo, radioID: nil)
+    let result = viewModel.buildTraceResult(
+      from: traceInfo,
+      durationMs: 100,
+      tracedPathBytes: [0xAB],
+      hashSize: 1
+    )
 
-    guard let result = viewModel.result else {
-      Issue.record("Result should not be nil")
-      return
-    }
-
-    // Should fall back to contact lookup since outboundPath is empty
     #expect(result.hops[1].resolvedName == "Test Tower")
   }
 }
@@ -1716,10 +1132,15 @@ struct OutboundPathNameResolutionTests {
 @Suite("Room Support")
 @MainActor
 struct RoomSupportTests {
-  private func createContact(prefix: UInt8, name: String, type: ContactType = .repeater) -> ContactDTO {
+  private func createContact(
+    prefix: UInt8,
+    name: String,
+    type: ContactType = .repeater,
+    radioID: UUID = UUID()
+  ) -> ContactDTO {
     ContactDTO(
       id: UUID(),
-      radioID: UUID(),
+      radioID: radioID,
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
       name: name,
       typeRawValue: type.rawValue,
@@ -1740,13 +1161,30 @@ struct RoomSupportTests {
     )
   }
 
-  @Test
-  func `setContactsForTesting populates both availableRepeaters and availableRooms`() {
-    let viewModel = TracePathViewModel()
-    let repeater = createContact(prefix: 0xA1, name: "Repeater")
-    let room = createContact(prefix: 0xB2, name: "Room", type: .room)
+  private func loadContacts(_ contacts: [ContactDTO], radioID: UUID, into viewModel: TracePathViewModel) async throws {
+    let container = try PersistenceStore.createContainer(inMemory: true)
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    for contact in contacts {
+      try await store.saveContact(contact)
+    }
+    viewModel.configure(dependencies: .init(
+      dataStore: { store },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil }
+    ))
+    await viewModel.loadContacts(radioID: radioID)
+  }
 
-    viewModel.setContactsForTesting([repeater, room])
+  @Test
+  func `loadContacts populates both availableRepeaters and availableRooms`() async throws {
+    let viewModel = TracePathViewModel()
+    let radioID = UUID()
+    let repeater = createContact(prefix: 0xA1, name: "Repeater", radioID: radioID)
+    let room = createContact(prefix: 0xB2, name: "Room", type: .room, radioID: radioID)
+
+    try await loadContacts([repeater, room], radioID: radioID, into: viewModel)
 
     #expect(viewModel.availableRepeaters.count == 1)
     #expect(viewModel.availableRepeaters[0].name == "Repeater")
@@ -1755,12 +1193,13 @@ struct RoomSupportTests {
   }
 
   @Test
-  func `availableNodes returns union of repeaters and rooms`() {
+  func `availableNodes returns union of repeaters and rooms`() async throws {
     let viewModel = TracePathViewModel()
-    let repeater = createContact(prefix: 0xA1, name: "Repeater")
-    let room = createContact(prefix: 0xB2, name: "Room", type: .room)
+    let radioID = UUID()
+    let repeater = createContact(prefix: 0xA1, name: "Repeater", radioID: radioID)
+    let room = createContact(prefix: 0xB2, name: "Room", type: .room, radioID: radioID)
 
-    viewModel.setContactsForTesting([repeater, room])
+    try await loadContacts([repeater, room], radioID: radioID, into: viewModel)
 
     #expect(viewModel.availableNodes.count == 2)
     #expect(viewModel.availableNodes.contains { $0.name == "Repeater" })
@@ -1780,11 +1219,12 @@ struct RoomSupportTests {
   }
 
   @Test
-  func `addRepeatersFromCodes finds rooms via availableNodes`() {
+  func `addRepeatersFromCodes finds rooms via availableNodes`() async throws {
     let viewModel = TracePathViewModel()
-    let room = createContact(prefix: 0xB2, name: "Room Server", type: .room)
+    let radioID = UUID()
+    let room = createContact(prefix: 0xB2, name: "Room Server", type: .room, radioID: radioID)
 
-    viewModel.setContactsForTesting([room])
+    try await loadContacts([room], radioID: radioID, into: viewModel)
 
     let result = viewModel.addRepeatersFromCodes("B2")
 
@@ -1898,50 +1338,23 @@ struct TraceHashSizeOverrideTests {
 @Suite("Inferred Trace Hash Mode")
 @MainActor
 struct InferredTraceHashModeTests {
-  @Test
-  func `Uniform 1-byte codes infer mode 0`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A,2B") == 0)
-  }
-
-  @Test
-  func `Uniform 2-byte codes infer mode 1`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A2B,3C4D") == 1)
-  }
-
-  @Test
-  func `Uniform 4-byte codes infer mode 2`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "AABBCCDD,11223344") == 2)
-  }
-
-  @Test
-  func `Whitespace around codes is tolerated`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: " 1A , 2B ") == 0)
-  }
-
-  @Test
-  func `Mixed widths infer nothing`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A,2B3C") == nil)
-  }
-
-  @Test
-  func `Odd-length code infers nothing`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A,2") == nil)
-  }
-
-  @Test
-  func `Non-hex code infers nothing`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A,ZZ") == nil)
-  }
-
-  @Test
-  func `Uniform but non-power-of-2 width (3 bytes) infers nothing`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "1A2B3C,4D5E6F") == nil)
-  }
-
-  @Test
-  func `Empty and separator-only input infer nothing`() {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: "") == nil)
-    #expect(TracePathViewModel.inferredTraceHashMode(from: ",") == nil)
+  @Test(arguments: [
+    ("1A,2B", UInt8(0) as UInt8?),
+    ("1A2B,3C4D", 1),
+    ("AABBCCDD,11223344", 2),
+    (" 1A , 2B ", 0),
+    ("1A,2B3C", nil),
+    ("1A,2", nil),
+    ("1A,ZZ", nil),
+    ("1A2B3C,4D5E6F", nil),
+    ("", nil),
+    (",", nil)
+  ])
+  func `inferredTraceHashMode infers uniform power-of-two hex widths`(
+    input: String,
+    expectedMode: UInt8?
+  ) {
+    #expect(TracePathViewModel.inferredTraceHashMode(from: input) == expectedMode)
   }
 }
 
@@ -1988,7 +1401,6 @@ struct AdoptHashSizeFromPasteTests {
     viewModel.configure(dependencies: TracePathViewModel.Dependencies(
       dataStore: { nil },
       services: { nil },
-      advertisementService: { nil },
       connectedDevice: { device },
       bestAvailableLocation: { nil }
     ))
@@ -2101,42 +1513,20 @@ struct TraceHashSizeCapabilityGateTests {
   }
 
   @MainActor
-  @Test(arguments: [
-    (UInt32(0), 5.0),
-    (UInt32(500), 1.0),
-    (UInt32(2000), 2.4),
-    (UInt32(10000), 12.0),
-    (UInt32(60000), 30.0)
-  ])
-  func `PingHelper scales firmware suggestedTimeoutMs to match Android`(
-    suggestedTimeoutMs: UInt32,
-    expectedSeconds: Double
-  ) {
-    #expect(abs(PingHelper.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
-  }
-
-  @MainActor
-  @Test(arguments: [
-    (UInt32(0), 30.0),
-    (UInt32(500), 8.6),
-    (UInt32(5000), 14.0),
-    (UInt32(30000), 44.0),
-    (UInt32(60000), 60.0)
-  ])
-  func `TracePathViewModel scales firmware suggestedTimeoutMs to match Android`(
-    suggestedTimeoutMs: UInt32,
-    expectedSeconds: Double
-  ) {
-    let viewModel = TracePathViewModel()
-    #expect(abs(viewModel.responseTimeoutSeconds(suggestedTimeoutMs: suggestedTimeoutMs) - expectedSeconds) < 0.0001)
-  }
-
-  @MainActor
   @Test(arguments: [false, true])
-  func `sendTrace error fails immediately without waiting for timeout`(isBatch: Bool) async {
+  func `executeTrace error fails immediately without waiting for timeout`(isBatch: Bool) async {
     let clock = TestClock()
     let viewModel = TracePathViewModel(clock: clock)
     defer { viewModel.reset() }
+    viewModel.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { nil },
+      bestAvailableLocation: { nil },
+      executeTrace: { _, _ in
+        throw MeshCoreError.deviceError(code: ErrorCode.illegalArgument.rawValue)
+      }
+    ))
     let repeater = ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
@@ -2146,9 +1536,6 @@ struct TraceHashSizeCapabilityGateTests {
     viewModel.addNode(repeater)
     viewModel.batchEnabled = isBatch
     viewModel.batchSize = 1
-    viewModel.sendTraceForTesting = { _, _, _ in
-      throw MeshCoreError.deviceError(code: ProtocolError.illegalArgument.rawValue)
-    }
 
     if isBatch {
       await viewModel.runBatchTrace()

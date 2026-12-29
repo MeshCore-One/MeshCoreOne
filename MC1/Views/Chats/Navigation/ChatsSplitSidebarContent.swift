@@ -2,7 +2,7 @@ import MC1Services
 import SwiftUI
 
 struct ChatsSplitSidebarContent: View {
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   let filteredPinned: [Conversation]
   let filteredOthers: [Conversation]
   let emptyStateMessage: (title: String, description: String, systemImage: String)

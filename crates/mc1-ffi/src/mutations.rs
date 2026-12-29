@@ -1,10 +1,11 @@
 use crate::custom_types::{PublicKey32, UuidBytes};
 use crate::error::FfiError;
 use crate::runtime::Mc1Runtime;
-use mc1_app::{AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput};
+use mc1_app::{AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput, SendPurgeFilter};
 use mc1_codecs::RadioId;
 use mc1_store::backup::dto::{
-    BlockedChannelSenderDto, DeviceDto, TelemetrySnapshotEntryDto, TracePathRunDto,
+    BlockedChannelSenderDto, ConnectionMethodDto, DeviceDto, TelemetrySnapshotEntryDto,
+    TracePathRunDto,
 };
 use mc1_store::db::SqliteStore;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
@@ -27,8 +28,19 @@ pub enum FfiConversationMutationKey {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DirectOrChannelTarget {
+    Direct {
+        contact_id: UuidBytes,
+    },
+    Channel {
+        radio_id: UuidBytes,
+        channel_index: u8,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum FfiStoreMutation {
+pub enum PureStoreMutation {
     SetConversationReadState {
         kind: SearchConversationKind,
         id: UuidBytes,
@@ -46,9 +58,6 @@ pub enum FfiStoreMutation {
     MarkFailedSendsSeen {
         target: FfiConversationMutationKey,
     },
-    DeleteConversationMessages {
-        target: FfiConversationMutationKey,
-    },
 
     SetChannelNotificationLevel {
         channel_id: UuidBytes,
@@ -62,30 +71,10 @@ pub enum FfiStoreMutation {
     ClearContactUnreadMentions {
         contact_id: UuidBytes,
     },
-    DeleteContact {
-        contact_id: UuidBytes,
-    },
-    UpdateContactLocalFields {
-        contact_id: UuidBytes,
-        update_nickname: bool,
-        nickname: Option<String>,
-        is_blocked: Option<bool>,
-        is_favorite: Option<bool>,
-        clear_remote_cli: bool,
-        is_pinned: Option<bool>,
-        is_muted: Option<bool>,
-        update_ocv: bool,
-        ocv_preset: Option<String>,
-        ocv_custom_array: Option<String>,
-    },
     UpdateContactAvatar {
         contact_id: UuidBytes,
         image_data: Option<Vec<u8>>,
         updated_at: f64,
-    },
-    RemoveContactFromWatchlist {
-        radio_id: UuidBytes,
-        contact_id: UuidBytes,
     },
     ClearDiscoveredNodes {
         radio_id: UuidBytes,
@@ -101,35 +90,14 @@ pub enum FfiStoreMutation {
     MarkMessageAsRead {
         message_id: UuidBytes,
     },
-    DeleteMessage {
-        message_id: UuidBytes,
-    },
 
     SetChannelFloodScope {
         channel_id: UuidBytes,
         scope: ChannelFloodScope,
     },
-    SaveBlockedChannelSender {
-        id: UuidBytes,
-        radio_id: UuidBytes,
-        name: String,
-        date_blocked: f64,
-    },
-    DeleteBlockedChannelSender {
-        radio_id: UuidBytes,
-        name: String,
-    },
     DeleteChannelMessagesFromSender {
         radio_id: UuidBytes,
         sender_name: String,
-    },
-    AddKnownRegion {
-        radio_id: UuidBytes,
-        region: String,
-    },
-    RemoveKnownRegion {
-        radio_id: UuidBytes,
-        region: String,
     },
 
     CreateSavedTracePath {
@@ -153,12 +121,6 @@ pub enum FfiStoreMutation {
         saved_path_id: UuidBytes,
     },
 
-    DemoteDeviceToGhost {
-        device_id: UuidBytes,
-    },
-    DeleteDevice {
-        device_id: UuidBytes,
-    },
     UpdateDeviceOcv {
         device_id: UuidBytes,
         preset: String,
@@ -209,6 +171,60 @@ pub enum FfiStoreMutation {
         longitude: Option<f64>,
         altitude: Option<f64>,
         captured_at: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum EngineStoreMutation {
+    DeleteMessage {
+        message_id: UuidBytes,
+    },
+    DeleteConversationMessages {
+        target: DirectOrChannelTarget,
+    },
+    DeleteContact {
+        contact_id: UuidBytes,
+    },
+    UpdateContactLocalFields {
+        contact_id: UuidBytes,
+        update_nickname: bool,
+        nickname: Option<String>,
+        is_blocked: Option<bool>,
+        is_favorite: Option<bool>,
+        clear_remote_cli: bool,
+        is_pinned: Option<bool>,
+        is_muted: Option<bool>,
+        update_ocv: bool,
+        ocv_preset: Option<String>,
+        ocv_custom_array: Option<String>,
+    },
+    RemoveContactFromWatchlist {
+        radio_id: UuidBytes,
+        contact_id: UuidBytes,
+    },
+    SaveBlockedChannelSender {
+        id: UuidBytes,
+        radio_id: UuidBytes,
+        name: String,
+        date_blocked: f64,
+    },
+    DeleteBlockedChannelSender {
+        radio_id: UuidBytes,
+        name: String,
+    },
+    AddKnownRegion {
+        radio_id: UuidBytes,
+        region: String,
+    },
+    RemoveKnownRegion {
+        radio_id: UuidBytes,
+        region: String,
+    },
+    DemoteDeviceToGhost {
+        device_id: UuidBytes,
+    },
+    DeleteDevice {
+        device_id: UuidBytes,
     },
 }
 
@@ -267,6 +283,30 @@ fn ensure_not_active_device(
     Ok(())
 }
 
+pub(crate) fn ensure_not_active_bluetooth_method(
+    engine: &AppEngine,
+    peripheral_id: UuidBytes,
+) -> Result<(), FfiError> {
+    let is_active_ble = engine
+        .active()
+        .is_some_and(|a| match a.connection_method() {
+            Some(ConnectionMethodDto::Bluetooth {
+                peripheral_uuid, ..
+            }) => *peripheral_uuid == peripheral_id,
+            Some(ConnectionMethodDto::Wifi { .. }) => false,
+            None => {
+                a.transport_id().0 == peripheral_id
+                    || a.device_id().is_some_and(|id| id.0 == peripheral_id)
+            }
+        });
+    if is_active_ble {
+        return Err(FfiError::InvalidState {
+            detail: "cannot remove active bluetooth method".into(),
+        });
+    }
+    Ok(())
+}
+
 fn maybe_refresh_blocked(
     engine: &mut AppEngine,
     transition: BlockTransition,
@@ -286,11 +326,11 @@ fn flag(b: bool, bits: u8) -> u8 {
     if b { bits } else { 0 }
 }
 
-pub(crate) fn try_execute_pure_store_mutation(
+pub(crate) fn execute_pure_store_mutation(
     store: &SqliteStore,
-    mutation: FfiStoreMutation,
-) -> Result<Result<DirtyScopes, FfiStoreMutation>, FfiError> {
-    use {FfiConversationMutationKey as C, FfiStoreMutation as M, SearchConversationKind as K};
+    mutation: PureStoreMutation,
+) -> Result<DirtyScopes, FfiError> {
+    use {FfiConversationMutationKey as C, PureStoreMutation as M, SearchConversationKind as K};
     let bits = match mutation {
         M::SetConversationReadState {
             kind: K::Direct,
@@ -380,29 +420,6 @@ pub(crate) fn try_execute_pure_store_mutation(
             store.mark_failed_sends_seen_for_room(session_id)?;
             ROOM
         }
-        M::DeleteConversationMessages {
-            target: C::Direct { contact_id },
-        } => {
-            store.clear_direct_conversation(contact_id)?;
-            MSG | CONTACT
-        }
-        M::DeleteConversationMessages {
-            target:
-                C::Channel {
-                    radio_id,
-                    channel_index,
-                },
-        } => {
-            store.clear_channel_conversation(radio_id, channel_index)?;
-            MSG | CHAN
-        }
-        M::DeleteConversationMessages {
-            target: C::Room { .. },
-        } => {
-            return Err(FfiError::InvalidArgument {
-                detail: "DeleteConversationMessages does not support Room targets".into(),
-            });
-        }
         M::SetChannelNotificationLevel { channel_id, level } => {
             store.set_channel_notification_level(channel_id, level)?;
             CHAN
@@ -441,10 +458,6 @@ pub(crate) fn try_execute_pure_store_mutation(
         M::MarkMessageAsRead { message_id } => {
             store.mark_message_as_read(message_id)?;
             MSG
-        }
-        M::DeleteMessage { message_id } => {
-            let (_, tc, tch) = store.delete_message_with_parent_recompute(message_id)?;
-            MSG | flag(tc, CONTACT) | flag(tch, CHAN)
         }
         M::SetChannelFloodScope { channel_id, scope } => {
             store.set_channel_flood_scope(channel_id, scope)?;
@@ -601,34 +614,64 @@ pub(crate) fn try_execute_pure_store_mutation(
                 DEV | WATCH,
             )
         }
-        m @ (M::DeleteContact { .. }
-        | M::UpdateContactLocalFields { .. }
-        | M::RemoveContactFromWatchlist { .. }
-        | M::SaveBlockedChannelSender { .. }
-        | M::DeleteBlockedChannelSender { .. }
-        | M::AddKnownRegion { .. }
-        | M::RemoveKnownRegion { .. }
-        | M::DemoteDeviceToGhost { .. }
-        | M::DeleteDevice { .. }) => {
-            return Ok(Err(m));
-        }
     };
-    Ok(Ok(DirtyScopes::from_bits(bits)))
+    Ok(DirtyScopes::from_bits(bits))
 }
 
 pub(crate) fn execute_engine_store_mutation(
     store: &SqliteStore,
     engine: &mut AppEngine,
-    mutation: FfiStoreMutation,
+    mutation: EngineStoreMutation,
     clock: EngineClock,
 ) -> Result<(DirtyScopes, Vec<EngineEffect>), FfiError> {
-    use FfiStoreMutation as M;
+    use {DirectOrChannelTarget as T, EngineStoreMutation as M};
     let (mut dirty, mut effects) = (DirtyScopes::NONE, Vec::new());
     let refresh = |e: &mut AppEngine, fx: &mut Vec<EngineEffect>| -> Result<(), FfiError> {
         fx.extend(e.step(EngineInput::RefreshBlockedNames, clock)?);
         Ok(())
     };
     let bits = match mutation {
+        M::DeleteMessage { message_id } => {
+            let (deleted_ids, tc, tch) = store.delete_message_with_parent_recompute(message_id)?;
+            effects.extend(engine.purge_sends(SendPurgeFilter::Message { message_id }, clock)?);
+            for deleted_id in deleted_ids {
+                if deleted_id != message_id {
+                    effects.extend(engine.purge_sends(
+                        SendPurgeFilter::Message {
+                            message_id: deleted_id,
+                        },
+                        clock,
+                    )?);
+                }
+            }
+            MSG | flag(tc, CONTACT) | flag(tch, CHAN)
+        }
+        M::DeleteConversationMessages {
+            target: T::Direct { contact_id },
+        } => {
+            effects.extend(
+                engine.purge_sends(SendPurgeFilter::DirectConversation { contact_id }, clock)?,
+            );
+            store.clear_direct_conversation(contact_id)?;
+            MSG | CONTACT
+        }
+        M::DeleteConversationMessages {
+            target:
+                T::Channel {
+                    radio_id,
+                    channel_index,
+                },
+        } => {
+            effects.extend(engine.purge_sends(
+                SendPurgeFilter::ChannelConversation {
+                    radio_id: RadioId(radio_id),
+                    channel_index,
+                },
+                clock,
+            )?);
+            store.clear_channel_conversation(radio_id, channel_index)?;
+            MSG | CHAN
+        }
         M::DeleteContact { contact_id } => {
             if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
                 effects.extend(engine.cancel_watchlist_for_contacts(
@@ -637,6 +680,9 @@ pub(crate) fn execute_engine_store_mutation(
                     clock,
                 )?);
             }
+            effects.extend(
+                engine.purge_sends(SendPurgeFilter::DirectConversation { contact_id }, clock)?,
+            );
             let (was_my_node, was_blocked) = store.delete_contact_returning_flags(contact_id)?;
             if was_blocked {
                 refresh(engine, &mut effects)?;
@@ -726,11 +772,6 @@ pub(crate) fn execute_engine_store_mutation(
             ensure_not_active_device(engine, device_id, "delete")?;
             flag(store.delete_device(device_id)?, DEV | SET)
         }
-        _ => {
-            return Err(FfiError::InvalidState {
-                detail: "pure store mutation routed to engine worker".into(),
-            });
-        }
     };
     dirty |= DirtyScopes::from_bits(bits);
     Ok((dirty, effects))
@@ -740,22 +781,19 @@ pub(crate) fn execute_engine_store_mutation(
 impl Mc1Runtime {
     pub fn mark_mentions_seen(
         &self,
-        target: FfiConversationMutationKey,
+        target: DirectOrChannelTarget,
     ) -> Result<Vec<UuidBytes>, FfiError> {
         self.store_write(
             MSG,
             |ids: &Vec<UuidBytes>| !ids.is_empty(),
             |s| match target {
-                FfiConversationMutationKey::Direct { contact_id } => {
+                DirectOrChannelTarget::Direct { contact_id } => {
                     Ok(s.mark_direct_mentions_seen_returning_ids(contact_id)?)
                 }
-                FfiConversationMutationKey::Channel {
+                DirectOrChannelTarget::Channel {
                     radio_id,
                     channel_index,
                 } => Ok(s.mark_channel_mentions_seen_returning_ids(radio_id, channel_index)?),
-                FfiConversationMutationKey::Room { .. } => Err(FfiError::InvalidArgument {
-                    detail: "MarkMentionsSeen does not support Room targets".into(),
-                }),
             },
         )
     }
@@ -785,8 +823,6 @@ impl Mc1Runtime {
         &self,
         peripheral_id: UuidBytes,
     ) -> Result<Option<DeviceDto>, FfiError> {
-        self.store_write(DEV | SET, Option::is_some, |s| {
-            Ok(s.remove_bluetooth_method(peripheral_id)?)
-        })
+        self.remove_bluetooth_method_on_worker(peripheral_id)
     }
 }

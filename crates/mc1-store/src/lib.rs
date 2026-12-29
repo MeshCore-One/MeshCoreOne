@@ -30,8 +30,7 @@ pub use error::{
     BackupError, MAX_BACKUP_COMPRESSED_BYTES, MAX_BACKUP_UNCOMPRESSED_BYTES,
     MAX_SUPPORTED_BACKUP_VERSION, StorageError,
 };
-pub use log::LogRedaction;
-pub use text_rules::TextRulesOverride;
+pub use log::log_redaction;
 
 #[macro_export]
 #[doc(hidden)]

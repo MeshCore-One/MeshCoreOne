@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 /// Pure parsing of repeater and room CLI responses for the node settings
 /// screens: clock parsing, owner-info wire mapping, and success/error
@@ -134,5 +135,119 @@ public enum NodeSettingsResponseParser {
   /// Maps the multi-line display form back to the "|"-separated wire form.
   public static func wireOwnerInfo(fromDisplay display: String) -> String {
     display.replacing(ownerInfoDisplaySeparator, with: ownerInfoWireSeparator)
+  }
+
+  // MARK: - Region Tree & Scope Parsing
+
+  public struct RegionEntry: Sendable, Equatable {
+    public let name: String
+    public let parentName: String?
+    public let depth: Int
+    public let floodAllowed: Bool
+    public let isHome: Bool
+  }
+
+  public enum ParsedDefaultScope: Sendable, Equatable {
+    case cleared
+    case named(String)
+  }
+
+  public static func parseRegionTree(_ response: String) -> [RegionEntry] {
+    MC1FFIBindings.parseRegionTree(response: response).map { entry in
+      RegionEntry(
+        name: entry.name,
+        parentName: entry.parentName,
+        depth: Int(entry.depth),
+        floodAllowed: entry.floodAllowed,
+        isHome: entry.isHome
+      )
+    }
+  }
+
+  public static func parseDefaultScopeReply(_ response: String) -> ParsedDefaultScope? {
+    guard let parsed = MC1FFIBindings.parseDefaultScopeReply(response: response) else {
+      return nil
+    }
+    switch parsed {
+    case .cleared:
+      return .cleared
+    case let .named(name):
+      return .named(name)
+    }
+  }
+
+  // MARK: - Settings Limits & Field Validation
+
+  public struct SettingsLimits: Sendable, Equatable {
+    public let ownerInfoMaxLength: Int
+    public let advertIntervalMinutesRange: ClosedRange<Int>
+    public let floodIntervalHoursRange: ClosedRange<Int>
+    public let floodMaxHopsRange: ClosedRange<Int>
+    public let maxNodeNameBytes: Int
+    public let maxRegionNameBytes: Int
+    public let firmwareRegionDumpMaxPayloadBytes: Int
+    public let latitudeRange: ClosedRange<Double>
+    public let longitudeRange: ClosedRange<Double>
+  }
+
+  public struct BehaviorValidation: Sendable, Equatable {
+    public let advertIntervalInvalid: Bool
+    public let floodIntervalInvalid: Bool
+    public let floodMaxHopsInvalid: Bool
+  }
+
+  public struct IdentityValidation: Sendable, Equatable {
+    public let nameTooLong: Bool
+    public let latitudeOutOfRange: Bool
+    public let longitudeOutOfRange: Bool
+  }
+
+  public static var settingsLimits: SettingsLimits {
+    let limits = MC1FFIBindings.remoteNodeSettingsLimits()
+    return SettingsLimits(
+      ownerInfoMaxLength: Int(limits.ownerInfoMaxLength),
+      advertIntervalMinutesRange: Int(limits.advertIntervalMinMinutes)...Int(limits.advertIntervalMaxMinutes),
+      floodIntervalHoursRange: Int(limits.floodIntervalMinHours)...Int(limits.floodIntervalMaxHours),
+      floodMaxHopsRange: Int(limits.floodMaxHopsMin)...Int(limits.floodMaxHopsMax),
+      maxNodeNameBytes: Int(limits.maxNodeNameBytes),
+      maxRegionNameBytes: Int(limits.maxRegionNameBytes),
+      firmwareRegionDumpMaxPayloadBytes: Int(limits.firmwareRegionDumpMaxPayloadBytes),
+      latitudeRange: limits.latitudeMin...limits.latitudeMax,
+      longitudeRange: limits.longitudeMin...limits.longitudeMax
+    )
+  }
+
+  public static func validateBehaviorFields(
+    advertIntervalMinutes: Int?,
+    floodIntervalHours: Int?,
+    floodMaxHops: Int?
+  ) -> BehaviorValidation {
+    let result = MC1FFIBindings.validateRemoteBehaviorFields(
+      advertIntervalMinutes: advertIntervalMinutes.map { Int32(clamping: $0) },
+      floodIntervalHours: floodIntervalHours.map { Int32(clamping: $0) },
+      floodMaxHops: floodMaxHops.map { Int32(clamping: $0) }
+    )
+    return BehaviorValidation(
+      advertIntervalInvalid: result.advertIntervalInvalid,
+      floodIntervalInvalid: result.floodIntervalInvalid,
+      floodMaxHopsInvalid: result.floodMaxHopsInvalid
+    )
+  }
+
+  public static func validateIdentityFields(
+    name: String?,
+    latitude: Double?,
+    longitude: Double?
+  ) -> IdentityValidation {
+    let result = MC1FFIBindings.validateRemoteIdentityFields(
+      name: name,
+      latitude: latitude,
+      longitude: longitude
+    )
+    return IdentityValidation(
+      nameTooLong: result.nameTooLong,
+      latitudeOutOfRange: result.latitudeOutOfRange,
+      longitudeOutOfRange: result.longitudeOutOfRange
+    )
   }
 }

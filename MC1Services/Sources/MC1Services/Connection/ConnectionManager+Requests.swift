@@ -47,12 +47,11 @@ extension ConnectionManager {
   func requestConnection(
     targets: [ConnectionRequest.Target],
     origin: ConnectionRequest.Origin,
-    forceFullSync: Bool,
     forceReconnect: Bool,
     operation: (@MainActor @Sendable (ConnectionRequest) async throws -> ConnectionResult)? = nil
   ) async throws -> ConnectionResult {
     try Task.checkCancellation()
-    if let link = installedLink, targets.first == link.target, !forceReconnect, !forceFullSync,
+    if let link = installedLink, targets.first == link.target, !forceReconnect,
        connectionState.isOperational {
       return .operational(link.snapshot)
     }
@@ -74,7 +73,7 @@ extension ConnectionManager {
     }
     let previous = desiredRequest
     let request = ConnectionRequest(
-      targets: targets, origin: origin, forceFullSync: forceFullSync, forceReconnect: forceReconnect,
+      targets: targets, origin: origin, forceReconnect: forceReconnect,
       continuing: origin == .recovery || origin == .launch ? previous : nil
     )
     desiredRequest = request
@@ -84,16 +83,10 @@ extension ConnectionManager {
     clearBLERecovery()
     stopReconnectionWatchdog()
     cancelWiFiReconnection()
-    connectionIntent = .wantsConnection(forceFullSync: forceFullSync)
+    connectionIntent = .wantsConnection
     persistIntent()
-    let keepMembership = origin == .recovery || targets.first?.transportType == .wifi || installedLink.map { link in
-      targets.contains(link.target) || targets.contains { target in
-        target.deviceID == link.device.id || target.method == link.device.wifiConnectionMethod
-      }
-    } ?? false
-    if !keepMembership { membershipBatch = nil }
     let barrier = beginOwnedRetirement(
-      previousRequest: previous, phase: .connecting, closePhysical: true, retainMembership: keepMembership
+      previousRequest: previous, phase: .connecting, closePhysical: true
     )
     let worker = Task { @MainActor in
       try await AdmissionWorkerInstallation.$isActive.withValue(true) {
@@ -140,41 +133,83 @@ extension ConnectionManager {
     }
   }
 
+  private enum AttemptErrorDisposition {
+    case propagateFailure(ConnectionRequestFailure)
+    case superseded
+    case handedOff
+    case cancelled
+    case retryAfterBackoff(delay: TimeInterval)
+    case advanceToNextTarget
+  }
+
+  private static func classifyAttemptError(
+    _ error: any Error,
+    ownsRequest: Bool,
+    handedOff: Bool,
+    taskCancelled: Bool,
+    isTerminalError: Bool,
+    attempt: Int,
+    maxAttempts: Int
+  ) -> AttemptErrorDisposition {
+    if let failure = error as? ConnectionRequestFailure {
+      return .propagateFailure(failure)
+    }
+    guard ownsRequest else { return .superseded }
+    if handedOff { return .handedOff }
+    if error is CancellationError || taskCancelled {
+      return .cancelled
+    }
+    if isTerminalError || attempt >= maxAttempts {
+      return .advanceToNextTarget
+    }
+    return .retryAfterBackoff(delay: Self.connectRetryBaseDelay * pow(2, Double(attempt - 1)))
+  }
+
   private func runConnectionRequest(_ request: ConnectionRequest) async throws -> ConnectionResult {
     var lastError: any Error = ConnectionError.deviceNotFound
     for index in request.targets.indices {
       request.targetIndex = index
-      do {
-        try requireOwnership(request)
-        if request.target == .simulator { return try await establishSimulator(request) }
-        if case let .bluetooth(deviceID) = request.target,
-           try await handOffBluetoothIfNeeded(request, deviceID: deviceID) {
-          return .handoff(requestID: request.id)
-        }
-        let count = request.target.transportType == .bluetooth
-          ? ((request.forceReconnect && !pairing.hasSystemPairingRegistry) ? Self.unverifiedConnectAttempts : Self.defaultConnectAttempts)
-          : 1
-        for attempt in 1...count {
-          do {
-            return try await establishAttempt(request, preservePhysicalBLE: false)
-          } catch {
-            lastError = error
-            if let failure = error as? ConnectionRequestFailure { throw failure }
-            guard owns(request) else { return .superseded }
-            if request.handedOff { return .handoff(requestID: request.id) }
-            try requireOwnership(request)
-            if isTerminalConnectError(error) || attempt == count { throw error }
-            let delay = Self.connectRetryBaseDelay * pow(2, Double(attempt - 1))
-            try await reconnectionClock.sleep(for: .seconds(delay))
+      let count = connectAttemptBudget(for: request)
+      attemptLoop: for attempt in 1...count {
+        do {
+          try requireOwnership(request)
+          if attempt == 1 {
+            if request.target == .simulator { return try await establishSimulator(request) }
+            if case let .bluetooth(deviceID) = request.target,
+               try await handOffBluetoothIfNeeded(request, deviceID: deviceID) {
+              return .handoff(requestID: request.id)
+            }
           }
-        }
-      } catch {
-        lastError = error
-        if let failure = error as? ConnectionRequestFailure { throw failure }
-        guard owns(request) else { return .superseded }
-        if request.handedOff { return .handoff(requestID: request.id) }
-        if error is CancellationError || Task.isCancelled {
-          return await settleCurrentCancellation(request)
+          return try await establishAttempt(request, preservePhysicalBLE: false)
+        } catch {
+          lastError = error
+          let disposition = Self.classifyAttemptError(
+            error,
+            ownsRequest: owns(request),
+            handedOff: request.handedOff,
+            taskCancelled: Task.isCancelled,
+            isTerminalError: isTerminalConnectError(error),
+            attempt: attempt,
+            maxAttempts: count
+          )
+          switch disposition {
+          case let .propagateFailure(failure):
+            throw failure
+          case .superseded:
+            return .superseded
+          case .handedOff:
+            return .handoff(requestID: request.id)
+          case .cancelled:
+            return await settleCurrentCancellation(request)
+          case let .retryAfterBackoff(delay):
+            do {
+              try await reconnectionClock.sleep(for: .seconds(delay))
+            } catch {
+              return await settleCurrentCancellation(request)
+            }
+          case .advanceToNextTarget:
+            break attemptLoop
+          }
         }
       }
     }
@@ -186,6 +221,13 @@ extension ConnectionManager {
     publishPending(request, phase: .disconnected)
     if let receipt = currentLossReceipt, isCurrent(receipt) { await onConnectionLost?(receipt) }
     throw ConnectionRequestFailure(requestID: request.id, underlying: lastError)
+  }
+
+  private func connectAttemptBudget(for request: ConnectionRequest) -> Int {
+    guard case .bluetooth = request.target else { return 1 }
+    return (request.forceReconnect && !pairing.hasSystemPairingRegistry)
+      ? Self.unverifiedConnectAttempts
+      : Self.defaultConnectAttempts
   }
 
   static let connectRetryBaseDelay: TimeInterval = 0.3
@@ -215,7 +257,7 @@ extension ConnectionManager {
     guard let error = error as? BLEError else { return error is CancellationError }
     return switch error {
     case .authenticationFailed, .bluetoothPoweredOff, .bluetoothUnavailable, .bluetoothUnauthorized,
-         .deviceConnectedToOtherApp, .deviceNotFound: true
+         .deviceNotFound: true
     default: false
     }
   }

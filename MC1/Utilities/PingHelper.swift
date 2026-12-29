@@ -3,77 +3,37 @@ import Foundation
 import MC1Services
 import os
 
-enum PingError: Error {
-  case notConnected
-  case timeout
-}
-
 @MainActor
 enum PingHelper {
   private static let logger = Logger(subsystem: "com.mc1", category: "Ping")
-  private static let zeroHopTimeoutSeconds = 5.0
-  private static let zeroHopMinTimeoutSeconds = 1.0
-  private static let zeroHopMaxTimeoutSeconds = 30.0
-  private static let timeoutSlackFactor = 1.2
 
-  static func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
-    guard suggestedTimeoutMs > 0 else { return zeroHopTimeoutSeconds }
-    let scaled = Double(suggestedTimeoutMs) / 1000.0 * timeoutSlackFactor
-    return min(max(scaled, zeroHopMinTimeoutSeconds), zeroHopMaxTimeoutSeconds)
-  }
-
-  /// Send a zero-hop trace ping to a contact and return the timed result.
-  /// Posts a VoiceOver announcement on completion.
   static func zeroHopPing(contact: ContactDTO, appState: AppState) async -> PingResult {
-    let startTime = ContinuousClock.now
-    let tag = UInt32.random(in: 0..<UInt32.max)
-
     do {
       guard let services = appState.services else {
-        throw PingError.notConnected
+        throw MeshCoreError.notConnected
       }
 
       let device = appState.connectedDevice
       let pathData = Data(contact.publicKey.prefix(device?.traceHashSize ?? 1))
+      let output = try await services.executeTrace(
+        flags: device?.pathHashMode ?? 0,
+        path: pathData,
+        mode: .zeroHopPing
+      )
 
-      // Subscribe before sending the trace: registration is synchronous,
-      // so a fast radio response cannot arrive ahead of the listener.
-      let events = services.advertisementService.events()
-
-      let (snrThere, snrBack) = try await withThrowingTaskGroup(
-        of: (snrThere: Double, snrBack: Double).self
-      ) { group in
-        group.addTask {
-          for await event in events {
-            if case let .traceSnrObserved(notifTag, localSnr, remoteSnr, _) = event,
-               notifTag == tag {
-              return (snrThere: remoteSnr ?? 0, snrBack: localSnr)
-            }
-          }
-          throw CancellationError()
-        }
-
-        let sentInfo = try await services.binaryProtocolService.sendTrace(
-          tag: tag,
-          flags: device?.pathHashMode ?? 0,
-          path: pathData
-        )
-        let timeoutSeconds = Self.responseTimeoutSeconds(suggestedTimeoutMs: sentInfo.suggestedTimeoutMs)
-
-        group.addTask {
-          try await Task.sleep(for: .seconds(timeoutSeconds))
-          throw PingError.timeout
-        }
-
-        guard let result = try await group.next() else {
-          throw PingError.timeout
-        }
-        group.cancelAll()
-        return result
+      let latencyMs: Int
+      let snrThere: Double
+      let snrBack: Double
+      switch output {
+      case let .snrObserved(_, localSnr, remoteSnr, roundTripMs):
+        latencyMs = roundTripMs
+        snrThere = remoteSnr ?? 0
+        snrBack = localSnr
+      case let .traceData(trace, roundTripMs):
+        latencyMs = roundTripMs
+        snrThere = trace.path.first?.snr ?? 0
+        snrBack = trace.path.last?.snr ?? 0
       }
-
-      let elapsed = ContinuousClock.now - startTime
-      let latencyMs = Int(elapsed / .milliseconds(1))
 
       if let radioID = appState.connectedDevice?.radioID {
         do {

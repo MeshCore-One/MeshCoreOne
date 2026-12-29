@@ -68,9 +68,7 @@ final class RxLogSubscription {
     streamTask = nil
   }
 
-  #if DEBUG
-    var streamTaskForTesting: Task<Void, Never>? {
-      streamTask
-    }
-  #endif
+  var isSubscribed: Bool {
+    streamTask != nil
+  }
 }

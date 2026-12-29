@@ -24,7 +24,7 @@ final class DiscoveryState {
   var isSearchFocused = false
   var addingNodeID: UUID?
   var showClearConfirmation = false
-  private(set) var rendererRevision = 0
+  private(set) var containerSwapEpoch = 0
 
   private struct LoadID: Equatable {
     let radioID: UUID?
@@ -163,8 +163,8 @@ final class DiscoveryState {
     !Task.isCancelled && !isEnded && appState?.connectedDevice?.radioID == radioID
   }
 
-  func prepareRenderer(revision: Int) {
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    containerSwapEpoch = epoch
     isScrolling = false
     viewModel.setDeferringPublication(false)
     if hasPendingDeferredReload {
@@ -173,28 +173,28 @@ final class DiscoveryState {
     }
   }
 
-  func updateSearchFocus(_ focused: Bool, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func updateSearchFocus(_ focused: Bool, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     isSearchFocused = focused
   }
 
-  func updateSearchText(_ text: String, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func updateSearchText(_ text: String, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     searchText = text
   }
 
-  func updateScrollPosition(_ id: UUID?, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision, let id else { return }
+  func updateScrollPosition(_ id: UUID?, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch, let id else { return }
     scrollPositionID = id
   }
 
-  func clearScrollPosition(rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func clearScrollPosition(containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     scrollPositionID = nil
   }
 
-  func updateScrollPhase(_ phase: ScrollPhase, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func updateScrollPhase(_ phase: ScrollPhase, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     let scrolling = phase != .idle
     guard scrolling != isScrolling else { return }
     isScrolling = scrolling

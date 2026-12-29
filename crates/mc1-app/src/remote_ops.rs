@@ -6,8 +6,8 @@ use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_
 use crate::remote_login::{ActiveLoginOp, emit_login_done};
 use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, SecretString};
+use crate::watchlist::WatchlistFailureKind;
 use crate::watchlist::{WatchlistRunState, WatchlistStage, fail_locked_watchlist_repeaters};
-use crate::watchlist_directory::WatchlistFailureKind;
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::backup::dto::{ContactDto, RemoteNodeSessionDto};
 use mc1_store::codec::uuid_v4::UuidBytes;

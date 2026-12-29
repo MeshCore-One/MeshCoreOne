@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import SwiftUI
 import Testing
 import UIKit
@@ -140,20 +141,20 @@ struct LiveActivityManagerTests {
       isCurrent: { true }
     )
     #expect(!manager.hasActiveActivity)
-    #expect(!manager.isDecayTimerActiveForTesting)
+    #expect(!manager.isDecayTimerActive)
     #expect(unreadLookups == 0)
 
-    await manager.handlePacketReceived()
-    #expect(!manager.isDecayTimerActiveForTesting)
+    manager.recordPacketFromRxLog()
+    #expect(!manager.isDecayTimerActive)
 
     phase = .active
     manager.handleReturnToForeground()
-    await manager.handlePacketReceived()
-    #expect(!manager.isDecayTimerActiveForTesting)
+    manager.recordPacketFromRxLog()
+    #expect(!manager.isDecayTimerActive)
 
     phase = .background
     manager.handleEnterBackground()
-    #expect(!manager.isDecayTimerActiveForTesting)
+    #expect(!manager.isDecayTimerActive)
   }
 
   @Test
@@ -214,15 +215,16 @@ struct LiveActivityManagerTests {
     let manager = appState.liveActivityManager
 
     #expect(!manager.isDeviceLocked)
+    manager.syncRateTracker(isActive: true, isInForeground: true)
     center.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
     try await waitUntil { manager.isDeviceLocked }
 
-    await manager.handlePacketReceived()
-    #expect(manager.recentPacketsPerMinuteForTesting == 1)
+    manager.recordPacketFromRxLog()
+    #expect(manager.recentPacketsPerMinute == 1)
 
     center.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
     try await waitUntil { !manager.isDeviceLocked }
-    #expect(manager.recentPacketsPerMinuteForTesting == 1)
+    #expect(manager.recentPacketsPerMinute == 1)
   }
 
   private func waitUntil(

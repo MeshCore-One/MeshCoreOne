@@ -4,27 +4,13 @@ public protocol MeshTransport: Sendable {
   func connect() async throws
   func disconnect() async
   func send(_ data: Data, notifyingSubmitted: (@Sendable () -> Void)?) async throws
-  func sendWithoutResponse(_ data: Data, notifyingSubmitted: (@Sendable () -> Void)?) async throws
   var receivedData: AsyncStream<Data> { get async }
-  var supportsWriteWithoutResponse: Bool { get async }
   var isConnected: Bool { get async }
 }
 
 public extension MeshTransport {
   func send(_ data: Data) async throws {
     try await send(data, notifyingSubmitted: nil)
-  }
-
-  func sendWithoutResponse(_ data: Data, notifyingSubmitted: (@Sendable () -> Void)?) async throws {
-    try await send(data, notifyingSubmitted: notifyingSubmitted)
-  }
-
-  func sendWithoutResponse(_ data: Data) async throws {
-    try await sendWithoutResponse(data, notifyingSubmitted: nil)
-  }
-
-  var supportsWriteWithoutResponse: Bool {
-    get async { false }
   }
 }
 

@@ -368,8 +368,65 @@ public struct LegacySwiftDataMigrator: Sendable {
 
     try checkCancelled(cancel)
     onProgress?(LegacyMigrationProgress(phase: .finalizing, completedRows: completedRows, totalRows: totalRows))
-    try checkCancelled(cancel)
 
+    let finalizedToken = try finalizeSqliteMigration(
+      writer: writer,
+      fingerprint: fingerprint,
+      cancel: cancel,
+      requiredBytes: requiredBytes,
+      dbDirectory: paths.dbDirectory
+    )
+    finalized = true
+
+    protectMigratedDatabaseFiles(in: paths.dbDirectory)
+    try commitPostFinalizeSideEffects(
+      finalizedToken,
+      stagedTextRules: stagedTextRules,
+      paths: paths,
+      state: state,
+      defaults: defaults,
+      requiredBytes: requiredBytes
+    )
+
+    onProgress?(LegacyMigrationProgress(phase: .completed, completedRows: max(completedRows, totalRows), totalRows: totalRows))
+    return LegacyMigrationResult(
+      fingerprint: fingerprint,
+      migratedTableCounts: counts,
+      migratedTextRulesCount: stagedTextRules?.ruleCount ?? 0
+    )
+  }
+
+  private struct FinalizedSqliteMigration: ~Copyable {
+    fileprivate init() {}
+  }
+
+  private func finalizeSqliteMigration(
+    writer: FfiLocalMigrationWriter,
+    fingerprint: String,
+    cancel: FfiCancelToken,
+    requiredBytes: UInt64,
+    dbDirectory: URL
+  ) throws -> FinalizedSqliteMigration {
+    do {
+      try writer.finalize(
+        fingerprint: fingerprint,
+        cancel: cancel
+      )
+      return FinalizedSqliteMigration()
+    } catch {
+      throw mapFfiError(error, requiredBytes: requiredBytes, targetURL: dbDirectory)
+    }
+  }
+
+  private func commitPostFinalizeSideEffects(
+    _ token: consuming FinalizedSqliteMigration,
+    stagedTextRules: StagedTextRules?,
+    paths: LegacyMigrationPaths,
+    state: MigrationTransformState,
+    defaults: UserDefaults,
+    requiredBytes: UInt64
+  ) throws {
+    _ = consume token
     if let stagedTextRules {
       try commitStagedTextRulesFile(
         from: stagedTextRules.stagedURL,
@@ -378,25 +435,6 @@ public struct LegacySwiftDataMigrator: Sendable {
       )
     }
     applyUserDefaultsBackfill(state: state, defaults: defaults)
-
-    do {
-      try writer.finalize(
-        fingerprint: fingerprint,
-        cancel: cancel
-      )
-      finalized = true
-    } catch {
-      throw mapFfiError(error, requiredBytes: requiredBytes, targetURL: paths.dbDirectory)
-    }
-
-    protectMigratedDatabaseFiles(in: paths.dbDirectory)
-
-    onProgress?(LegacyMigrationProgress(phase: .completed, completedRows: max(completedRows, totalRows), totalRows: totalRows))
-    return LegacyMigrationResult(
-      fingerprint: fingerprint,
-      migratedTableCounts: counts,
-      migratedTextRulesCount: stagedTextRules?.ruleCount ?? 0
-    )
   }
 
   // MARK: - Preflight & APFS Clone
@@ -607,13 +645,9 @@ public struct LegacySwiftDataMigrator: Sendable {
       reportProgress(.migratingContacts, delta)
     }
 
-    let rawContacts = try context.modelContext.fetch(FetchDescriptor<Contact>())
-    let dedupedContacts = deduplicateContacts(rawContacts, state: &state)
-    counts["contacts"] = try streamRows(
-      dedupedContacts,
-      table: .contacts,
+    counts["contacts"] = try streamDeduplicatedContacts(
       context: context,
-      blobBytes: { $0.avatarImageData?.count ?? 0 }
+      state: &state
     ) { delta in
       reportProgress(.migratingContacts, delta)
     }
@@ -1256,19 +1290,115 @@ public struct LegacySwiftDataMigrator: Sendable {
     return survivors
   }
 
-  private func deduplicateContacts(
-    _ contacts: [Contact],
-    state: inout MigrationTransformState
-  ) -> [ContactRowPayload] {
-    var grouped: [RadioPublicKey: [Contact]] = [:]
-    for contact in contacts {
+  private struct ContactDedupeMetadata {
+    let modelID: PersistentIdentifier
+    let id: UUID
+    let radioID: UUID
+    let textRulesID: UUID?
+    let textRulesOverrideRawValue: String
+    let publicKey: Data
+    let name: String
+    let typeRawValue: UInt8
+    let flags: UInt8
+    let outPathLength: Int
+    let outPath: Data
+    let lastAdvertTimestamp: UInt32
+    let latitude: Double
+    let longitude: Double
+    let lastModified: UInt32
+    let lastHeardTimestamp: UInt32
+    let nickname: String?
+    let isBlocked: Bool
+    let isMuted: Bool
+    let isFavorite: Bool
+    let isPinned: Bool
+    let lastMessageDate: Date?
+    let unreadCount: Int
+    let unreadMentionCount: Int
+    let ocvPreset: String?
+    let customOCVArrayString: String?
+    let isMyNode: Bool
+    let myNodeFirmwareVersion: String?
+    let hasValidAvatar: Bool
+  }
+
+  private struct MergedContactPlan {
+    let id: UUID
+    let radioID: UUID
+    let publicKey: Data
+    let name: String
+    let typeRawValue: UInt8
+    let flags: UInt8
+    let outPathLength: Int64
+    let outPath: Data
+    let lastAdvertTimestamp: UInt32
+    let latitude: Double
+    let longitude: Double
+    let lastModified: UInt32
+    let lastHeardTimestamp: UInt32
+    let nickname: String?
+    let isBlocked: Bool
+    let isMuted: Bool
+    let isFavorite: Bool
+    let isPinned: Bool
+    let lastMessageDate: Double?
+    let unreadCount: Int64
+    let unreadMentionCount: Int64
+    let ocvPreset: String?
+    let customOCVArrayString: String?
+    let isMyNode: Bool
+    let myNodeFirmwareVersion: String?
+    let avatarSourceModelID: PersistentIdentifier?
+  }
+
+  private func streamDeduplicatedContacts(
+    context: BatchStreamContext,
+    state: inout MigrationTransformState,
+    onBatchWritten: (Int) -> Void
+  ) throws -> Int {
+    var grouped: [RadioPublicKey: [ContactDedupeMetadata]] = [:]
+    try context.modelContext.enumerate(FetchDescriptor<Contact>(), batchSize: Self.maxRowsPerBatch) { contact in
+      try checkCancelled(context.cancel)
       let resolvedRadioID = state.resolveRadioID(contact.radioID)
       let key = RadioPublicKey(radioID: resolvedRadioID, publicKey: contact.publicKey)
-      grouped[key, default: []].append(contact)
+      let metadata = ContactDedupeMetadata(
+        modelID: contact.persistentModelID,
+        id: contact.id,
+        radioID: contact.radioID,
+        textRulesID: contact.textRulesID,
+        textRulesOverrideRawValue: contact.textRulesOverrideRawValue,
+        publicKey: contact.publicKey,
+        name: contact.name,
+        typeRawValue: contact.typeRawValue,
+        flags: contact.flags,
+        outPathLength: contact.outPathLength,
+        outPath: contact.outPath,
+        lastAdvertTimestamp: contact.lastAdvertTimestamp,
+        latitude: contact.latitude,
+        longitude: contact.longitude,
+        lastModified: contact.lastModified,
+        lastHeardTimestamp: contact.lastHeardTimestamp,
+        nickname: contact.nickname,
+        isBlocked: contact.isBlocked,
+        isMuted: contact.isMuted,
+        isFavorite: contact.isFavorite,
+        isPinned: contact.isPinned,
+        lastMessageDate: contact.lastMessageDate,
+        unreadCount: contact.unreadCount,
+        unreadMentionCount: contact.unreadMentionCount,
+        ocvPreset: contact.ocvPreset,
+        customOCVArrayString: contact.customOCVArrayString,
+        isMyNode: contact.isMyNode,
+        myNodeFirmwareVersion: contact.myNodeFirmwareVersion,
+        hasValidAvatar: Self.sanitizeExternalStorageBlob(contact.avatarImageData) != nil
+      )
+      grouped[key, default: []].append(metadata)
     }
 
-    var results: [ContactRowPayload] = []
-    results.reserveCapacity(grouped.count)
+    guard !grouped.isEmpty else { return 0 }
+
+    var plans: [MergedContactPlan] = []
+    plans.reserveCapacity(grouped.count)
 
     for (key, group) in grouped.sorted(by: { $0.key < $1.key }) {
       let sorted = group.sorted { lhs, rhs in
@@ -1298,7 +1428,7 @@ public struct LegacySwiftDataMigrator: Sendable {
       var customOCVArrayString = survivor.customOCVArrayString
       var isMyNode = survivor.isMyNode
       var myNodeFirmwareVersion = survivor.myNodeFirmwareVersion
-      var avatarImageData = Self.sanitizeExternalStorageBlob(survivor.avatarImageData)
+      var avatarSourceModelID: PersistentIdentifier? = survivor.hasValidAvatar ? survivor.modelID : nil
       var textRulesOverride = survivor.textRulesOverrideRawValue
 
       state.registerTextRulesMapping(
@@ -1329,15 +1459,24 @@ public struct LegacySwiftDataMigrator: Sendable {
         customOCVArrayString = customOCVArrayString ?? duplicate.customOCVArrayString
         isMyNode = isMyNode || duplicate.isMyNode
         myNodeFirmwareVersion = myNodeFirmwareVersion ?? duplicate.myNodeFirmwareVersion
-        avatarImageData = avatarImageData ?? Self.sanitizeExternalStorageBlob(duplicate.avatarImageData)
+        if avatarSourceModelID == nil, duplicate.hasValidAvatar {
+          avatarSourceModelID = duplicate.modelID
+        }
         textRulesOverride = mergeTextRulesOverride(primary: textRulesOverride, secondary: duplicate.textRulesOverrideRawValue)
       }
 
-      results.append(
-        ContactRowPayload(
+      if survivor.typeRawValue == Self.chatContactTypeRawValue {
+        state.recordTextRulesConversation(
+          kind: .directMessage,
+          key: LegacyTextRulesKey(radioID: key.radioID, conversationID: survivor.id),
+          overrideRawValue: textRulesOverride
+        )
+      }
+
+      plans.append(
+        MergedContactPlan(
           id: survivor.id,
           radioID: key.radioID,
-          textRulesOverride: textRulesOverride,
           publicKey: survivor.publicKey,
           name: survivor.name,
           typeRawValue: survivor.typeRawValue,
@@ -1361,12 +1500,58 @@ public struct LegacySwiftDataMigrator: Sendable {
           customOCVArrayString: customOCVArrayString,
           isMyNode: isMyNode,
           myNodeFirmwareVersion: myNodeFirmwareVersion,
-          avatarImageData: avatarImageData
+          avatarSourceModelID: avatarSourceModelID
         )
       )
     }
 
-    return results
+    var writer = BatchWriter<ContactRowPayload>(
+      migrator: self,
+      table: .contacts,
+      context: context,
+      capacity: min(plans.count, Self.maxRowsPerBatch)
+    )
+    for plan in plans {
+      let avatarImageData: Data? = plan.avatarSourceModelID.flatMap { modelID in
+        guard let contact = context.modelContext.model(for: modelID) as? Contact else { return nil }
+        return Self.sanitizeExternalStorageBlob(contact.avatarImageData)
+      }
+      let payload = ContactRowPayload(
+        id: plan.id,
+        radioID: plan.radioID,
+        publicKey: plan.publicKey,
+        name: plan.name,
+        typeRawValue: plan.typeRawValue,
+        flags: plan.flags,
+        outPathLength: plan.outPathLength,
+        outPath: plan.outPath,
+        lastAdvertTimestamp: plan.lastAdvertTimestamp,
+        latitude: plan.latitude,
+        longitude: plan.longitude,
+        lastModified: plan.lastModified,
+        lastHeardTimestamp: plan.lastHeardTimestamp,
+        nickname: plan.nickname,
+        isBlocked: plan.isBlocked,
+        isMuted: plan.isMuted,
+        isFavorite: plan.isFavorite,
+        isPinned: plan.isPinned,
+        lastMessageDate: plan.lastMessageDate,
+        unreadCount: plan.unreadCount,
+        unreadMentionCount: plan.unreadMentionCount,
+        ocvPreset: plan.ocvPreset,
+        customOCVArrayString: plan.customOCVArrayString,
+        isMyNode: plan.isMyNode,
+        myNodeFirmwareVersion: plan.myNodeFirmwareVersion,
+        avatarImageData: avatarImageData
+      )
+      try writer.append(
+        blobBytes: avatarImageData?.count ?? 0,
+        makeRow: { payload },
+        onBatchWritten: onBatchWritten
+      )
+    }
+    try writer.flush(onBatchWritten: onBatchWritten)
+    return writer.totalWritten
   }
 
   private func deduplicateChannels(
@@ -1421,11 +1606,16 @@ public struct LegacySwiftDataMigrator: Sendable {
         textRulesOverride = mergeTextRulesOverride(primary: textRulesOverride, secondary: duplicate.textRulesOverrideRawValue)
       }
 
+      state.recordTextRulesConversation(
+        kind: LegacyTextRulesPreference.Kind.forChannel(index: survivor.index, name: survivor.name),
+        key: LegacyTextRulesKey(radioID: key.radioID, conversationID: survivor.id),
+        overrideRawValue: textRulesOverride
+      )
+
       results.append(
         ChannelRowPayload(
           id: survivor.id,
           radioID: key.radioID,
-          textRulesOverride: textRulesOverride,
           channelIndex: survivor.index,
           name: survivor.name,
           secret: survivor.secret,
@@ -1513,11 +1703,18 @@ public struct LegacySwiftDataMigrator: Sendable {
         textRulesOverride = mergeTextRulesOverride(primary: textRulesOverride, secondary: duplicate.textRulesOverrideRawValue)
       }
 
+      if survivor.roleRawValue == Self.roomServerRoleRawValue {
+        state.recordTextRulesConversation(
+          kind: .room,
+          key: LegacyTextRulesKey(radioID: key.radioID, conversationID: survivor.id),
+          overrideRawValue: textRulesOverride
+        )
+      }
+
       results.append(
         RemoteNodeSessionRowPayload(
           id: survivor.id,
           radioID: key.radioID,
-          textRulesOverride: textRulesOverride,
           publicKey: survivor.publicKey,
           name: survivor.name,
           roleRawValue: survivor.roleRawValue,
@@ -2007,8 +2204,20 @@ public struct LegacySwiftDataMigrator: Sendable {
         return insufficientDiskSpaceError(requiredBytes: requiredBytes, targetURL: targetURL)
       case .Cancelled:
         return .cancelled
+      case let .Storage(detail),
+           let .Io(detail),
+           let .InvalidArgument(detail),
+           let .InvalidState(detail),
+           let .NotFound(detail):
+        return .writerFailed(detail)
+      case .DeviceLocked:
+        return .writerFailed("Device storage is locked.")
+      case .Closed:
+        return .writerFailed("Storage runtime is closed.")
+      case let .UnsupportedSchemaVersion(found, maxSupported):
+        return .writerFailed("Unsupported database schema version \(found) (max supported \(maxSupported)).")
       default:
-        return .writerFailed(describeFfiError(ffiError))
+        return .writerFailed(ffiError.localizedDescription)
       }
     }
     return .writerFailed(error.localizedDescription)
@@ -2066,6 +2275,9 @@ public struct LegacySwiftDataMigrator: Sendable {
     }
   }
 
+  private static let chatContactTypeRawValue: UInt8 = 1
+  private static let roomServerRoleRawValue: UInt8 = 3
+
   private func mergeTextRulesOverride(primary: String, secondary: String) -> String {
     let trimmedPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmedPrimary.isEmpty, trimmedPrimary != "inherit" {
@@ -2110,6 +2322,8 @@ private struct MigrationTransformState {
   var contactIDRemap: [UUID: UUID] = [:]
   var sessionIDRemap: [UUID: UUID] = [:]
   var textRulesIDMap: [LegacyTextRulesKey: UUID] = [:]
+  var textRulesInventory: [LegacyTextRulesPreference.Kind: Set<LegacyTextRulesKey>] = [:]
+  var textRulesOverrides: [LegacyTextRulesPreference.Kind: [LegacyTextRulesKey: String]] = [:]
 
   init(defaults: UserDefaults) {
     needsRadioIDMigration = !defaults.bool(forKey: "hasPopulatedRadioIDs")
@@ -2144,6 +2358,18 @@ private struct MigrationTransformState {
     textRulesIDMap[LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: textRulesID)] = canonicalRowID
     if originalRadioID != resolvedRadioID {
       textRulesIDMap[LegacyTextRulesKey(radioID: originalRadioID, conversationID: textRulesID)] = canonicalRowID
+    }
+  }
+
+  mutating func recordTextRulesConversation(
+    kind: LegacyTextRulesPreference.Kind,
+    key: LegacyTextRulesKey,
+    overrideRawValue: String
+  ) {
+    textRulesInventory[kind, default: []].insert(key)
+    let normalized = overrideRawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if normalized == "on" || normalized == "off" {
+      textRulesOverrides[kind, default: [:]][key] = normalized
     }
   }
 
@@ -2208,12 +2434,17 @@ private struct LegacyTextRulesKey: Hashable, Codable {
 // swiftformat:disable redundantRawValues
 // swiftlint:disable redundant_string_enum_value
 private struct LegacyTextRulesPreference: Codable {
-  enum Kind: String, Codable, Hashable {
+  enum Kind: String, CaseIterable, Codable, Hashable {
     case publicChannel = "publicChannel"
     case hashtagChannel = "hashtagChannel"
     case privateChannel = "privateChannel"
     case directMessage = "directMessage"
     case room = "room"
+
+    static func forChannel(index: UInt8, name: String) -> Kind {
+      if index == 0 { return .publicChannel }
+      return name.hasPrefix("#") ? .hashtagChannel : .privateChannel
+    }
   }
 
   enum Selection: Codable {
@@ -2250,27 +2481,54 @@ private struct LegacyTextRulesPreference: Codable {
   var selections: [Kind: Selection]
 
   func rewritten(using state: MigrationTransformState) -> LegacyTextRulesPreference {
-    var updatedSelections: [Kind: Selection] = [:]
-    for (kind, selection) in selections {
-      switch selection {
-      case .off, .all:
-        updatedSelections[kind] = selection
-      case let .fixed(keys):
-        var rewrittenKeys = Set<LegacyTextRulesKey>()
-        rewrittenKeys.reserveCapacity(keys.count)
-        for key in keys {
-          let resolvedRadioID = state.resolveRadioID(key.radioID)
-          let resolvedConversationID = state.resolveTextRulesConversationID(
-            originalRadioID: key.radioID,
-            resolvedRadioID: resolvedRadioID,
-            conversationID: key.conversationID
-          )
-          rewrittenKeys.insert(LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: resolvedConversationID))
-        }
-        updatedSelections[kind] = .fixed(rewrittenKeys)
-      }
+    var updatedSelections = selections.mapValues { Self.rewrittenSelection($0, using: state) }
+    for kind in Kind.allCases {
+      guard let overrides = state.textRulesOverrides[kind], !overrides.isEmpty else { continue }
+      updatedSelections[kind] = Self.foldedSelection(
+        updatedSelections[kind] ?? .off,
+        inventory: state.textRulesInventory[kind] ?? [],
+        overrides: overrides
+      )
     }
     return LegacyTextRulesPreference(rules: rules, selections: updatedSelections)
+  }
+
+  private static func rewrittenSelection(
+    _ selection: Selection,
+    using state: MigrationTransformState
+  ) -> Selection {
+    guard case let .fixed(keys) = selection else { return selection }
+    var rewrittenKeys = Set<LegacyTextRulesKey>()
+    rewrittenKeys.reserveCapacity(keys.count)
+    for key in keys {
+      let resolvedRadioID = state.resolveRadioID(key.radioID)
+      let resolvedConversationID = state.resolveTextRulesConversationID(
+        originalRadioID: key.radioID,
+        resolvedRadioID: resolvedRadioID,
+        conversationID: key.conversationID
+      )
+      rewrittenKeys.insert(LegacyTextRulesKey(radioID: resolvedRadioID, conversationID: resolvedConversationID))
+    }
+    return .fixed(rewrittenKeys)
+  }
+
+  private static func foldedSelection(
+    _ selection: Selection,
+    inventory: Set<LegacyTextRulesKey>,
+    overrides: [LegacyTextRulesKey: String]
+  ) -> Selection {
+    let onKeys = Set(overrides.compactMap { $0.value == "on" ? $0.key : nil })
+    let offKeys = Set(overrides.compactMap { $0.value == "off" ? $0.key : nil })
+    switch selection {
+    case .off:
+      return onKeys.isEmpty ? .off : .fixed(onKeys)
+    case .all:
+      return offKeys.isEmpty ? .all : .fixed(inventory.subtracting(offKeys))
+    case var .fixed(keys):
+      keys.formUnion(onKeys)
+      keys.subtract(offKeys)
+      return .fixed(keys)
+    }
   }
 }
 
@@ -2427,7 +2685,6 @@ private struct ContactAvatarRowPayload: Encodable {
 private struct ContactRowPayload: Encodable {
   let id: UUID
   let radioID: UUID
-  let textRulesOverride: String
   let publicKey: Data
   let name: String
   let typeRawValue: UInt8
@@ -2457,7 +2714,6 @@ private struct ContactRowPayload: Encodable {
 private struct ChannelRowPayload: Encodable {
   let id: UUID
   let radioID: UUID
-  let textRulesOverride: String
   let channelIndex: UInt8
   let name: String
   let secret: Data
@@ -2544,7 +2800,6 @@ private struct ReactionRowPayload: Encodable {
 private struct RemoteNodeSessionRowPayload: Encodable {
   let id: UUID
   let radioID: UUID
-  let textRulesOverride: String
   let publicKey: Data
   let name: String
   let roleRawValue: UInt8

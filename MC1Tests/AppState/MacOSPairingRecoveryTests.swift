@@ -4,6 +4,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Remove and Try Again continues into the platform picker after confirmed removal.

@@ -211,9 +211,7 @@ struct AdvancedRadioSection: View {
         // live repeat flag, and the live frequency while repeat is on, after it owns the write.
         _ = try await settingsService.setRadioParamsVerified(
           frequencyKHz: frequencyKHz,
-          // Note: Parameter is misleadingly named "bandwidthKHz" but expects Hz.
-          // bandwidthHz is already UInt32 Hz from the picker, pass directly.
-          bandwidthKHz: bandwidthHz,
+          bandwidthHz: bandwidthHz,
           spreadingFactor: spreadFactorByte,
           codingRate: codeRateByte,
           preserveLiveRepeat: true

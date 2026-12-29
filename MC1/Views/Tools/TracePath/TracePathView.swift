@@ -126,7 +126,6 @@ private struct TracePathWorkspace: View {
       viewModel.configure(dependencies: TracePathViewModel.Dependencies(
         dataStore: { appState.services?.dataStore },
         services: { appState.services },
-        advertisementService: { appState.services?.advertisementService },
         connectedDevice: { appState.connectedDevice },
         bestAvailableLocation: { appState.bestAvailableLocation }
       ))

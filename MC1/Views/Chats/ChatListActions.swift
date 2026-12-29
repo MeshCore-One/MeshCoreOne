@@ -7,7 +7,7 @@ private let chatListActionsLogger = Logger(subsystem: "com.mc1", category: "Chat
 /// Shared chat-list delete sequences and disconnected-room authentication.
 @MainActor
 struct ChatListActions {
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   let appState: AppState
   let roomToDelete: Binding<RemoteNodeSessionDTO?>
   let showRoomDeleteAlert: Binding<Bool>

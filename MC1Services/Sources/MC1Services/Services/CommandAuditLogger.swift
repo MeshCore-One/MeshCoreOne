@@ -1,8 +1,6 @@
 import Foundation
 
-/// Dedicated logger for command audit trails.
-/// Logs all repeater and room commands with consistent formatting.
-actor CommandAuditLogger {
+struct CommandAuditLogger: Sendable {
   // MARK: - Types
 
   /// Direction of the command

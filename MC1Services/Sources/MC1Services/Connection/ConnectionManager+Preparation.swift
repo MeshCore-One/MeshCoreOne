@@ -48,8 +48,7 @@ extension ConnectionManager {
           deviceID: deviceID,
           preservePhysicalOnFailure: preservePhysicalBLE,
           installLifecycleHandler: false,
-          utcOffsetSeconds: utcOffsetSeconds,
-          forceFullSync: request.forceFullSync
+          utcOffsetSeconds: utcOffsetSeconds
         )
       } catch let connectError as AppleRustEngineBridge.ConnectError {
         if case .linkDropped(.autoReconnecting) = connectError {
@@ -83,7 +82,6 @@ extension ConnectionManager {
           host: hostName,
           port: port,
           utcOffsetSeconds: utcOffsetSeconds,
-          forceFullSync: request.forceFullSync,
           onSocketDisconnected: { [weak self, weak resource, weak socket] error, eventTime in
             Task { @MainActor in
               guard let self, let resource, let socket,
@@ -121,28 +119,32 @@ extension ConnectionManager {
       }
     }
 
-    while pending.resolvedRadioID == nil {
-      if pending.didObserveDisconnected {
+    let radioID: UUID
+    handshakeLoop: while true {
+      switch pending.handshakeOutcome {
+      case let .resolved(resolved):
+        radioID = resolved
+        break handshakeLoop
+      case .disconnected:
         throw errorForDisconnectedGeneration(
           rustGeneration,
           attempt: attempt,
           fallback: ConnectionError.initializationFailed("Failed to initialize radio session")
         )
-      }
-      if pending.didStreamEnd {
+      case .streamEnded:
         try Task.checkCancellation()
         throw errorForDisconnectedGeneration(
           rustGeneration,
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
+      case .awaiting:
+        try await pending.waitForSignal()
+        try requireAttemptOwnership(request, attempt)
       }
-      try await pending.waitForSignal()
-      try requireAttemptOwnership(request, attempt)
     }
 
-    guard let radioID = pending.resolvedRadioID,
-          let device = try await persistenceStore.fetchDevice(radioID: radioID) else {
+    guard let device = try await persistenceStore.fetchDevice(radioID: radioID) else {
       throw ConnectionError.initializationFailed("Device record missing after handshake")
     }
     attempt.identity = ConnectionDeviceIdentity(device)
@@ -156,10 +158,6 @@ extension ConnectionManager {
       device: device
     )
     try requireAttemptOwnership(request, attempt)
-
-    if membershipBatch?.radioID != device.radioID {
-      membershipBatch = nil
-    }
 
     let link = ConnectionLink(
       rustGeneration: rustGeneration,
@@ -175,11 +173,10 @@ extension ConnectionManager {
     }
 
     persistConnection(deviceID: link.device.id, radioID: link.device.radioID, deviceName: link.device.nodeName)
-    try publish(link, repeatRanges: [])
+    try publish(link)
     attempt.publishedLink = link
     request.committedGeneration = link.generation
-    request.forceFullSync = false
-    connectionIntent = .wantsConnection()
+    connectionIntent = .wantsConnection
     attempt.resource = nil
     attempt.preparedServices = nil
 
@@ -188,8 +185,10 @@ extension ConnectionManager {
       return resultForRetiredLink(request)
     }
 
-    while !pending.didObserveReady, !pending.syncDeferredInBackground, !pending.didObserveSyncExhausted {
-      if pending.didObserveDisconnected {
+    let settled: (didObserveReady: Bool, didObserveSyncExhausted: Bool)
+    postPublishLoop: while true {
+      switch pending.postPublishOutcome {
+      case .disconnected:
         guard owns(request), installedLink === link else {
           return resultForRetiredLink(request)
         }
@@ -198,8 +197,7 @@ extension ConnectionManager {
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
-      }
-      if pending.didStreamEnd {
+      case .streamEnded:
         try Task.checkCancellation()
         guard owns(request), installedLink === link else {
           return resultForRetiredLink(request)
@@ -209,26 +207,17 @@ extension ConnectionManager {
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
-      }
-      try await pending.waitForSignal()
-      guard owns(request), installedLink === link else {
-        return resultForRetiredLink(request)
+      case let .settled(didObserveReady, didObserveSyncExhausted):
+        settled = (didObserveReady, didObserveSyncExhausted)
+        break postPublishLoop
+      case .awaiting:
+        try await pending.waitForSignal()
+        guard owns(request), installedLink === link else {
+          return resultForRetiredLink(request)
+        }
       }
     }
 
-    if pending.didObserveDisconnected {
-      guard owns(request), installedLink === link else {
-        return resultForRetiredLink(request)
-      }
-      throw errorForDisconnectedGeneration(
-        rustGeneration,
-        attempt: attempt,
-        fallback: ConnectionError.notConnected
-      )
-    }
-
-    let didObserveReady = pending.didObserveReady
-    let didObserveSyncExhausted = pending.didObserveSyncExhausted
     let hasCleanRecipientData = link.pendingCleanRecipientData
       ?? pending.lastSyncSummary.flatMap {
         $0.radioID == link.device.radioID ? ($0.summary.contacts == .clean && $0.summary.channels == .clean) : nil
@@ -238,10 +227,10 @@ extension ConnectionManager {
       pendingEstablishment = nil
     }
 
-    if didObserveSyncExhausted {
+    if settled.didObserveSyncExhausted {
       onResyncFailed?(link.snapshot)
     }
-    if didObserveReady {
+    if settled.didObserveReady {
       await promoteLinkToReady(link, hasCleanRecipientData: hasCleanRecipientData)
     }
 
@@ -260,13 +249,9 @@ extension ConnectionManager {
     rustGeneration: UInt64,
     device: DeviceDTO
   ) async throws -> ServiceContainer {
-    #if DEBUG
-      let notificationService = testNotificationSystemOperations.map {
-        NotificationService(notificationDefaults: .standard, systemOperations: $0)
-      }
-    #else
-      let notificationService: NotificationService? = nil
-    #endif
+    let notificationService = notificationSystemOperations.map {
+      NotificationService(notificationDefaults: defaults, systemOperations: $0)
+    }
     let container = ServiceContainer(
       host: host,
       dataStore: persistenceStore,

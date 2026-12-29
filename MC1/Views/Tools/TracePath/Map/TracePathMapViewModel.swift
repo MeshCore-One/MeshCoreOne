@@ -409,14 +409,20 @@ final class TracePathMapViewModel {
     }
 
     for (index, hop) in traceViewModel.outboundPath.enumerated() {
-      guard let node = findLocatedPathNode(for: hop) else { continue }
+      guard let node = findLocatedPathNode(for: hop) else {
+        previousCoordinate = nil
+        continue
+      }
 
       let hopCoordinate = CLLocationCoordinate2D(
         latitude: node.latitude,
         longitude: node.longitude
       )
 
-      guard CLLocationCoordinate2DIsValid(hopCoordinate) else { continue }
+      guard CLLocationCoordinate2DIsValid(hopCoordinate) else {
+        previousCoordinate = nil
+        continue
+      }
 
       if let prevCoord = previousCoordinate, CLLocationCoordinate2DIsValid(prevCoord) {
         mapLines.append(MapLine(

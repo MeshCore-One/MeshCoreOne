@@ -87,7 +87,7 @@ import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.transport.withOptionalWakeLock
 import one.meshcore.ui.formatTemplate
-import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.PureStoreMutation
 import kotlin.time.Duration.Companion.seconds
 import one.meshcore.core.resources.R as CoreR
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
@@ -449,7 +449,7 @@ class AndroidNotificationActionsController(
         if (messageID != null) {
             runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
                 rustHostProvider.awaitHost()
-                    .applyMutation(FfiStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
+                    .applyPureStoreMutation(PureStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
             }
         }
         val owner = currentCoroutineContext().job
@@ -464,7 +464,7 @@ class AndroidNotificationActionsController(
         if (messageID != null) {
             runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
                 rustHostProvider.awaitHost()
-                    .applyMutation(FfiStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
+                    .applyPureStoreMutation(PureStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
             }
         }
         runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
@@ -472,8 +472,8 @@ class AndroidNotificationActionsController(
                 .firstOrNull { it.index == channelIndex }
                 ?.id
             if (channelID != null) {
-                rustHostProvider.awaitHost().applyMutation(
-                    FfiStoreMutation.ClearConversationUnread(
+                rustHostProvider.awaitHost().applyPureStoreMutation(
+                    PureStoreMutation.ClearConversationUnread(
                         RustSearchConversationKind.CHANNEL,
                         channelID.toFfiBytes(),
                     ),

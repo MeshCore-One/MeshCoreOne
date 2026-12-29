@@ -48,10 +48,19 @@ final class RxLogViewModel {
   private(set) var search = RxLogSearch()
 
   private let defaults: UserDefaults
+  private let entryLoader: (@MainActor (RxLogService) async -> [RxLogEntryDTO])?
   private let subscription = RxLogSubscription()
 
-  init(defaults: UserDefaults = .standard) {
+  var isSubscribed: Bool {
+    subscription.isSubscribed
+  }
+
+  init(
+    defaults: UserDefaults = .standard,
+    entryLoader: (@MainActor (RxLogService) async -> [RxLogEntryDTO])? = nil
+  ) {
     self.defaults = defaults
+    self.entryLoader = entryLoader
     filter = defaults.string(forKey: AppStorageKey.rxLogFilter.rawValue)
       .flatMap(RxLogFilter.init(storageString:)) ?? RxLogFilter()
   }
@@ -203,11 +212,9 @@ final class RxLogViewModel {
   }
 
   private func loadEntries(from service: RxLogService) async -> [RxLogEntryDTO] {
-    #if DEBUG
-      if let loadExistingEntriesForTesting {
-        return await loadExistingEntriesForTesting()
-      }
-    #endif
+    if let entryLoader {
+      return await entryLoader(service)
+    }
     return await service.loadExistingEntries()
   }
 
@@ -301,12 +308,4 @@ final class RxLogViewModel {
 
     return map
   }
-
-  #if DEBUG
-    var streamTaskForTesting: Task<Void, Never>? {
-      subscription.streamTaskForTesting
-    }
-
-    var loadExistingEntriesForTesting: (() async -> [RxLogEntryDTO])?
-  #endif
 }

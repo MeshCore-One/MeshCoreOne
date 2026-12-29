@@ -40,7 +40,6 @@ final class ConnectionRequest {
   let admittedAt = CFAbsoluteTimeGetCurrent()
   let targets: [Target]
   let origin: Origin
-  var forceFullSync: Bool
   let forceReconnect: Bool
   var targetIndex = 0
   var attempt: ConnectionAttempt?
@@ -62,13 +61,12 @@ final class ConnectionRequest {
   }
 
   init(
-    targets: [Target], origin: Origin, forceFullSync: Bool, forceReconnect: Bool,
+    targets: [Target], origin: Origin, forceReconnect: Bool,
     continuing previous: ConnectionRequest?
   ) {
     precondition(!targets.isEmpty)
     self.targets = targets
     self.origin = origin
-    self.forceFullSync = forceFullSync
     self.forceReconnect = forceReconnect
     // Recovery may replace its request while continuing the same user choice.
     // Removed identities remain excluded until a fresh choice is admitted.

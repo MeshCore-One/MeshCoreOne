@@ -46,26 +46,6 @@ const SENSITIVE_KV_KEYS: &[&str] = &[
 const MESHCORE_URI_PREFIX: &str = "meshcore://";
 const URI_SECRET_PARAMS: &[&str] = &["password", "secret", "key", "psk"];
 
-pub struct LogRedaction;
-
-impl LogRedaction {
-    pub fn node_name(name: &str) -> String {
-        node_name(name)
-    }
-
-    pub fn cli_command(command: &str) -> String {
-        cli_command(command)
-    }
-
-    pub fn cli_response(response: &str, command: Option<&str>, max_graphemes: usize) -> String {
-        cli_response(response, command, max_graphemes)
-    }
-
-    pub fn redact_text(text: &str) -> String {
-        redact_text(text)
-    }
-}
-
 pub fn node_name(name: &str) -> String {
     let prefix = truncate_graphemes(name, 3);
     if prefix.len() == name.len() {

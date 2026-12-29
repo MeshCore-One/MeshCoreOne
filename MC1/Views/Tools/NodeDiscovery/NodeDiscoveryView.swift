@@ -67,10 +67,6 @@ private struct NodeDiscoveryWorkspace: View {
         contactService: { [appState] in appState.services?.contactService },
         maxContacts: { [appState] in appState.connectedDevice?.maxContacts }
       ))
-      viewModel.setWorkspaceVisible(isWorkspaceActive)
-    }
-    .onChange(of: isWorkspaceActive) { _, isActive in
-      viewModel.setWorkspaceVisible(isActive)
     }
     .onChange(of: viewModel.filter) { _, _ in
       viewModel.stopScan()

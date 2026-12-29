@@ -1,56 +1,80 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Contact details Watchlist membership")
 @MainActor
 struct ContactDetailWatchlistStateTests {
-  @Test(arguments: [
-    DeviceConnectionState.disconnected, .connecting, .connected, .syncing,
-  ])
-  func `membership does not start before the connection is ready`(
-    connectionState: DeviceConnectionState
-  ) throws {
+  @Test
+  func `membership does not start before the connection is ready`() async throws {
     let radioID = UUID()
-    let appState = try makeAppState(radioID: radioID, connectionState: connectionState)
-    defer { appState.shutdown() }
-    let state = makeState(appState: appState, radioID: radioID, isMyNode: false)
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
+      nodeName: "Radio",
+      preSeededRadioID: radioID
+    )
+    defer { Task { await harness.close() } }
+    let state = makeState(appState: harness.appState, radioID: radioID, isMyNode: false)
     defer { state.end() }
 
+    // Disconnected
     state.requestWatchlistMembership(true)
-
-    #expect(state.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(state.actionTasks[.watchlistMembership(true)] == nil)
     #expect(!state.currentContact.isMyNode)
     #expect(state.errorMessage == nil)
+
+    // Connecting (held during appStart)
+    await harness.radio.holdReplies(for: .appStart)
+    let connectingTask = Task { try? await harness.connect() }
+    try await waitUntil("connection should enter connecting") {
+      harness.manager.connectionState == .connecting
+    }
+    state.requestWatchlistMembership(true)
+    #expect(state.actionTasks[.watchlistMembership(true)] == nil)
+    #expect(!state.currentContact.isMyNode)
+    #expect(state.errorMessage == nil)
+
+    // Syncing (held during getContacts)
+    await harness.radio.holdReplies(for: .getContacts)
+    await harness.radio.releaseReplies(for: .appStart)
+    try await waitUntil("connection should enter syncing") {
+      harness.manager.connectionState == .syncing
+    }
+    state.requestWatchlistMembership(true)
+    #expect(state.actionTasks[.watchlistMembership(true)] == nil)
+    #expect(!state.currentContact.isMyNode)
+    #expect(state.errorMessage == nil)
+
+    await harness.radio.releaseAllGates()
+    _ = await connectingTask.value
   }
 
   @Test
   func `membership waits for confirmation and ignores a repeat tap`() async throws {
     let radioID = UUID()
-    let appState = try makeAppState(radioID: radioID, connectionState: .ready)
-    defer { appState.shutdown() }
-    let state = makeState(appState: appState, radioID: radioID, isMyNode: false)
-    var response: CheckedContinuation<Void, Error>?
-    var calls = 0
-    defer {
-      response?.resume(throwing: CancellationError())
-      state.end()
-    }
-    state.beforeCommandForTesting = { operation in
-      #expect(operation == .watchlistMembership)
-      calls += 1
-      try await withCheckedThrowingContinuation { response = $0 }
-    }
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
+      nodeName: "Radio",
+      preSeededRadioID: radioID
+    )
+    defer { Task { await harness.close() } }
+    let state = makeState(appState: harness.appState, radioID: radioID, isMyNode: false)
+    try await seedContact(state.currentContact, on: harness)
+    _ = try await harness.connect()
+    defer { state.end() }
 
+    await harness.radio.holdReplies(for: .updateContact)
     state.requestWatchlistMembership(true)
-    let task = try #require(state.commandTaskForTesting(.watchlistMembership(true)))
+    let task = try #require(state.actionTasks[.watchlistMembership(true)])
     #expect(state.isSettingWatchlistMembership)
-    try await waitUntil { response != nil }
+    try await waitUntil("watchlist command should reach radio") {
+      await harness.radio.heldReplyCount(for: .updateContact) == 1
+    }
     state.requestWatchlistMembership(true)
-    #expect(calls == 1)
-    response?.resume()
-    response = nil
+    #expect(await harness.radio.heldReplyCount(for: .updateContact) == 1)
+    await harness.radio.releaseReplies(for: .updateContact)
     await task.value
 
     #expect(state.currentContact.isMyNode)
@@ -62,14 +86,23 @@ struct ContactDetailWatchlistStateTests {
   @Test
   func `a failed membership leaves the mark off`() async throws {
     let radioID = UUID()
-    let appState = try makeAppState(radioID: radioID, connectionState: .ready)
-    defer { appState.shutdown() }
-    let state = makeState(appState: appState, radioID: radioID, isMyNode: false)
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
+      nodeName: "Radio",
+      preSeededRadioID: radioID
+    )
+    defer { Task { await harness.close() } }
+    let state = makeState(appState: harness.appState, radioID: radioID, isMyNode: false)
+    try await seedContact(state.currentContact, on: harness)
+    _ = try await harness.connect()
     defer { state.end() }
-    state.beforeCommandForTesting = { _ in throw ContactServiceError.invalidResponse }
 
+    await harness.radio.setResponsePackets(
+      for: .updateContact,
+      packets: [Data([ResponseCode.error.rawValue, 0x01])]
+    )
     state.requestWatchlistMembership(true)
-    await state.commandTaskForTesting(.watchlistMembership(true))?.value
+    await state.actionTasks[.watchlistMembership(true)]?.value
 
     #expect(!state.currentContact.isMyNode)
     #expect(state.errorMessage != nil)
@@ -78,94 +111,98 @@ struct ContactDetailWatchlistStateTests {
   @Test
   func `ending the detail does not apply a membership that has not finished`() async throws {
     let radioID = UUID()
-    let appState = try makeAppState(radioID: radioID, connectionState: .ready)
-    defer { appState.shutdown() }
-    let state = makeState(appState: appState, radioID: radioID, isMyNode: false)
-    var response: CheckedContinuation<Void, Error>?
-    state.beforeCommandForTesting = { _ in
-      try await withCheckedThrowingContinuation { response = $0 }
-    }
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
+      nodeName: "Radio",
+      preSeededRadioID: radioID
+    )
+    defer { Task { await harness.close() } }
+    let state = makeState(appState: harness.appState, radioID: radioID, isMyNode: false)
+    try await seedContact(state.currentContact, on: harness)
+    _ = try await harness.connect()
+
+    await harness.radio.holdReplies(for: .updateContact)
     state.requestWatchlistMembership(true)
-    let task = try #require(state.commandTaskForTesting(.watchlistMembership(true)))
-    try await waitUntil { response != nil }
+    let task = try #require(state.actionTasks[.watchlistMembership(true)])
+    try await waitUntil("watchlist command should reach radio") {
+      await harness.radio.heldReplyCount(for: .updateContact) == 1
+    }
     state.end()
-    response?.resume()
+    await harness.radio.releaseReplies(for: .updateContact)
     await task.value
     #expect(!state.currentContact.isMyNode)
   }
 
   @Test
-  func `eligible companions start membership while V-contacts, sensors, rooms, and other radios do not`() throws {
+  func `eligible companions start membership while V-contacts, sensors, rooms, and other radios do not`() async throws {
     let radioID = UUID()
-    let appState = try makeAppState(radioID: radioID, connectionState: .ready)
-    defer { appState.shutdown() }
-    let chat = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .chat)
-    chat.beforeCommandForTesting = { _ in }
+    let selfKey = Data(repeating: 0x11, count: ProtocolLimits.publicKeySize)
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: selfKey,
+      nodeName: "Radio",
+      preSeededRadioID: radioID
+    )
+    defer { Task { await harness.close() } }
+    let chat = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, type: .chat)
+    try await seedContact(chat.currentContact, on: harness)
+    _ = try await harness.connect()
+    await harness.radio.holdReplies(for: .updateContact)
     defer { chat.end() }
     chat.requestWatchlistMembership(true)
-    #expect(chat.commandTaskForTesting(.watchlistMembership(true)) != nil)
+    #expect(chat.actionTasks[.watchlistMembership(true)] != nil)
 
-    let selfKey = Data(repeating: 0x11, count: ProtocolLimits.publicKeySize)
     let vKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: selfKey))
-    let vContact = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .chat, publicKey: vKey)
-    vContact.beforeCommandForTesting = { _ in }
+    let vContact = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, type: .chat, publicKey: vKey)
     defer { vContact.end() }
     vContact.requestWatchlistMembership(true)
-    #expect(vContact.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(vContact.actionTasks[.watchlistMembership(true)] == nil)
 
-    let sensor = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .sensor)
-    sensor.beforeCommandForTesting = { _ in }
+    let sensor = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, type: .sensor)
     defer { sensor.end() }
     sensor.requestWatchlistMembership(true)
-    #expect(sensor.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(sensor.actionTasks[.watchlistMembership(true)] == nil)
 
-    let room = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .room)
-    room.beforeCommandForTesting = { _ in }
+    let room = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, type: .room)
     defer { room.end() }
     room.requestWatchlistMembership(true)
-    #expect(room.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(room.actionTasks[.watchlistMembership(true)] == nil)
 
-    let unknown = makeState(appState: appState, radioID: radioID, isMyNode: false, typeRawValue: 0x7F)
-    unknown.beforeCommandForTesting = { _ in }
+    let unknown = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, typeRawValue: 0x7F)
     defer { unknown.end() }
     unknown.requestWatchlistMembership(true)
-    #expect(unknown.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(unknown.actionTasks[.watchlistMembership(true)] == nil)
 
-    let other = makeState(appState: appState, radioID: UUID(), isMyNode: false)
-    other.beforeCommandForTesting = { _ in }
+    let other = makeState(appState: harness.appState, radioID: UUID(), isMyNode: false)
     defer { other.end() }
     other.requestWatchlistMembership(true)
-    #expect(other.commandTaskForTesting(.watchlistMembership(true)) == nil)
+    #expect(other.actionTasks[.watchlistMembership(true)] == nil)
   }
 
   @Test
   func `offline and cross-radio detail resolves isVContact from offlineDataStore`() async throws {
-    let suiteName = "test.detail-vcontact.\(UUID())"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(modelContainer: container, defaults: defaults)
-    defer { appState.shutdown() }
-
     let radioID = UUID()
     let otherRadioID = UUID()
-    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Radio")
     let selfKey = Data(repeating: 0x31, count: ProtocolLimits.publicKeySize)
     let otherKey = Data(repeating: 0x32, count: ProtocolLimits.publicKeySize)
     let vKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: selfKey))
 
+    let harness = try await ConnectedAppTestHarness(
+      publicKey: otherKey,
+      nodeName: "Other",
+      preSeededRadioID: otherRadioID
+    )
+    defer { Task { await harness.close() } }
+    let appState = harness.appState
+    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "Radio")
     let store = try #require(appState.offlineDataStore)
     try await store.saveDevice(DeviceDTO.testFixture(radioID: radioID, publicKey: selfKey, nodeName: "Radio"))
-    let otherDevice = DeviceDTO.testFixture(radioID: otherRadioID, publicKey: otherKey, nodeName: "Other")
-    try await store.saveDevice(otherDevice)
 
-    appState.connectionManager.setTestState(connectionState: .disconnected, connectedDevice: nil)
     let vOffline = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .chat, publicKey: vKey)
     defer { vOffline.end() }
     vOffline.setActive(true, appState: appState)
     try await waitUntil { vOffline.isVContact }
 
-    appState.connectionManager.setTestState(connectionState: .ready, connectedDevice: otherDevice)
+    _ = try await harness.connect()
     let vCrossRadio = makeState(appState: appState, radioID: radioID, isMyNode: false, type: .chat, publicKey: vKey)
     defer { vCrossRadio.end() }
     vCrossRadio.setActive(true, appState: appState)
@@ -184,13 +221,21 @@ struct ContactDetailWatchlistStateTests {
     #expect(!companion.isVContact)
   }
 
-  private func makeAppState(radioID: UUID, connectionState: DeviceConnectionState) throws -> AppState {
-    let appState = try AppState(modelContainer: PersistenceStore.createContainer(inMemory: true), isPlaceholder: true)
-    let device = DeviceDTO.testFixture(
-      radioID: radioID, publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize), nodeName: "Radio"
-    )
-    appState.connectionManager.setTestState(connectionState: connectionState, connectedDevice: device)
-    return appState
+  private func seedContact(_ contact: ContactDTO, on harness: ConnectedAppTestHarness) async throws {
+    try await harness.manager.persistenceStore.saveContact(contact)
+    await harness.radio.setContact(MeshContact(
+      id: contact.id.uuidString,
+      publicKey: contact.publicKey,
+      type: contact.type,
+      flags: ContactFlags(rawValue: contact.flags),
+      outPathLength: contact.outPathLength,
+      outPath: contact.outPath,
+      advertisedName: contact.name,
+      lastAdvertisement: Date(timeIntervalSince1970: TimeInterval(contact.lastAdvertTimestamp)),
+      latitude: contact.latitude,
+      longitude: contact.longitude,
+      lastModified: Date(timeIntervalSince1970: TimeInterval(contact.lastModified))
+    ))
   }
 
   private func makeState(

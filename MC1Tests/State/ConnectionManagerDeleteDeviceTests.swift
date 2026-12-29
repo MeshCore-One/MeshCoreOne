@@ -3,6 +3,7 @@
 #endif
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 #if canImport(UIKit)
@@ -11,13 +12,12 @@ import Testing
   struct ConnectionManagerDeleteDeviceTests {
     @Test
     func `deleteDevice removes the ASK accessory then demotes the row`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let deviceID = UUID()
       let publicKey = Data(repeating: 0xA1, count: 32)
       let device = makeDevice(id: deviceID, publicKey: publicKey)
+      let env = try makeEnvironment(devices: [device])
+      defer { env.cleanup() }
 
-      try await env.manager.persistenceStore.saveDevice(device)
       env.mockASK.setPairedAccessories([
         ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")
       ])
@@ -37,12 +37,11 @@ import Testing
 
     @Test
     func `deleteDevice decline keeps the live radio connected`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let deviceID = UUID()
       let device = makeDevice(id: deviceID)
+      let env = try makeEnvironment(devices: [device], publicKey: device.publicKey)
+      defer { env.cleanup() }
 
-      try await env.manager.persistenceStore.saveDevice(device)
       env.mockASK.setPairedAccessories([
         ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")
       ])
@@ -50,12 +49,7 @@ import Testing
         domain: ASError.errorDomain,
         code: ASError.Code.userCancelled.rawValue
       )
-      env.manager.setTestState(
-        connectionState: .connected,
-        connectedDevice: device,
-        currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection()
-      )
+      _ = try await env.manager.connect(to: deviceID)
 
       try await #expect {
         try await env.manager.deleteDevice(id: deviceID)
@@ -68,22 +62,20 @@ import Testing
       #expect(env.mockASK.removeAccessoryCallCount == 1)
       #expect(env.mockASK.accessory(for: deviceID) != nil)
       #expect(try await env.manager.persistenceStore.fetchDevice(id: deviceID)?.id == deviceID)
-      #expect(env.manager.connectionState == .connected)
+      #expect(env.manager.connectionState == .ready)
       #expect(env.manager.connectedDevice?.id == deviceID)
       #expect(env.manager.connectionIntent.wantsConnection)
     }
 
     @Test
     func `deleteDevice with no ASK accessory still demotes`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let deviceID = UUID()
       let publicKey = Data(repeating: 0xA2, count: 32)
       let device = makeDevice(id: deviceID, publicKey: publicKey).copy {
         $0.connectionMethods = [.wifi(host: "10.0.0.2", port: 5000, displayName: "Home")]
       }
-
-      try await env.manager.persistenceStore.saveDevice(device)
+      let env = try makeEnvironment(devices: [device])
+      defer { env.cleanup() }
 
       try await env.manager.deleteDevice(id: deviceID)
 
@@ -95,21 +87,15 @@ import Testing
 
     @Test
     func `deleteDevice of the live radio disconnects and clears user intent`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let deviceID = UUID()
       let device = makeDevice(id: deviceID)
+      let env = try makeEnvironment(devices: [device], publicKey: device.publicKey)
+      defer { env.cleanup() }
 
-      try await env.manager.persistenceStore.saveDevice(device)
       env.mockASK.setPairedAccessories([
         ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")
       ])
-      env.manager.setTestState(
-        connectionState: .connected,
-        connectedDevice: device,
-        currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection()
-      )
+      _ = try await env.manager.connect(to: deviceID)
 
       try await env.manager.deleteDevice(id: deviceID)
 
@@ -119,55 +105,46 @@ import Testing
 
     @Test
     func `deleteDevice of a sibling radio does not disconnect the live radio`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let liveID = UUID()
       let siblingID = UUID()
       let live = makeDevice(id: liveID, publicKey: Data(repeating: 0xB1, count: 32))
       let sibling = makeDevice(id: siblingID, publicKey: Data(repeating: 0xB2, count: 32))
+      let env = try makeEnvironment(devices: [live, sibling], publicKey: live.publicKey)
+      defer { env.cleanup() }
 
-      try await env.manager.persistenceStore.saveDevice(live)
-      try await env.manager.persistenceStore.saveDevice(sibling)
       env.mockASK.setPairedAccessories([
         ASAccessory(bluetoothIdentifier: liveID, displayName: "Live"),
         ASAccessory(bluetoothIdentifier: siblingID, displayName: "Sibling")
       ])
-      env.manager.setTestState(
-        connectionState: .connected,
-        connectedDevice: live,
-        currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection(),
-        isPairingFlowActive: true
-      )
+      _ = try await env.manager.connect(to: liveID)
 
       try await env.manager.deleteDevice(id: siblingID)
 
       #expect(env.manager.connectedDevice?.id == liveID)
       #expect(env.manager.connectionIntent.wantsConnection)
-      #expect(env.manager.isPairingFlowActive == true)
       #expect(env.mockASK.accessory(for: liveID) != nil)
       #expect(env.mockASK.accessory(for: siblingID) == nil)
     }
 
     @Test
     func `deleteDevice of an in-flight connect tears down the attempt`() async throws {
-      let env = try makeEnvironment()
-      defer { env.cleanup() }
       let deviceID = UUID()
       let device = makeDevice(id: deviceID)
+      let env = try makeEnvironment(devices: [device], publicKey: device.publicKey)
+      defer { env.cleanup() }
 
-      try await env.manager.persistenceStore.saveDevice(device)
       env.mockASK.setPairedAccessories([
         ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")
       ])
-      env.manager.setTestState(
-        connectionState: .connecting,
-        currentTransportType: .bluetooth,
-        connectionIntent: .wantsConnection(),
-        connectingDeviceID: deviceID
-      )
+      await env.radio.holdReplies(for: .appStart)
+      let connectTask = Task { try? await env.manager.connect(to: deviceID) }
+      try await waitUntil("connect should enter connecting") {
+        env.manager.connectionState == .connecting && env.manager.activeConnectionAttemptDeviceID == deviceID
+      }
 
       try await env.manager.deleteDevice(id: deviceID)
+      await env.radio.releaseAllGates()
+      _ = await connectTask.value
 
       #expect(env.manager.activeConnectionAttemptDeviceID == nil)
       #expect(env.manager.connectionState == .disconnected)
@@ -178,25 +155,40 @@ import Testing
     private struct Environment {
       let manager: ConnectionManager
       let mockASK: MockAccessorySetupKitService
+      let radio: TestRadioTransport
       let cleanup: () -> Void
     }
 
-    private func makeEnvironment() throws -> Environment {
-      let container = try PersistenceStore.createContainer(inMemory: true)
+    private func makeEnvironment(
+      devices: [DeviceDTO] = [],
+      publicKey: Data = Data(repeating: 0x01, count: 32)
+    ) throws -> Environment {
+      let container = try TestRustSeed.openContainer(devices: devices)
       let suiteName = "test.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suiteName))
+      defaults.removePersistentDomain(forName: suiteName)
       let mockASK = MockAccessorySetupKitService()
       mockASK.isSessionActive = true
+      let radio = TestRadioTransport(publicKey: publicKey)
       let manager = ConnectionManager(
         modelContainer: container,
         defaults: defaults,
-        transport: MockMeshTransport(),
+        stateMachine: MockBLEStateMachine(),
+        transport: radio,
         pairing: mockASK
       )
       return Environment(
         manager: manager,
         mockASK: mockASK,
-        cleanup: { UserDefaults().removePersistentDomain(forName: suiteName) }
+        radio: radio,
+        cleanup: {
+          Task { @MainActor in
+            await radio.releaseAllGates()
+            _ = await manager.disconnect(reason: .userInitiated)
+            container.shutdown()
+            UserDefaults().removePersistentDomain(forName: suiteName)
+          }
+        }
       )
     }
 

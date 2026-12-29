@@ -1,6 +1,7 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 
@@ -260,55 +261,50 @@ struct ConnectionManagerBLERecoveryTests {
   }
 
   @Test
-  func `BLE restoration activation and other-app rejection classify system-connected peripherals cleanly`() async throws {
+  func `system-connected peripheral classifies link state and proceeds to connect instead of throwing deviceConnectedToOtherApp`() async throws {
     let registeredPairing = StubPairingService(hasSystemPairingRegistry: true, isSessionActive: true, connectable: true)
     try await ConnectionManagerTestHarness.withHarness(pairingService: registeredPairing) { harness in
       let manager = harness.manager
       await manager.activateForBluetoothRestoration()
       #expect(await harness.stateMachine.activateCallCount >= 1)
 
-      await harness.stateMachine.setStubbedIsDeviceConnectedToSystem(true)
-      do {
-        _ = try await manager.connect(to: harness.peripheralID, forceReconnect: false)
-        Issue.record("Expected registered system-connected peripheral held by another app to throw deviceConnectedToOtherApp")
-      } catch let failure as ConnectionRequestFailure {
-        if case BLEError.deviceConnectedToOtherApp = failure.underlying {} else {
-          Issue.record("Expected BLEError.deviceConnectedToOtherApp, got \(failure.underlying)")
-        }
-      }
-      #expect((manager.lastDisconnectDiagnostic ?? "").localizedStandardContains("source=ble.otherAppConnected"))
-      #expect(await harness.bleTransport.connectInvocations.isEmpty)
+      #expect(await manager.classifySystemPeripheralLink(harness.peripheralID) == .notConnectedToSystem)
 
-      manager.testLastConnectedDeviceID = harness.peripheralID
-      do {
-        _ = try await manager.connect(to: harness.peripheralID, forceFullSync: true, forceReconnect: true)
-        Issue.record("Expected explicit forceReconnect against peripheral held by another app to throw deviceConnectedToOtherApp")
-      } catch let failure as ConnectionRequestFailure {
-        if case BLEError.deviceConnectedToOtherApp = failure.underlying {} else {
-          Issue.record("Expected BLEError.deviceConnectedToOtherApp, got \(failure.underlying)")
-        }
+      await harness.stateMachine.setStubbedIsDeviceConnectedToSystem(true)
+      #expect(await manager.classifySystemPeripheralLink(harness.peripheralID) == .potentiallyHeldByOtherAppHint)
+
+      await harness.stateMachine.setStubbedIsAutoReconnecting(true)
+      #expect(await manager.classifySystemPeripheralLink(harness.peripheralID) == .ownedByThisProcessOrAccessoryDaemon)
+      await harness.stateMachine.setStubbedIsAutoReconnecting(false)
+
+      let result = try await manager.connect(to: harness.peripheralID, forceReconnect: false)
+      guard case .operational = result else {
+        Issue.record("Expected system-connected peripheral to proceed to connect and become operational, got \(result)")
+        return
       }
-      #expect(await harness.bleTransport.connectInvocations.isEmpty)
+      #expect(await harness.bleTransport.connectInvocations.count == 1)
+
+      let forcedResult = try await manager.connect(to: harness.peripheralID, forceReconnect: true)
+      guard case .operational = forcedResult else {
+        Issue.record("Expected forced reconnect against system-connected peripheral to succeed, got \(forcedResult)")
+        return
+      }
+      #expect(await harness.bleTransport.connectInvocations.count == 2)
     }
 
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "OtherAppRadio")])
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "SystemConnectedRadio")])
       ask.setPickerResult(.success(harness.peripheralID))
       await harness.stateMachine.setStubbedIsDeviceConnectedToSystem(true)
 
-      do {
-        _ = try await manager.pairNewDevice()
-        Issue.record("Expected pairNewDevice against peripheral held by another app to fail with other-app error")
-      } catch let failure as ConnectionRequestFailure {
-        if case let PairingError.deviceConnectedToOtherApp(deviceID) = failure.underlying {
-          #expect(deviceID == harness.peripheralID)
-        } else {
-          Issue.record("Expected PairingError.deviceConnectedToOtherApp, got \(failure.underlying)")
-        }
+      let pairResult = try await manager.pairNewDevice()
+      guard case .operational = pairResult else {
+        Issue.record("Expected pairNewDevice against system-connected peripheral to succeed, got \(pairResult)")
+        return
       }
-      #expect(await harness.bleTransport.connectInvocations.isEmpty)
+      #expect(await harness.bleTransport.connectInvocations.count == 1)
     }
   }
 
@@ -407,7 +403,13 @@ struct ConnectionManagerBLERecoveryTests {
       }
 
       await harness.bleTransport.setConnectError(BLEError.bluetoothUnavailable)
-      manager.setTestState(connectionState: .disconnected, connectionIntent: .wantsConnection())
+      let reconnectAttempt = Task { @MainActor in
+        _ = try? await manager.connect(to: harness.peripheralID, forceReconnect: false)
+      }
+      try await waitUntilClockAdvances(harness.reconnectionClock, "unavailable connect should settle disconnected") {
+        manager.connectionState == .disconnected && manager.connectionIntent.wantsConnection
+      }
+      await reconnectAttempt.value
       await manager.appDidBecomeActive()
       #expect(await harness.stateMachine.appDidBecomeActiveCallCount == 1)
       #expect(manager.isReconnectionWatchdogRunning)

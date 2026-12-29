@@ -4,6 +4,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("System pairing setup AppState")
@@ -55,7 +56,7 @@ struct SystemPairingSetupAppStateTests {
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup == nil)
     #expect(harness.mockASK.lastRemovedDeviceID == idB)
     #expect(harness.mockASK.showPickerCallCount == 1)
-    #expect(harness.mockASK.pairedAccessories.compactMap(\.bluetoothIdentifier) == [idC])
+    #expect(harness.mockASK.pairedAccessories.map(\.bluetoothIdentifier) == [idC])
   }
 
   @Test
@@ -64,8 +65,20 @@ struct SystemPairingSetupAppStateTests {
     defer { harness.cleanup() }
     let existingDeviceID = UUID()
     let orphanID = UUID()
-    harness.appState.connectionManager.setTestState(connectingDeviceID: existingDeviceID)
+    harness.mockASK.isSessionActive = false
+    await harness.radio.holdReplies(for: .appStart)
+    let connectTask = Task { try? await harness.appState.connectionManager.connect(to: existingDeviceID) }
+    defer {
+      Task {
+        await harness.radio.releaseAllGates()
+        _ = await connectTask.value
+      }
+    }
+    try await waitUntil("existing connect should register request ID") {
+      harness.appState.connectionManager.connectionRequestID != nil
+    }
     let requestIDBeforeConfirm = try #require(harness.appState.connectionManager.connectionRequestID)
+    harness.mockASK.isSessionActive = true
 
     harness.mockASK.setPairedAccessories([
       ASAccessory(bluetoothIdentifier: orphanID, displayName: "Orphan")
@@ -222,12 +235,12 @@ struct SystemPairingSetupAppStateTests {
     harness.mockASK.setPairedAccessories([ASAccessory(bluetoothIdentifier: idB, displayName: "B")])
     harness.mockASK.setPickerResult(.success(idB))
     harness.mockASK.isSessionActive = false
-    await harness.transport?.setConnectError(BLEError.authenticationFailed)
-    harness.appState.connectionManager.setTestState(
-      connectionState: .disconnected,
-      currentTransportType: .bluetooth,
-      connectionIntent: .wantsConnection()
-    )
+    await harness.radio.setConnectError(BLEError.authenticationFailed)
+    _ = try? await harness.appState.connectionManager.connect(to: idB)
+    try await waitUntil("failed auth connect should settle disconnected while wanting connection") {
+      harness.appState.connectionManager.connectionState == .disconnected
+        && harness.appState.connectionManager.connectionIntent.wantsConnection
+    }
     harness.appState.connectionUI.pendingSystemPairingSetup = SystemPairingSetupPrompt(
       accessories: [SystemPairedAccessory(id: idB, name: "B")]
     )
@@ -266,15 +279,12 @@ struct SystemPairingSetupAppStateTests {
     defer { harness.cleanup() }
     let liveID = UUID()
     let leftoverID = UUID()
+    harness.mockASK.isSessionActive = false
+    _ = try await harness.appState.connectionManager.connect(to: liveID)
+    harness.mockASK.isSessionActive = true
     harness.mockASK.setPairedAccessories([
       ASAccessory(bluetoothIdentifier: leftoverID, displayName: "Leftover")
     ])
-    harness.appState.connectionManager.setTestState(
-      connectionState: .connected,
-      connectedDevice: makeDevice(id: liveID),
-      currentTransportType: .bluetooth,
-      connectionIntent: .wantsConnection()
-    )
     harness.appState.connectionUI.queuedDeviceScanAfterSelectionDismiss = true
 
     harness.appState.handleDeviceSelectionSheetDismissed()
@@ -284,7 +294,7 @@ struct SystemPairingSetupAppStateTests {
     }
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup?.accessories.map(\.id) == [leftoverID])
-    #expect(harness.appState.connectionManager.connectionState == .connected)
+    #expect(harness.appState.connectionManager.connectionState == .ready)
     #expect(harness.appState.connectionManager.connectedDevice?.id == liveID)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(harness.mockASK.showPickerCallCount == 0)
@@ -292,7 +302,7 @@ struct SystemPairingSetupAppStateTests {
     harness.appState.cancelSystemPairingSetup()
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup == nil)
-    #expect(harness.appState.connectionManager.connectionState == .connected)
+    #expect(harness.appState.connectionManager.connectionState == .ready)
     #expect(harness.appState.connectionManager.connectedDevice?.id == liveID)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
@@ -414,8 +424,8 @@ struct SystemPairingSetupAppStateTests {
     let harness = try makeHarness()
     defer { harness.cleanup() }
     var events: [String] = []
-    harness.appState.setBLELifecycleOverridesForTesting(becomeActive: {
-      events.append("becomeActive")
+    await harness.stateMachine.setLifecycleHandlers(becomeActive: {
+      await MainActor.run { events.append("becomeActive") }
     })
     harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerRestricted))
     harness.appState.startDeviceScan()
@@ -438,9 +448,11 @@ struct SystemPairingSetupAppStateTests {
   func `foreground restoration clears a superseded pairing claim before become-active`() async throws {
     let harness = try makeHarness()
     defer { harness.cleanup() }
-    var pairingFlowDuringBecomeActive: Bool?
-    harness.appState.setBLELifecycleOverridesForTesting(becomeActive: {
-      pairingFlowDuringBecomeActive = harness.appState.connectionManager.isPairingFlowActive
+    let manager = harness.appState.connectionManager
+    let pairingFlowBox = MutableBox<Bool?>(nil)
+    await harness.stateMachine.setLifecycleHandlers(becomeActive: {
+      let active = await MainActor.run { manager.isPairingFlowActive }
+      pairingFlowBox.value = active
     })
     harness.mockASK.setPickerResult(.failure(AccessorySetupKitError.pickerRestricted))
     harness.appState.startDeviceScan()
@@ -451,7 +463,7 @@ struct SystemPairingSetupAppStateTests {
     defer { harness.appState.connectionUI.finishConnectionAction(next) }
     await harness.appState.handleReturnToForeground()
 
-    #expect(pairingFlowDuringBecomeActive == false)
+    #expect(pairingFlowBox.value == false)
     #expect(!harness.appState.shouldCompleteFreshPairingOnForeground)
     #expect(!harness.appState.connectionManager.isPairingFlowActive)
     #expect(harness.mockASK.showPickerCallCount == 1)
@@ -539,7 +551,7 @@ struct SystemPairingSetupAppStateTests {
     let deviceID = UUID()
     mockASK.isSessionActive = false
     mockASK.setPickerResult(.success(deviceID))
-    let ble = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
+    let ble = TestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
     if fails { await ble.setConnectError(BLEError.authenticationFailed) }
     let manager = ConnectionManager(
       modelContainer: container,
@@ -640,20 +652,24 @@ struct SystemPairingSetupAppStateTests {
   private struct Harness {
     let appState: AppState
     let mockASK: MockAccessorySetupKitService
-    let transport: MockMeshTransport?
+    let stateMachine: MockBLEStateMachine
+    let radio: TestRadioTransport
     let cleanup: () -> Void
   }
 
-  private func makeHarness(injectTransport: Bool = false) throws -> Harness {
+  private func makeHarness(injectTransport _: Bool = false) throws -> Harness {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let suite = "test.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
     let mockASK = MockAccessorySetupKitService(requiresActiveSession: false)
-    let transport = injectTransport ? MockMeshTransport() : nil
+    let stateMachine = MockBLEStateMachine()
+    let radio = TestRadioTransport()
     let manager = ConnectionManager(
       modelContainer: container,
       defaults: defaults,
-      transport: transport,
+      stateMachine: stateMachine,
+      transport: radio,
       pairing: mockASK
     )
     let appState = AppState(
@@ -665,8 +681,17 @@ struct SystemPairingSetupAppStateTests {
     return Harness(
       appState: appState,
       mockASK: mockASK,
-      transport: transport,
-      cleanup: { UserDefaults().removePersistentDomain(forName: suite) }
+      stateMachine: stateMachine,
+      radio: radio,
+      cleanup: {
+        appState.shutdown()
+        Task { @MainActor in
+          await radio.releaseAllGates()
+          _ = await manager.disconnect(reason: .userInitiated)
+          container.shutdown()
+          UserDefaults().removePersistentDomain(forName: suite)
+        }
+      }
     )
   }
 }

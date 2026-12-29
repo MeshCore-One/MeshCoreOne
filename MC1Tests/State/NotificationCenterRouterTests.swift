@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UserNotifications
 
@@ -8,36 +9,21 @@ import UserNotifications
 @MainActor
 struct NotificationCenterRouterTests {
   @Test
-  func `willPresent suppresses active DM while connected and shows banners offline`() throws {
+  func `willPresent suppresses active DM while connected and shows banners offline`() async throws {
     let contactID = UUID()
-    let radioID = UUID()
     let router = NotificationCenterRouter()
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(
-      modelContainer: container,
-      isPlaceholder: true
-    )
-    defer { appState.shutdown() }
-    router.adopt(appState)
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
+    let snapshot = try await harness.connect()
+    router.adopt(harness.appState)
 
-    let services = ServiceContainer(
-      host: container.host,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
-    )
-    defer {
-      Task {
-        await services.tearDown()
-      }
-    }
-    services.notificationService.setActiveConversation(contactID: contactID)
-    appState.connectionManager.setTestState(services: services)
+    snapshot.services.notificationService.setActiveConversation(contactID: contactID)
 
     let dmUserInfo: [AnyHashable: Any] = ["contactID": contactID.uuidString]
     #expect(router.handleWillPresent(userInfo: dmUserInfo) == [])
     #expect(router.handleWillPresent(userInfo: ["contactID": UUID().uuidString]) == [.banner, .sound, .badge])
 
-    appState.connectionManager.setTestState(services: .some(nil))
+    _ = await harness.manager.disconnect(reason: .userInitiated)
     #expect(router.handleWillPresent(userInfo: dmUserInfo) == [.banner, .sound, .badge])
   }
 
@@ -74,19 +60,11 @@ struct NotificationCenterRouterTests {
 
   @Test
   func `offline failed reconnect loss preserves notification navigation while live disconnect clears it`() async throws {
-    let suite = "NotificationRouterLoss.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
-
     let radioID = UUID()
-    defaults.set(radioID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
-    defaults.set(radioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
-    let appState = try AppState(
-      modelContainer: PersistenceStore.createContainer(inMemory: true),
-      isPlaceholder: true,
-      defaults: defaults
-    )
-    defer { appState.shutdown() }
+    let harness = try await ConnectedAppTestHarness(preSeededRadioID: radioID)
+    defer { Task { await harness.close() } }
+    let appState = harness.appState
+    appState.connectionManager.persistConnection(deviceID: harness.deviceID, radioID: radioID, deviceName: "Radio")
     let router = NotificationCenterRouter()
     router.adopt(appState)
 
@@ -96,12 +74,10 @@ struct NotificationCenterRouterTests {
     await router.handleAction(.directMessageTap(contactID: contact.id))
     #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
 
-    appState.connectionManager.setTestState(connectingDeviceID: contact.id)
     let offlineRetirement = appState.connectionManager.beginOwnedRetirement(
       previousRequest: nil,
       phase: .disconnected,
-      closePhysical: false,
-      retainMembership: false
+      closePhysical: false
     )
     #expect(offlineRetirement.receipt.retiredGeneration == nil)
     await appState.handleConnectionLoss(offlineRetirement.receipt)
@@ -109,12 +85,16 @@ struct NotificationCenterRouterTests {
 
     #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
 
-    let liveReceipt = ConnectionLossReceipt(
-      requestID: offlineRetirement.receipt.requestID,
-      retiredGeneration: UUID()
+    _ = try await harness.connect()
+    let request = try #require(appState.connectionManager.desiredRequest)
+    let liveRetirement = appState.connectionManager.beginOwnedRetirement(
+      previousRequest: request,
+      phase: .disconnected,
+      closePhysical: false
     )
-    appState.connectionManager.currentLossReceipt = liveReceipt
-    await appState.handleConnectionLoss(liveReceipt)
+    #expect(liveRetirement.receipt.retiredGeneration != nil)
+    await appState.handleConnectionLoss(liveRetirement.receipt)
+    await liveRetirement.worker.value
 
     #expect(appState.navigation.chatsSelectedRoute == nil)
   }
@@ -125,9 +105,9 @@ struct NotificationCenterRouterTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { UserDefaults().removePersistentDomain(forName: suite) }
 
-    let container = try PersistenceStore.createContainer(inMemory: true)
     let activeRadioID = UUID()
     let otherRadioID = UUID()
+    let container = try TestRustSeed.openContainer(devices: [makeDevice(id: activeRadioID, radioID: activeRadioID)])
     defaults.set(activeRadioID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
     defaults.set(activeRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
     let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
@@ -136,7 +116,6 @@ struct NotificationCenterRouterTests {
     router.adopt(appState)
 
     let store = appState.connectionManager.persistenceStore
-    try await store.saveDevice(makeDevice(id: activeRadioID, radioID: activeRadioID))
 
     let activeContact = makeContact(radioID: activeRadioID)
     let otherContact = makeContact(radioID: otherRadioID)

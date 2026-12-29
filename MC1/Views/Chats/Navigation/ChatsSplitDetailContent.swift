@@ -4,7 +4,7 @@ import SwiftUI
 struct ChatsSplitDetailContent: View {
   @Environment(\.appState) private var appState
 
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   /// Passed in so this view sees the same route as the parent's `.id`. Reading
   /// it here would build the new conversation before the `.id` changes.
   let route: ChatRoute?

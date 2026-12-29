@@ -577,7 +577,7 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
 }
 
 #[test]
-fn duplicate_natural_key_ingestion_cleans_superseded_text_rules_without_orphans() {
+fn duplicate_natural_key_ingestion_deduplicates_without_orphans() {
     let tmp = TempDir::new().unwrap();
     let paths = StoragePaths::with_single_dir(tmp.path());
     let cancel = AtomicBool::new(false);
@@ -587,38 +587,26 @@ fn duplicate_natural_key_ingestion_cleans_superseded_text_rules_without_orphans(
     w.ingest_devices_batch(&[device_row(uid(1, 10), rid, vec![0x11; 32])], &cancel)
         .unwrap();
 
-    let mut c1 = contact_row(uid(2, 1), rid, vec![0x21; 32]);
-    c1.text_rules_override = "off".to_owned();
+    let c1 = contact_row(uid(2, 1), rid, vec![0x21; 32]);
     let mut c2 = contact_row(uid(2, 2), rid, vec![0x21; 32]);
     c2.name = "PeerUpdated".to_owned();
-    c2.text_rules_override = "on".to_owned();
-    let mut c3 = contact_row(uid(2, 3), rid, vec![0x22; 32]);
-    c3.text_rules_override = "off".to_owned();
-    let mut c4 = contact_row(uid(2, 4), rid, vec![0x22; 32]);
-    c4.text_rules_override = "on".to_owned();
+    let c3 = contact_row(uid(2, 3), rid, vec![0x22; 32]);
+    let c4 = contact_row(uid(2, 4), rid, vec![0x22; 32]);
     w.ingest_contacts_batch(&[c1, c2, c3, c4], &cancel).unwrap();
 
-    let mut ch1 = channel_row(uid(6, 1), rid, 1);
-    ch1.text_rules_override = "off".to_owned();
+    let ch1 = channel_row(uid(6, 1), rid, 1);
     let mut ch2 = channel_row(uid(6, 2), rid, 1);
     ch2.name = "Ch1Updated".to_owned();
-    ch2.text_rules_override = "on".to_owned();
-    let mut ch3 = channel_row(uid(6, 3), rid, 2);
-    ch3.text_rules_override = "off".to_owned();
-    let mut ch4 = channel_row(uid(6, 4), rid, 2);
-    ch4.text_rules_override = "on".to_owned();
+    let ch3 = channel_row(uid(6, 3), rid, 2);
+    let ch4 = channel_row(uid(6, 4), rid, 2);
     w.ingest_channels_batch(&[ch1, ch2, ch3, ch4], &cancel)
         .unwrap();
 
-    let mut s1 = session_row(uid(7, 1), rid, vec![0x51; 32]);
-    s1.text_rules_override = "off".to_owned();
+    let s1 = session_row(uid(7, 1), rid, vec![0x51; 32]);
     let mut s2 = session_row(uid(7, 2), rid, vec![0x51; 32]);
     s2.name = "RoomUpdated".to_owned();
-    s2.text_rules_override = "on".to_owned();
-    let mut s3 = session_row(uid(7, 3), rid, vec![0x52; 32]);
-    s3.text_rules_override = "off".to_owned();
-    let mut s4 = session_row(uid(7, 4), rid, vec![0x52; 32]);
-    s4.text_rules_override = "on".to_owned();
+    let s3 = session_row(uid(7, 3), rid, vec![0x52; 32]);
+    let s4 = session_row(uid(7, 4), rid, vec![0x52; 32]);
     w.ingest_remote_node_sessions_batch(&[s1, s2, s3, s4], &cancel)
         .unwrap();
     w.ingest_room_messages_batch(&[room_msg_row(uid(8, 1), uid(7, 1))], &cancel)
@@ -651,30 +639,12 @@ fn duplicate_natural_key_ingestion_cleans_superseded_text_rules_without_orphans(
                 1
             );
 
-            let c2_ovr: Option<String> = conn.query_row(
-                "SELECT text_rules_override FROM contacts WHERE id = ?1;",
-                [&uid(2, 2)[..]],
-                |r| r.get(0),
-            )?;
-            assert_eq!(c2_ovr.as_deref(), Some("on"));
-
-            let ch2_ovr: Option<String> = conn.query_row(
-                "SELECT text_rules_override FROM channels WHERE id = ?1;",
-                [&uid(6, 2)[..]],
-                |r| r.get(0),
-            )?;
-            assert_eq!(ch2_ovr.as_deref(), Some("on"));
-
-            let (s1_name, s1_ovr): (String, Option<String>) = conn.query_row(
-                "SELECT name, text_rules_override
-                 FROM remote_node_sessions WHERE id = ?1;",
+            let s1_name: String = conn.query_row(
+                "SELECT name FROM remote_node_sessions WHERE id = ?1;",
                 [&uid(7, 1)[..]],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )?;
-            assert_eq!(
-                (s1_name.as_str(), s1_ovr.as_deref()),
-                ("RoomUpdated", Some("on"))
-            );
+            assert_eq!(s1_name.as_str(), "RoomUpdated");
             Ok(())
         })
         .unwrap();
@@ -791,7 +761,7 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
     assert!(store.fetch_link_preview("   ").unwrap().is_none());
     assert_eq!(
         store
-            .fetch_room_messages(valid_sid, None, None)
+            .fetch_room_messages_for_radio(rid, valid_sid, None, None)
             .unwrap()
             .len(),
         1
@@ -919,37 +889,31 @@ fn local_migration_field_level_readbacks_and_sentinels() {
     c_empty_fw.out_path_length = -1;
     c_empty_fw.is_my_node = true;
     c_empty_fw.my_node_firmware_version = Some(String::new());
-    c_empty_fw.text_rules_override = "off".to_owned();
 
     let mut c_none_fw = contact_row(uid(2, 2), rid, vec![0xCD; 32]);
     c_none_fw.out_path_length = 3;
     c_none_fw.is_my_node = false;
     c_none_fw.my_node_firmware_version = None;
-    c_none_fw.text_rules_override = String::new();
     w.ingest_contacts_batch(&[c_empty_fw, c_none_fw], &cancel)
         .unwrap();
 
     let mut ch_muted = channel_row(uid(6, 1), rid, 1);
     ch_muted.notification_level = -1;
     ch_muted.legacy_is_muted = Some(true);
-    ch_muted.text_rules_override = "on".to_owned();
 
     let mut ch_unmuted = channel_row(uid(6, 2), rid, 2);
     ch_unmuted.notification_level = -1;
     ch_unmuted.legacy_is_muted = Some(false);
-    ch_unmuted.text_rules_override = "inherit".to_owned();
     w.ingest_channels_batch(&[ch_muted, ch_unmuted], &cancel)
         .unwrap();
 
     let mut s_muted = session_row(uid(7, 1), rid, vec![0x61; 32]);
     s_muted.notification_level = -1;
     s_muted.legacy_is_muted = Some(true);
-    s_muted.text_rules_override = "off".to_owned();
 
     let mut s_unmuted = session_row(uid(7, 2), rid, vec![0x62; 32]);
     s_unmuted.notification_level = -1;
     s_unmuted.legacy_is_muted = None;
-    s_unmuted.text_rules_override = String::new();
     w.ingest_remote_node_sessions_batch(&[s_muted, s_unmuted], &cancel)
         .unwrap();
 
@@ -1068,22 +1032,6 @@ fn local_migration_field_level_readbacks_and_sentinels() {
                 )?,
                 2
             );
-
-            for (table, target, expected_ovr) in [
-                ("contacts", uid(2, 1), Some("off")),
-                ("contacts", uid(2, 2), None),
-                ("channels", uid(6, 1), Some("on")),
-                ("channels", uid(6, 2), None),
-                ("remote_node_sessions", uid(7, 1), Some("off")),
-                ("remote_node_sessions", uid(7, 2), None),
-            ] {
-                let ovr: Option<String> = conn.query_row(
-                    &format!("SELECT text_rules_override FROM {table} WHERE id = ?1;"),
-                    [&target[..]],
-                    |r| r.get(0),
-                )?;
-                assert_eq!(ovr.as_deref(), expected_ovr, "table {table}");
-            }
             Ok(())
         })
         .unwrap();

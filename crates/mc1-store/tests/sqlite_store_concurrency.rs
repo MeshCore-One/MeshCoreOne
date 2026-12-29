@@ -45,8 +45,8 @@ fn with_read_does_not_pin_wal_after_return_and_isolates_snapshots() {
         .expect("snapshot isolated");
 
     let report = store
-        .with_write(|conn| checkpoint_wal(conn, WalCheckpointMode::Truncate))
-        .expect("truncate after with_read_tx");
+        .with_write(|conn| checkpoint_wal(conn, WalCheckpointMode::Passive))
+        .expect("passive checkpoint after with_read_tx");
     assert_eq!(report.busy, 0);
 
     let err = store.with_read(|conn| {
@@ -60,8 +60,8 @@ fn with_read_does_not_pin_wal_after_return_and_isolates_snapshots() {
     ));
 
     let report_after_err = store
-        .with_write(|conn| checkpoint_wal(conn, WalCheckpointMode::Truncate))
-        .expect("truncate after dropped raw BEGIN");
+        .with_write(|conn| checkpoint_wal(conn, WalCheckpointMode::Passive))
+        .expect("passive checkpoint after dropped raw BEGIN");
     assert_eq!(report_after_err.busy, 0);
 
     let final_count: i64 = store

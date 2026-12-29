@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Nodes route ownership")
@@ -9,7 +10,7 @@ struct NodesNavigationStateTests {
   @Test
   func `history and map back retain the root before root back clears it`() throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
     let root = try #require(NodesNavigationState.root(in: navigation))
@@ -31,7 +32,7 @@ struct NodesNavigationStateTests {
   @Test(arguments: [false, true])
   func `blocked ancestry survives root back or clears with a jump to nodes`(jumpToNodes: Bool) throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     state.compactBinding(in: navigation).wrappedValue = [.blockedContacts]
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
@@ -47,7 +48,7 @@ struct NodesNavigationStateTests {
   @Test(arguments: [false, true])
   func `regular sidebar back remains current after a detail request`(sameRoot: Bool) {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .regular)
+    let state = NodesNavigationState(containerMode: .regularSplit)
     state.sidebarBinding().wrappedValue = [.blockedContacts]
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
@@ -58,13 +59,13 @@ struct NodesNavigationStateTests {
 
     #expect(state.sidebarPath.isEmpty)
     #expect(navigation.nodesSelection?.rootContact?.id == requested.id)
-    state.changePresentation(to: .compact)
+    state.changeContainerMode(to: .compactStack)
     #expect(!state.compactPath(in: navigation).contains(.blockedContacts))
   }
 
   @Test
   func `ended and reopened sidebar rejects an old back`() {
-    let state = NodesNavigationState(presentation: .regular)
+    let state = NodesNavigationState(containerMode: .regularSplit)
     state.sidebarBinding().wrappedValue = [.blockedContacts]
     let oldBack = state.sidebarBinding()
     state.sidebarBinding().wrappedValue = []
@@ -76,12 +77,12 @@ struct NodesNavigationStateTests {
   @Test
   func `old compact binding cannot clear a root after compact regular compact`() {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
     let oldBack = state.compactBinding(in: navigation)
-    state.changePresentation(to: .regular)
-    state.changePresentation(to: .compact)
+    state.changeContainerMode(to: .regularSplit)
+    state.changeContainerMode(to: .compactStack)
     oldBack.wrappedValue = []
     #expect(navigation.nodesSelection?.rootContact?.id == contact.id)
   }
@@ -89,24 +90,24 @@ struct NodesNavigationStateTests {
   @Test
   func `same mode resize keeps a current binding and prepare precedes branch change`() {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     navigation.navigateToDiscovery()
     let back = state.compactBinding(in: navigation)
-    let revision = state.layoutRevision
-    state.changePresentation(to: .compact)
-    #expect(state.layoutRevision == revision)
+    let revision = state.containerSwapEpoch
+    state.changeContainerMode(to: .compactStack)
+    #expect(state.containerSwapEpoch == revision)
     back.wrappedValue = []
     #expect(navigation.nodesSelection != .discovery)
-    state.changePresentation(to: .regular) { nextRevision in
-      #expect(state.presentation == .compact)
-      #expect(state.layoutRevision == nextRevision)
+    state.changeContainerMode(to: .regularSplit) { nextRevision in
+      #expect(state.containerMode == .compactStack)
+      #expect(state.containerSwapEpoch == nextRevision)
     }
   }
 
   @Test(arguments: [false, true])
   func `replacement and clear reopen reject old root writes`(clearReopen: Bool) throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let contact = makeContact()
     navigation.nodesSelection = .contact(contact)
     let root = try #require(NodesNavigationState.root(in: navigation))
@@ -124,7 +125,7 @@ struct NodesNavigationStateTests {
   @Test(arguments: [false, true])
   func `payload refresh keeps history and explicit same root resets it`(fromWatchlist: Bool) throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let original = fromWatchlist ? makeRepeater(radioID: UUID(), name: "Ridge") : makeContact()
     if fromWatchlist {
       navigation.navigateToWatchlist(radioID: original.radioID)
@@ -157,7 +158,7 @@ struct NodesNavigationStateTests {
   @Test
   func `hidden radio invalidation never restores the root or descendants`() throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
     let root = try #require(NodesNavigationState.root(in: navigation))
@@ -174,7 +175,7 @@ struct NodesNavigationStateTests {
   @Test
   func `regular detail back changes only descendants`() {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .regular)
+    let state = NodesNavigationState(containerMode: .regularSplit)
     state.sidebarBinding().wrappedValue = [.blockedContacts]
     let contact = makeContact()
     navigation.navigateToContactDetail(contact)
@@ -187,7 +188,7 @@ struct NodesNavigationStateTests {
   @Test
   func `path cannot install another root or history belonging to another contact`() throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let contact = makeContact()
     let other = makeContact()
     navigation.navigateToContactDetail(contact)
@@ -201,7 +202,7 @@ struct NodesNavigationStateTests {
   @Test
   func `watchlist back restores the board before root back clears it`() throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let radioID = UUID()
     let repeater = makeRepeater(radioID: radioID, name: "Ridge")
     navigation.navigateToWatchlist(radioID: radioID)
@@ -230,7 +231,7 @@ struct NodesNavigationStateTests {
   @Test
   func `regular watchlist stays selected while a child pops and a sidebar contact replaces it`() {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .regular)
+    let state = NodesNavigationState(containerMode: .regularSplit)
     let radioID = UUID()
     let repeater = makeRepeater(radioID: radioID, name: "Ridge")
     navigation.navigateToWatchlist(radioID: radioID)
@@ -252,7 +253,7 @@ struct NodesNavigationStateTests {
   @Test
   func `same radio disconnect keeps the board and replacement clears it`() throws {
     let navigation = NavigationCoordinator()
-    let state = NodesNavigationState(presentation: .compact)
+    let state = NodesNavigationState(containerMode: .compactStack)
     let radioID = UUID()
     let repeater = makeRepeater(radioID: radioID, name: "Ridge")
     navigation.navigateToWatchlist(radioID: radioID)
@@ -266,10 +267,10 @@ struct NodesNavigationStateTests {
     #expect(navigation.nodesSelection?.contact?.id == repeater.id)
     #expect(state.detailPath(in: navigation) == [child, historyRoute(repeater)])
 
-    state.changePresentation(to: .regular)
+    state.changeContainerMode(to: .regularSplit)
     #expect(navigation.nodesSelection?.watchlistRadioID == radioID)
     #expect(state.detailPath(in: navigation) == [child, historyRoute(repeater)])
-    state.changePresentation(to: .compact)
+    state.changeContainerMode(to: .compactStack)
     #expect(state.compactPath(in: navigation) == [root, child, historyRoute(repeater)])
 
     navigation.clearPerRadioSelection()

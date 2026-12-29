@@ -33,11 +33,7 @@ public extension ConnectionManager {
 
   // MARK: - BLE Device Checks
 
-  /// Checks if a device is connected to the system by another app.
-  /// Returns false during auto-reconnect or when the device is already connected by us.
-  /// - Parameter deviceID: The UUID of the device to check
-  /// - Returns: `true` if device appears connected to another app
-  func isDeviceConnectedToOtherApp(_ deviceID: UUID) async -> Bool {
+  func classifySystemPeripheralLink(_ deviceID: UUID) async -> SystemPeripheralLinkState {
     let isAutoReconnecting = await stateMachine.isAutoReconnecting
     let smIsConnected = await stateMachine.isConnected
     let smConnectedDeviceID = await stateMachine.connectedDeviceID
@@ -45,7 +41,7 @@ public extension ConnectionManager {
     let allSystemConnected = await stateMachine.systemConnectedPeripheralIDs()
 
     logger.info(
-      "[OtherAppCheck] device=\(deviceID.uuidString.prefix(8)), " +
+      "[SystemLinkCheck] device=\(deviceID.uuidString.prefix(8)), " +
         "connectionState=\(String(describing: connectionState)), " +
         "isAutoReconnecting=\(isAutoReconnecting), " +
         "smIsConnected=\(smIsConnected), " +
@@ -55,15 +51,14 @@ public extension ConnectionManager {
         "allSystemConnected=\(allSystemConnected.map { String($0.uuidString.prefix(8)) })"
     )
 
-    // Don't check during auto-reconnect - that's our own connection
-    guard !isAutoReconnecting else { return false }
-
-    // Don't report our own connection as "another app" (state restoration may have completed)
-    if smIsConnected, smConnectedDeviceID == deviceID {
-      return false
+    guard systemConnected else { return .notConnectedToSystem }
+    if isAutoReconnecting
+      || (smIsConnected && smConnectedDeviceID == deviceID)
+      || isPairingInProgress
+      || (desiredRequest?.origin == .pairing && desiredRequest?.target == .bluetooth(deviceID)) {
+      return .ownedByThisProcessOrAccessoryDaemon
     }
-
-    return systemConnected
+    return .potentiallyHeldByOtherAppHint
   }
 
   // MARK: - BLE Scanning

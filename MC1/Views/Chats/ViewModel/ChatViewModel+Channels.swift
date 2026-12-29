@@ -104,7 +104,7 @@ extension ChatViewModel {
   func sendChannelMessage(text: String) async -> Bool {
     guard !text.isEmpty else { return true }
     guard let channel = currentChannel,
-          let queue = chatSendQueueServiceProvider() else {
+          let messageService else {
       return false
     }
 
@@ -112,19 +112,15 @@ extension ChatViewModel {
     let wasDetached = timeline.renderState.hasNewerMessages
 
     do {
-      let admission = try await queue.enqueueChannelMessage(
+      _ = try await messageService.enqueueChannelMessage(
         text: text,
-        to: channel,
-        localNodeName: connectedDeviceProvider()?.nodeName
+        to: channel
       ) { message in
         self.appendMessageIfNew(message)
         self.schedulePrefetchForMessage(message, isChannelMessage: true)
       }
       await reattachLiveTailIfDetached(wasDetached: wasDetached)
-      if case let .enqueueFailed(message, error) = admission {
-        await presentLocalEnqueueFailure(messageID: message.id, error: error)
-      }
-    } catch ChatSendQueueServiceError.notConnected {
+    } catch MessageServiceError.notConnected {
       return false
     } catch {
       errorMessage = error.userFacingMessage

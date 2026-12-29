@@ -88,11 +88,12 @@ class MCOImageChannelDraftTest {
 
     @Test
     fun oversizedBodyAndLongSenderNameExceedChannelBudgets() {
-        val tightGroup = assertIs<MCOImageChannelDraft.GroupText>(
+        val clampedGroup = assertIs<MCOImageChannelDraft.GroupText>(
             MCOImageChannelDraft.evaluate(sampleIm3, senderNameByteCount = 150, supportsChannelData = false),
         )
-        assertFalse(tightGroup.isSendable)
-        assertTrue(tightGroup.isOverLimit)
+        assertEquals(106, clampedGroup.maxBytes)
+        assertTrue(clampedGroup.isSendable)
+        assertFalse(clampedGroup.isOverLimit)
 
         val oversizedBody = "im3:" + "A".repeat(250)
         val oversizedLegacy = assertIs<MCOImageChannelDraft.Oversized>(

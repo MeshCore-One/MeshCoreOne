@@ -4,8 +4,7 @@ use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
     RecentlyBlockedMessageDto, TextRuleMatch, TextRulesConversation, TextRulesKey, TextRulesKind,
-    TextRulesOverride, TextRulesPreference, blob_uuid, check_finite, devices::query_device_opt,
-    rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
+    TextRulesPreference, blob_uuid, check_finite, rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
 };
 use meshcore::ContactType;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -40,114 +39,7 @@ pub struct ChannelTextRulesInput<'a> {
     pub is_reaction: bool,
 }
 
-pub(crate) fn parse_opt_override(raw: Option<String>) -> TextRulesOverride {
-    raw.as_deref()
-        .map_or(TextRulesOverride::Inherit, TextRulesOverride::parse)
-}
-
-pub(crate) const fn override_to_db(choice: TextRulesOverride) -> Option<&'static str> {
-    match choice {
-        TextRulesOverride::Inherit => None,
-        TextRulesOverride::On => Some("on"),
-        TextRulesOverride::Off => Some("off"),
-    }
-}
-
-#[cfg(feature = "apple-swiftdata-migration")]
-pub(crate) fn migration_override_to_db(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "inherit" {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-fn find_conversation_row_conn(
-    conn: &Connection,
-    kind: TextRulesKind,
-    key: TextRulesKey,
-) -> Result<Option<(String, Option<String>)>, StorageError> {
-    match kind {
-        TextRulesKind::DirectMessage => query_opt(
-            conn,
-            "SELECT COALESCE(NULLIF(TRIM(nickname), ''), name), text_rules_override
-             FROM contacts
-             WHERE radio_id = ?1 AND id = ?2 AND type_raw_value = ?3 LIMIT 1;",
-            params![
-                &key.radio_id[..],
-                &key.conversation_id[..],
-                ContactType::Chat.as_byte()
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ),
-        TextRulesKind::Room => query_opt(
-            conn,
-            "SELECT name, text_rules_override
-             FROM remote_node_sessions
-             WHERE radio_id = ?1 AND id = ?2 AND role_raw_value = ?3 LIMIT 1;",
-            params![
-                &key.radio_id[..],
-                &key.conversation_id[..],
-                REMOTE_NODE_ROLE_ROOM_SERVER
-            ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ),
-        _ => Ok(query_opt(
-            conn,
-            "SELECT channel_index, name, text_rules_override
-             FROM channels
-             WHERE radio_id = ?1 AND id = ?2 LIMIT 1;",
-            params![&key.radio_id[..], &key.conversation_id[..]],
-            |r| {
-                Ok((
-                    r.get::<_, u8>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )?
-        .and_then(|(idx, name, ovr)| {
-            (TextRulesKind::for_channel(idx, &name) == kind).then_some((name, ovr))
-        })),
-    }
-}
-
-fn table_for_kind(kind: TextRulesKind) -> (&'static str, StorageError) {
-    match kind {
-        TextRulesKind::DirectMessage => ("contacts", StorageError::ContactNotFound),
-        TextRulesKind::Room => (
-            "remote_node_sessions",
-            StorageError::RemoteNodeSessionNotFound,
-        ),
-        _ => ("channels", StorageError::ChannelNotFound),
-    }
-}
-
 impl SqliteStore {
-    pub fn set_text_rules_override(
-        &self,
-        choice: TextRulesOverride,
-        kind: TextRulesKind,
-        key: TextRulesKey,
-    ) -> Result<(), StorageError> {
-        self.with_write_tx(|tx| {
-            if query_device_opt(tx, "radio_id = ?1", &&key.radio_id[..])?.is_none() {
-                return Err(StorageError::DeviceNotFound);
-            }
-            let (table, not_found) = table_for_kind(kind);
-            if find_conversation_row_conn(tx, kind, key)?.is_none() {
-                return Err(not_found);
-            }
-            let sql = format!("UPDATE {table} SET text_rules_override = ?2 WHERE id = ?1;");
-            tx.execute(
-                &sql,
-                params![&key.conversation_id[..], override_to_db(choice)],
-            )?;
-            Ok(())
-        })
-    }
-
     pub fn admit_channel_text_rules(
         &self,
         input: &ChannelTextRulesInput<'_>,
@@ -166,20 +58,14 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let row = query_opt(
                 tx,
-                "SELECT id, name, text_rules_override
+                "SELECT id, name
                  FROM channels WHERE radio_id = ?1 AND channel_index = ?2 LIMIT 1;",
                 params![&radio_id[..], channel_index],
-                |r| {
-                    Ok((
-                        blob_uuid(r, 0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                },
+                |r| Ok((blob_uuid(r, 0)?, r.get::<_, String>(1)?)),
             )?;
-            let (conv_id, channel_name, raw_override) = match row {
-                Some((id, name, ovr)) => (Some(id), Some(name), parse_opt_override(ovr)),
-                None => (None, None, TextRulesOverride::Inherit),
+            let (conv_id, channel_name) = match row {
+                Some((id, name)) => (Some(id), Some(name)),
+                None => (None, None),
             };
 
             if has_recently_blocked_tx(
@@ -204,7 +90,6 @@ impl SqliteStore {
                     kind,
                     conversation_id: conv_id,
                     recorded_conversation_id: conv_id,
-                    text_rules_override: raw_override,
                     sender_prefix: None,
                     sender_timestamp,
                     wire_text_type,
@@ -261,7 +146,7 @@ fn query_text_rules_conversations_conn(
 
     for &rid in ordered_radios {
         let radio_name = names_by_radio.get(&rid).cloned().unwrap_or_default();
-        let mut push = |conversation_id, c_kind, name, ovr: Option<String>| {
+        let mut push = |conversation_id, c_kind, name| {
             out.push(TextRulesConversation {
                 key: TextRulesKey {
                     radio_id: rid,
@@ -270,33 +155,25 @@ fn query_text_rules_conversations_conn(
                 kind: c_kind,
                 name,
                 radio_name: radio_name.clone(),
-                text_rules_override: parse_opt_override(ovr),
             });
         };
         if wants_channel {
-            for (idx, name, cid, ovr) in query_all(
+            for (idx, name, cid) in query_all(
                 conn,
-                "SELECT channel_index, name, id, text_rules_override FROM channels WHERE radio_id = ?1;",
+                "SELECT channel_index, name, id FROM channels WHERE radio_id = ?1;",
                 [&rid[..]],
-                |r| {
-                    Ok((
-                        r.get::<_, u8>(0)?,
-                        r.get::<_, String>(1)?,
-                        blob_uuid(r, 2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                },
+                |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?, blob_uuid(r, 2)?)),
             )? {
                 let c_kind = TextRulesKind::for_channel(idx, &name);
                 if kind.is_none() || kind == Some(c_kind) {
-                    push(cid, c_kind, name, ovr);
+                    push(cid, c_kind, name);
                 }
             }
         }
         if wants_dm {
-            for (name, nick, cid, ovr) in query_all(
+            for (name, nick, cid) in query_all(
                 conn,
-                "SELECT name, nickname, id, text_rules_override
+                "SELECT name, nickname, id
                  FROM contacts
                  WHERE radio_id = ?1 AND type_raw_value = ?2;",
                 params![&rid[..], ContactType::Chat.as_byte()],
@@ -305,7 +182,6 @@ fn query_text_rules_conversations_conn(
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<String>>(1)?,
                         blob_uuid(r, 2)?,
-                        r.get::<_, Option<String>>(3)?,
                     ))
                 },
             )? {
@@ -313,26 +189,19 @@ fn query_text_rules_conversations_conn(
                     cid,
                     TextRulesKind::DirectMessage,
                     nick.filter(|n| !n.trim().is_empty()).unwrap_or(name),
-                    ovr,
                 );
             }
         }
         if wants_room {
-            for (name, sid, ovr) in query_all(
+            for (name, sid) in query_all(
                 conn,
-                "SELECT name, id, text_rules_override
+                "SELECT name, id
                  FROM remote_node_sessions
                  WHERE radio_id = ?1 AND role_raw_value = ?2;",
                 params![&rid[..], REMOTE_NODE_ROLE_ROOM_SERVER],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        blob_uuid(r, 1)?,
-                        r.get::<_, Option<String>>(2)?,
-                    ))
-                },
+                |r| Ok((r.get::<_, String>(0)?, blob_uuid(r, 1)?)),
             )? {
-                push(sid, TextRulesKind::Room, name, ovr);
+                push(sid, TextRulesKind::Room, name);
             }
         }
     }
@@ -396,10 +265,10 @@ fn map_recently_blocked_row(row: &Row<'_>) -> Result<RecentlyBlockedMessageDto, 
 pub(crate) fn delete_outgoing_reactions_cascade_tx(
     tx: &Transaction<'_>,
     seed_target_ids: &[UuidBytes],
-) -> Result<usize, StorageError> {
+) -> Result<Vec<UuidBytes>, StorageError> {
     let mut stack = seed_target_ids.to_vec();
     let mut visited = BTreeSet::new();
-    let mut deleted = 0usize;
+    let mut deleted = Vec::new();
     while let Some(target_id) = stack.pop() {
         if !visited.insert(target_id) {
             continue;
@@ -412,7 +281,9 @@ pub(crate) fn delete_outgoing_reactions_cascade_tx(
         )?;
         for child_id in child_ids {
             stack.push(child_id);
-            deleted += tx.execute("DELETE FROM messages WHERE id = ?1;", [&child_id[..]])?;
+            if tx.execute("DELETE FROM messages WHERE id = ?1;", [&child_id[..]])? > 0 {
+                deleted.push(child_id);
+            }
         }
     }
     Ok(deleted)
@@ -491,26 +362,14 @@ impl SqliteStore {
         })
     }
 
-    pub fn has_recently_blocked_messages(
-        &self,
-        radio_id: UuidBytes,
-        conversation_id: UuidBytes,
-    ) -> Result<bool, StorageError> {
+    pub fn count_recently_blocked_messages(&self) -> Result<i64, StorageError> {
         self.with_read(|conn| {
-            query_exists(
-                conn,
-                "SELECT EXISTS(SELECT 1 FROM recently_blocked_messages WHERE radio_id = ?1 AND conversation_id = ?2);",
-                params![&radio_id[..], &conversation_id[..]],
+            Ok(
+                conn.query_row("SELECT COUNT(*) FROM recently_blocked_messages;", [], |r| {
+                    r.get(0)
+                })?,
             )
         })
-    }
-
-    pub fn record_recently_blocked_message(
-        &self,
-        entry: &RecentlyBlockedMessageDto,
-    ) -> Result<bool, StorageError> {
-        check_finite(entry.arrived_at, "arrived_at")?;
-        self.with_write_tx(|tx| record_recently_blocked_message_tx(tx, entry))
     }
 }
 
@@ -602,7 +461,6 @@ pub(crate) struct TextRuleEvaluation<'a> {
     pub kind: TextRulesKind,
     pub conversation_id: Option<UuidBytes>,
     pub recorded_conversation_id: Option<UuidBytes>,
-    pub text_rules_override: TextRulesOverride,
     pub sender_prefix: Option<&'a [u8]>,
     pub sender_timestamp: u32,
     pub wire_text_type: u8,
@@ -631,7 +489,7 @@ pub(crate) fn evaluate_and_record_text_rule_tx(
         radio_id: eval.radio_id,
         conversation_id,
     });
-    if !pref.effective(eval.kind, key, eval.text_rules_override) {
+    if !pref.effective(eval.kind, key) {
         return Ok(None);
     }
     let (match_sender, display_sender, contact_id) = resolve_sender(tx)?;

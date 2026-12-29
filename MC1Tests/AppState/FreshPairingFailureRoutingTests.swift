@@ -60,16 +60,4 @@ struct FreshPairingFailureRoutingTests {
     #expect(sut.connectionFailedMessage == L10n.Onboarding.DeviceScan.Error.connectionFailed)
     #expect(sut.showingConnectionFailedAlert == true)
   }
-
-  @Test
-  func `fresh-pair other-app failure routes to the other-app warning`() {
-    let sut = ConnectionUIState()
-    let deviceID = UUID()
-
-    sut.presentFreshPairingFailure(.deviceConnectedToOtherApp(deviceID: deviceID))
-
-    #expect(sut.otherAppWarningDeviceID == deviceID)
-    #expect(sut.pairingFailureKind == nil)
-    #expect(sut.showingConnectionFailedAlert == false)
-  }
 }

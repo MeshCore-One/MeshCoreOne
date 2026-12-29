@@ -5,12 +5,11 @@ import Testing
 
 @Suite("BLEStateMachine production operation lifetimes")
 struct BLEStateMachineReliabilityTests {
-  @Test(arguments: [false, true], [false, true])
-  func `cancelled queued writer cannot strand its successor`(paced: Bool, firstTimesOut: Bool) async throws {
+  @Test(arguments: [false, true])
+  func `cancelled queued writer cannot strand its successor`(firstTimesOut: Bool) async throws {
     let harness = BLETransportHarness()
     let clock = BLETestOperationClock()
-    let pacing: TimeInterval = paced ? 1 : 0
-    let machine = BLEStateMachine(writePacingDelay: pacing, centralManager: harness.central, operationClock: clock.clock)
+    let machine = BLEStateMachine(centralManager: harness.central, operationClock: clock.clock)
     _ = try await harness.connect(machine)
 
     let first = Task { await result { try await machine.send(Data([1])) } }
@@ -28,11 +27,6 @@ struct BLEStateMachineReliabilityTests {
     }
     let cancelledResult = await cancelled.value
     #expect(cancelledResult.isCancellation)
-    if paced {
-      // The cancelled writer must hand its pacing obligation to the successor.
-      _ = await harness.awaitCondition { clock.sleeperCount == 1 }
-      clock.advance(by: .seconds(pacing))
-    }
     let issued = await harness.awaitCondition { harness.writePayloads == [Data([1]), Data([3])] }
     #expect(issued, "The successor must issue without unrelated traffic or teardown")
     if issued {
@@ -119,57 +113,6 @@ struct BLEStateMachineReliabilityTests {
     #expect(await successor.value.isSuccess)
     clock.advance(by: .seconds(1))
     #expect(await machine.currentPhase.kind == .idle)
-    await machine.shutdown()
-  }
-
-  @Test
-  func `cancelled write-command sender cannot write when readiness arrives`() async throws {
-    let harness = BLETransportHarness(supportsWriteWithoutResponse: true)
-    let machine = BLEStateMachine(centralManager: harness.central)
-    _ = try await harness.connect(machine)
-    let observation = OutcomeObservation()
-    let sender = Task {
-      let outcome = await result { try await machine.sendWithoutResponse(Data([1])) }
-      await observation.record(outcome)
-      return outcome
-    }
-    try #require(await harness.awaitCondition { await machine.isAwaitingWriteWithoutResponseReady })
-    sender.cancel()
-    harness.isReadyToWrite = true
-    let bridge = await machine.delegateHandler
-    bridge.peripheralIsReady(toSendWriteWithoutResponse: harness.peripheral)
-    let cancelled = await harness.awaitCondition { await observation.outcome != nil }
-    #expect(cancelled)
-    if !cancelled { await machine.shutdown() }
-    #expect(await sender.value.isCancellation)
-    #expect(harness.writePayloads.isEmpty)
-    await machine.shutdown()
-  }
-
-  @Test
-  func `cancelled dequeued writer forwards pacing to the queued successor`() async throws {
-    let harness = BLETransportHarness()
-    let clock = BLETestOperationClock()
-    let machine = BLEStateMachine(writePacingDelay: 1, centralManager: harness.central, operationClock: clock.clock)
-    _ = try await harness.connect(machine)
-    let first = Task { await result { try await machine.send(Data([1])) } }
-    try #require(await harness.awaitCondition { harness.writePayloads.count == 1 && clock.sleeperCount == 1 })
-    let cancelled = Task { await result { try await machine.send(Data([2])) } }
-    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 })
-    let successor = Task { await result { try await machine.send(Data([3])) } }
-    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 2 })
-    await harness.acknowledge(machine)
-    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 && clock.sleeperCount == 1 })
-    cancelled.cancel()
-    #expect(await cancelled.value.isCancellation)
-    let handedOff = await harness.awaitCondition { clock.sleeperCount == 1 }
-    #expect(handedOff)
-    if handedOff { clock.advance(by: .seconds(1)) }
-    let issued = await harness.awaitCondition { harness.writePayloads == [Data([1]), Data([3])] }
-    #expect(issued)
-    if issued { await harness.acknowledge(machine) } else { await machine.shutdown() }
-    #expect(await first.value.isSuccess)
-    #expect(await successor.value.isSuccess)
     await machine.shutdown()
   }
 

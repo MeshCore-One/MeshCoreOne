@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite(.serialized)
@@ -11,8 +12,7 @@ struct SimulatorRustRuntimeTests {
     let env = try TestRustRuntime()
     defer { env.shutdown() }
 
-    let mode = await MainActor.run { SimulatorConnectionMode() }
-    let importResult = try await mode.seedRuntime(env.host)
+    let importResult = try await SimulatorConnectionMode.seedRuntime(env.host)
     #expect(importResult.counts[.devices]?.inserted == 1)
     #expect(importResult.counts[.contacts]?.inserted == MockDataProvider.contacts.count)
     #expect(importResult.counts[.channels]?.inserted == MockDataProvider.channels.count)
@@ -98,9 +98,8 @@ struct SimulatorRustRuntimeTests {
     let env = try TestRustRuntime()
     defer { env.shutdown() }
 
-    let mode = await MainActor.run { SimulatorConnectionMode() }
     let firstNow = Date(timeIntervalSince1970: 1_700_000_000)
-    try await mode.seedRuntime(env.host, now: firstNow)
+    try await SimulatorConnectionMode.seedRuntime(env.host, now: firstNow)
 
     let store = RustDataStore(host: env.host)
     let avatarBytes = Data(repeating: 0xCD, count: 16)
@@ -115,7 +114,7 @@ struct SimulatorRustRuntimeTests {
       limit: 200
     ).count
 
-    let secondResult = try await mode.seedRuntime(env.host, now: firstNow.addingTimeInterval(3600))
+    let secondResult = try await SimulatorConnectionMode.seedRuntime(env.host, now: firstNow.addingTimeInterval(3600))
     #expect(secondResult.totalInserted == 0)
 
     #expect(try await store.fetchContactAvatar(publicKey: alice.publicKey) == avatarBytes)

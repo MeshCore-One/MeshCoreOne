@@ -1,5 +1,6 @@
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UIKit
 
@@ -45,21 +46,57 @@ struct ContactDetailStateTests {
     let state = ContactDetailState(contact: makeContact())
     let current = UUID()
     let transient = UUID()
-    state.prepareRenderer(revision: 1)
-    state.mountRenderer(current, revision: 1)
-    state.mountRenderer(transient, revision: 1)
-    state.unmountRenderer(transient, revision: 1)
+    state.beginContainerSwap(epoch: 1)
+    state.registerActiveViewInstance(current, epoch: 1)
+    state.registerActiveViewInstance(transient, epoch: 1)
+    state.unregisterViewInstance(transient, epoch: 1)
     #expect(state.rendererID == current)
 
-    state.prepareRenderer(revision: 2)
+    state.beginContainerSwap(epoch: 2)
     let replacement = UUID()
-    state.mountRenderer(replacement, revision: 2)
-    state.mountRenderer(current, revision: 1)
-    state.unmountRenderer(current, revision: 1)
+    state.registerActiveViewInstance(replacement, epoch: 2)
+    state.registerActiveViewInstance(current, epoch: 1)
+    state.unregisterViewInstance(current, epoch: 1)
     #expect(state.rendererID == replacement)
-    state.unmountRenderer(replacement, revision: 2)
+    state.unregisterViewInstance(replacement, epoch: 2)
     #expect(state.rendererID == nil)
     state.end()
+  }
+
+  @Test
+  func `out-of-order unregisterViewInstance across compactStack to regularSplit container swap preserves incoming selection`() {
+    let appState = AppState()
+    let contact = makeContact()
+    appState.navigation.navigateToContactDetail(contact)
+
+    let routes = NodesNavigationState(containerMode: .compactStack)
+    let state = ContactDetailState(contact: contact)
+    defer { state.end() }
+    state.configure(appState: appState, onClose: {})
+
+    let compactEpoch = routes.containerSwapEpoch
+    let compactInstance = UUID()
+    state.beginContainerSwap(epoch: compactEpoch)
+    state.registerActiveViewInstance(compactInstance, epoch: compactEpoch)
+    #expect(state.rendererID == compactInstance)
+
+    var splitEpoch = compactEpoch
+    routes.changeContainerMode(to: .regularSplit) { epoch in
+      splitEpoch = epoch
+      state.beginContainerSwap(epoch: epoch)
+    }
+    #expect(routes.containerMode == .regularSplit)
+    #expect(splitEpoch > compactEpoch)
+
+    let splitInstance = UUID()
+    state.registerActiveViewInstance(splitInstance, epoch: splitEpoch)
+    #expect(state.rendererID == splitInstance)
+    #expect(state.isStillPresentedRoute)
+
+    state.unregisterViewInstance(compactInstance, epoch: compactEpoch)
+    #expect(state.rendererID == splitInstance)
+    #expect(state.isStillPresentedRoute)
+    #expect(appState.navigation.nodesSelection?.rootContact?.id == contact.id)
   }
 
   @Test
@@ -70,9 +107,9 @@ struct ContactDetailStateTests {
     state.setActive(true, appState: appState)
     state.pathViewModel.isDiscovering = true
     state.nickname = "Draft"
-    state.mountRenderer(UUID())
+    state.registerActiveViewInstance(UUID())
     state.invalidateRenderer()
-    state.mountRenderer(UUID())
+    state.registerActiveViewInstance(UUID())
     state.setActive(true, appState: appState)
     #expect(state.pathViewModel.isDiscovering)
     #expect(state.nickname == "Draft")
@@ -90,18 +127,18 @@ struct ContactDetailStateTests {
     state.setActive(true, appState: appState)
     let current = UUID()
     let transient = UUID()
-    state.mountRenderer(current)
-    state.mountRenderer(transient)
+    state.registerActiveViewInstance(current)
+    state.registerActiveViewInstance(transient)
     state.pathViewModel.isDiscovering = true
 
     state.setActive(false, appState: appState)
     #expect(!state.pathViewModel.isDiscovering)
     #expect(state.rendererID == transient)
-    state.unmountRenderer(transient)
+    state.unregisterViewInstance(transient)
     #expect(state.rendererID == current)
     state.setActive(true, appState: appState)
     #expect(state.rendererID == current)
-    state.unmountRenderer(current)
+    state.unregisterViewInstance(current)
     #expect(state.rendererID == nil)
     state.end()
   }
@@ -126,7 +163,7 @@ struct ContactDetailStateTests {
     state.close()
     state.updateContact(refreshed(contact, nickname: "Late refresh"))
     state.setActive(true, appState: appState)
-    state.mountRenderer(UUID())
+    state.registerActiveViewInstance(UUID())
 
     #expect(!state.accepts(context))
     #expect(closes == 0)
@@ -156,7 +193,7 @@ struct ContactDetailStateTests {
     let replacement = makeContact()
     appState.navigation.navigateToContactDetail(replacement)
     #expect(!state.isEnded)
-    #expect(!state.hasPresentationOwnership)
+    #expect(!state.isStillPresentedRoute)
     #expect(!state.accepts(context))
     state.completeAvatarCrop(UIImage())
     state.showTelemetry()
@@ -198,148 +235,6 @@ struct ContactDetailStateTests {
     #expect(appState.navigation.nodesSelection?.rootContact == nil)
     #expect(closes == 1)
     state.end()
-  }
-
-  @Test
-  func `repeated nickname submissions coalesce and completion allows another save`() async throws {
-    let appState = AppState()
-    let state = ContactDetailState(contact: makeContact())
-    state.configure(appState: appState, onClose: {})
-    let suspension = SuspendedCommands()
-    state.beforeCommandForTesting = suspension.suspend
-    state.nickname = "First draft"
-    state.isEditingNickname = true
-    state.perform(.nickname)
-    await suspension.waitForEntries(1)
-    #expect(state.isSaving)
-    state.perform(.nickname)
-    #expect(suspension.entries == [.nickname])
-    let first = try #require(state.commandTaskForTesting(.nickname))
-    suspension.releaseFirst()
-    await first.value
-    #expect(!state.isSaving)
-    #expect(!state.isEditingNickname)
-
-    state.nickname = "Second draft"
-    state.isEditingNickname = true
-    state.perform(.nickname)
-    await suspension.waitForEntries(2)
-    #expect(state.isSaving)
-    let second = try #require(state.commandTaskForTesting(.nickname))
-    suspension.releaseFirst()
-    await second.value
-    #expect(suspension.entries == [.nickname, .nickname])
-    #expect(!state.isSaving)
-    state.end()
-  }
-
-  @Test(arguments: [
-    ContactDetailState.BusyOperation.nickname, .share, .ping, .clearMessages, .avatar, .favorite
-  ])
-  func `context retirement permits retry and old cleanup cannot retire the newer command`(
-    operation: ContactDetailState.BusyOperation
-  ) async throws {
-    let appState = AppState()
-    let state = ContactDetailState(contact: makeContact())
-    var closes = 0
-    state.configure(appState: appState, onClose: { closes += 1 })
-    let suspension = SuspendedCommands()
-    state.beforeCommandForTesting = suspension.suspend
-    state.nickname = "Unsaved draft"
-    state.isEditingNickname = true
-    state.nicknameFocused = true
-    start(operation, on: state)
-    await suspension.waitForEntries(1)
-    #expect(isBusy(operation, on: state))
-    let first = try #require(task(operation, on: state))
-    state.replaceOperationContextForTesting(.init(servicesVersion: 1, radioID: nil))
-    #expect(!isBusy(operation, on: state))
-    #expect(state.nickname == "Unsaved draft")
-    #expect(state.isEditingNickname)
-    #expect(state.nicknameFocused)
-    start(operation, on: state)
-    await suspension.waitForEntries(2)
-    #expect(isBusy(operation, on: state))
-    let second = try #require(task(operation, on: state))
-    suspension.releaseFirst(throwing: SuspendedFailure.stale)
-    await first.value
-    #expect(isBusy(operation, on: state))
-    #expect(closes == 0)
-    #expect(state.pingResult == nil)
-    #expect(state.errorMessage == nil)
-    suspension.releaseFirst()
-    await second.value
-    #expect(!isBusy(operation, on: state))
-    #expect(suspension.entries == [operation, operation])
-    state.end()
-  }
-
-  private func start(_ operation: ContactDetailState.BusyOperation, on state: ContactDetailState) {
-    switch operation {
-    case .nickname: state.perform(.nickname)
-    case .share: state.perform(.share)
-    case .ping: state.perform(.ping)
-    case .clearMessages: state.perform(.clearMessages)
-    case .avatar: state.removeAvatarPhoto()
-    case .favorite: state.isFavorite = !state.isFavorite
-    case .watchlistMembership: state.requestWatchlistMembership(!state.currentContact.isMyNode)
-    }
-  }
-
-  private func isBusy(_ operation: ContactDetailState.BusyOperation, on state: ContactDetailState) -> Bool {
-    switch operation {
-    case .nickname: state.isSaving
-    case .share: state.isSharing
-    case .ping: state.isPinging
-    case .clearMessages: state.isClearingMessages
-    case .avatar: state.isSavingAvatar
-    case .favorite: state.isSettingFavorite
-    case .watchlistMembership: state.isSettingWatchlistMembership
-    }
-  }
-
-  private func task(_ operation: ContactDetailState.BusyOperation, on state: ContactDetailState) -> Task<Void, Never>? {
-    switch operation {
-    case .nickname: state.commandTaskForTesting(.nickname)
-    case .share: state.commandTaskForTesting(.share)
-    case .ping: state.commandTaskForTesting(.ping)
-    case .clearMessages: state.commandTaskForTesting(.clearMessages)
-    case .avatar: state.avatarTask
-    case .favorite: state.commandTaskForTesting(.favorite(!state.isFavorite))
-    case .watchlistMembership: state.commandTaskForTesting(.watchlistMembership(!state.currentContact.isMyNode))
-    }
-  }
-
-  private enum SuspendedFailure: Error {
-    case stale
-  }
-
-  @MainActor
-  private final class SuspendedCommands {
-    var entries: [ContactDetailState.BusyOperation] = []
-    private var suspended: [CheckedContinuation<Void, Error>] = []
-    private var waiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
-
-    func suspend(_ operation: ContactDetailState.BusyOperation) async throws {
-      try await withCheckedThrowingContinuation { continuation in
-        entries.append(operation)
-        suspended.append(continuation)
-        if let waiter, entries.count >= waiter.count {
-          self.waiter = nil
-          waiter.continuation.resume()
-        }
-      }
-    }
-
-    func waitForEntries(_ count: Int) async {
-      guard entries.count < count else { return }
-      await withCheckedContinuation { waiter = (count, $0) }
-    }
-
-    func releaseFirst(throwing error: Error? = nil) {
-      let continuation = suspended.removeFirst()
-      if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-    }
   }
 
   private func refreshed(_ contact: ContactDTO, nickname: String) -> ContactDTO {

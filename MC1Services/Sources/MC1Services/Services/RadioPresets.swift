@@ -121,13 +121,13 @@ public enum RadioPresets {
 
   public static func matchingPresets(
     frequencyKHz: UInt32,
-    bandwidthKHz: UInt32,
+    bandwidthHz: UInt32,
     spreadingFactor: UInt8,
     codingRate: UInt8
   ) -> [RadioPreset] {
     matchingRadioPresetIds(
       frequencyKhz: frequencyKHz,
-      bandwidthHz: bandwidthKHz,
+      bandwidthHz: bandwidthHz,
       spreadingFactor: spreadingFactor,
       codingRate: codingRate
     ).compactMap { byID[$0] }
@@ -135,7 +135,7 @@ public enum RadioPresets {
 
   public static func resolvedPreset(
     frequencyKHz: UInt32,
-    bandwidthKHz: UInt32,
+    bandwidthHz: UInt32,
     spreadingFactor: UInt8,
     codingRate: UInt8,
     preferredID: String?,
@@ -143,7 +143,7 @@ public enum RadioPresets {
   ) -> RadioPreset? {
     guard let id = resolveRadioPresetId(
       frequencyKhz: frequencyKHz,
-      bandwidthHz: bandwidthKHz,
+      bandwidthHz: bandwidthHz,
       spreadingFactor: spreadingFactor,
       codingRate: codingRate,
       preferredId: preferredID,
@@ -154,13 +154,13 @@ public enum RadioPresets {
 
   public static func matchingPreset(
     frequencyKHz: UInt32,
-    bandwidthKHz: UInt32,
+    bandwidthHz: UInt32,
     spreadingFactor: UInt8,
     codingRate: UInt8
   ) -> RadioPreset? {
     resolvedPreset(
       frequencyKHz: frequencyKHz,
-      bandwidthKHz: bandwidthKHz,
+      bandwidthHz: bandwidthHz,
       spreadingFactor: spreadingFactor,
       codingRate: codingRate,
       preferredID: nil,

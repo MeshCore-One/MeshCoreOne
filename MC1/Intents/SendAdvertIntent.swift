@@ -53,27 +53,12 @@ struct SendAdvertIntent: AppIntent {
     }
   }
 
-  /// Maps any error from the send onto the localized `IntentError` surface so
-  /// Siri never speaks a raw error. The service layer rewraps only
-  /// `MeshCoreError`, so a mid-advert radio drop can surface a raw transport
-  /// error here; anything unrecognized maps to the generic advert failure.
   static func mapToIntentError(_ error: Error) -> IntentError {
     switch error {
     case let intentError as IntentError: intentError
-    case let advertError as AdvertisementError: mapToIntentError(advertError)
+    case MeshCoreError.notConnected: .notConnected
     case let meshError as MeshCoreError: .sessionError(meshError)
     default: .advertFailed
-    }
-  }
-
-  /// Maps the advert service's errors onto the localized `IntentError` surface.
-  /// Typed and exhaustive so an unexpected case can't silently collapse to the
-  /// wrong message; `.sendFailed` and `.invalidResponse` share one user line.
-  static func mapToIntentError(_ error: AdvertisementError) -> IntentError {
-    switch error {
-    case .notConnected: .notConnected
-    case let .sessionError(meshError): .sessionError(meshError)
-    case .sendFailed, .invalidResponse: .advertFailed
     }
   }
 }

@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatCoordinator")
@@ -20,7 +21,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `append adds a new message and bumps renderStateID`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let radioID = UUID()
     let contactID = UUID()
     let message = MessageDTO.testDirectMessage(radioID: radioID, contactID: contactID)
@@ -36,7 +37,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `append is idempotent on duplicate id`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let message = MessageDTO.testDirectMessage()
     _ = coordinator.append(message)
 
@@ -51,7 +52,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `update no-ops on missing id`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let renderIDBefore = coordinator.renderStateID
 
     coordinator.update(messageID: UUID()) { dto in
@@ -64,7 +65,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `update mutates an existing message in place and bumps renderStateID`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let message = MessageDTO.testDirectMessage(text: "before")
     _ = coordinator.append(message)
     let renderIDBefore = coordinator.renderStateID
@@ -79,7 +80,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `scheduleBake fires renderStateInvalidated when setRenderState rejects stale build`() async {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let message = MessageDTO.testDirectMessage()
     _ = coordinator.append(message)
 
@@ -128,7 +129,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `setRenderState returns false on stale capturedID`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let staleID = coordinator.renderStateID
     _ = coordinator.append(MessageDTO.testDirectMessage())
 
@@ -143,7 +144,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `setRenderState applies when capturedID matches`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let currentID = coordinator.renderStateID
 
     let applied = coordinator.setRenderState(
@@ -157,7 +158,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `enqueueReload unions IDs into pendingReloadIDs`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let id1 = UUID()
     let id2 = UUID()
 
@@ -233,7 +234,7 @@ struct ChatCoordinatorTests {
   /// (`userInitiated: true`) is allowed to downgrade `.failed → .pending`.
   @Test
   func `applyStatusUpdate blocks .failed -> .pending unless userInitiated`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let message = MessageDTO.testDirectMessage(status: .pending)
     _ = coordinator.append(message)
 
@@ -250,8 +251,50 @@ struct ChatCoordinatorTests {
   }
 
   @Test
+  func `cancelled queued performWindowOperation throws immediately without breaking mutual exclusion`() async throws {
+    let coordinator = ChatCoordinator.makeTestFixture()
+    let (gateStream, gate) = AsyncStream<Void>.makeStream()
+    let (enteredStream, entered) = AsyncStream<Void>.makeStream()
+    var order: [String] = []
+
+    let first = Task { @MainActor in
+      try await coordinator.performWindowOperation {
+        order.append("first-start")
+        entered.yield()
+        entered.finish()
+        for await _ in gateStream {}
+        order.append("first-end")
+      }
+    }
+    for await _ in enteredStream {}
+
+    let cancelled = Task { @MainActor in
+      try await coordinator.performWindowOperation {
+        order.append("cancelled-ran")
+      }
+    }
+    let third = Task { @MainActor in
+      try await coordinator.performWindowOperation {
+        order.append("third-ran")
+      }
+    }
+    await Task.yield()
+
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) {
+      try await cancelled.value
+    }
+    #expect(order == ["first-start"])
+
+    gate.finish()
+    try await first.value
+    try await third.value
+    #expect(order == ["first-start", "first-end", "third-ran"])
+  }
+
+  @Test
   func `phase transitions advance from uninitialized to loading to loaded and remain idempotent`() {
-    let loadingFlow = ChatCoordinator.makeForTesting()
+    let loadingFlow = ChatCoordinator.makeTestFixture()
     #expect(loadingFlow.renderState.phase == .uninitialized)
 
     let beforeBegin = loadingFlow.renderStateID
@@ -274,17 +317,17 @@ struct ChatCoordinatorTests {
     #expect(loadingFlow.renderState.phase == .loaded)
     #expect(loadingFlow.renderStateID == whileLoaded)
 
-    let directLoaded = ChatCoordinator.makeForTesting()
+    let directLoaded = ChatCoordinator.makeTestFixture()
     let beforeMark = directLoaded.renderStateID
     directLoaded.markLoaded()
     #expect(directLoaded.renderState.phase == .loaded)
     #expect(directLoaded.renderStateID == beforeMark &+ 1)
 
-    let replacedNonEmpty = ChatCoordinator.makeForTesting()
+    let replacedNonEmpty = ChatCoordinator.makeTestFixture()
     replacedNonEmpty.replaceAll([MessageDTO.testDirectMessage()])
     #expect(replacedNonEmpty.renderState.phase == .loaded)
 
-    let replacedEmpty = ChatCoordinator.makeForTesting()
+    let replacedEmpty = ChatCoordinator.makeTestFixture()
     replacedEmpty.beginLoading()
     replacedEmpty.replaceAll([])
     #expect(replacedEmpty.renderState.phase == .loaded)
@@ -345,7 +388,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `interactive owner supersedes prime and drops stale mutations and bakes`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let primeOwner = TestOwner()
     let interactiveOwner = TestOwner()
     let seeded = MessageDTO.testDirectMessage(text: "seeded")
@@ -402,7 +445,7 @@ struct ChatCoordinatorTests {
 
   @Test
   func `releaseOwner vacates slot for prime without letting a superseded owner evict successor`() {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let ownerA = TestOwner()
     let ownerB = TestOwner()
     let primeOwner = TestOwner()

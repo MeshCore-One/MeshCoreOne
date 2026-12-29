@@ -1,14 +1,15 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
 final class ConnectionLinkSwitchHarness {
   let appState: AppState
   let device: DeviceDTO
-  let bluetooth: ConnectionTestRadioTransport
-  let wifi: ConnectionTestRadioTransport
+  let bluetooth: TestRadioTransport
+  let wifi: TestRadioTransport
   let pairing: MockAccessorySetupKitService
   let initialBluetoothAttempts: Int
   let initialWiFiAttempts: Int
@@ -24,8 +25,8 @@ final class ConnectionLinkSwitchHarness {
   }
 
   private init(
-    appState: AppState, device: DeviceDTO, bluetooth: ConnectionTestRadioTransport,
-    wifi: ConnectionTestRadioTransport, pairing: MockAccessorySetupKitService,
+    appState: AppState, device: DeviceDTO, bluetooth: TestRadioTransport,
+    wifi: TestRadioTransport, pairing: MockAccessorySetupKitService,
     initialBluetoothAttempts: Int, initialWiFiAttempts: Int, sessionClock: TestClock?,
     radios: RadioObserver, defaults: UserDefaults, suite: String
   ) {
@@ -48,15 +49,20 @@ final class ConnectionLinkSwitchHarness {
     wifiHost: String? = nil,
     wifiPort: UInt16 = ConnectionMethod.defaultWiFiPort,
     foreignWiFiRadio: Bool = false,
-    sessionClock: TestClock? = nil
+    sessionClock: TestClock? = nil,
+    extraDevices: [DeviceDTO] = []
   ) async throws -> ConnectionLinkSwitchHarness {
     let suite = "test.linkswitch.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let bridgeClock: any RustBridgeClock = sessionClock.map(TestClockRustBridgeAdapter.init) ?? SystemRustBridgeClock()
-    let container = try PersistenceStore.createContainer(inMemory: true, clock: bridgeClock)
     let publicKey = Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize)
-    let bluetooth = ConnectionTestRadioTransport(publicKey: publicKey)
-    let wifi = ConnectionTestRadioTransport(
+    var methods: [ConnectionMethod] = []
+    if let peripheralID { methods.append(.bluetooth(peripheralUUID: peripheralID, displayName: nil)) }
+    if let wifiHost { methods.append(.wifi(host: wifiHost, port: wifiPort, displayName: nil)) }
+    let seed = makeDevice(id: peripheralID ?? UUID(), publicKey: publicKey, methods: methods)
+    let container = try TestRustSeed.openContainer(devices: [seed] + extraDevices, clock: bridgeClock)
+    let bluetooth = TestRadioTransport(publicKey: publicKey)
+    let wifi = TestRadioTransport(
       publicKey: foreignWiFiRadio ? Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize) : publicKey
     )
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
@@ -67,11 +73,6 @@ final class ConnectionLinkSwitchHarness {
       pairing: pairing,
       makeWiFiTransport: { wifi }
     )
-    var methods: [ConnectionMethod] = []
-    if let peripheralID { methods.append(.bluetooth(peripheralUUID: peripheralID, displayName: nil)) }
-    if let wifiHost { methods.append(.wifi(host: wifiHost, port: wifiPort, displayName: nil)) }
-    let seed = makeDevice(id: peripheralID ?? UUID(), publicKey: publicKey, methods: methods)
-    try await manager.persistenceStore.saveDevice(seed)
     let appState = AppState(
       modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager
     )
@@ -212,15 +213,15 @@ final class ConnectionLinkSwitchHarness {
   @MainActor
   private final class RadioObserver {
     private let manager: ConnectionManager
-    private let bluetooth: ConnectionTestRadioTransport
-    private let wifi: ConnectionTestRadioTransport
+    private let bluetooth: TestRadioTransport
+    private let wifi: TestRadioTransport
     private var current: TransportType
     private var sentCounts: (bluetooth: Int, wifi: Int) = (0, 0)
 
     init(
       manager: ConnectionManager,
-      bluetooth: ConnectionTestRadioTransport,
-      wifi: ConnectionTestRadioTransport,
+      bluetooth: TestRadioTransport,
+      wifi: TestRadioTransport,
       live: TransportType
     ) {
       self.manager = manager

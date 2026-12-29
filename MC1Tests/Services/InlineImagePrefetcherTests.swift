@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("InlineImagePrefetcher Tests")

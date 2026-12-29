@@ -3,6 +3,7 @@ package one.meshcore.connection
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +13,6 @@ import one.meshcore.backup.ConnectionMethod
 import one.meshcore.backup.ContactDto
 import one.meshcore.contact.ContactDeviceException
 import one.meshcore.contact.ContactPingResult
-import one.meshcore.contact.ZeroHopPingClock
 import one.meshcore.di.SimulatorSessionSpec
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
@@ -26,11 +26,15 @@ import one.meshcore.rust.RustHostServices
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.RadioWifiLinkFacts
 import one.meshcore.suspendRunCatchingException
+import one.meshcore.trace.MAX_TRACE_HASH_MODE
+import one.meshcore.trace.MIN_TRACE_HASH_MODE
+import one.meshcore.trace.traceHashSize
 import one.meshcore.transport.BluetoothUnauthorizedException
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.MeshLink
 import one.meshcore.transport.TcpProbeResult
-import one.meshcore.contact.zeroHopPing as performZeroHopPing
+import uniffi.mc1_app.TraceExecutionMode
+import uniffi.mc1_app.TraceExecutionOutput
 
 interface MeshLinkFactory {
     fun createBleLink(deviceId: String, reconnect: Boolean = false): MeshLink
@@ -425,19 +429,58 @@ fun captureConnectionWifiDial(
     }
 }
 
+@Suppress("TooGenericExceptionCaught")
 suspend fun contactZeroHopPing(
     contact: ContactDto,
     services: RustHostServices,
     pathHashMode: Int,
-    nowMs: () -> Long,
+    @Suppress("UNUSED_PARAMETER") nowMs: () -> Long,
     onHeard: suspend () -> Unit = {},
-): ContactPingResult = performZeroHopPing(
-    publicKey = contact.publicKey,
-    pathHashMode = pathHashMode,
-    events = services.traceEvents,
-    sendTrace = { tag, flags, path -> services.sendTrace(tag, null, flags, path) },
-    clock = ZeroHopPingClock(nowMs = nowMs, onHeard = onHeard),
-)
+): ContactPingResult {
+    val mode = pathHashMode.coerceIn(MIN_TRACE_HASH_MODE, MAX_TRACE_HASH_MODE)
+    val pathData = contact.publicKey.copyOf(minOf(traceHashSize(mode), contact.publicKey.size))
+    return try {
+        val output = services.executeTrace(
+            radioId = contact.radioID,
+            tag = null,
+            flags = mode,
+            path = pathData,
+            mode = TraceExecutionMode.ZERO_HOP_PING,
+        )
+        val result = when (output) {
+            is TraceExecutionOutput.SnrObserved -> ContactPingResult.Success(
+                latencyMs = output.roundTripMs.toInt(),
+                snrThere = output.remoteSnr ?: 0.0,
+                snrBack = output.localSnr,
+            )
+            is TraceExecutionOutput.TraceData -> {
+                val hops = output.trace.path
+                val snrThere = hops.firstOrNull()?.snrQuarterDb?.toDouble()?.div(SNR_QUARTER_DB_SCALE) ?: 0.0
+                val snrBack = hops.lastOrNull()?.snrQuarterDb?.toDouble()?.div(SNR_QUARTER_DB_SCALE) ?: snrThere
+                ContactPingResult.Success(
+                    latencyMs = output.roundTripMs.toInt(),
+                    snrThere = snrThere,
+                    snrBack = snrBack,
+                )
+            }
+        }
+        try {
+            onHeard()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+        result
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: MeshBridgeException) {
+        if (error.code == BridgeErrorCode.TIMEOUT) ContactPingResult.NoResponse else ContactPingResult.SendFailed
+    } catch (_: Exception) {
+        ContactPingResult.SendFailed
+    }
+}
+
+private const val SNR_QUARTER_DB_SCALE = 4.0
 
 const val FAILED_PERSIST_DISCONNECT_DIAGNOSTIC = "Failed to persist disconnect diagnostic"
 const val FAILED_PERSIST_LAST_CONNECTION = "Failed to persist last connection"

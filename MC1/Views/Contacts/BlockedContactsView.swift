@@ -5,18 +5,18 @@ struct BlockedContactsView: View {
   @Environment(\.appTheme) private var theme
   @State private var ownedState: BlockedContactsState
   private let suppliedState: BlockedContactsState?
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
 
   init() {
     _ownedState = State(initialValue: BlockedContactsState())
     suppliedState = nil
-    rendererRevision = 0
+    containerSwapEpoch = 0
   }
 
-  init(state: BlockedContactsState, rendererRevision: Int = 0) {
+  init(state: BlockedContactsState, containerSwapEpoch: Int = 0) {
     _ownedState = State(initialValue: state)
     suppliedState = state
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
   }
 
   private var state: BlockedContactsState {
@@ -83,7 +83,7 @@ struct BlockedContactsView: View {
     }
     .scrollPosition(id: Binding(
       get: { state.scrollPositionID },
-      set: { state.updateScrollPosition($0, rendererRevision: rendererRevision) }
+      set: { state.updateScrollPosition($0, containerSwapEpoch: containerSwapEpoch) }
     ), anchor: .top)
   }
 }

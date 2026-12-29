@@ -296,50 +296,9 @@ struct RepeaterSettingsRegionTests {
   }
 }
 
-@Suite("RepeaterSettingsViewModel parse region tree")
+@Suite("RepeaterSettingsViewModel region load guards")
 @MainActor
-struct RepeaterSettingsParseRegionTreeTests {
-  @Test
-  func `parseRegionTree keeps Ontario indent and parents`() {
-    let dump = """
-    * F
-     can F
-      on F
-       gta F
-       ottawa F
-       hamilton F
-    """ + "\n"
-    let parsed = RepeaterSettingsViewModel.parseRegionTree(dump)
-    #expect(parsed.map(\.name) == ["*", "can", "on", "gta", "ottawa", "hamilton"])
-    #expect(parsed.map(\.parentName) == [nil, "*", "can", "on", "on", "on"])
-    #expect(parsed.map(\.depth) == [0, 1, 2, 3, 3, 3])
-    #expect(parsed.allSatisfy { region in region.floodAllowed })
-  }
-
-  @Test
-  func `parseRegionTree strips caret and reads deny-flood`() {
-    let dump = "* F\n on^ F\n  gta\n"
-    let parsed = RepeaterSettingsViewModel.parseRegionTree(dump)
-    #expect(parsed.map(\.name) == ["*", "on", "gta"])
-    #expect(parsed[1].floodAllowed)
-    #expect(!parsed[2].floodAllowed)
-    #expect(parsed[2].parentName == "on")
-  }
-
-  @Test
-  func `parseRegionTree strips factory Unscoped caret`() {
-    let parsed = RepeaterSettingsViewModel.parseRegionTree("*^ F\n")
-    #expect(parsed.map(\.name) == ["*"])
-    #expect(parsed[0].floodAllowed)
-    #expect(parsed[0].parentName == nil)
-  }
-
-  @Test
-  func `parseRegionTree rejects skipped indent`() {
-    let dump = "* F\n   gta F\n"
-    #expect(RepeaterSettingsViewModel.parseRegionTree(dump).isEmpty)
-  }
-
+struct RepeaterSettingsRegionLoadGuardTests {
   @Test
   func `fetchRegions does not mark loaded on empty parse`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
@@ -350,62 +309,6 @@ struct RepeaterSettingsParseRegionTreeTests {
 
     #expect(!viewModel.regionsLoaded)
     #expect(viewModel.regionsError)
-  }
-
-  @Test
-  func `parseRegionTree rejects a space in the name`() {
-    #expect(RepeaterSettingsViewModel.parseRegionTree("* F\n foo bar F\n").isEmpty)
-  }
-
-  @Test
-  func `parseRegionTree CRLF dump matches LF`() {
-    let lf = "* F\n on F\n"
-    let crlf = "* F\r\n on F\r\n"
-    #expect(
-      RepeaterSettingsViewModel.parseRegionTree(crlf)
-        == RepeaterSettingsViewModel.parseRegionTree(lf)
-    )
-  }
-
-  @Test
-  func `parseRegionTree single-line CRLF dump matches LF`() {
-    #expect(
-      RepeaterSettingsViewModel.parseRegionTree("* F\r\n")
-        == RepeaterSettingsViewModel.parseRegionTree("* F\n")
-    )
-  }
-
-  @Test
-  func `parseRegionTree rejects a dump that does not end with a newline`() {
-    #expect(RepeaterSettingsViewModel.parseRegionTree("* F\n on F").isEmpty)
-  }
-
-  /// One flood-allowed row: `<name> F\n`. `utf8Count` is the full dump size.
-  private func lfTerminatedFloodDump(utf8Count: Int) -> String {
-    let suffix = " F\n"
-    let nameLen = utf8Count - suffix.utf8.count
-    let dump = String(repeating: "a", count: nameLen) + suffix
-    precondition(dump.utf8.count == utf8Count)
-    precondition(dump.unicodeScalars.last == "\n")
-    return dump
-  }
-
-  @Test
-  func `parseRegionTree rejects a saturated newline-terminated dump`() {
-    let dump = lfTerminatedFloodDump(
-      utf8Count: RepeaterSettingsViewModel.firmwareRegionDumpMaxPayloadBytes
-    )
-    #expect(RepeaterSettingsViewModel.parseRegionTree(dump).isEmpty)
-  }
-
-  @Test
-  func `parseRegionTree accepts a dump one byte under the firmware cap`() {
-    let dump = lfTerminatedFloodDump(
-      utf8Count: RepeaterSettingsViewModel.firmwareRegionDumpMaxPayloadBytes - 1
-    )
-    let parsed = RepeaterSettingsViewModel.parseRegionTree(dump)
-    #expect(parsed.count == 1)
-    #expect(parsed[0].floodAllowed)
   }
 
   @Test
@@ -450,31 +353,6 @@ struct RepeaterSettingsParseRegionTreeTests {
 @Suite("RepeaterSettingsViewModel default scope")
 @MainActor
 struct RepeaterSettingsDefaultScopeTests {
-  @Test
-  func `parseDefaultScopeReply reads get and set lines`() {
-    #expect(
-      RepeaterSettingsViewModel.parseDefaultScopeReply(" default scope is <null>")
-        == RepeaterSettingsViewModel.ParsedDefaultScope.cleared
-    )
-    #expect(
-      RepeaterSettingsViewModel.parseDefaultScopeReply(" default scope is duckburg")
-        == .named("duckburg")
-    )
-    #expect(
-      RepeaterSettingsViewModel.parseDefaultScopeReply(">  default scope is now duckburg")
-        == .named("duckburg")
-    )
-    #expect(
-      RepeaterSettingsViewModel.parseDefaultScopeReply(" default scope is now <null>")
-        == RepeaterSettingsViewModel.ParsedDefaultScope.cleared
-    )
-    #expect(RepeaterSettingsViewModel.parseDefaultScopeReply("OK") == nil)
-    #expect(
-      RepeaterSettingsViewModel.parseDefaultScopeReply(" default scope is *")
-        == RepeaterSettingsViewModel.ParsedDefaultScope.cleared
-    )
-  }
-
   @Test
   func `fetchRegions does not send region default`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()

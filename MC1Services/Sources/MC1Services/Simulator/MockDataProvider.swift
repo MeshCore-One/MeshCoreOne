@@ -55,8 +55,6 @@ public enum MockDataProvider {
   static let bayAreaReactedMessageID = UUID(uuidString: "C1000000-0000-0000-0000-000000000002")!
   static let bayAreaMentionMessageID = UUID(uuidString: "C1000000-0000-0000-0000-000000000003")!
   static let publicAmbiguousRegionMessageID = UUID(uuidString: "C0000000-0000-0000-0000-000000000005")!
-  static let uniqueRxLogEntryID = UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!
-  static let ambiguousRxLogEntryID = UUID(uuidString: "A0000000-0000-0000-0000-000000000002")!
 
   /// Seed values matching `RegionScopeSemantics.storageFields`: unique is
   /// `(name, [name])`, ambiguous is `(nil, sorted names)`.

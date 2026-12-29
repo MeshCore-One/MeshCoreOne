@@ -10,7 +10,7 @@ use mc1_ffi::error::FfiError;
 use mc1_ffi::events::*;
 use mc1_ffi::generate_vanity_keypair;
 use mc1_ffi::logging::RedactingLayer;
-use mc1_ffi::mutations::FfiStoreMutation;
+use mc1_ffi::mutations::PureStoreMutation;
 use mc1_ffi::observer::{FfiEventBatch, Mc1EventObserver};
 use mc1_ffi::ops::*;
 use mc1_ffi::queries::{FfiContactListFilter, FfiContactQuery, FfiGlobalSearchScope};
@@ -59,22 +59,14 @@ fn observer_backpressure_coalesces_data_preserves_control_and_closes_without_dea
     let r = env.connect([1; 16], [0xAA; 32], "Alpha", 4);
     env.clear();
     env.obs.pause();
-    env.mutate(
-        FfiStoreMutation::ClearRxLogEntries {
-            radio_id: r.radio_id,
-        },
-        2_000,
-        UNIX + 1,
-    );
+    env.mutate_pure(PureStoreMutation::ClearRxLogEntries {
+        radio_id: r.radio_id,
+    });
     assert!(env.obs.wait_paused());
-    for i in 0..300u64 {
-        env.mutate(
-            FfiStoreMutation::ClearRxLogEntries {
-                radio_id: r.radio_id,
-            },
-            2_100 + i,
-            UNIX + 2,
-        );
+    for _ in 0..300u64 {
+        env.mutate_pure(PureStoreMutation::ClearRxLogEntries {
+            radio_id: r.radio_id,
+        });
     }
     let _bat = env.spawn_op(|rt| async move { rt.get_battery(clk(2_500, UNIX + 3)).await });
     env.obs.resume();
@@ -324,23 +316,15 @@ fn observer_panic_is_caught_and_dispatcher_keeps_delivering() {
     ));
     let rt =
         Mc1Runtime::open(db, st, Arc::clone(&obs) as _, TestSecretStore::new(), false).unwrap();
-    rt.apply_mutation(
-        FfiStoreMutation::ClearRxLogEntries { radio_id: id(0x11) },
-        100,
-        UNIX,
-    )
-    .unwrap();
+    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries { radio_id: id(0x11) })
+        .unwrap();
     let dl = Instant::now() + Duration::from_secs(2);
     while obs.0.load(Ordering::Acquire) == 0 && Instant::now() < dl {
         thread::yield_now();
     }
     assert_eq!(obs.0.load(Ordering::Acquire), 1);
-    rt.apply_mutation(
-        FfiStoreMutation::ClearRxLogEntries { radio_id: id(0x11) },
-        110,
-        UNIX + 1,
-    )
-    .unwrap();
+    rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries { radio_id: id(0x11) })
+        .unwrap();
     let mut g = obs.1.lock().unwrap();
     let dl = Instant::now() + Duration::from_secs(2);
     while g.is_empty() {
@@ -533,7 +517,7 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
 
 #[test]
 fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_tracing_messages() {
-    use mc1_app::{LogRedaction, mc1_log};
+    use mc1_app::{log_redaction, mc1_log};
     use tracing::Level;
     use tracing_subscriber::prelude::*;
 
@@ -542,7 +526,7 @@ fn mc1_log_redacts_unmarked_fields_including_numerics_and_preserves_public_and_t
     tracing::subscriber::with_default(subscriber, || {
         let secret_pw = "hunter2-secret";
         let pub_tag = "node-alpha";
-        let cmd = LogRedaction::cli_command("set wifi.pwd supersecret");
+        let cmd = log_redaction::cli_command("set wifi.pwd supersecret");
         mc1_log!(
             Level::INFO,
             "radio login",

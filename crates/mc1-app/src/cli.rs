@@ -269,76 +269,32 @@ const RADIO_COMMANDS: &[&str] = &[
 ];
 const REMOTE_RADIO_KEYS: &[&str] = &["name", "radio", "tx", "path.hash.mode", "multi.acks"];
 
-const REPEATER_COMMANDS: &[&str] = &[
+const COMMON_CLI_COMMANDS: &[&str] = &[
     "ver",
     "board",
     "clock",
     "clkreboot",
-    "neighbors",
     "get",
     "set",
     "sensor",
     "password",
     "log",
     "reboot",
-    "power",
-    "advert",
-    "advert.zerohop",
-    "setperm",
-    "tempradio",
-    "neighbor.remove",
-    "region",
-    "gps",
-    "powersaving",
-    "discover.neighbors",
-    "start",
-];
-
-const ROOM_EXCLUDED_COMMANDS: &[&str] = &["discover.neighbors", "neighbors", "neighbor.remove"];
-
-const SENSOR_COMMANDS: &[&str] = &[
-    "ver",
-    "board",
-    "clock",
-    "clkreboot",
-    "get",
-    "set",
-    "sensor",
-    "password",
-    "reboot",
     "poweroff",
     "shutdown",
     "power",
     "advert",
     "advert.zerohop",
+    "setperm",
+    "tempradio",
+    "region",
     "gps",
+    "powersaving",
+    "start",
 ];
-
-const SENSOR_ARGUMENT_COMMANDS: &[&str] = &["get", "set", "sensor", "clock", "gps"];
-
-const SENSOR_GET_KEYS: &[&str] = &[
-    "role",
-    "name",
-    "radio",
-    "tx",
-    "lat",
-    "lon",
-    "public.key",
-    "ro.password",
-    "guest.password",
-    "advert.loc",
-];
-
-const SENSOR_SET_KEYS: &[&str] = &[
-    "name",
-    "radio",
-    "tx",
-    "lat",
-    "lon",
-    "ro.password",
-    "guest.password",
-    "advert.loc",
-];
+const REPEATER_ONLY_COMMANDS: &[&str] = &["neighbors", "neighbor.remove", "discover.neighbors"];
+const ROOM_ONLY_COMMANDS: &[&str] = &["room.post"];
+const SENSOR_ONLY_COMMANDS: &[&str] = &["io"];
 
 const SESSION_SUBCOMMANDS: &[&str] = &["list", "local"];
 const SENSOR_SUBCOMMANDS: &[&str] = &["get", "list", "set"];
@@ -923,27 +879,25 @@ fn available_commands(
             }
         }
         CliCompletionTarget::RemoteSensor => {
-            commands.extend(SENSOR_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(COMMON_CLI_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(SENSOR_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
         }
         CliCompletionTarget::RemoteRadio => {
             commands.extend(RADIO_COMMANDS.iter().map(|s| (*s).to_owned()));
         }
         CliCompletionTarget::RemoteRepeater => {
-            commands.extend(REPEATER_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(COMMON_CLI_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(REPEATER_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
         }
         CliCompletionTarget::RemoteRoom => {
-            commands.extend(
-                REPEATER_COMMANDS
-                    .iter()
-                    .copied()
-                    .filter(|cmd| !ROOM_EXCLUDED_COMMANDS.contains(cmd))
-                    .map(str::to_owned),
-            );
-            commands.push("room.post".to_owned());
+            commands.extend(COMMON_CLI_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(ROOM_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
         }
         CliCompletionTarget::RemoteUnion => {
-            commands.extend(REPEATER_COMMANDS.iter().map(|s| (*s).to_owned()));
-            commands.push("room.post".to_owned());
+            commands.extend(COMMON_CLI_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(REPEATER_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(ROOM_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
+            commands.extend(SENSOR_ONLY_COMMANDS.iter().map(|s| (*s).to_owned()));
         }
     }
 
@@ -966,10 +920,6 @@ fn complete_arguments(
     } else {
         parts.len().saturating_sub(1)
     };
-
-    if target == CliCompletionTarget::RemoteSensor && !SENSOR_ARGUMENT_COMMANDS.contains(&command) {
-        return Vec::new();
-    }
 
     match command {
         "session" | "login" | "log" | "powersaving" | "clear" | "clock" | "start" => {
@@ -1064,9 +1014,9 @@ fn complete_get_key(
             local_key_completions(&typed, parts, custom_var_keys)
         }
         CliCompletionTarget::RemoteRadio => radio_cli_keys(true, prefix),
-        CliCompletionTarget::RemoteSensor => filter_sorted(SENSOR_GET_KEYS, prefix),
         CliCompletionTarget::RemoteRepeater
         | CliCompletionTarget::RemoteRoom
+        | CliCompletionTarget::RemoteSensor
         | CliCompletionTarget::RemoteUnion => {
             remote_get_set_keys(SERIAL_ONLY_GET_PARAMS, target, prefix)
         }
@@ -1097,9 +1047,9 @@ fn complete_set_args(
                 local_key_completions(&typed, parts, custom_var_keys)
             }
             CliCompletionTarget::RemoteRadio => radio_cli_keys(false, prefix),
-            CliCompletionTarget::RemoteSensor => filter_sorted(SENSOR_SET_KEYS, prefix),
             CliCompletionTarget::RemoteRepeater
             | CliCompletionTarget::RemoteRoom
+            | CliCompletionTarget::RemoteSensor
             | CliCompletionTarget::RemoteUnion => {
                 remote_get_set_keys(REMOTE_SET_EXCLUDED_PARAMS, target, prefix)
             }
@@ -1814,7 +1764,10 @@ mod tests {
         assert!(repeater.contains(&"discover.neighbors".to_owned()));
         assert!(repeater.contains(&"region".to_owned()));
         assert!(repeater.contains(&"power".to_owned()));
+        assert!(repeater.contains(&"poweroff".to_owned()));
+        assert!(repeater.contains(&"shutdown".to_owned()));
         assert!(!repeater.contains(&"room.post".to_owned()));
+        assert!(!repeater.contains(&"io".to_owned()));
         assert!(!repeater.contains(&"session".to_owned()));
         assert!(!repeater.contains(&"logout".to_owned()));
         assert_eq!(repeater.iter().filter(|s| s.as_str() == "clear").count(), 1);
@@ -1825,9 +1778,12 @@ mod tests {
         let room = complete("", CliCompletionTarget::RemoteRoom, false, false);
         assert!(room.contains(&"room.post".to_owned()));
         assert!(room.contains(&"power".to_owned()));
+        assert!(room.contains(&"poweroff".to_owned()));
+        assert!(room.contains(&"shutdown".to_owned()));
         assert!(!room.contains(&"discover.neighbors".to_owned()));
         assert!(!room.contains(&"neighbors".to_owned()));
         assert!(!room.contains(&"neighbor.remove".to_owned()));
+        assert!(!room.contains(&"io".to_owned()));
         assert_eq!(room.iter().filter(|s| s.as_str() == "clear").count(), 1);
         assert!(complete("set re", CliCompletionTarget::RemoteRoom, true, false).is_empty());
         assert!(
@@ -1845,6 +1801,7 @@ mod tests {
 
         let union = complete("", CliCompletionTarget::RemoteUnion, true, false);
         assert!(union.contains(&"room.post".to_owned()));
+        assert!(union.contains(&"io".to_owned()));
         assert!(union.contains(&"power".to_owned()));
         assert!(union.contains(&"session".to_owned()));
         assert!(union.contains(&"logout".to_owned()));
@@ -1856,20 +1813,27 @@ mod tests {
 
         let sensor = complete("", CliCompletionTarget::RemoteSensor, true, false);
         assert!(sensor.contains(&"sensor".to_owned()));
+        assert!(sensor.contains(&"io".to_owned()));
+        assert!(sensor.contains(&"setperm".to_owned()));
         assert!(sensor.contains(&"reboot".to_owned()));
+        assert!(sensor.contains(&"poweroff".to_owned()));
+        assert!(sensor.contains(&"shutdown".to_owned()));
         assert!(!sensor.contains(&"session".to_owned()));
         assert!(!sensor.contains(&"logout".to_owned()));
         assert!(!sensor.contains(&"neighbors".to_owned()));
         assert!(!sensor.contains(&"room.post".to_owned()));
-        assert!(!sensor.contains(&"region".to_owned()));
-        assert!(!sensor.contains(&"log".to_owned()));
-        assert!(!sensor.contains(&"start".to_owned()));
-        assert!(complete("log ", CliCompletionTarget::RemoteSensor, true, false).is_empty());
+        assert!(sensor.contains(&"region".to_owned()));
+        assert!(sensor.contains(&"log".to_owned()));
+        assert!(sensor.contains(&"start".to_owned()));
+        assert_eq!(
+            complete("log ", CliCompletionTarget::RemoteSensor, true, false),
+            vec!["erase", "start", "stop"]
+        );
         let sensor_get = complete("get ", CliCompletionTarget::RemoteSensor, true, false);
         assert!(sensor_get.contains(&"ro.password".to_owned()));
         assert!(sensor_get.contains(&"guest.password".to_owned()));
         assert!(sensor_get.contains(&"advert.loc".to_owned()));
-        assert!(!sensor_get.contains(&"owner.info".to_owned()));
+        assert!(sensor_get.contains(&"owner.info".to_owned()));
 
         let radio = complete("", CliCompletionTarget::RemoteRadio, false, false);
         assert!(radio.contains(&"get".to_owned()));

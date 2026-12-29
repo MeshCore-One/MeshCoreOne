@@ -11,11 +11,9 @@ public extension ContactType {
 }
 
 /// A sendable snapshot of Contact for cross-actor transfers
-public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, Codable, RepeaterResolvable {
+public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterResolvable {
   public let id: UUID
   public var radioID: UUID
-  public internal(set) var textRulesID: UUID?
-  public internal(set) var textRulesOverride: TextRulesPreference.Override = .inherit
   public let publicKey: Data
   public let name: String
   public let typeRawValue: UInt8

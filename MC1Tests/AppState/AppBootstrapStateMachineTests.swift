@@ -2,6 +2,7 @@ import Foundation
 @testable import MC1
 import MC1LegacyMigration
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UIKit
 
@@ -40,13 +41,13 @@ struct AppBootstrapStateMachineTests {
   }
 
   @Test
-  func `runtime open failure while locked transitions to awaitingProtectedData instead of crashing and recovers on unlock`() {
+  func `runtime open failure while locked transitions to awaitingFirstUnlockForStorage instead of crashing and recovers on unlock`() {
     let paths = Self.makePaths()
     var machine = AppBootstrapStateMachine()
 
     _ = machine.applyInitialProbe(.noLegacyStore, paths: paths, isProtectedDataAvailable: false)
     let deferredActions = machine.runtimeOpenFailedWhileLocked()
-    #expect(machine.state == .awaitingProtectedData)
+    #expect(machine.state == .awaitingFirstUnlockForStorage)
     #expect(deferredActions == [.installProtectedDataObserver])
 
     let unlockActions = machine.protectedDataDidBecomeAvailable()
@@ -72,12 +73,12 @@ struct AppBootstrapStateMachineTests {
       paths: paths,
       isProtectedDataAvailable: false
     )
-    #expect(machine.state == .awaitingProtectedData)
+    #expect(machine.state == .awaitingFirstUnlockForStorage)
     #expect(initialActions == [.installProtectedDataObserver])
 
     let bleActionsWhileLocked = machine.requestBluetoothRestoration()
     #expect(bleActionsWhileLocked.isEmpty)
-    #expect(machine.pendingBluetoothRestoration)
+    #expect(machine.deferredBLERestorationUntilStorageReady)
 
     let unlockActions = machine.protectedDataDidBecomeAvailable()
     #expect(unlockActions == [.removeProtectedDataObserver, .runDeferredUnlockBootstrap])
@@ -88,11 +89,11 @@ struct AppBootstrapStateMachineTests {
       isProtectedDataAvailable: true
     )
     #expect(openActions == [.openRuntimeOffMain(isProtectedDataAvailable: true)])
-    #expect(machine.pendingBluetoothRestoration)
+    #expect(machine.deferredBLERestorationUntilStorageReady)
 
     let readyActions = machine.runtimeOpened()
     #expect(machine.state == .ready)
-    #expect(!machine.pendingBluetoothRestoration)
+    #expect(!machine.deferredBLERestorationUntilStorageReady)
     #expect(readyActions == [.removeProtectedDataObserver, .runBluetoothRestoration])
 
     #expect(machine.requestBluetoothRestoration() == [.runBluetoothRestoration])
@@ -104,7 +105,7 @@ struct AppBootstrapStateMachineTests {
     var machine = AppBootstrapStateMachine()
 
     #expect(machine.requestBluetoothRestoration().isEmpty)
-    #expect(machine.pendingBluetoothRestoration)
+    #expect(machine.deferredBLERestorationUntilStorageReady)
 
     let actions = machine.applyInitialProbe(
       .needsMigrationNoRustStore,
@@ -113,9 +114,9 @@ struct AppBootstrapStateMachineTests {
     )
     #expect(machine.state == .needsMigration(paths))
     #expect(actions == [.removeProtectedDataObserver])
-    #expect(!machine.pendingBluetoothRestoration)
+    #expect(!machine.deferredBLERestorationUntilStorageReady)
     #expect(machine.requestBluetoothRestoration().isEmpty)
-    #expect(!machine.pendingBluetoothRestoration)
+    #expect(!machine.deferredBLERestorationUntilStorageReady)
   }
 
   @Test
@@ -126,7 +127,7 @@ struct AppBootstrapStateMachineTests {
     let actions = machine.configureForUnitTestHost()
     #expect(machine.state == .unitTestHost)
     #expect(actions == [.removeProtectedDataObserver])
-    #expect(!machine.pendingBluetoothRestoration)
+    #expect(!machine.deferredBLERestorationUntilStorageReady)
     #expect(machine.requestBluetoothRestoration().isEmpty)
     #expect(machine.protectedDataDidBecomeAvailable().isEmpty)
     #expect(machine.sceneBecameActive(isProtectedDataAvailable: true).isEmpty)
@@ -176,7 +177,7 @@ struct AppBootstrapStateMachineTests {
   }
 
   @Test
-  func `sceneBecameActive with protected data advances awaitingProtectedData once without duplicate deferred unlock`() {
+  func `sceneBecameActive with protected data advances awaitingFirstUnlockForStorage once without duplicate deferred unlock`() {
     let paths = Self.makePaths()
     var machine = AppBootstrapStateMachine()
 
@@ -188,7 +189,7 @@ struct AppBootstrapStateMachineTests {
       paths: paths,
       isProtectedDataAvailable: false
     )
-    #expect(machine.state == .awaitingProtectedData)
+    #expect(machine.state == .awaitingFirstUnlockForStorage)
     #expect(initialActions == [.installProtectedDataObserver])
     #expect(machine.applyInitialProbe(.noLegacyStore, paths: paths, isProtectedDataAvailable: true).isEmpty)
 
@@ -206,7 +207,7 @@ struct AppBootstrapStateMachineTests {
   }
 
   @Test
-  func `sceneBecameActive without protected data stays in awaitingProtectedData and preserves pending BLE restoration`() {
+  func `sceneBecameActive without protected data stays in awaitingFirstUnlockForStorage and preserves pending BLE restoration`() {
     let paths = Self.makePaths()
     var machine = AppBootstrapStateMachine()
 
@@ -216,13 +217,13 @@ struct AppBootstrapStateMachineTests {
       isProtectedDataAvailable: false
     )
     #expect(machine.requestBluetoothRestoration().isEmpty)
-    #expect(machine.pendingBluetoothRestoration)
+    #expect(machine.deferredBLERestorationUntilStorageReady)
 
     let actions = machine.sceneBecameActive(isProtectedDataAvailable: false)
     #expect(actions.isEmpty)
-    #expect(machine.state == .awaitingProtectedData)
+    #expect(machine.state == .awaitingFirstUnlockForStorage)
     #expect(!machine.isDeferredUnlockBootstrapInFlight)
-    #expect(machine.pendingBluetoothRestoration)
+    #expect(machine.deferredBLERestorationUntilStorageReady)
   }
 
   @Test
@@ -235,7 +236,7 @@ struct AppBootstrapStateMachineTests {
       paths: paths,
       isProtectedDataAvailable: true
     )
-    #expect(machine.state == .awaitingProtectedData)
+    #expect(machine.state == .awaitingFirstUnlockForStorage)
     #expect(machine.hasAttemptedUnlockedProbe)
     #expect(initialActions == [.installProtectedDataObserver])
 
@@ -250,7 +251,7 @@ struct AppBootstrapStateMachineTests {
     #expect(machine.state == .storageInaccessible)
     #expect(terminalActions == [.removeProtectedDataObserver])
     #expect(!machine.isDeferredUnlockBootstrapInFlight)
-    #expect(!machine.pendingBluetoothRestoration)
+    #expect(!machine.deferredBLERestorationUntilStorageReady)
     #expect(machine.protectedDataDidBecomeAvailable().isEmpty)
   }
 

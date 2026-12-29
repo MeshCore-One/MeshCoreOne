@@ -4,7 +4,7 @@ import Foundation
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of Device for cross-actor transfers
-public struct DeviceDTO: Sendable, Equatable, Identifiable, Codable {
+public struct DeviceDTO: Sendable, Equatable, Identifiable {
   public var id: UUID
   public var radioID: UUID
   public var publicKey: Data

@@ -1,9 +1,7 @@
 use crate::engine::AppEngine;
 use crate::error::{CmdOut, Fx, OpError};
 use crate::link_types::SessionError;
-use crate::radio_cli::{
-    RadioCliKey, parse_radio_cli_get_reply, validate_radio_cli_write, validate_wifi_credentials,
-};
+use crate::radio_cli::{RadioCliKey, parse_radio_cli_get_reply, validate_radio_cli_write};
 use crate::radio_link::CommandOutput;
 use crate::secret_store::RemoteOpId;
 use crate::settings::{SettingsOutput, emit_settings_done, parse_cmd_out};
@@ -12,9 +10,52 @@ use mc1_codecs::RadioId;
 use meshcore::{Command, ErrorCode, Secret};
 use std::collections::VecDeque;
 
+pub const WIFI_MIN_SSID_BYTES: usize = 1;
+pub const WIFI_MAX_SSID_BYTES: usize = 32;
+pub const WIFI_MAX_PASSWORD_BYTES: usize = 63;
+
 pub const WIFI_ENABLED_VALUE: &str = "1";
 pub const WIFI_DISABLED_VALUE: &str = "0";
 pub const WIFI_CONNECTED_STATUS: &str = "connected";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WiFiCredentialsError {
+    EmptySsid,
+    SsidTooLong,
+    PasswordTooLong,
+    UnsupportedCharacter,
+}
+
+pub fn is_representable_wifi_text(text: &str) -> bool {
+    !text
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, 0 | b'\r' | b'\n'))
+}
+
+pub fn validate_wifi_credentials_detail(
+    ssid: &str,
+    password: &str,
+) -> Option<WiFiCredentialsError> {
+    if ssid.len() < WIFI_MIN_SSID_BYTES {
+        return Some(WiFiCredentialsError::EmptySsid);
+    }
+    if ssid.len() > WIFI_MAX_SSID_BYTES {
+        return Some(WiFiCredentialsError::SsidTooLong);
+    }
+    if password.len() > WIFI_MAX_PASSWORD_BYTES {
+        return Some(WiFiCredentialsError::PasswordTooLong);
+    }
+    if !is_representable_wifi_text(ssid) || !is_representable_wifi_text(password) {
+        return Some(WiFiCredentialsError::UnsupportedCharacter);
+    }
+    None
+}
+
+pub fn validate_wifi_credentials(ssid: &str, password: &str) -> bool {
+    validate_wifi_credentials_detail(ssid, password).is_none()
+}
 
 const WIFI_NOT_SET: &str = "(not set)";
 const WIFI_NOT_CONNECTED: &str = "(not connected)";

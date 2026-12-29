@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public enum RouteType: UInt8, Sendable, Codable, CaseIterable {
@@ -62,73 +61,5 @@ public enum PayloadType: UInt8, Sendable, CaseIterable {
     case .rawCustom: "RAW_CUSTOM"
     case .unknown: "UNKNOWN"
     }
-  }
-}
-
-public struct ParsedRxLogData: Sendable, Equatable {
-  public let snr: Double?
-  public let rssi: Int?
-  public let rawPayload: Data
-  public let routeType: RouteType
-  public let payloadType: PayloadType
-  public let payloadVersion: UInt8
-  public let payloadTypeBits: UInt8
-  public let transportCode: Data?
-  public let pathLength: UInt8
-  public let pathNodes: [UInt8]
-  public let packetPayload: Data
-  public let senderPubkeyPrefix: Data?
-  public let recipientPubkeyPrefix: Data?
-  public let packetHash: String
-
-  public init(
-    snr: Double?,
-    rssi: Int?,
-    rawPayload: Data,
-    routeType: RouteType,
-    payloadType: PayloadType,
-    payloadVersion: UInt8,
-    payloadTypeBits: UInt8,
-    transportCode: Data?,
-    pathLength: UInt8,
-    pathNodes: [UInt8],
-    packetPayload: Data,
-    senderPubkeyPrefix: Data? = nil,
-    recipientPubkeyPrefix: Data? = nil
-  ) {
-    self.snr = snr
-    self.rssi = rssi
-    self.rawPayload = rawPayload
-    self.routeType = routeType
-    self.payloadType = payloadType
-    self.payloadVersion = payloadVersion
-    self.payloadTypeBits = payloadTypeBits
-    self.transportCode = transportCode
-    self.pathLength = pathLength
-    self.pathNodes = pathNodes
-    self.packetPayload = packetPayload
-    self.senderPubkeyPrefix = senderPubkeyPrefix
-    self.recipientPubkeyPrefix = recipientPubkeyPrefix
-    packetHash = Self.computePacketHash(
-      payloadTypeBits: payloadTypeBits,
-      pathLength: pathLength,
-      from: packetPayload
-    )
-  }
-
-  public static func computePacketHash(
-    payloadTypeBits: UInt8 = 0,
-    pathLength: UInt8 = 0,
-    from packetPayload: Data
-  ) -> String {
-    let typeNibble = payloadTypeBits & 0x0F
-    var hasher = SHA256()
-    hasher.update(data: [typeNibble])
-    if typeNibble == PayloadType.trace.rawValue {
-      hasher.update(data: [pathLength, 0])
-    }
-    hasher.update(data: packetPayload)
-    let hash = hasher.finalize()
-    return hash.prefix(8).map { String(format: "%02x", $0) }.joined()
   }
 }

@@ -63,15 +63,9 @@ final class BatteryMonitor {
 
   var shouldRunRefreshLoopProvider: (@MainActor () -> Bool)?
 
-  #if DEBUG
-    var isRefreshLoopActiveForTesting: Bool {
-      batteryRefreshTask != nil
-    }
-
-    func waitForBootstrapForTesting() async {
-      await bootstrapTask?.value
-    }
-  #endif
+  var isRefreshLoopActive: Bool {
+    batteryRefreshTask != nil
+  }
 
   private static let refreshIntervalSeconds: TimeInterval = 120
   private static let refreshToleranceSeconds: TimeInterval = 5

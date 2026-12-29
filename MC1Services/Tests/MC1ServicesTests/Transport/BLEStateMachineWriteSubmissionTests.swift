@@ -37,12 +37,10 @@ struct BLEStateMachineWriteSubmissionTests {
   }
 
   @Test
-  func `notifyingSubmitted waits for pacing and write queue and skips if cancelled before writeValue`() async throws {
+  func `notifyingSubmitted waits for write queue and skips if cancelled before writeValue`() async throws {
     let harness = BLETransportHarness()
     let clock = BLETestOperationClock()
-    let pacing: TimeInterval = 1
     let machine = BLEStateMachine(
-      writePacingDelay: pacing,
       centralManager: harness.central,
       operationClock: clock.clock
     )
@@ -60,35 +58,65 @@ struct BLEStateMachineWriteSubmissionTests {
     try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 })
     #expect(!queuedNotified.withLock { $0 })
 
+    let cancelledNotified = OSAllocatedUnfairLock(initialState: false)
+    let cancelledQueued = Task {
+      try await machine.send(Data([0x03])) {
+        cancelledNotified.withLock { $0 = true }
+      }
+    }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 2 })
+    cancelledQueued.cancel()
+    await #expect(throws: CancellationError.self) {
+      try await cancelledQueued.value
+    }
+    #expect(!cancelledNotified.withLock { $0 })
+
     await harness.acknowledge(machine)
     try await first.value
 
-    try #require(await harness.awaitCondition { clock.sleeperCount == 1 })
-    #expect(!queuedNotified.withLock { $0 })
-
-    clock.advance(by: .seconds(pacing))
     try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x01]), Data([0x02])] })
     #expect(queuedNotified.withLock { $0 })
 
     await harness.acknowledge(machine)
     try await queued.value
+    #expect(harness.writePayloads == [Data([0x01]), Data([0x02])])
+    await machine.shutdown()
+  }
 
-    let pacingNotified = OSAllocatedUnfairLock(initialState: false)
-    let cancelledDuringPacing = Task {
-      try await machine.send(Data([0x03])) {
-        pacingNotified.withLock { $0 = true }
+  @Test
+  func `cancelUnsubmittedWrites fails queued withResponse waiters while keeping in-flight write intact`() async throws {
+    let harness = BLETransportHarness()
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+
+    let submitted = Task { try await machine.send(Data([0x10])) }
+    try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x10])] })
+
+    let queuedNotified = OSAllocatedUnfairLock(initialState: false)
+    let queuedFirst = Task {
+      try await machine.send(Data([0x20])) {
+        queuedNotified.withLock { $0 = true }
       }
     }
-    try #require(await harness.awaitCondition { clock.sleeperCount == 1 })
-    #expect(!pacingNotified.withLock { $0 })
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 })
 
-    cancelledDuringPacing.cancel()
-    clock.advance(by: .seconds(pacing))
-    await #expect(throws: CancellationError.self) {
-      try await cancelledDuringPacing.value
+    let queuedSecond = Task { try await machine.send(Data([0x30])) }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 2 })
+
+    await machine.cancelUnsubmittedWrites()
+
+    await #expect(throws: MeshTransportError.cancelledBeforeSubmission) {
+      try await queuedFirst.value
     }
-    #expect(!pacingNotified.withLock { $0 })
-    #expect(harness.writePayloads == [Data([0x01]), Data([0x02])])
+    await #expect(throws: MeshTransportError.cancelledBeforeSubmission) {
+      try await queuedSecond.value
+    }
+    #expect(!queuedNotified.withLock { $0 })
+    #expect(await machine.queuedWriteCount == 0)
+    #expect(harness.writePayloads == [Data([0x10])])
+
+    await harness.acknowledge(machine)
+    try await submitted.value
     await machine.shutdown()
   }
 }

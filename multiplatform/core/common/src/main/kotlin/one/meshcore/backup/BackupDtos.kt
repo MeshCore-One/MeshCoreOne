@@ -13,7 +13,6 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
-import one.meshcore.textrules.TextRulesPreference
 
 const val CHANNEL_DATA_MIN_FIRMWARE_VERSION = 11
 
@@ -135,14 +134,14 @@ data class DeviceDto(
         r = 31 * r + isActive.hashCode()
         r = 31 * r + connectionMethods.hashCode()
         r = 31 * r + knownRegions.hashCode()
-        r = 31 * r + (defaultFloodScopeName?.hashCode() ?: 0)
-        r = 31 * r + (preRepeatFrequency?.hashCode() ?: 0)
-        r = 31 * r + (preRepeatBandwidth?.hashCode() ?: 0)
-        r = 31 * r + (preRepeatSpreadingFactor ?: 0)
-        r = 31 * r + (preRepeatCodingRate ?: 0)
-        r = 31 * r + (ocvPreset?.hashCode() ?: 0)
-        r = 31 * r + (customOCVArrayString?.hashCode() ?: 0)
-        return 31 * r + (appliedRadioPresetID?.hashCode() ?: 0)
+        r = 31 * r + defaultFloodScopeName.hashCode()
+        r = 31 * r + preRepeatFrequency.hashCode()
+        r = 31 * r + preRepeatBandwidth.hashCode()
+        r = 31 * r + preRepeatSpreadingFactor.hashCode()
+        r = 31 * r + preRepeatCodingRate.hashCode()
+        r = 31 * r + ocvPreset.hashCode()
+        r = 31 * r + customOCVArrayString.hashCode()
+        return 31 * r + appliedRadioPresetID.hashCode()
     }
 
     override fun toString(): String =
@@ -180,7 +179,6 @@ data class ContactDto(
     // Null means never checked; empty string is a checked reading with no version.
     val myNodeFirmwareVersion: String? = null,
     val textRulesId: Uuid? = null,
-    val textRulesOverride: TextRulesPreference.Override = TextRulesPreference.Override.INHERIT,
     val avatarCacheKey: String? = avatarImageData?.takeIf { it.isNotEmpty() }?.let(::avatarMemoryCacheKey),
 ) {
     val type: ContactType
@@ -204,7 +202,6 @@ data class ContactDto(
         if (ocvPreset != other.ocvPreset || customOCVArrayString != other.customOCVArrayString) return false
         if (isMyNode != other.isMyNode || myNodeFirmwareVersion != other.myNodeFirmwareVersion) return false
         return textRulesId == other.textRulesId &&
-            textRulesOverride == other.textRulesOverride &&
             avatarCacheKey == other.avatarCacheKey
     }
 
@@ -236,7 +233,6 @@ data class ContactDto(
         r = 31 * r + isMyNode.hashCode()
         r = 31 * r + (myNodeFirmwareVersion?.hashCode() ?: 0)
         r = 31 * r + (textRulesId?.hashCode() ?: 0)
-        r = 31 * r + textRulesOverride.hashCode()
         return 31 * r + (avatarCacheKey?.hashCode() ?: 0)
     }
 }
@@ -257,7 +253,6 @@ data class ChannelDto(
     val regionScope: String? = null,
     val lastMessageDate: Double? = null,
     val textRulesId: Uuid? = null,
-    val textRulesOverride: TextRulesPreference.Override = TextRulesPreference.Override.INHERIT,
 ) {
     val resolvedFloodScopeModeRawValue: String
         get() = floodScopeModeRawValue
@@ -280,8 +275,7 @@ data class ChannelDto(
         if (notificationLevel != other.notificationLevel || isPinned != other.isPinned) return false
         if (floodScopeModeRawValue != other.floodScopeModeRawValue || regionScope != other.regionScope) return false
         return lastMessageDate == other.lastMessageDate &&
-            textRulesId == other.textRulesId &&
-            textRulesOverride == other.textRulesOverride
+            textRulesId == other.textRulesId
     }
 
     override fun hashCode(): Int {
@@ -298,8 +292,7 @@ data class ChannelDto(
         r = 31 * r + (floodScopeModeRawValue?.hashCode() ?: 0)
         r = 31 * r + (regionScope?.hashCode() ?: 0)
         r = 31 * r + (lastMessageDate?.hashCode() ?: 0)
-        r = 31 * r + (textRulesId?.hashCode() ?: 0)
-        return 31 * r + textRulesOverride.hashCode()
+        return 31 * r + (textRulesId?.hashCode() ?: 0)
     }
 
     override fun toString(): String =
@@ -307,7 +300,7 @@ data class ChannelDto(
             "isEnabled=$isEnabled, unreadCount=$unreadCount, unreadMentionCount=$unreadMentionCount, " +
             "notificationLevel=$notificationLevel, isPinned=$isPinned, " +
             "floodScopeModeRawValue=$floodScopeModeRawValue, regionScope=$regionScope, " +
-            "lastMessageDate=$lastMessageDate, textRulesId=$textRulesId, textRulesOverride=$textRulesOverride)"
+            "lastMessageDate=$lastMessageDate, textRulesId=$textRulesId)"
 }
 
 @Immutable
@@ -407,29 +400,29 @@ data class MessageDto(
         r = 31 * r + mentionSeen.hashCode()
         r = 31 * r + failureSeen.hashCode()
         r = 31 * r + timestampCorrected.hashCode()
-        r = 31 * r + (contactID?.hashCode() ?: 0)
-        r = 31 * r + (channelIndex ?: 0)
-        r = 31 * r + (sortDateRaw?.hashCode() ?: 0)
-        r = 31 * r + (ackCode?.hashCode() ?: 0)
-        r = 31 * r + (snr?.hashCode() ?: 0)
+        r = 31 * r + contactID.hashCode()
+        r = 31 * r + channelIndex.hashCode()
+        r = 31 * r + sortDateRaw.hashCode()
+        r = 31 * r + ackCode.hashCode()
+        r = 31 * r + snr.hashCode()
         r = 31 * r + pathNodes.contentHashCode()
         r = 31 * r + senderKeyPrefix.contentHashCode()
-        r = 31 * r + (senderNodeName?.hashCode() ?: 0)
-        r = 31 * r + (replyToID?.hashCode() ?: 0)
-        r = 31 * r + (roundTripTime?.hashCode() ?: 0)
-        r = 31 * r + (deduplicationKey?.hashCode() ?: 0)
-        r = 31 * r + (linkPreviewURL?.hashCode() ?: 0)
-        r = 31 * r + (linkPreviewTitle?.hashCode() ?: 0)
+        r = 31 * r + senderNodeName.hashCode()
+        r = 31 * r + replyToID.hashCode()
+        r = 31 * r + roundTripTime.hashCode()
+        r = 31 * r + deduplicationKey.hashCode()
+        r = 31 * r + linkPreviewURL.hashCode()
+        r = 31 * r + linkPreviewTitle.hashCode()
         r = 31 * r + linkPreviewImageData.contentHashCode()
         r = 31 * r + linkPreviewIconData.contentHashCode()
-        r = 31 * r + (senderTimestamp?.hashCode() ?: 0)
-        r = 31 * r + (reactionSummary?.hashCode() ?: 0)
-        r = 31 * r + (routeType?.hashCode() ?: 0)
-        r = 31 * r + (regionScope?.hashCode() ?: 0)
+        r = 31 * r + senderTimestamp.hashCode()
+        r = 31 * r + reactionSummary.hashCode()
+        r = 31 * r + routeType.hashCode()
+        r = 31 * r + regionScope.hashCode()
         r = 31 * r + regionScopeMatches.hashCode()
-        r = 31 * r + (reactionTargetMessageID?.hashCode() ?: 0)
-        r = 31 * r + (reactionSenderName?.hashCode() ?: 0)
-        return 31 * r + (rssi ?: 0)
+        r = 31 * r + reactionTargetMessageID.hashCode()
+        r = 31 * r + reactionSenderName.hashCode()
+        return 31 * r + rssi.hashCode()
     }
 }
 
@@ -553,7 +546,6 @@ data class RemoteNodeSessionDto(
     val lastRxAirtimeSeconds: Long? = null,
     val lastMessageDate: Double? = null,
     val textRulesId: Uuid? = null,
-    val textRulesOverride: TextRulesPreference.Override = TextRulesPreference.Override.INHERIT,
 ) {
     fun withResolvedLastMessageDate(): RemoteNodeSessionDto = if (lastMessageDate != null || lastSyncTimestamp <= 0L) {
         this
@@ -577,7 +569,7 @@ data class RemoteNodeSessionDto(
         if (lastRxAirtimeSeconds != other.lastRxAirtimeSeconds || lastMessageDate != other.lastMessageDate) {
             return false
         }
-        return textRulesId == other.textRulesId && textRulesOverride == other.textRulesOverride
+        return textRulesId == other.textRulesId
     }
 
     override fun hashCode(): Int {
@@ -601,8 +593,7 @@ data class RemoteNodeSessionDto(
         r = 31 * r + (lastNoiseFloor ?: 0)
         r = 31 * r + (lastRxAirtimeSeconds?.hashCode() ?: 0)
         r = 31 * r + (lastMessageDate?.hashCode() ?: 0)
-        r = 31 * r + (textRulesId?.hashCode() ?: 0)
-        return 31 * r + textRulesOverride.hashCode()
+        return 31 * r + (textRulesId?.hashCode() ?: 0)
     }
 }
 
@@ -700,29 +691,29 @@ data class NodeStatusSnapshotDto(
         var r = id.hashCode()
         r = 31 * r + timestamp.hashCode()
         r = 31 * r + nodePublicKey.contentHashCode()
-        r = 31 * r + (batteryMillivolts ?: 0)
-        r = 31 * r + (lastSNR?.hashCode() ?: 0)
-        r = 31 * r + (lastRSSI ?: 0)
-        r = 31 * r + (noiseFloor ?: 0)
-        r = 31 * r + (uptimeSeconds?.hashCode() ?: 0)
-        r = 31 * r + (rxAirtimeSeconds?.hashCode() ?: 0)
-        r = 31 * r + (packetsSent?.hashCode() ?: 0)
-        r = 31 * r + (packetsReceived?.hashCode() ?: 0)
-        r = 31 * r + (receiveErrors?.hashCode() ?: 0)
-        r = 31 * r + (sentDirect?.hashCode() ?: 0)
-        r = 31 * r + (sentFlood?.hashCode() ?: 0)
-        r = 31 * r + (receivedDirect?.hashCode() ?: 0)
-        r = 31 * r + (receivedFlood?.hashCode() ?: 0)
-        r = 31 * r + (directDuplicates?.hashCode() ?: 0)
-        r = 31 * r + (floodDuplicates?.hashCode() ?: 0)
-        r = 31 * r + (postedCount ?: 0)
-        r = 31 * r + (postPushCount ?: 0)
-        r = 31 * r + (neighborSnapshots?.hashCode() ?: 0)
-        r = 31 * r + (telemetryEntries?.hashCode() ?: 0)
-        r = 31 * r + (latitude?.hashCode() ?: 0)
-        r = 31 * r + (longitude?.hashCode() ?: 0)
-        r = 31 * r + (altitude?.hashCode() ?: 0)
-        return 31 * r + (selfRadioID?.hashCode() ?: 0)
+        r = 31 * r + batteryMillivolts.hashCode()
+        r = 31 * r + lastSNR.hashCode()
+        r = 31 * r + lastRSSI.hashCode()
+        r = 31 * r + noiseFloor.hashCode()
+        r = 31 * r + uptimeSeconds.hashCode()
+        r = 31 * r + rxAirtimeSeconds.hashCode()
+        r = 31 * r + packetsSent.hashCode()
+        r = 31 * r + packetsReceived.hashCode()
+        r = 31 * r + receiveErrors.hashCode()
+        r = 31 * r + sentDirect.hashCode()
+        r = 31 * r + sentFlood.hashCode()
+        r = 31 * r + receivedDirect.hashCode()
+        r = 31 * r + receivedFlood.hashCode()
+        r = 31 * r + directDuplicates.hashCode()
+        r = 31 * r + floodDuplicates.hashCode()
+        r = 31 * r + postedCount.hashCode()
+        r = 31 * r + postPushCount.hashCode()
+        r = 31 * r + neighborSnapshots.hashCode()
+        r = 31 * r + telemetryEntries.hashCode()
+        r = 31 * r + latitude.hashCode()
+        r = 31 * r + longitude.hashCode()
+        r = 31 * r + altitude.hashCode()
+        return 31 * r + selfRadioID.hashCode()
     }
 }
 

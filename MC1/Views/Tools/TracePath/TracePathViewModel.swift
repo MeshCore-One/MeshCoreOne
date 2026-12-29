@@ -55,7 +55,6 @@ final class TracePathViewModel {
 
   /// Buffer between consecutive batch traces to avoid network flooding.
   private static let interTraceBufferMs = 500
-  private static let millisecondsPerSecond: Double = 1000
 
   // MARK: - Batch Trace State
 
@@ -157,79 +156,17 @@ final class TracePathViewModel {
 
   // MARK: - Trace Correlation
 
-  private var traceRequest: TraceRequestState = .idle
   private var executionTask: Task<Void, Never>?
-  /// Owns one run. Hiding the tool does not bump it.
   private var executionEpoch = Epoch()
   private var isWorkspaceVisible = false
   private var resultDismissedWhileVisible = false
   private var presentedSuccessID: UUID?
 
-  // MARK: - Event Subscription
-
-  private var traceEventsTask: Task<Void, Never>?
-  private var listeningService: AdvertisementService?
-  private var listenerAttached = false
-
-  /// Start listening for trace responses on the current connection's
-  /// `AdvertisementService`. A second call for that same live subscription
-  /// does nothing. While disconnected there is no service yet.
-  func startListening() {
-    guard let advertisementService else { return }
-    if listenerAttached,
-       listeningService === advertisementService,
-       let traceEventsTask,
-       !traceEventsTask.isCancelled {
-      return
-    }
-    let service = advertisementService
-    listeningService = service
-    listenerAttached = true
-    traceEventsTask?.cancel()
-    let events = service.events()
-    traceEventsTask = Task { [weak self] in
-      for await event in events {
-        guard let self, !Task.isCancelled, self.listeningService === service else { return }
-        guard case let .traceResponse(traceInfo, radioID) = event else { continue }
-        self.handleTraceResponse(traceInfo, radioID: radioID)
-      }
-      guard let self, !Task.isCancelled, self.listeningService === service else { return }
-      self.listenerAttached = false
-      self.listeningService = nil
-      if self.traceRequest.submission != nil || self.isRunning {
-        self.cancelExecution()
-        self.setError(MeshCoreError.notConnected.userFacingMessage)
-      }
-    }
-  }
-
-  /// Stop listening for trace responses
-  func stopListening() {
-    listenerAttached = false
-    listeningService = nil
-    traceEventsTask?.cancel()
-    traceEventsTask = nil
-  }
-
-  /// Records whether Trace Path is on screen. Hiding does not cancel a run.
   func setWorkspaceVisible(_ visible: Bool) {
     isWorkspaceVisible = visible
-    if visible {
-      startListening()
-      return
-    }
+    guard !visible else { return }
     errorAutoClearTask?.cancel()
     errorAutoClearTask = nil
-    if traceRequest.submission == nil, executionTask == nil {
-      stopListening()
-    }
-  }
-
-  /// Foreground return. A deadline that passed while `Task.sleep` was
-  /// suspended ends the run through the same path as an in-process timeout.
-  func expireWaitingRunIfDeadlinePassed() {
-    guard case let .waiting(submission, wait) = traceRequest, Date() >= wait.deadline else { return }
-    applyTimeout(tag: submission.tag)
   }
 
   func noteResultSheetDismissed() {
@@ -243,8 +180,6 @@ final class TracePathViewModel {
     presentedSuccessID = nil
   }
 
-  /// List mode asks once per stored success. A second call for the same
-  /// `resultID` returns nil. Map mode does not call this.
   func consumeStoredResultForPresentation() -> TraceResult? {
     guard isWorkspaceVisible, let result, result.success, let resultID, !resultDismissedWhileVisible, presentedSuccessID != resultID else { return nil }
     let batchStillSending = isBatchInProgress
@@ -253,10 +188,8 @@ final class TracePathViewModel {
     return result
   }
 
-  /// Drops the in-memory run. Does not set `errorMessage` or append a failed run.
   func reset() {
     cancelExecution()
-    stopListening()
     outboundPath.removeAll()
     result = nil
     resultID = nil
@@ -271,19 +204,16 @@ final class TracePathViewModel {
   // MARK: - Dependencies
 
   struct Dependencies {
-    // Provider closures are re-evaluated at every use so a disconnect (or a
-    // container rebuild) mid-trace is observed live, never a stale snapshot.
     var dataStore: @MainActor () -> PersistenceStore?
     var services: @MainActor () -> ServiceContainer?
-    var advertisementService: @MainActor () -> AdvertisementService?
     var connectedDevice: @MainActor () -> DeviceDTO?
     var bestAvailableLocation: @MainActor () -> CLLocation?
+    var executeTrace: (@MainActor (_ flags: UInt8, _ path: Data) async throws -> TraceExecutionResult)?
   }
 
   private var deps = Dependencies(
     dataStore: { nil },
     services: { nil },
-    advertisementService: { nil },
     connectedDevice: { nil },
     bestAvailableLocation: { nil }
   )
@@ -294,10 +224,6 @@ final class TracePathViewModel {
 
   private var services: ServiceContainer? {
     deps.services()
-  }
-
-  private var advertisementService: AdvertisementService? {
-    deps.advertisementService()
   }
 
   private var connectedDevice: DeviceDTO? {
@@ -821,12 +747,9 @@ final class TracePathViewModel {
 
   // MARK: - Trace Execution
 
-  /// Starts a single or batch trace owned by this model so List and Map share
-  /// one cancellable operation.
   func startTrace() {
     cancelExecution()
     let ticket = executionEpoch.ticket()
-    startListening()
     executionTask = Task { @MainActor [weak self] in
       guard let self else { return }
       if self.batchEnabled {
@@ -839,7 +762,6 @@ final class TracePathViewModel {
     }
   }
 
-  /// Execute the trace and wait for response
   func runTrace() async {
     await runTrace(ticket: executionEpoch.ticket())
   }
@@ -859,12 +781,11 @@ final class TracePathViewModel {
 
     isRunning = true
     result = nil
-    await sendAndArm(ticket: ticket, isBatch: false)
+    await executeSingleTrace(ticket: ticket, isBatch: false)
   }
 
   // MARK: - Batch Trace Execution
 
-  /// Execute multiple traces in batch mode
   func runBatchTrace() async {
     await runBatchTrace(ticket: executionEpoch.ticket())
   }
@@ -896,7 +817,7 @@ final class TracePathViewModel {
       guard isCurrent(ticket), !batchCancelled else { break }
 
       currentTraceIndex = traceIndex
-      await executeSingleTrace(ticket: ticket)
+      await executeSingleTrace(ticket: ticket, isBatch: true)
       guard isCurrent(ticket) else { return }
 
       if let latestResult = completedResults.last, latestResult.success {
@@ -927,148 +848,107 @@ final class TracePathViewModel {
     }
   }
 
-  /// Execute a single trace within a batch, storing result in completedResults
-  private func executeSingleTrace(ticket: Epoch.Ticket) async {
+  private func executeSingleTrace(ticket: Epoch.Ticket, isBatch: Bool) async {
     guard isCurrent(ticket) else { return }
-    await sendAndArm(ticket: ticket, isBatch: true)
+    let path = fullPathBytes
+    let flags = effectiveTraceMode
+    let traceHashSize = 1 << Int(flags)
 
-    guard isCurrent(ticket) else { return }
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      guard case .waiting(let submission, var wait) = traceRequest, submission.input.ticket == ticket else {
-        continuation.resume()
-        return
-      }
-      wait.continuation = continuation
-      traceRequest = .waiting(submission, wait)
-    }
-  }
-
-  private func sendAndArm(ticket: Epoch.Ticket, isBatch: Bool) async {
-    let input = TraceRequestState.Input(
-      ticket: ticket,
-      isBatch: isBatch,
-      path: fullPathBytes,
-      flags: effectiveTraceMode
-    )
-    guard isCurrent(ticket) else { return }
-
-    let submission = TraceRequestState.Submission(
-      input: input,
-      tag: UInt32.random(in: 0...UInt32.max),
-      radioID: connectedDevice?.radioID,
-      startedAt: Date()
-    )
-    traceRequest = .sending(submission)
-
-    let timeoutSeconds: Double
     do {
-      let sentInfo = try await performSendTrace(tag: submission.tag, flags: input.flags, path: Data(input.path))
-      timeoutSeconds = responseTimeoutSeconds(suggestedTimeoutMs: sentInfo.suggestedTimeoutMs)
-    } catch {
-      guard isCurrent(ticket), case let .sending(current) = traceRequest,
-            current.tag == submission.tag, current.input.ticket == ticket else { return }
-      traceRequest.finish()
-      failSend(input: input, error: error)
+      let output = try await performExecuteTrace(flags: flags, path: Data(path))
+      guard isCurrent(ticket) else { return }
+      switch output {
+      case let .traceData(traceInfo, roundTripMs):
+        applyTraceSuccess(
+          traceInfo,
+          durationMs: roundTripMs,
+          tracedPathBytes: path,
+          hashSize: traceHashSize,
+          isBatch: isBatch,
+          ticket: ticket
+        )
+      case .snrObserved:
+        applyTraceTimeout(path: path, hashSize: traceHashSize, isBatch: isBatch, ticket: ticket)
+      }
+    } catch is CancellationError {
       return
-    }
-    guard isCurrent(ticket), case let .sending(current) = traceRequest,
-          current.tag == submission.tag, current.input.ticket == ticket else { return }
-    logger.info("Waiting for trace with tag \(submission.tag), timeout: \(timeoutSeconds)s")
-    let timeoutClock = clock
-    armTimeout(submission: submission, timeoutSeconds: timeoutSeconds, clock: timeoutClock)
-  }
-
-  private func failSend(input: TraceRequestState.Input, error: Error) {
-    logger.error("Failed to send trace: \(error.localizedDescription)")
-    if input.isBatch {
-      let failedResult = TraceResult.sendFailed(
-        L10n.Contacts.Contacts.Trace.Error.sendFailed,
-        attemptedPath: input.path,
-        hashSize: input.hashSize
+    } catch MeshCoreError.timeout {
+      guard isCurrent(ticket) else { return }
+      applyTraceTimeout(path: path, hashSize: traceHashSize, isBatch: isBatch, ticket: ticket)
+    } catch MeshCoreError.notConnected {
+      guard isCurrent(ticket) else { return }
+      applyTraceError(
+        message: MeshCoreError.notConnected.userFacingMessage,
+        path: path,
+        hashSize: traceHashSize,
+        isBatch: isBatch,
+        ticket: ticket
       )
-      completedResults.append(failedResult)
-    } else {
-      setError(L10n.Contacts.Contacts.Trace.Error.sendFailed)
-      isRunning = false
+    } catch {
+      guard isCurrent(ticket) else { return }
+      logger.error("Failed to send trace: \(error.localizedDescription)")
+      applyTraceError(
+        message: L10n.Contacts.Contacts.Trace.Error.sendFailed,
+        path: path,
+        hashSize: traceHashSize,
+        isBatch: isBatch,
+        ticket: ticket
+      )
     }
-    recordFailedRun(ticket: input.ticket)
   }
 
   private var canSendTrace: Bool {
-    #if DEBUG
-      if sendTraceForTesting != nil { return true }
-    #endif
-    return services != nil
+    deps.executeTrace != nil || services != nil
   }
 
   private func isCurrent(_ ticket: Epoch.Ticket) -> Bool {
     ticket.isCurrent(in: executionEpoch) && !Task.isCancelled
   }
 
-  private static let floodTimeoutSeconds = 30.0
-  private static let floodMinTimeoutSeconds = 5.0
-  private static let floodMaxTimeoutSeconds = 60.0
-  private static let floodGraceSeconds = 8.0
-  private static let floodSlackFactor = 1.2
-
-  func responseTimeoutSeconds(suggestedTimeoutMs: UInt32) -> Double {
-    guard suggestedTimeoutMs > 0 else { return Self.floodTimeoutSeconds }
-    let scaled = Double(suggestedTimeoutMs) / 1000.0 * Self.floodSlackFactor + Self.floodGraceSeconds
-    return min(max(scaled, Self.floodMinTimeoutSeconds), Self.floodMaxTimeoutSeconds)
-  }
-
-  private func performSendTrace(tag: UInt32, flags: UInt8, path: Data) async throws -> MessageSentInfo {
-    #if DEBUG
-      if let sendTraceForTesting {
-        return try await sendTraceForTesting(tag, flags, path)
-      }
-    #endif
+  private func performExecuteTrace(flags: UInt8, path: Data) async throws -> TraceExecutionResult {
+    if let executeTrace = deps.executeTrace {
+      return try await executeTrace(flags, path)
+    }
     guard let services else {
-      throw CancellationError()
+      throw MeshCoreError.notConnected
     }
-    return try await services.sendTrace(tag: tag, authCode: 0, flags: flags, path: path)
+    return try await services.executeTrace(flags: flags, path: path, mode: .pathTrace)
   }
 
-  private func armTimeout<C: Clock>(
-    submission: TraceRequestState.Submission,
-    timeoutSeconds: Double,
-    clock: C
-  ) where C.Duration == Duration {
-    let responseDeadline = Date().addingTimeInterval(timeoutSeconds)
-    let deadline = clock.now.advanced(by: .seconds(timeoutSeconds))
-    let timeoutTask = Task { @MainActor in
-      try? await clock.sleep(until: deadline, tolerance: nil)
-      guard !Task.isCancelled else { return }
-      applyTimeout(tag: submission.tag)
-    }
-    traceRequest = .waiting(submission, .init(deadline: responseDeadline, timeoutTask: timeoutTask))
-  }
-
-  private func applyTimeout(tag: UInt32) {
-    guard let submission = claimPendingResponse(tag: tag) else { return }
-    let input = submission.input
-
-    if input.isBatch {
-      logger.warning("Batch trace timeout for tag \(tag)")
-      let timeoutResult = TraceResult.timeout(attemptedPath: input.path, hashSize: input.hashSize)
-      completedResults.append(timeoutResult)
+  private func applyTraceTimeout(path: [UInt8], hashSize: Int, isBatch: Bool, ticket: Epoch.Ticket) {
+    if isBatch {
+      logger.warning("Batch trace timeout")
+      completedResults.append(TraceResult.timeout(attemptedPath: path, hashSize: hashSize))
     } else {
-      logger.warning("Trace timeout for tag \(tag)")
+      logger.warning("Trace timeout")
       setError(L10n.Contacts.Contacts.Trace.Error.noResponse)
       isRunning = false
     }
-    recordFailedRun(ticket: input.ticket)
+    recordFailedRun(ticket: ticket)
   }
 
-  /// First owner of the tag wins. The response path and the deadline path both call this before writing.
-  private func claimPendingResponse(tag: UInt32) -> TraceRequestState.Submission? {
-    guard let submission = traceRequest.submission, submission.tag == tag,
-          submission.input.ticket.isCurrent(in: executionEpoch) else { return nil }
-    traceRequest.finish()
-    return submission
+  private func applyTraceError(
+    message: String,
+    path: [UInt8],
+    hashSize: Int,
+    isBatch: Bool,
+    ticket: Epoch.Ticket
+  ) {
+    if isBatch {
+      completedResults.append(
+        TraceResult.sendFailed(
+          L10n.Contacts.Contacts.Trace.Error.sendFailed,
+          attemptedPath: path,
+          hashSize: hashSize
+        )
+      )
+    } else {
+      setError(message)
+      isRunning = false
+    }
+    recordFailedRun(ticket: ticket)
   }
 
-  /// Record a failed run for saved paths
   private func recordFailedRun(ticket: Epoch.Ticket) {
     guard ticket.isCurrent(in: executionEpoch), let savedPath = activeSavedPath else { return }
 
@@ -1098,43 +978,25 @@ final class TracePathViewModel {
     }
   }
 
-  /// Cancel any running batch trace
   func cancelBatchTrace() {
     cancelExecution()
   }
 
-  /// Stops local wait and batch scheduling without dropping path or results.
   func cancelExecution() {
     executionEpoch.bump()
     batchCancelled = true
-    traceRequest.finish()
     executionTask?.cancel()
     executionTask = nil
     isRunning = false
     currentTraceIndex = 0
   }
 
-  /// Handle trace response from event stream
-  func handleTraceResponse(_ traceInfo: TraceInfo, radioID: UUID?) {
-    guard let pending = traceRequest.submission, traceInfo.tag == pending.tag else {
-      logger.debug("Ignoring trace response with non-matching tag \(traceInfo.tag)")
-      return
-    }
-
-    // Validate Radio ID if both are available; skip if either is nil.
-    if let pendingRadioID = pending.radioID, let received = radioID, pendingRadioID != received {
-      logger.warning("Ignoring trace response from different radio")
-      return
-    }
-
-    guard let submission = claimPendingResponse(tag: traceInfo.tag) else { return }
-
-    // Calculate duration
-    let durationMs = Int(Date().timeIntervalSince(submission.startedAt) * Self.millisecondsPerSecond)
-
-    // Build hops from response using receiver attribution model:
-    // Each node's SNR shows what it measured when receiving.
-    // This answers "how well did this node receive the signal?"
+  func buildTraceResult(
+    from traceInfo: TraceInfo,
+    durationMs: Int,
+    tracedPathBytes: [UInt8],
+    hashSize: Int
+  ) -> TraceResult {
     var hops: [TraceHop] = []
     let deviceName = connectedDevice?.nodeName ?? L10n.Contacts.Contacts.Results.Hop.myDevice
     let path = traceInfo.path
@@ -1143,7 +1005,6 @@ final class TracePathViewModel {
     let deviceLat = deviceLocation?.coordinate.latitude
     let deviceLon = deviceLocation?.coordinate.longitude
 
-    // Start node has no SNR (it transmitted first, didn't receive anything)
     hops.append(TraceHop(
       hashBytes: nil,
       resolvedName: deviceName,
@@ -1154,7 +1015,6 @@ final class TracePathViewModel {
       longitude: deviceLon
     ))
 
-    // Intermediate hops - each shows SNR it measured when receiving
     for node in path where node.hashBytes != nil {
       let resolvedName: String?
       var latitude: Double?
@@ -1188,7 +1048,6 @@ final class TracePathViewModel {
       ))
     }
 
-    // End node shows SNR it measured when receiving
     let endSnr = path.last?.snr ?? 0
     hops.append(TraceHop(
       hashBytes: nil,
@@ -1200,17 +1059,34 @@ final class TracePathViewModel {
       longitude: deviceLon
     ))
 
-    result = TraceResult(
+    return TraceResult(
       hops: hops,
       durationMs: durationMs,
       success: true,
       errorMessage: nil,
-      tracedPathBytes: submission.input.path,
-      hashSize: submission.input.hashSize
+      tracedPathBytes: tracedPathBytes,
+      hashSize: hashSize
     )
+  }
 
-    if submission.input.isBatch, let result {
-      completedResults.append(result)
+  private func applyTraceSuccess(
+    _ traceInfo: TraceInfo,
+    durationMs: Int,
+    tracedPathBytes: [UInt8],
+    hashSize: Int,
+    isBatch: Bool,
+    ticket: Epoch.Ticket
+  ) {
+    let traceResult = buildTraceResult(
+      from: traceInfo,
+      durationMs: durationMs,
+      tracedPathBytes: tracedPathBytes,
+      hashSize: hashSize
+    )
+    result = traceResult
+
+    if isBatch {
+      completedResults.append(traceResult)
     } else {
       resultID = UUID()
       resultDismissedWhileVisible = false
@@ -1218,9 +1094,8 @@ final class TracePathViewModel {
       isRunning = false
     }
 
-    // Auto-append run if this is a saved path
     if let savedPath = activeSavedPath, dataStore != nil {
-      let hopsSNR = hops
+      let hopsSNR = traceResult.hops
         .filter { !$0.isStartNode && !$0.isEndNode }
         .map(\.snr)
       let runDTO = TracePathRunDTO(
@@ -1231,35 +1106,11 @@ final class TracePathViewModel {
         hopsSNR: hopsSNR
       )
 
-      appendRunIfCurrent(ticket: submission.input.ticket, pathID: savedPath.id, run: runDTO)
+      appendRunIfCurrent(ticket: ticket, pathID: savedPath.id, run: runDTO)
     }
 
-    logger.info("Trace completed: \(hops.count) hops, \(durationMs)ms")
+    logger.info("Trace completed: \(traceResult.hops.count) hops, \(durationMs)ms")
   }
-
-  // MARK: - Testing Support
-
-  #if DEBUG
-    var sendTraceForTesting: (@MainActor (UInt32, UInt8, Data) async throws -> MessageSentInfo)?
-
-    /// Installs a complete submitted request without sending to a radio.
-    func setPendingTraceForTesting(_ tag: UInt32, radioID: UUID? = nil, path: [UInt8]? = nil) {
-      traceRequest.finish()
-      traceRequest = .sending(.init(
-        input: .init(ticket: executionEpoch.ticket(), isBatch: batchEnabled, path: path ?? fullPathBytes, flags: effectiveTraceMode),
-        tag: tag,
-        radioID: radioID,
-        startedAt: Date()
-      ))
-    }
-
-    /// Test helper to set contacts for hash resolution
-    func setContactsForTesting(_ contacts: [ContactDTO]) {
-      allContacts = contacts
-      availableRepeaters = contacts.filter { $0.type == .repeater }
-      availableRooms = contacts.filter { $0.type == .room }
-    }
-  #endif
 }
 
 // MARK: - HopPickerSource

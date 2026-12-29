@@ -225,11 +225,6 @@ extension ChatCoordinator {
         if let replaced {
           scheduleScrollRenderResume(replaced)
         }
-        #if DEBUG
-          if let hook = scrollRenderWaitInstalledHook {
-            Task { @MainActor in hook() }
-          }
-        #endif
         if Task.isCancelled {
           finishScrollRenderWait(token: token)
         }

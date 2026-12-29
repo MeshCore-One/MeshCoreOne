@@ -114,11 +114,13 @@ struct BlocksAndFiltersSettingsView: View {
     updatePreference { $0.removeRule(id: rule.id) }
   }
 
-  private func updatePreference(_ update: (inout TextRulesPreference) -> Void) {
-    do {
-      try appState.updateTextRules(update)
-    } catch {
-      errorMessage = L10n.Settings.TextRules.saveFailed
+  private func updatePreference(_ update: @Sendable @escaping (inout TextRulesPreference) -> Void) {
+    Task {
+      do {
+        try await appState.updateTextRules(update)
+      } catch {
+        errorMessage = L10n.Settings.TextRules.saveFailed
+      }
     }
   }
 }

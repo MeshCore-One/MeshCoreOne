@@ -7,7 +7,7 @@ use mc1_ffi::error::FfiError;
 use mc1_ffi::events::{EngineConnectionState, PushEvent};
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_ffi::migration::{FfiLocalMigrationWriter, FfiMigrationTable};
-use mc1_ffi::mutations::FfiStoreMutation;
+use mc1_ffi::mutations::PureStoreMutation;
 use mc1_ffi::runtime::FfiCancelToken;
 use mc1_store::backup::preferences::BackupUserDefaultsDto;
 use mc1_store::db::MIGRATION_COPY_DIR_PREFIX;
@@ -102,6 +102,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         let _ = fs::remove_file(&bad);
 
         let mut fds = [-1; 2];
+        // SAFETY: fds is a valid 2-element output buffer for POSIX pipe(2).
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let pipe_cancel = FfiCancelToken::new();
         let cancel_trigger = Arc::clone(&pipe_cancel);
@@ -111,6 +112,7 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         });
         let pipe_res = env.rt.stage_backup_from_borrowed_fd(fds[0], pipe_cancel);
         trigger_thread.join().unwrap();
+        // SAFETY: fds[0] and fds[1] are open pipe descriptors owned by this test.
         unsafe {
             libc::close(fds[0]);
             libc::close(fds[1]);
@@ -191,20 +193,16 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
 
     let imported_dev = &env2.rt.fetch_devices().unwrap()[0];
     env2.rt
-        .apply_mutation(
-            FfiStoreMutation::RecordSelfTelemetrySnapshot {
-                device_id: imported_dev.id,
-                radio_id: imported_dev.radio_id,
-                node_public_key: [0x99; 32],
-                telemetry: None,
-                latitude: None,
-                longitude: None,
-                altitude: None,
-                captured_at: f64::from(UNIX + 2302),
-            },
-            6_050,
-            UNIX + 2302,
-        )
+        .apply_pure_store_mutation(PureStoreMutation::RecordSelfTelemetrySnapshot {
+            device_id: imported_dev.id,
+            radio_id: imported_dev.radio_id,
+            node_public_key: [0x99; 32],
+            telemetry: None,
+            latitude: None,
+            longitude: None,
+            altitude: None,
+            captured_at: f64::from(UNIX + 2302),
+        })
         .unwrap();
     let bp_v2 = env.tmp.path().join("export-v2.mc1backup");
     let bp_v2_str = bp_v2.to_string_lossy().into_owned();

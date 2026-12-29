@@ -1,6 +1,7 @@
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 import UserNotifications

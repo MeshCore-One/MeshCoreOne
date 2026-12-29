@@ -336,7 +336,6 @@ private fun connectHandshake(
         transportId,
         ConnectionMethodDto.Bluetooth(nodeName, transportId),
         null,
-        false,
         mono, unix,
     )
     var readyGen: ULong? = null
@@ -441,11 +440,17 @@ class Mc1FfiContractTest {
                     ).size,
                 )
 
-                runtime.applyMutation(
-                    FfiStoreMutation.SetConversationReadState(SearchConversationKind.DIRECT, contactId, true),
-                    500UL, 1_700_000_300u,
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.SetConversationReadState(SearchConversationKind.DIRECT, contactId, true),
                 )
                 assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x02) != 0 })
+                assertEquals(0u, runtime.countRecentlyBlockedMessages())
+                assertEquals(2, parseRegionTree("* F\n on^ F\n").size)
+                assertEquals(ParsedDefaultScope.Cleared, parseDefaultScopeReply("default scope is <null>"))
+                assertEquals(119u, remoteNodeSettingsLimits().ownerInfoMaxLength)
+                assertTrue(validateRemoteBehaviorFields(59, null, null).advertIntervalInvalid)
+                assertTrue(validateRemoteIdentityFields("a".repeat(32), null, null).nameTooLong)
+                assertEquals(WiFiCredentialsError.EMPTY_SSID, validateWifiCredentials("", ""))
 
                 val backupFile = File(tmp, "kotlin.mc1backup")
                 assertEquals(1UL, runtime.exportBackupToPath(backupFile.absolutePath, 1_700_000_400.0, "1.9.0", "190", null, cancel).manifest.deviceCount)

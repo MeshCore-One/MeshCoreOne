@@ -32,7 +32,6 @@ struct LiveMapReplayTests {
 
   private func replayingViewModel(clock: Clock) -> LiveMapViewModel {
     let viewModel = LiveMapViewModel(now: { clock.date })
-    viewModel.fetchIndexNodesForTesting = { _ in ([], []) }
     for offset in stride(from: 0.0, through: 100, by: 10) {
       viewModel.receive(LiveMapFixtures.floodEntry(
         path: [],

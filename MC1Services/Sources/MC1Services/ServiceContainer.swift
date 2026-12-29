@@ -49,10 +49,6 @@ public final class ServiceContainer {
 
   public let syncCoordinator: SyncCoordinator
 
-  // MARK: - Chat Send Queue
-
-  public let chatSendQueueService: ChatSendQueueService
-
   // MARK: - Notification Actions
 
   public let notificationActionHandler: NotificationActionHandler
@@ -114,10 +110,7 @@ public final class ServiceContainer {
     resolvedNotificationService.isSuppressingNotifications = resolvedSyncCoordinator.initialSyncStage != .idle
     syncCoordinator = resolvedSyncCoordinator
 
-    let resolvedHeardRepeatsService = HeardRepeatsService(
-      host: host,
-      dataStore: resolvedStore
-    )
+    let resolvedHeardRepeatsService = HeardRepeatsService()
     heardRepeatsService = resolvedHeardRepeatsService
     let resolvedRxLogService = RxLogService(
       host: host,
@@ -138,6 +131,7 @@ public final class ServiceContainer {
     contactService = resolvedContactService
     let resolvedMessageService = MessageService(
       host: host,
+      radioID: radioID,
       dataStore: resolvedStore
     )
     messageService = resolvedMessageService
@@ -192,11 +186,6 @@ public final class ServiceContainer {
     )
     roomServerService = resolvedRoomServerService
 
-    chatSendQueueService = ChatSendQueueService(
-      radioID: radioID,
-      host: host,
-      dataStore: resolvedStore
-    )
     notificationActionHandler = NotificationActionHandler(
       dataStore: resolvedStore,
       messageService: resolvedMessageService,
@@ -205,7 +194,6 @@ public final class ServiceContainer {
     )
 
     let routerTargets = PushRouterTargets(
-      radioID: radioID,
       connectionGeneration: connectionGeneration,
       discoverHub: discoverHub,
       syncCoordinator: resolvedSyncCoordinator,
@@ -213,12 +201,9 @@ public final class ServiceContainer {
       contactService: resolvedContactService,
       channelService: resolvedChannelService,
       messageService: resolvedMessageService,
-      settingsService: resolvedSettingsService,
       rxLogService: resolvedRxLogService,
       heardRepeatsService: resolvedHeardRepeatsService,
       remoteNodeService: resolvedRemoteNodeService,
-      repeaterAdminService: resolvedRepeaterAdminService,
-      roomAdminService: resolvedRoomAdminService,
       roomServerService: resolvedRoomServerService
     )
     pushRouterTask = Self.startPushEventRouter(pushStream: pushStream, targets: routerTargets)
@@ -263,7 +248,7 @@ public final class ServiceContainer {
     guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
     await advertisementService.startEventMonitoring(radioID: radioID)
     guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
-    await rxLogService.startEventMonitoring(radioID: radioID)
+    rxLogService.startEventMonitoring(radioID: radioID)
     guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
 
     Task {
@@ -305,7 +290,7 @@ public final class ServiceContainer {
 
   private func performEventMonitoringStop() async {
     await advertisementService.stopEventMonitoring()
-    await rxLogService.stopEventMonitoring()
+    rxLogService.stopEventMonitoring()
     await remoteNodeService.stopEventMonitoring()
     await debugLogBuffer.shutdown()
     eventMonitoringState = .stopped
@@ -337,7 +322,7 @@ public final class ServiceContainer {
     await contactService.stopEventMonitoring()
     await channelService.stopEventMonitoring()
     await deviceService.stopMonitoring()
-    await heardRepeatsService.stopEventMonitoring()
+    heardRepeatsService.stopEventMonitoring()
     await stopEventMonitoring()
     await advertisementService.stopEventMonitoring()
     await syncCoordinator.retire()
@@ -356,30 +341,20 @@ public final class ServiceContainer {
     try await settingsService.getStatsRadio()
   }
 
-  public func sendTrace(
-    tag: UInt32,
+  public func executeTrace(
+    tag: UInt32? = nil,
     authCode: UInt32 = 0,
-    flags: UInt8,
-    path: Data
-  ) async throws -> MessageSentInfo {
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw MeshCoreError.notConnected
-    }
-    do {
-      let sent = try await host.runCancellableAsyncOp { runtime, clock, cancel in
-        try await runtime.sendTrace(
-          tag: tag,
-          authCode: authCode,
-          flags: flags,
-          path: path,
-          clock: clock,
-          cancel: cancel
-        )
-      }
-      return MessageSentInfo(ffi: sent)
-    } catch {
-      throw RustErrorBridge.mapMeshCoreError(error)
-    }
+    flags: UInt8 = 0,
+    path: Data = Data(),
+    mode: TraceExecutionMode
+  ) async throws -> TraceExecutionResult {
+    try await binaryProtocolService.executeTrace(
+      tag: tag,
+      authCode: authCode,
+      flags: flags,
+      path: path,
+      mode: mode
+    )
   }
 
   public func sendNodeDiscoverRequest(
@@ -439,7 +414,6 @@ public final class ServiceContainer {
   // MARK: - Central PushEvent Router
 
   private struct PushRouterTargets: Sendable {
-    let radioID: UUID
     let connectionGeneration: UInt64
     let discoverHub: StreamBroadcastHub<DiscoverResponse>
     let syncCoordinator: SyncCoordinator
@@ -447,12 +421,9 @@ public final class ServiceContainer {
     let contactService: ContactService
     let channelService: ChannelService
     let messageService: MessageService
-    let settingsService: SettingsService
     let rxLogService: RxLogService
     let heardRepeatsService: HeardRepeatsService
     let remoteNodeService: RemoteNodeService
-    let repeaterAdminService: RemoteAdminService
-    let roomAdminService: RemoteAdminService
     let roomServerService: RoomServerService
   }
 
@@ -529,11 +500,6 @@ public final class ServiceContainer {
     case .inboundMessageCommitted, .roomMessageCommitted, .syncActivityEnded, .syncCompleted:
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .inboundCliResponse(rawRadioID, senderPrefix, text):
-      guard UUID(ffiBytes: rawRadioID) == targets.radioID else { return }
-      await targets.repeaterAdminService.handleInboundCLI(senderPrefix: senderPrefix, text: text)
-      await targets.roomAdminService.handleInboundCLI(senderPrefix: senderPrefix, text: text)
-
     case let .remoteSessionUpdated(rawSessionID, isConnected, _):
       targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: isConnected)
       await targets.syncCoordinator.handlePushEvent(event)
@@ -555,23 +521,19 @@ public final class ServiceContainer {
       await targets.advertisementService.handlePushEvent(event)
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case .contactAdvertisementApplied, .nodeStorageFullChanged, .meshTraceData, .traceSnrObserved:
+    case .contactAdvertisementApplied, .nodeStorageFullChanged:
       await targets.advertisementService.handlePushEvent(event)
 
     case .newContactDiscovered, .orphanDirectMessagesAdopted:
       await targets.advertisementService.handlePushEvent(event)
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .radioWiFiChanged(rawRadioID, rebootPending):
-      if let eventRadioID = UUID(ffiBytes: rawRadioID) {
-        targets.settingsService.publishRadioWiFiChanged(radioID: eventRadioID, rebootPending: rebootPending)
-      }
-
-    case .identityImportSucceeded, .identityImportFailed,
+    case .inboundCliResponse, .radioWiFiChanged,
+         .identityImportSucceeded, .identityImportFailed,
          .syncActivityStarted, .syncExhausted, .radioEraseDeferred,
          .watchlistRefreshStarted, .watchlistPhaseChanged, .watchlistTargetCompleted,
          .watchlistFailuresUpdated, .watchlistRefreshFinished,
-         .meshBattery, .rxLogEntryRecorded:
+         .meshBattery, .meshTraceData, .traceSnrObserved, .rxLogEntryRecorded:
       break
     }
   }

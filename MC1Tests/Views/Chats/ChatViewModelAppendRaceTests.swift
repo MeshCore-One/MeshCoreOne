@@ -15,8 +15,8 @@ struct ChatViewModelAppendRaceTests {
   @Test
   func `appendMessageIfNew skips a message already present in messagesByID`() {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = MessageDTO(
       id: UUID(),

@@ -139,6 +139,8 @@ import one.meshcore.tools.newNoiseFloorReadingId
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.SyncPhaseStatus
+import uniffi.mc1_app.TraceExecutionMode
+import uniffi.mc1_app.TraceExecutionOutput
 import uniffi.mc1_ffi.FfiContactQuery
 import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiRadioWrite
@@ -244,15 +246,7 @@ class RustHostServices(
     }
     val traceEvents: Flow<TraceObservation> = host.events.mapNotNull { ev ->
         when (ev) {
-            is PushEvent.MeshTraceData -> TraceObservation.Data(
-                TraceInfo(
-                    ev.v1.tag.toLong(),
-                    ev.v1.authCode.toLong(),
-                    ev.v1.flags.toInt(),
-                    ev.v1.pathLength.toInt(),
-                    ev.v1.path.map { TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE) },
-                ),
-            )
+            is PushEvent.MeshTraceData -> TraceObservation.Data(ev.v1.toDomain())
             is PushEvent.TraceSnrObserved ->
                 TraceObservation.Snr(ev.tag.toLong(), ev.localSnr, ev.remoteSnr)
             else -> null
@@ -522,6 +516,27 @@ class RustHostServices(
 
     suspend fun requestTelemetry(publicKey: ByteArray, priority: MeshRequestPriority): TelemetryResponse =
         host.requestRemoteTelemetry(publicKey, priority)
+
+    suspend fun nextTraceTag(): UInt = host.nextTraceTag()
+
+    suspend fun executeTrace(
+        radioId: Uuid,
+        tag: UInt?,
+        flags: Int,
+        path: ByteArray,
+        mode: TraceExecutionMode,
+        authCode: Long = 0L,
+    ): TraceExecutionOutput = host.execOp { rt, c ->
+        rt.executeTrace(
+            radioId = radioId.toFfiBytes(),
+            tag = tag ?: host.nextTraceTag(),
+            flags = flags.toUByte(),
+            path = path,
+            mode = mode,
+            clock = c,
+            authCode = authCode.toUInt(),
+        )
+    }
 
     suspend fun sendTrace(tag: Long?, authCode: Long?, flags: Int, path: ByteArray?): TraceSentInfo {
         val q = host.execOp { rt, c ->
@@ -888,6 +903,14 @@ internal fun RustContactType.toRawInt(): Int = when (this) {
     RustContactType.Sensor -> ContactType.SENSOR.raw
     is RustContactType.Unknown -> v1.toInt()
 }
+
+private fun uniffi.meshcore.TraceInfo.toDomain(): TraceInfo = TraceInfo(
+    tag.toLong(),
+    authCode.toLong(),
+    flags.toInt(),
+    pathLength.toInt(),
+    path.map { TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE) },
+)
 
 private suspend fun runConnectPrune(prune: suspend () -> Unit) {
     try {

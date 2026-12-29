@@ -40,36 +40,18 @@ final class RepeaterStatusViewModel {
 
   var discoverySecondsRemaining = 0
   private var discoverTask: Task<Void, Never>?
+  private var neighborPollTask: Task<Void, Never>?
   private var statusEpoch = Epoch()
   private var discoveryEpoch = Epoch()
-  private var pollsEnabled = false
+  private var pollsRemoteOverLoRaWhileVisible = false
 
   private static let discoveryDuration = 60
+  private static let discoveryTick: Duration = .seconds(1)
   private static let pollIntervalTicks = 5
   private static let discoverCommand = "discover.neighbors"
 
-  #if DEBUG
-    var discoveryTickForTesting: Duration?
-    var pollIntervalTicksForTesting: Int?
-    var requestNeighborsEntryCountForTesting = 0
-    var fetchAllNeighborsForTesting: (@MainActor () async -> Void)?
-  #endif
-
-  private var discoveryTick: Duration {
-    #if DEBUG
-      discoveryTickForTesting ?? .seconds(1)
-    #else
-      .seconds(1)
-    #endif
-  }
-
-  private var activePollIntervalTicks: Int {
-    #if DEBUG
-      pollIntervalTicksForTesting ?? Self.pollIntervalTicks
-    #else
-      Self.pollIntervalTicks
-    #endif
-  }
+  private let clock: any Clock<Duration>
+  private let now: () -> Date
 
   /// Owner info text
   var ownerInfo: String?
@@ -101,7 +83,13 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Initialization
 
-  init() {}
+  init(
+    clock: (any Clock<Duration>)? = nil,
+    now: @escaping () -> Date = Date.init
+  ) {
+    self.clock = clock ?? ContinuousClock()
+    self.now = now
+  }
 
   /// Nil services mirror a disconnected state; requests then no-op.
   func configure(
@@ -185,12 +173,6 @@ final class RepeaterStatusViewModel {
   // MARK: - Neighbors
 
   private func pollNeighbors(for session: RemoteNodeSessionDTO, ticket: Epoch.Ticket) async {
-    #if DEBUG
-      requestNeighborsEntryCountForTesting += 1
-      if let fetchAllNeighborsForTesting {
-        await fetchAllNeighborsForTesting()
-      }
-    #endif
     guard ticket.isCurrent(in: discoveryEpoch) else { return }
     await requestNeighbors(for: session)
   }
@@ -232,24 +214,15 @@ final class RepeaterStatusViewModel {
 
     discoveryEpoch.bump()
     let ticket = discoveryEpoch.ticket()
-    pollsEnabled = true
+    pollsRemoteOverLoRaWhileVisible = true
     discoverySecondsRemaining = Self.discoveryDuration
 
     discoverTask = Task {
       do {
-        #if DEBUG
-          if fetchAllNeighborsForTesting == nil {
-            _ = try await repeaterAdminService.sendCommand(
-              sessionID: session.id,
-              command: Self.discoverCommand
-            )
-          }
-        #else
-          _ = try await repeaterAdminService.sendCommand(
-            sessionID: session.id,
-            command: Self.discoverCommand
-          )
-        #endif
+        _ = try await repeaterAdminService.sendCommand(
+          sessionID: session.id,
+          command: Self.discoverCommand
+        )
       } catch is CancellationError {
         return
       } catch {
@@ -260,20 +233,30 @@ final class RepeaterStatusViewModel {
         return
       }
 
-      let startTime = Date.now
+      let startTime = now()
       var tickCount = 0
 
       while !Task.isCancelled, ticket.isCurrent(in: self.discoveryEpoch) {
-        try? await Task.sleep(for: self.discoveryTick)
+        try? await clock.sleep(for: Self.discoveryTick)
         guard !Task.isCancelled, ticket.isCurrent(in: self.discoveryEpoch) else { break }
 
-        let elapsed = Int(Date.now.timeIntervalSince(startTime))
+        let elapsed = Int(now().timeIntervalSince(startTime))
         let remaining = max(0, Self.discoveryDuration - elapsed)
         discoverySecondsRemaining = remaining
 
         tickCount += 1
-        if pollsEnabled, tickCount.isMultiple(of: self.activePollIntervalTicks) {
-          await pollNeighbors(for: session, ticket: ticket)
+        if pollsRemoteOverLoRaWhileVisible,
+           neighborPollTask == nil,
+           tickCount.isMultiple(of: Self.pollIntervalTicks) {
+          neighborPollTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+              if ticket.isCurrent(in: self.discoveryEpoch) {
+                self.neighborPollTask = nil
+              }
+            }
+            await self.pollNeighbors(for: session, ticket: ticket)
+          }
         }
 
         if remaining <= 0 { break }
@@ -281,18 +264,21 @@ final class RepeaterStatusViewModel {
 
       guard ticket.isCurrent(in: self.discoveryEpoch) else { return }
       discoverySecondsRemaining = 0
+      neighborPollTask?.cancel()
+      neighborPollTask = nil
       discoverTask = nil
     }
   }
 
-  /// Dismiss keeps the countdown and neighbors already stored, and sends no further poll.
-  func pauseDiscoveryPolls() {
-    pollsEnabled = false
+  func stopPollingOnViewDismissKeepingCountdown() {
+    pollsRemoteOverLoRaWhileVisible = false
   }
 
   func stopDiscovery() {
     discoveryEpoch.bump()
-    pollsEnabled = false
+    pollsRemoteOverLoRaWhileVisible = false
+    neighborPollTask?.cancel()
+    neighborPollTask = nil
     discoverTask?.cancel()
     discoverTask = nil
     discoverySecondsRemaining = 0

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Connection UI State Tests")
@@ -23,18 +24,20 @@ struct ConnectionUIStateTests {
   @Test
   func `Failed state takes priority over syncing`() {
     let appState = AppState()
-    appState.connectionUI.simulateSyncStarted()
+    appState.connectionUI.beginSyncActivity()
     appState.connectionUI.showSyncFailedPill()
 
     #expect(appState.statusPillState == .failed(message: "Sync failed"))
   }
 
   @Test
-  func `Ready toast takes priority over sync activity when usable`() {
-    let appState = AppState()
-    appState.connectionManager.setTestState(connectionState: .ready)
+  func `Ready toast takes priority over sync activity when usable`() async throws {
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
+    _ = try await harness.connect()
+    let appState = harness.appState
     appState.connectionUI.showReadyToastBriefly()
-    appState.connectionUI.simulateSyncStarted()
+    appState.connectionUI.beginSyncActivity()
 
     #expect(appState.statusPillState == .ready)
   }
@@ -51,14 +54,14 @@ struct ConnectionUIStateTests {
   func `Multiple sync activities keep syncing state until all end`() {
     let appState = AppState()
 
-    appState.connectionUI.simulateSyncStarted()
-    appState.connectionUI.simulateSyncStarted()
+    appState.connectionUI.beginSyncActivity()
+    appState.connectionUI.beginSyncActivity()
     #expect(appState.statusPillState == .syncing)
 
-    appState.connectionUI.simulateSyncEnded()
+    appState.connectionUI.endSyncActivity()
     #expect(appState.statusPillState == .syncing)
 
-    appState.connectionUI.simulateSyncEnded()
+    appState.connectionUI.endSyncActivity()
     // After all sync activity ends, should not be syncing
     #expect(appState.statusPillState != .syncing)
   }
@@ -66,9 +69,11 @@ struct ConnectionUIStateTests {
   // MARK: - Ready Toast
 
   @Test
-  func `showReadyToastBriefly sets showReadyToast to true`() {
-    let appState = AppState()
-    appState.connectionManager.setTestState(connectionState: .ready)
+  func `showReadyToastBriefly sets showReadyToast to true`() async throws {
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
+    _ = try await harness.connect()
+    let appState = harness.appState
 
     appState.connectionUI.showReadyToastBriefly()
 
@@ -282,8 +287,8 @@ struct ConnectionUIStateTests {
     let sut = ConnectionUIState()
 
     // Set up various dirty state
-    sut.simulateSyncStarted()
-    sut.simulateSyncStarted()
+    sut.beginSyncActivity()
+    sut.beginSyncActivity()
     sut.currentSyncPhase = .channels
     sut.isNodeStorageFull = true
     sut.showReadyToastBriefly()

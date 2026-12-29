@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of BlockedChannelSender for cross-actor transfers.
-public struct BlockedChannelSenderDTO: Sendable, Equatable, Identifiable, Codable {
+public struct BlockedChannelSenderDTO: Sendable, Equatable, Identifiable {
   public let id: UUID
   public let name: String
   public var radioID: UUID

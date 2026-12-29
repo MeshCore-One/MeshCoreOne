@@ -92,11 +92,7 @@ public final class NotificationActionHandler {
       }
     }
 
-    if let onSaveDraft {
-      onSaveDraft(contactID, text)
-    } else {
-      notificationService.saveDraft(for: contactID, text: text)
-    }
+    onSaveDraft?(contactID, text)
     await notificationService.postQuickReplyFailedNotification(
       contactName: contact.displayName,
       contactID: contactID
@@ -176,7 +172,7 @@ public final class NotificationActionHandler {
     }
   }
 
-  public func handleRoomMarkAsRead(sessionID: UUID, messageID _: UUID) async {
+  public func handleRoomMarkAsRead(sessionID: UUID) async {
     do {
       try await dataStore.resetRoomUnreadCount(sessionID)
       await notificationService.removeDeliveredNotifications(forRoomSessionID: sessionID)

@@ -11,7 +11,7 @@ struct ConversationRowActions: View {
   @Environment(\.appState) private var appState
 
   let conversation: Conversation
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   let onDelete: () -> Void
   let edge: Edge
 
@@ -119,7 +119,7 @@ struct ConversationRowActions: View {
 extension View {
   func conversationContextMenu(
     conversation: Conversation,
-    viewModel: ChatViewModel,
+    viewModel: ConversationListViewModel,
     onDelete: @escaping () -> Void
   ) -> some View {
     contextMenu {
@@ -134,7 +134,7 @@ extension View {
 
   func conversationSwipeActions(
     conversation: Conversation,
-    viewModel: ChatViewModel,
+    viewModel: ConversationListViewModel,
     onDelete: @escaping () -> Void
   ) -> some View {
     swipeActions(edge: .leading, allowsFullSwipe: true) {

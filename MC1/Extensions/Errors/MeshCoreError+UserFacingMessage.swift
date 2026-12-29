@@ -46,13 +46,15 @@ extension MeshCoreError {
     }
   }
 
-  /// Maps the firmware error sub-codes carried by `deviceError(code:)` to the
-  /// shared `error.device.*` keys that `ProtocolError` also uses, so the two
-  /// renderings of the same firmware codes cannot drift apart.
   private static func deviceErrorMessage(code: UInt8) -> String {
-    guard let protocolError = ProtocolError(rawValue: code) else {
-      return L10n.Localizable.Error.Device.unknown(Int(code))
+    switch ErrorCode(rawValue: code) {
+    case .unsupportedCommand: L10n.Localizable.Error.Device.unsupportedCommand
+    case .notFound: L10n.Localizable.Error.Device.notFound
+    case .tableFull: L10n.Localizable.Error.Device.storageFull
+    case .badState: L10n.Localizable.Error.Device.invalidState
+    case .fileIOError: L10n.Localizable.Error.Device.fileSystem
+    case .illegalArgument: L10n.Localizable.Error.Device.invalidParameter
+    case nil: L10n.Localizable.Error.Device.unknown(Int(code))
     }
-    return protocolError.userFacingMessage
   }
 }

@@ -4,6 +4,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 #if canImport(UIKit)
@@ -101,7 +102,7 @@ import Testing
     private struct Harness {
       let appState: AppState
       let device: DeviceDTO
-      let transport: ConnectionTestRadioTransport
+      let transport: TestRadioTransport
       let pairing: MockAccessorySetupKitService
       let suiteName: String
 
@@ -130,8 +131,6 @@ import Testing
     private func makeHarness(hasWiFi: Bool) async throws -> Harness {
       let suiteName = "test.remove-retry.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suiteName))
-      let container = try PersistenceStore.createContainer(inMemory: true)
-      let pairing = MockAccessorySetupKitService()
       let deviceID = UUID()
       var methods: [ConnectionMethod] = [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
       if hasWiFi {
@@ -145,7 +144,9 @@ import Testing
         isActive: true,
         connectionMethods: methods
       )
-      let transport = ConnectionTestRadioTransport(publicKey: device.publicKey)
+      let container = try TestRustSeed.openContainer(devices: [device])
+      let pairing = MockAccessorySetupKitService()
+      let transport = TestRadioTransport(publicKey: device.publicKey)
       let manager = ConnectionManager(
         modelContainer: container,
         defaults: defaults,
@@ -153,7 +154,6 @@ import Testing
         transport: transport,
         pairing: pairing
       )
-      try await manager.persistenceStore.saveDevice(device)
       pairing.setPairedAccessories([ASAccessory(bluetoothIdentifier: device.id, displayName: device.nodeName)])
       let appState = AppState(
         modelContainer: container,

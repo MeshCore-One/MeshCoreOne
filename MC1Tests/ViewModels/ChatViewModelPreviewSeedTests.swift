@@ -42,7 +42,7 @@ struct ChatViewModelPreviewSeedTests {
   @Test
   func `build inputs detect the message URL synchronously`() {
     let viewModel = ChatViewModel()
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     let message = makeMessage(text: "look at https://example.com/article")
 
     let inputs = viewModel.makeBuildInputs(for: message, previous: nil, next: nil)
@@ -55,7 +55,7 @@ struct ChatViewModelPreviewSeedTests {
   @Test
   func `build inputs rehydrate a decoded preview in the same call`() throws {
     let viewModel = ChatViewModel()
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     // Unique URL: DecodedPreviewCache is a process singleton shared by tests.
     let urlString = "https://example.com/\(UUID().uuidString)"
     let message = makeMessage(text: "see \(urlString)")
@@ -89,7 +89,7 @@ struct ChatViewModelPreviewSeedTests {
     await dimensionsStore.save(url: url, size: CGSize(width: 1200, height: 630))
 
     let viewModel = ChatViewModel()
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     viewModel.configure(
       dependencies: ChatViewModel.Dependencies(
         dataStore: { nil },
@@ -102,7 +102,6 @@ struct ChatViewModelPreviewSeedTests {
         connectionState: { .disconnected },
         connectedDevice: { nil },
         currentRadioID: { nil },
-        chatSendQueueService: { nil },
         inlineImageDimensionsStore: { dimensionsStore },
         prefetchDataStore: { nil }
       ),
@@ -123,7 +122,7 @@ struct ChatViewModelPreviewSeedTests {
   @Test
   func `messages without URLs record the negative result and stay fragment-free`() {
     let viewModel = ChatViewModel()
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     let message = makeMessage(text: "no links here")
 
     let inputs = viewModel.makeBuildInputs(for: message, previous: nil, next: nil)
@@ -169,7 +168,7 @@ struct ChatViewModelPreviewSeedTests {
 
   @Test
   func `warm item resolves image URL from rendered fragment when cachedURLs is cold`() throws {
-    let coordinator = ChatCoordinator.makeForTesting()
+    let coordinator = ChatCoordinator.makeTestFixture()
     let messageID = UUID()
     let imageURL = try #require(URL(string: "https://example.com/\(UUID().uuidString).png"))
     let message = makeMessage(text: imageURL.absoluteString)

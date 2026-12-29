@@ -2,6 +2,7 @@ import AccessorySetupKit
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Pairing recovery ownership", .serialized, .timeLimit(.minutes(1)))
@@ -233,21 +234,25 @@ struct PairingRecoveryOwnershipTests {
     let app: AppState
     let manager: ConnectionManager
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
-    let ble = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
-    let wifi = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize))
+    let ble = TestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
+    let wifi = TestRadioTransport(publicKey: Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize))
     let device: DeviceDTO
     private let suite = "test.pairing-recovery.\(UUID())"
 
     init(connected: Bool, hasWiFi: Bool) async throws {
       let defaults = try #require(UserDefaults(suiteName: suite))
       defaults.set(false, forKey: AppStorageKey.hasCompletedOnboarding.rawValue)
-      let container = try PersistenceStore.createContainer(inMemory: true)
       let deviceID = UUID()
       var methods: [ConnectionMethod] = [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
       if hasWiFi { methods.append(.wifi(host: "radio.local", port: 4242, displayName: nil)) }
       device = DeviceDTO.testFixture(
         id: deviceID, radioID: UUID(), publicKey: ble.publicKey, nodeName: "Radio", connectionMethods: methods
       )
+      let container = if connected {
+        try TestRustSeed.openContainer(devices: [device])
+      } else {
+        try PersistenceStore.createContainer(inMemory: true)
+      }
       if connected {
         picker.setPairedAccessories([ASAccessory(bluetoothIdentifier: deviceID, displayName: "Radio")])
       }
@@ -261,7 +266,6 @@ struct PairingRecoveryOwnershipTests {
       )
       app = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager)
       if connected {
-        try await manager.persistenceStore.saveDevice(device)
         let result = try await manager.connect(to: deviceID)
         #expect(manager.isCurrent(result))
         app.connectionUI.failedPairingDeviceID = deviceID

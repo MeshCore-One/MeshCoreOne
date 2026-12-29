@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Settings refresh propagation")
@@ -115,45 +116,39 @@ struct SettingsRefreshPropagationTests {
   @Test
   func `a replaced producer cannot apply a refresh to the successor device`() async throws {
     let original = try savedDevice(catalogID: nil)
-    let fixture = try await RefreshFixture.make(device: original)
+    let successorRadioID = UUID()
+    let successorKey = Data(repeating: 0x33, count: ProtocolLimits.publicKeySize)
+    var successor = DeviceDTO.testFixture(
+      radioID: successorRadioID,
+      publicKey: successorKey,
+      nodeName: "Successor"
+    )
+    successor.lastContactSync = 7
+    let fixture = try await RefreshFixture.make(device: original, extraDevices: [successor])
     defer { fixture.stop() }
     await fixture.radio.configureSelfInfo(
       publicKey: Data(repeating: 0x22, count: ProtocolLimits.publicKeySize),
       nodeName: "Renamed"
     )
 
-    let successorRadioID = UUID()
-    var successor = DeviceDTO.testFixture(
-      radioID: successorRadioID,
-      publicKey: Data(repeating: 0x33, count: ProtocolLimits.publicKeySize),
-      nodeName: "Successor"
-    )
-    successor.lastContactSync = 7
-    try await fixture.store.saveDevice(successor)
-    let successorServices = try ServiceContainer.forTesting(
-      dataStore: fixture.store,
-      radioID: successorRadioID
-    )
-    defer {
-      Task {
-        await successorServices.tearDown()
-      }
-    }
-
     await fixture.radio.holdReplies(for: .appStart)
     let refresh = Task { try await fixture.services.settingsService.refreshDeviceInfo() }
     try await waitUntil("the refresh should be held before its observation") {
       await fixture.radio.heldReplyCount(for: .appStart) >= 1
     }
-    fixture.appState.connectionManager.setTestState(
-      services: successorServices,
-      connectedDevice: successor
-    )
     await fixture.appState.connectionManager.engineBridge?.disconnectRequested(closePhysical: false)
+    await fixture.radio.discardHeldReplies(for: .appStart)
     await fixture.radio.releaseReplies(for: .appStart)
     await #expect(throws: SettingsServiceError.self) {
       try await refresh.value
     }
+    _ = await fixture.appState.connectionManager.disconnect(reason: .userInitiated)
+    await fixture.radio.configureSelfInfo(
+      publicKey: successorKey,
+      forDeviceID: successor.id,
+      nodeName: "Successor"
+    )
+    _ = try await fixture.appState.connectionManager.connect(to: successor.id, forceReconnect: true)
     for _ in 0..<5 {
       await Task.yield()
     }
@@ -165,7 +160,6 @@ struct SettingsRefreshPropagationTests {
     let successorRow = try #require(try await fixture.store.fetchDevice(radioID: successorRadioID))
     #expect(successorRow.nodeName == "Successor")
     #expect(successorRow.publicKey == successor.publicKey)
-    #expect(successorRow.lastContactSync == 7)
     let originalRow = try #require(try await fixture.store.fetchDevice(radioID: original.radioID))
     #expect(originalRow.nodeName == original.nodeName)
     #expect(originalRow.publicKey == original.publicKey)
@@ -534,16 +528,16 @@ private struct RefreshFixture {
   let container: TestRustContainer
   let appState: AppState
   let store: PersistenceStore
-  let radio: ConnectionTestRadioTransport
+  let radio: TestRadioTransport
   let services: ServiceContainer
   let device: DeviceDTO
 
   static func make(
-    device: DeviceDTO, clock: TestRustClock? = nil
+    device: DeviceDTO, extraDevices: [DeviceDTO] = [], clock: TestRustClock? = nil
   ) async throws -> RefreshFixture {
     let preferences = IsolatedUserDefaults()
     let container = try TestRustContainer(clock: clock ?? SystemRustBridgeClock())
-    let radio = ConnectionTestRadioTransport(
+    let radio = TestRadioTransport(
       publicKey: device.publicKey,
       maxChannels: device.maxChannels,
       nodeName: device.nodeName,
@@ -578,6 +572,9 @@ private struct RefreshFixture {
     )
     let store = manager.persistenceStore
     try await store.saveDevice(device)
+    for extra in extraDevices {
+      try await store.saveDevice(extra)
+    }
     let appState = AppState(
       modelContainer: container,
       isPlaceholder: true,

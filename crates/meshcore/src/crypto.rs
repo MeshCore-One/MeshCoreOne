@@ -16,8 +16,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{PayloadType, TextType, types::define_error, wire::slice_to_nul};
 
-const AES_BLOCK_LEN: usize = 16;
-const MAC_LEN: usize = 2;
+pub const AES_BLOCK_LEN: usize = 16;
+pub const MAC_LEN: usize = 2;
 
 define_error! {
     CryptoError {

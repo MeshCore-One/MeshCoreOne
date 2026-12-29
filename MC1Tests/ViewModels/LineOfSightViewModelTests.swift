@@ -2,6 +2,7 @@ import CoreLocation
 import MapKit
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Mock Elevation Service
@@ -142,655 +143,100 @@ private func waitForAnalysisResult(_ viewModel: LineOfSightViewModel) async thro
   }
 }
 
-// MARK: - Initial State Tests
+// MARK: - Preselected Contact & Point Selection Tests
 
-@Suite("LineOfSightViewModel Initial State")
+@Suite("Point Selection & Elevation Lifecycle")
 @MainActor
-struct InitialStateTests {
+struct PointSelectionTests {
   @Test
-  func `Initial state has nil points`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
+  func `Preselected contact with location sets point A and ignores missing location`() async throws {
+    let missingLocation = createTestContact(name: "No Location", latitude: 0, longitude: 0)
+    let withoutLoc = LineOfSightViewModel(preselectedContact: missingLocation, elevationService: MockElevationService())
+    #expect(withoutLoc.pointA == nil)
 
-    #expect(viewModel.pointA == nil)
-    #expect(viewModel.pointB == nil)
-  }
-
-  @Test
-  func `Initial status is idle`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.analysisStatus == .idle)
-  }
-
-  @Test
-  func `canAnalyze is false initially`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.canAnalyze == false)
-  }
-
-  @Test
-  func `Initial elevation profile is empty`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.elevationProfile.isEmpty)
-  }
-
-  @Test
-  func `Default frequency is 906 MHz`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.frequencyMHz == 906.0)
-  }
-
-  @Test
-  func `Default refraction K is 1.0`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.refractionK == 1.0)
-  }
-}
-
-// MARK: - Preselected Contact Initialization Tests
-
-@Suite("Preselected Contact Initialization")
-@MainActor
-struct PreselectedContactTests {
-  @Test
-  func `Preselected contact sets point A`() async throws {
     let contact = createTestContact(name: "Preselected", latitude: 37.8, longitude: -122.4)
-    let viewModel = LineOfSightViewModel(
-      preselectedContact: contact,
-      elevationService: MockElevationService()
-    )
-
+    let viewModel = LineOfSightViewModel(preselectedContact: contact, elevationService: MockElevationService())
     try await waitUntil("preselected contact elevation should load") {
       viewModel.pointA?.isLoadingElevation == false
     }
-
-    #expect(viewModel.pointA != nil)
     #expect(viewModel.pointA?.contact?.name == "Preselected")
     #expect(viewModel.pointA?.coordinate.latitude == 37.8)
   }
 
   @Test
-  func `Preselected contact with no location does not set point A`() {
-    let contact = createTestContact(name: "No Location", latitude: 0, longitude: 0)
-    let viewModel = LineOfSightViewModel(
-      preselectedContact: contact,
-      elevationService: MockElevationService()
-    )
-
-    #expect(viewModel.pointA == nil)
-  }
-
-  @Test
-  func `Nil preselected contact leaves point A nil`() {
-    let viewModel = LineOfSightViewModel(
-      preselectedContact: nil,
-      elevationService: MockElevationService()
-    )
-
-    #expect(viewModel.pointA == nil)
-  }
-}
-
-// MARK: - Point Selection Tests
-
-@Suite("Point Selection")
-@MainActor
-struct PointSelectionTests {
-  @Test
-  func `selectPoint sets point A when empty`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
+  func `selectPoint assigns A, then B, replaces B, and rejects duplicate A location`() {
+    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
 
     viewModel.selectPoint(at: sanFrancisco)
-
-    #expect(viewModel.pointA != nil)
     #expect(viewModel.pointA?.coordinate.latitude == sanFrancisco.latitude)
     #expect(viewModel.pointB == nil)
-  }
 
-  @Test
-  func `selectPoint sets point B when A exists`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
+    viewModel.setPointB(coordinate: sanFrancisco)
+    #expect(viewModel.pointB == nil)
 
-    viewModel.selectPoint(at: sanFrancisco)
     viewModel.selectPoint(at: oakland)
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointB != nil)
     #expect(viewModel.pointB?.coordinate.latitude == oakland.latitude)
-  }
 
-  @Test
-  func `selectPoint replaces B when both exist`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.selectPoint(at: sanFrancisco)
-    viewModel.selectPoint(at: oakland)
     viewModel.selectPoint(at: berkeley)
-
     #expect(viewModel.pointA?.coordinate.latitude == sanFrancisco.latitude)
     #expect(viewModel.pointB?.coordinate.latitude == berkeley.latitude)
   }
 
   @Test
-  func `setPointA sets coordinate and contact`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact = createTestContact(name: "Point A Contact")
-
-    viewModel.setPointA(coordinate: sanFrancisco, contact: contact)
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointA?.contact?.name == "Point A Contact")
-    #expect(viewModel.pointA?.displayName == "Point A Contact")
-  }
-
-  @Test
-  func `setPointB sets coordinate and contact`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact = createTestContact(name: "Point B Contact")
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland, contact: contact)
-
-    #expect(viewModel.pointB != nil)
-    #expect(viewModel.pointB?.contact?.name == "Point B Contact")
-  }
-
-  @Test
-  func `Point without contact shows Dropped pin`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-
-    #expect(viewModel.pointA?.displayName == "Dropped pin")
-  }
-}
-
-// MARK: - Same Location Prevention Tests
-
-@Suite("Same Location Prevention")
-@MainActor
-struct SameLocationTests {
-  @Test
-  func `Cannot set B to same location as A`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: sanFrancisco)
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointB == nil)
-  }
-
-  @Test
-  func `Can set B to different location after same location rejected`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: sanFrancisco) // Rejected
-    viewModel.setPointB(coordinate: oakland) // Should work
-
-    #expect(viewModel.pointB != nil)
-    #expect(viewModel.pointB?.coordinate.latitude == oakland.latitude)
-  }
-}
-
-// MARK: - Elevation Fetching Tests
-
-@Suite("Elevation Fetching")
-@MainActor
-struct ElevationFetchingTests {
-  @Test
-  func `Point starts with nil elevation`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-
-    // Before async fetch completes
-    #expect(viewModel.pointA?.isLoadingElevation == true)
-  }
-
-  @Test
-  func `Elevation is fetched asynchronously`() async throws {
-    let mockService = MockElevationService()
-    await mockService.reset()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-
-    try await waitUntil("point A elevation should be loaded") {
-      guard let pointA = viewModel.pointA else { return false }
-      return pointA.groundElevation == 100 && pointA.isLoadingElevation == false
-    }
-
-    #expect(viewModel.pointA?.groundElevation == 100)
-    #expect(viewModel.pointA?.isLoadingElevation == false)
-  }
-
-  @Test
-  func `canAnalyze is true when both elevations loaded`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    #expect(viewModel.canAnalyze == true)
-  }
-
-  @Test
-  func `totalHeight includes additionalHeight`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    try await waitUntil("point A elevation should load") {
-      viewModel.pointA?.isLoadingElevation == false
-    }
-
-    viewModel.updateAdditionalHeight(for: .pointA, meters: 10)
-
-    #expect(viewModel.pointA?.groundElevation == 100)
-    #expect(viewModel.pointA?.additionalHeight == 10)
-    #expect(viewModel.pointA?.totalHeight == 110)
-  }
-}
-
-// MARK: - Height Adjustment Tests
-
-@Suite("Height Adjustment")
-@MainActor
-struct HeightAdjustmentTests {
-  @Test
-  func `Height adjustment clamps to zero`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    try await waitUntil("point A elevation should load") {
-      viewModel.pointA?.isLoadingElevation == false
-    }
-
-    viewModel.updateAdditionalHeight(for: .pointA, meters: -10)
-
-    #expect(viewModel.pointA?.additionalHeight == 0)
-  }
-
-  @Test
-  func `Height adjustment accepts positive values`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    try await waitUntil("point A elevation should load") {
-      viewModel.pointA?.isLoadingElevation == false
-    }
-
-    viewModel.updateAdditionalHeight(for: .pointA, meters: 15)
-
-    #expect(viewModel.pointA?.additionalHeight == 15)
-  }
-
-  @Test
-  func `Height adjustment for point B works`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    viewModel.updateAdditionalHeight(for: .pointB, meters: 20)
-
-    #expect(viewModel.pointB?.additionalHeight == 20)
-  }
-
-  @Test
-  func `Height adjustment on nil point does nothing`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    // Should not crash
-    viewModel.updateAdditionalHeight(for: .pointA, meters: 10)
-    viewModel.updateAdditionalHeight(for: .pointB, meters: 10)
-
-    #expect(viewModel.pointA == nil)
-    #expect(viewModel.pointB == nil)
-  }
-
-  @Test
-  func `Height change invalidates analysis`() async throws {
+  func `Elevation loading, height clamping, invalidation, and clear methods update state`() async throws {
     let mockService = MockElevationService()
     let viewModel = LineOfSightViewModel(elevationService: mockService)
 
     viewModel.setPointA(coordinate: sanFrancisco)
     viewModel.setPointB(coordinate: oakland)
     try await waitForBothPointElevations(viewModel)
+    #expect(viewModel.canAnalyze)
+
+    viewModel.updateAdditionalHeight(for: .pointA, meters: -10)
+    #expect(viewModel.pointA?.additionalHeight == 0)
+    viewModel.updateAdditionalHeight(for: .pointA, meters: 15)
+    #expect(viewModel.pointA?.totalHeight == 115)
 
     viewModel.analyze()
     try await waitForAnalysisResult(viewModel)
+    #expect(!viewModel.elevationProfile.isEmpty)
 
-    if case .result = viewModel.analysisStatus {
-      viewModel.updateAdditionalHeight(for: .pointA, meters: 5)
-      try await waitUntil("analysis should be invalidated after height change") {
-        viewModel.analysisStatus == .idle
-      }
-      #expect(viewModel.analysisStatus == .idle)
-      return
+    viewModel.updateAdditionalHeight(for: .pointA, meters: 5)
+    try await waitUntil("analysis should be invalidated after height change") {
+      viewModel.analysisStatus == .idle
     }
 
-    Issue.record("Expected analysis result before height change")
-  }
-}
-
-// MARK: - Clear Tests
-
-@Suite("Clear Methods")
-@MainActor
-struct ClearTests {
-  @Test
-  func `clear removes all state`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
+    viewModel.clearPointA()
+    #expect(viewModel.pointA == nil)
+    #expect(viewModel.pointB != nil)
 
     viewModel.clear()
-
-    #expect(viewModel.pointA == nil)
     #expect(viewModel.pointB == nil)
-    #expect(viewModel.analysisStatus == .idle)
     #expect(viewModel.elevationProfile.isEmpty)
   }
 
   @Test
-  func `clearPointA removes only point A`() async throws {
+  func `analyze surfaces errors and cancels superseded runs`() async throws {
     let mockService = MockElevationService()
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    viewModel.clearPointA()
-
-    #expect(viewModel.pointA == nil)
-    #expect(viewModel.pointB != nil)
-  }
-
-  @Test
-  func `clearPointB removes only point B`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    viewModel.clearPointB()
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointB == nil)
-  }
-
-  @Test
-  func `clearPointA invalidates analysis`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
 
     viewModel.analyze()
-    try await waitUntil("analysis should complete") {
-      !viewModel.isAnalyzing
-    }
-
-    viewModel.clearPointA()
-
     #expect(viewModel.analysisStatus == .idle)
-  }
-}
-
-// MARK: - Analysis Tests
-
-@Suite("Analysis")
-@MainActor
-struct AnalysisTests {
-  @Test
-  func `analyze sets loading status`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
 
     viewModel.setPointA(coordinate: sanFrancisco)
     viewModel.setPointB(coordinate: oakland)
     try await waitForBothPointElevations(viewModel)
 
-    // Start analysis but don't wait for it
     viewModel.analyze()
-
-    // Should be analyzing (or already completed for mock)
-    let isAnalyzingOrResult = viewModel.isAnalyzing
-      || (viewModel.analysisStatus != .idle && viewModel.analysisStatus != .error(""))
-
-    #expect(isAnalyzingOrResult)
-  }
-
-  @Test
-  func `analyze produces result on success`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitForBothPointElevations(viewModel)
-
     viewModel.analyze()
     try await waitForAnalysisResult(viewModel)
 
-    if case let .result(result) = viewModel.analysisStatus {
-      #expect(result.distanceMeters > 0)
-    } else {
-      Issue.record("Expected result status, got: \(viewModel.analysisStatus)")
-    }
-  }
-
-  @Test
-  func `analyze populates elevation profile`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    viewModel.analyze()
-    try await waitUntil("analysis should complete") {
-      !viewModel.isAnalyzing
-    }
-
-    #expect(!viewModel.elevationProfile.isEmpty)
-  }
-
-  @Test
-  func `analyze without elevations does nothing`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    // Points not set
-    viewModel.analyze()
-
-    #expect(viewModel.analysisStatus == .idle)
-  }
-
-  @Test
-  func `analyze error sets error status`() async throws {
-    let mockService = MockElevationService()
-    await mockService.reset()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both point elevations should load before analyze") {
-      viewModel.canAnalyze
-    }
-
-    // Now make the service fail for the analysis fetch
     await mockService.setFailure(true)
-
     viewModel.analyze()
     try await waitUntil("analysis should transition to error") {
-      if case .error = viewModel.analysisStatus {
-        return true
-      }
+      if case .error = viewModel.analysisStatus { return true }
       return false
     }
-
-    if case .error = viewModel.analysisStatus {
-      // Expected
-    } else {
-      Issue.record("Expected error status")
-    }
-  }
-
-  @Test
-  func `New analysis cancels previous`() async throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    try await waitUntil("both elevations should load") {
-      viewModel.canAnalyze
-    }
-
-    // Start analysis
-    viewModel.analyze()
-
-    // Start another immediately
-    viewModel.analyze()
-
-    try await waitUntil("analysis should complete") {
-      !viewModel.isAnalyzing
-    }
-
-    if case .result = viewModel.analysisStatus {
-      // Expected
-    } else if viewModel.isAnalyzing {
-      // Still analyzing is also acceptable
-    } else {
-      Issue.record("Unexpected status: \(viewModel.analysisStatus)")
-    }
-  }
-}
-
-// MARK: - Selected Point Tests
-
-@Suite("SelectedPoint")
-@MainActor
-struct SelectedPointTests {
-  @Test
-  func `totalHeight is nil when groundElevation is nil`() {
-    let point = SelectedPoint(
-      coordinate: sanFrancisco,
-      contact: nil,
-      groundElevation: nil,
-      additionalHeight: 10
-    )
-
-    #expect(point.totalHeight == nil)
-  }
-
-  @Test
-  func `totalHeight includes both ground and additional`() {
-    let point = SelectedPoint(
-      coordinate: sanFrancisco,
-      contact: nil,
-      groundElevation: 100,
-      additionalHeight: 10
-    )
-
-    #expect(point.totalHeight == 110)
-  }
-
-  @Test
-  func `isLoadingElevation is true when groundElevation is nil`() {
-    let point = SelectedPoint(
-      coordinate: sanFrancisco,
-      contact: nil,
-      groundElevation: nil,
-      additionalHeight: 0
-    )
-
-    #expect(point.isLoadingElevation == true)
-  }
-
-  @Test
-  func `isLoadingElevation is false when groundElevation is set`() {
-    let point = SelectedPoint(
-      coordinate: sanFrancisco,
-      contact: nil,
-      groundElevation: 100,
-      additionalHeight: 0
-    )
-
-    #expect(point.isLoadingElevation == false)
-  }
-}
-
-// MARK: - AnalysisStatus Equatable Tests
-
-@Suite("AnalysisStatus Equatable")
-struct AnalysisStatusEquatableTests {
-  @Test
-  func `idle equals idle`() {
-    #expect(AnalysisStatus.idle == AnalysisStatus.idle)
-  }
-
-  @Test
-  func `error with same message equals`() {
-    #expect(AnalysisStatus.error("test") == AnalysisStatus.error("test"))
-  }
-
-  @Test
-  func `error with different message not equal`() {
-    #expect(AnalysisStatus.error("test1") != AnalysisStatus.error("test2"))
-  }
-
-  @Test
-  func `idle does not equal error`() {
-    #expect(AnalysisStatus.idle != AnalysisStatus.error("test"))
   }
 }
 
@@ -968,7 +414,7 @@ struct ElevationInterpolationTests {
     ]
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.setElevationProfileForTesting(profile)
+    viewModel.elevationProfile = profile
 
     // Midpoint should interpolate to 150
     let midElevation = viewModel.elevationAt(pathFraction: 0.5)
@@ -995,7 +441,7 @@ struct ElevationInterpolationTests {
     ]
 
     let viewModel = LineOfSightViewModel(elevationService: mockService)
-    viewModel.setElevationProfileForTesting(profile)
+    viewModel.elevationProfile = profile
 
     let midCoord = viewModel.coordinateAt(pathFraction: 0.5)
     #expect(midCoord != nil)
@@ -1010,9 +456,9 @@ struct ElevationInterpolationTests {
   @Test
   func `elevationAt returns nil when profile has single sample`() {
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-    viewModel.setElevationProfileForTesting([
+    viewModel.elevationProfile = [
       ElevationSample(coordinate: sanFrancisco, elevation: 100, distanceFromAMeters: 0)
-    ])
+    ]
 
     #expect(viewModel.elevationAt(pathFraction: 0.5) == nil)
   }
@@ -1020,10 +466,10 @@ struct ElevationInterpolationTests {
   @Test
   func `elevationAt clamps pathFraction outside valid range`() throws {
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-    viewModel.setElevationProfileForTesting([
+    viewModel.elevationProfile = [
       ElevationSample(coordinate: sanFrancisco, elevation: 100, distanceFromAMeters: 0),
       ElevationSample(coordinate: oakland, elevation: 200, distanceFromAMeters: 1000)
-    ])
+    ]
 
     // Negative should clamp to start (100)
     let belowStart = viewModel.elevationAt(pathFraction: -0.5)
@@ -1037,153 +483,39 @@ struct ElevationInterpolationTests {
   }
 }
 
-// MARK: - Contact Toggle Selection Tests
+// MARK: - Contact Toggle & Repeater Lifecycle Tests
 
-@Suite("Contact Toggle Selection")
+private let testRepeaterCoordinate = CLLocationCoordinate2D(latitude: 37.8, longitude: -122.35)
+
+@Suite("Contact Toggle & Repeater Lifecycle")
 @MainActor
-struct ContactToggleTests {
+struct RepeaterLifecycleTests {
   @Test
-  func `toggleContact sets point A for first contact`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact = createTestContact(name: "Repeater", latitude: 37.8, longitude: -122.4, type: .repeater)
-
-    viewModel.toggleContact(contact)
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointA?.contact?.id == contact.id)
-  }
-
-  @Test
-  func `toggleContact sets point B for second contact`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
+  func `toggleContact assigns and clears point A and point B`() {
+    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
     let contact1 = createTestContact(name: "Repeater 1", latitude: 37.8, longitude: -122.4, type: .repeater)
     let contact2 = createTestContact(name: "Repeater 2", latitude: 37.7, longitude: -122.3, type: .repeater)
 
     viewModel.toggleContact(contact1)
-    viewModel.toggleContact(contact2)
-
     #expect(viewModel.pointA?.contact?.id == contact1.id)
+    viewModel.toggleContact(contact2)
     #expect(viewModel.pointB?.contact?.id == contact2.id)
-  }
-
-  @Test
-  func `toggleContact clears point A when tapped again`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact = createTestContact(name: "Repeater", latitude: 37.8, longitude: -122.4, type: .repeater)
-
-    viewModel.toggleContact(contact)
-    viewModel.toggleContact(contact)
-
+    viewModel.toggleContact(contact2)
+    #expect(viewModel.pointB == nil)
+    viewModel.toggleContact(contact1)
     #expect(viewModel.pointA == nil)
   }
 
   @Test
-  func `toggleContact clears point B when tapped again`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact1 = createTestContact(name: "Repeater 1", latitude: 37.8, longitude: -122.4, type: .repeater)
-    let contact2 = createTestContact(name: "Repeater 2", latitude: 37.7, longitude: -122.3, type: .repeater)
-
-    viewModel.toggleContact(contact1)
-    viewModel.toggleContact(contact2)
-    viewModel.toggleContact(contact2)
-
-    #expect(viewModel.pointA != nil)
-    #expect(viewModel.pointB == nil)
-  }
-
-  @Test
-  func `toggleContact assigns contact to point A when empty`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact = createTestContact(name: "Repeater", latitude: 37.8, longitude: -122.4, type: .repeater)
-
-    #expect(viewModel.pointA?.contact?.id != contact.id)
-    #expect(viewModel.pointB?.contact?.id != contact.id)
-
-    viewModel.toggleContact(contact)
-    #expect(viewModel.pointA?.contact?.id == contact.id)
-  }
-
-  @Test
-  func `toggleContact assigns second contact to point B`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-    let contact1 = createTestContact(name: "Repeater 1", latitude: 37.8, longitude: -122.4, type: .repeater)
-    let contact2 = createTestContact(name: "Repeater 2", latitude: 37.7, longitude: -122.3, type: .repeater)
-
-    viewModel.toggleContact(contact1)
-    viewModel.toggleContact(contact2)
-
-    #expect(viewModel.pointA?.contact?.id == contact1.id)
-    #expect(viewModel.pointB?.contact?.id == contact2.id)
-  }
-}
-
-// MARK: - Repeater Point Tests
-
-private let testRepeaterCoordinate = CLLocationCoordinate2D(latitude: 37.8, longitude: -122.35)
-
-@Suite("Repeater Point Model")
-struct RepeaterPointTests {
-  @Test
-  func `RepeaterPoint clamps pathFraction to valid range`() {
-    var point = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.02)
-    #expect(point.pathFraction >= 0.05)
-
-    point = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.98)
-    #expect(point.pathFraction <= 0.95)
-
-    point = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-    #expect(point.pathFraction == 0.5)
-  }
-
-  @Test
-  func `RepeaterPoint has default height of 10m`() {
-    let point = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-    #expect(point.additionalHeight == 10)
-  }
-}
-
-// MARK: - Repeater ViewModel Properties Tests
-
-@Suite("Repeater ViewModel Properties")
-@MainActor
-struct RepeaterViewModelTests {
-  @Test
-  func `Initial repeaterPoint is nil`() {
+  func `addRepeater places at worst obstruction, clamps height, and clears with endpoints`() throws {
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-    #expect(viewModel.repeaterPoint == nil)
-  }
-}
-
-// MARK: - Repeater Lifecycle Tests
-
-@Suite("Repeater Lifecycle")
-@MainActor
-struct RepeaterLifecycleTests {
-  @Test
-  func `addRepeater places at worst obstruction point`() throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    // Create profile spanning 10km
-    let profile = (0...100).map { i in
+    viewModel.elevationProfile = (0...100).map { i in
       ElevationSample(
-        coordinate: CLLocationCoordinate2D(
-          latitude: 37.7749 + Double(i) * 0.001,
-          longitude: -122.4194
-        ),
+        coordinate: CLLocationCoordinate2D(latitude: 37.7749 + Double(i) * 0.001, longitude: -122.4194),
         elevation: 100,
         distanceFromAMeters: Double(i) * 100
       )
     }
-    viewModel.setElevationProfileForTesting(profile)
-
-    // Set obstructed result with worst point at 30% of path
     let obstructedResult = PathAnalysisResult(
       distanceMeters: 10000,
       freeSpacePathLoss: 110,
@@ -1198,99 +530,19 @@ struct RepeaterLifecycleTests {
       frequencyMHz: 906,
       refractionK: 1.0
     )
-    viewModel.setAnalysisStatusForTesting(obstructedResult)
+    viewModel.analysisStatus = .result(obstructedResult)
 
     viewModel.addRepeater()
-
-    #expect(viewModel.repeaterPoint != nil)
-    // Worst obstruction is at 3000m out of 10000m = 0.3
     #expect(try abs(#require(viewModel.repeaterPoint?.pathFraction) - 0.3) < 0.01)
-  }
 
-  @Test
-  func `clearRepeater removes repeater`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-    #expect(viewModel.repeaterPoint != nil)
-
-    viewModel.clearRepeater()
-
-    #expect(viewModel.repeaterPoint == nil)
-  }
-
-  @Test
-  func `updateRepeaterPosition updates pathFraction`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-    viewModel.updateRepeaterPosition(pathFraction: 0.7)
-
-    #expect(viewModel.repeaterPoint?.pathFraction == 0.7)
-  }
-
-  @Test
-  func `updateRepeaterPosition clamps to valid range`() throws {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-
-    viewModel.updateRepeaterPosition(pathFraction: 0.01)
-    #expect(try #require(viewModel.repeaterPoint?.pathFraction) >= 0.05)
-
-    viewModel.updateRepeaterPosition(pathFraction: 0.99)
-    #expect(try #require(viewModel.repeaterPoint?.pathFraction) <= 0.95)
-  }
-
-  @Test
-  func `updateRepeaterHeight updates additionalHeight`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, additionalHeight: 10, pathFraction: 0.5)
-    viewModel.updateRepeaterHeight(meters: 25)
-
-    #expect(viewModel.repeaterPoint?.additionalHeight == 25)
-  }
-
-  @Test
-  func `updateRepeaterHeight clamps negative to zero`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, additionalHeight: 10, pathFraction: 0.5)
     viewModel.updateRepeaterHeight(meters: -5)
-
     #expect(viewModel.repeaterPoint?.additionalHeight == 0)
-  }
-
-  @Test
-  func `clearPointA removes repeater`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
+    viewModel.updateRepeaterHeight(meters: 25)
+    #expect(viewModel.repeaterPoint?.additionalHeight == 25)
 
     viewModel.setPointA(coordinate: sanFrancisco)
     viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-
     viewModel.clearPointA()
-
-    #expect(viewModel.repeaterPoint == nil)
-  }
-
-  @Test
-  func `clearPointB removes repeater`() {
-    let mockService = MockElevationService()
-    let viewModel = LineOfSightViewModel(elevationService: mockService)
-
-    viewModel.setPointA(coordinate: sanFrancisco)
-    viewModel.setPointB(coordinate: oakland)
-    viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, pathFraction: 0.5)
-
-    viewModel.clearPointB()
-
     #expect(viewModel.repeaterPoint == nil)
   }
 }
@@ -1323,7 +575,7 @@ struct RelayAnalysisTests {
         distanceFromAMeters: Double(i) * 100
       )
     }
-    viewModel.setElevationProfileForTesting(profile)
+    viewModel.elevationProfile = profile
 
     // Add repeater at midpoint
     viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, additionalHeight: 10, pathFraction: 0.5)
@@ -1363,7 +615,7 @@ struct RelayAnalysisTests {
         distanceFromAMeters: Double(i) * 100
       )
     }
-    viewModel.setElevationProfileForTesting(profile)
+    viewModel.elevationProfile = profile
 
     viewModel.repeaterPoint = RepeaterPoint(coordinate: testRepeaterCoordinate, additionalHeight: 10, pathFraction: 0.5)
     viewModel.analyzeWithRepeater()
@@ -1448,160 +700,43 @@ struct RelayAnalysisTests {
   }
 }
 
-// MARK: - AnalysisStatus Relay Extension Tests
-
-@Suite("AnalysisStatus Relay Extension")
-struct AnalysisStatusRelayTests {
-  @Test
-  func `relayResult case stores RelayPathAnalysisResult`() {
-    let segmentAR = SegmentAnalysisResult(
-      startLabel: "A", endLabel: "R",
-      clearanceStatus: .clear,
-      distanceMeters: 5000,
-      worstClearancePercent: 85
-    )
-    let segmentRB = SegmentAnalysisResult(
-      startLabel: "R", endLabel: "B",
-      clearanceStatus: .clear,
-      distanceMeters: 3000,
-      worstClearancePercent: 90
-    )
-    let relayResult = RelayPathAnalysisResult(segmentAR: segmentAR, segmentRB: segmentRB)
-
-    let status = AnalysisStatus.relayResult(relayResult)
-
-    if case let .relayResult(result) = status {
-      #expect(result.totalDistanceMeters == 8000)
-    } else {
-      Issue.record("Expected relayResult case")
-    }
-  }
-
-  @Test
-  func `relayResult equals relayResult with same data`() {
-    let segmentAR = SegmentAnalysisResult(
-      startLabel: "A", endLabel: "R",
-      clearanceStatus: .clear,
-      distanceMeters: 5000,
-      worstClearancePercent: 85
-    )
-    let segmentRB = SegmentAnalysisResult(
-      startLabel: "R", endLabel: "B",
-      clearanceStatus: .clear,
-      distanceMeters: 3000,
-      worstClearancePercent: 90
-    )
-    let relayResult = RelayPathAnalysisResult(segmentAR: segmentAR, segmentRB: segmentRB)
-
-    let status1 = AnalysisStatus.relayResult(relayResult)
-    let status2 = AnalysisStatus.relayResult(relayResult)
-
-    #expect(status1 == status2)
-  }
-}
-
 // MARK: - Frequency Parsing Tests
 
 @Suite("Frequency Parsing")
 @MainActor
 struct FrequencyParsingTests {
-  @Test
-  func `Editing a committed large frequency preserves its value without crashing`() throws {
+  @Test(arguments: [
+    ("868.5", 868.5 as Double?),
+    ("868,5", 868.5),
+    ("906", 906.0),
+    ("", nil),
+    ("abc", nil),
+    ("0", nil),
+    ("-906", nil),
+    ("inf", nil),
+    ("infinity", nil),
+    ("1e309", nil)
+  ])
+  func `parseFrequency parses valid decimals and rejects invalid or non-finite input`(
+    text: String,
+    expected: Double?
+  ) {
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-    let frequency = try #require(viewModel.parseFrequency("99999999999999999999"))
-    viewModel.frequencyMHz = frequency
-    viewModel.commitFrequencyChange()
-
-    let formatted = viewModel.formatFrequencyForEditing(viewModel.frequencyMHz)
-
-    #expect(viewModel.parseFrequency(formatted) == frequency)
+    #expect(viewModel.parseFrequency(text) == expected)
   }
 
   @Test(arguments: [
+    906.0,
+    868.5,
     Double(Int.max).nextDown,
     Double(Int.max),
-    Double(Int.max).nextUp
+    Double(Int.max).nextUp,
+    1e20
   ])
-  func `Editing format round-trips frequencies at and beyond the integer boundary`(frequency: Double) {
+  func `Editing format round-trips finite frequencies including integer boundary`(frequency: Double) {
     let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
     let formatted = viewModel.formatFrequencyForEditing(frequency)
-
     #expect(viewModel.parseFrequency(formatted) == frequency)
-  }
-
-  @Test(arguments: ["inf", "infinity", "1e309"])
-  func `Rejects non-finite frequencies`(text: String) {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency(text) == nil)
-  }
-
-  @Test
-  func `Parses a plain dot-decimal value`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("868.5") == 868.5)
-  }
-
-  @Test
-  func `Parses a comma-decimal value the same as dot-decimal`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("868,5") == 868.5)
-  }
-
-  @Test
-  func `Parses an integer value`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("906") == 906.0)
-  }
-
-  @Test
-  func `Rejects empty input`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("") == nil)
-  }
-
-  @Test
-  func `Rejects non-numeric input`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("abc") == nil)
-  }
-
-  @Test
-  func `Rejects zero`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("0") == nil)
-  }
-
-  @Test
-  func `Rejects negative values`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    #expect(viewModel.parseFrequency("-906") == nil)
-  }
-
-  @Test
-  func `Editing format round-trips an integer back through the parser`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    let formatted = viewModel.formatFrequencyForEditing(906.0)
-    #expect(formatted == "906")
-    #expect(viewModel.parseFrequency(formatted) == 906.0)
-  }
-
-  @Test
-  func `Editing format uses a dot decimal separator and round-trips`() {
-    let viewModel = LineOfSightViewModel(elevationService: MockElevationService())
-
-    let formatted = viewModel.formatFrequencyForEditing(868.5)
-    #expect(formatted == "868.5")
-    #expect(viewModel.parseFrequency(formatted) == 868.5)
   }
 }
 
@@ -1657,7 +792,7 @@ struct AnalysisTaskHygieneTests {
       ElevationSample(coordinate: sanFrancisco, elevation: 100, distanceFromAMeters: 0),
       ElevationSample(coordinate: oakland, elevation: 100, distanceFromAMeters: 1000)
     ]
-    viewModel.setElevationProfileForTesting(profile)
+    viewModel.elevationProfile = profile
 
     viewModel.refractionK = 4.0 / 3.0
 

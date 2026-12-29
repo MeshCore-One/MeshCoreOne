@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("PathManagementViewModel Editing")
@@ -585,7 +586,7 @@ struct PathManagementViewModelEditingTests {
 
     let key = Data(repeating: 0xAB, count: 32)
     let container = try TestRustContainer()
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     await transport.setContact(MeshContact(
       id: UUID().uuidString,
       publicKey: key,
@@ -676,7 +677,7 @@ struct PathManagementViewModelEditingTests {
 
     let key = Data(repeating: 0xCD, count: 32)
     let container = try TestRustContainer()
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     await transport.setContact(MeshContact(
       id: UUID().uuidString,
       publicKey: key,

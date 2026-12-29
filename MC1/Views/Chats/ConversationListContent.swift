@@ -11,7 +11,7 @@ struct ConversationListContent: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.scenePhase) private var scenePhase
 
-  private let viewModel: ChatViewModel
+  private let viewModel: ConversationListViewModel
   private let pinnedConversations: [Conversation]
   private let otherConversations: [Conversation]
   private let selectedRoute: ChatRoute?
@@ -31,7 +31,7 @@ struct ConversationListContent: View {
   private static let sectionHeaderVerticalPadding: CGFloat = 12
 
   init(
-    viewModel: ChatViewModel,
+    viewModel: ConversationListViewModel,
     pinnedConversations: [Conversation],
     otherConversations: [Conversation],
     selectedFilter: Binding<ChatFilter>,
@@ -187,11 +187,30 @@ struct ConversationListContent: View {
   /// Primes the top conversations serially in two passes so slow network preview
   /// warming never head-of-line blocks local database and bake priming.
   private func prewarmTopConversations() async {
-    let ordered = pinnedConversations + otherConversations
-    var primedPrimers: [ChatTimelinePrimer] = []
-    for conversation in ordered.prefix(ChatCoordinatorRegistry.defaultCapacity) {
+    let ordered = Array((pinnedConversations + otherConversations).prefix(ChatCoordinatorRegistry.defaultCapacity))
+    let channelRadioIDs = ordered.reduce(into: [UUID]()) { result, conversation in
+      guard case let .channel(channel) = ChatRoute(conversation: conversation).chatConversationType,
+            !result.contains(channel.radioID) else { return }
+      result.append(channel.radioID)
+    }
+    var senderTablesByRadio: [UUID: ChatSenderTables] = [:]
+    if let dataStore = appState.offlineDataStore {
+      for radioID in channelRadioIDs {
+        guard !Task.isCancelled else { return }
+        senderTablesByRadio[radioID] = await ChatFirstFramePrimer.warmIncomingAvatarJPEGCache(
+          radioID: radioID,
+          dataStore: dataStore
+        )
+      }
+    }
+    var primedPrimers: [ChatFirstFramePrimer] = []
+    for conversation in ordered {
       guard !Task.isCancelled else { return }
-      if let primer = await warmLocally(conversation) {
+      let preloaded: ChatSenderTables? = switch ChatRoute(conversation: conversation).chatConversationType {
+      case let .channel(channel): senderTablesByRadio[channel.radioID]
+      case .dm, nil: nil
+      }
+      if let primer = await warmLocally(conversation, preloadedSenderTables: preloaded) {
         primedPrimers.append(primer)
       }
     }
@@ -201,9 +220,10 @@ struct ConversationListContent: View {
     }
   }
 
-  /// Runs local populate + bake priming for one conversation. Rooms have no
-  /// coordinator; skipped.
-  private func warmLocally(_ conversation: Conversation) async -> ChatTimelinePrimer? {
+  private func warmLocally(
+    _ conversation: Conversation,
+    preloadedSenderTables: ChatSenderTables?
+  ) async -> ChatFirstFramePrimer? {
     guard let conversationType = ChatRoute(conversation: conversation).chatConversationType else { return nil }
     return await appState.primeConversation(
       conversationType,
@@ -214,7 +234,8 @@ struct ConversationListContent: View {
         isHighContrast: colorSchemeContrast == .increased,
         contentSizeCategory: AppearanceToken.contentSizeCategoryToken(dynamicTypeSize)
       ),
-      includePreviewWarming: false
+      includePreviewWarming: false,
+      preloadedSenderTables: preloadedSenderTables
     )
   }
 
@@ -241,7 +262,7 @@ private enum ConversationRowLayout {
 
 private struct ConversationRowLabel: View {
   let conversation: Conversation
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   let referenceDate: Date
 
   var body: some View {
@@ -266,7 +287,7 @@ private struct ConversationRowLabel: View {
 
 private struct ConversationSelectionRow: View {
   let conversation: Conversation
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   let referenceDate: Date
   let isSelected: Bool
   let onSelect: () -> Void

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import TipKit
 
@@ -209,7 +210,7 @@ struct OnboardingStateTests {
         defaults: testDefaults,
         pairing: StubDevicePairingService()
       )
-      connectionManager.testLastConnectedDeviceID = UUID()
+      connectionManager.persistConnection(deviceID: UUID(), radioID: UUID(), deviceName: "PairedRadio")
       #expect(connectionManager.pairedAccessoriesCount == 0)
 
       let path = await onboarding.suggestedStartingPath(

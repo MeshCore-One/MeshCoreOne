@@ -1,3 +1,4 @@
+@testable import MC1TestSupport
 #if DEBUG
   import Foundation
   @testable import MC1
@@ -96,8 +97,15 @@
       let suite = "test.launch-route.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
       let container = try PersistenceStore.createContainer(inMemory: true)
+      let otherRadioID = UUID()
+      let preStore = PersistenceStore(modelContainer: container)
+      try await preStore.saveChannel(Self.makeChannel(radioID: otherRadioID, name: "Foreign", index: 0))
+
       let joinedRoomKey = Data(repeating: 0x33, count: 32)
-      let radio = ConnectionTestRadioTransport()
+      let repeaterKey = Data(repeating: 0x11, count: 32)
+      let roomContactKey = Data(repeating: 0x22, count: 32)
+      let radio = TestRadioTransport()
+      await radio.setChannel(index: 0, name: "Public", secret: Data(repeating: 0xAA, count: 16))
       await radio.setContact(MeshContact(
         id: UUID().uuidString,
         publicKey: joinedRoomKey,
@@ -106,6 +114,32 @@
         outPathLength: 0,
         outPath: Data(),
         advertisedName: "Joined Room",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      await radio.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: repeaterKey,
+        type: .repeater,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "Hércules Tower",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      await radio.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: roomContactKey,
+        type: .room,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "Coruña room",
         lastAdvertisement: Date(timeIntervalSince1970: 0),
         latitude: 0,
         longitude: 0,
@@ -132,18 +166,11 @@
       _ = try await manager.connect(to: UUID())
       let services = try #require(manager.services)
       let radioID = try #require(manager.connectedDevice?.radioID)
-      let otherRadioID = UUID()
       let dataStore = manager.persistenceStore
 
-      try await dataStore.saveChannel(Self.makeChannel(radioID: radioID, name: "Public", index: 0))
       let publicChannel = try #require(await dataStore.fetchChannel(radioID: radioID, index: 0))
-      let foreignChannel = Self.makeChannel(radioID: otherRadioID, name: "Foreign", index: 0)
-      let repeater = Self.makeContact(radioID: radioID, name: "Hércules Tower", type: .repeater, keyByte: 0x11)
-      let roomContact = Self.makeContact(radioID: radioID, name: "Coruña room", type: .room, keyByte: 0x22)
-
-      try await dataStore.saveChannel(foreignChannel)
-      try await dataStore.saveContact(repeater)
-      try await dataStore.saveContact(roomContact)
+      let repeater = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: repeaterKey))
+      let roomContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: roomContactKey))
       let joinedRoomContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: joinedRoomKey))
       let roomSession = try await services.roomServerService.joinRoom(
         radioID: radioID,

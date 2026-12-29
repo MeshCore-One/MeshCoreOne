@@ -42,10 +42,11 @@ import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
 import uniffi.mc1_app.PushEvent
+import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiRemoteLoginTarget
-import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.initLogging
 import java.io.File
 import java.io.IOException
@@ -311,7 +312,7 @@ class RustEngineBridgeTest {
 
             repeat(300) { i ->
                 host.runBlockingIo { rt ->
-                    rt.applyMutation(FfiStoreMutation.ClearDebugLogEntries, (10_000 + i).toULong(), unixSecs)
+                    rt.applyPureStoreMutation(PureStoreMutation.ClearDebugLogEntries)
                 }
             }
             val battInfo = withTimeout(5_000L) {
@@ -405,8 +406,8 @@ class RustEngineBridgeTest {
             assertTrue(droppedGen != null && droppedGen > readyGen)
 
             assertFailsWith<FfiException.NotFound> {
-                host.applyMutation(
-                    FfiStoreMutation.AddKnownRegion(
+                host.applyEngineMutation(
+                    EngineStoreMutation.AddKnownRegion(
                         radioId = ByteArray(16) { 0x5A },
                         region = "MissingRadioRegion",
                     ),

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Device selection connection handoff")
@@ -22,7 +23,7 @@ struct DeviceSelectionConnectionTests {
 
   @Test
   func `the default dismissal handler dials the captured wifi endpoint`() async throws {
-    let wifi = ConnectionTestRadioTransport()
+    let wifi = TestRadioTransport()
     await wifi.setConnectError(BLEError.connectionTimeout)
     let harness = try makeHarness(wifi: wifi)
     defer { harness.cleanup() }
@@ -64,7 +65,7 @@ struct DeviceSelectionConnectionTests {
       #expect(harness.appState.connectionUI.queuedSavedDeviceConnection == nil)
       #expect(harness.manager.wifiTransport == nil)
       #expect(harness.appState.connectedDevice == nil)
-      #expect(harness.manager.connectionIntent == .wantsConnection(forceFullSync: true))
+      #expect(harness.manager.connectionIntent == .wantsConnection)
       #expect(harness.appState.connectionUI.failedPairingDeviceID == device.id)
       #expect(harness.appState.connectionUI.pairingFailureKind == .authentication)
     }
@@ -75,7 +76,7 @@ struct DeviceSelectionConnectionTests {
     let cleanup: () -> Void
   }
 
-  private func makeHarness(wifi: ConnectionTestRadioTransport = ConnectionTestRadioTransport()) throws -> Harness {
+  private func makeHarness(wifi: TestRadioTransport = TestRadioTransport()) throws -> Harness {
     let suite = "test.deviceselection.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let container = try PersistenceStore.createContainer(inMemory: true)

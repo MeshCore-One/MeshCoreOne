@@ -11,7 +11,7 @@ struct TelemetryHistoryOverviewView: View {
   @State private var restorationTarget: TelemetryHistoryOverviewState.ScrollID?
   @State private var visiblePosition: TelemetryHistoryOverviewState.ScrollID?
   private let ownsState: Bool
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
   private let openMap: (([NodeStatusSnapshotDTO], UUID?) -> Void)?
 
   private var viewModel: TelemetryHistoryOverviewViewModel {
@@ -23,18 +23,18 @@ struct TelemetryHistoryOverviewView: View {
       publicKey: publicKey, radioID: radioID, showNeighbors: showNeighbors
     )))
     ownsState = true
-    rendererRevision = 0
+    containerSwapEpoch = 0
     openMap = nil
   }
 
   init(
     state: TelemetryHistoryOverviewState,
-    rendererRevision: Int = 0,
+    containerSwapEpoch: Int = 0,
     openMap: (([NodeStatusSnapshotDTO], UUID?) -> Void)? = nil
   ) {
     _state = State(initialValue: state)
     ownsState = false
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
     self.openMap = openMap
   }
 
@@ -76,7 +76,7 @@ struct TelemetryHistoryOverviewView: View {
         initialSelection: state.selectedReportID
       )
       .onAppear {
-        state.prepareRenderer(rendererID, revision: rendererRevision)
+        state.registerActiveViewInstance(rendererID, epoch: containerSwapEpoch)
         if ownsState { state.configure(appState: appState) }
       }
       .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -93,14 +93,14 @@ struct TelemetryHistoryOverviewView: View {
         }
       }
       .onDisappear {
-        state.invalidateRenderer(rendererID, revision: rendererRevision)
+        state.invalidateRenderer(rendererID, revision: containerSwapEpoch)
         if ownsState { state.cancelLoading() }
       }
     }
   }
 
   private func restorePosition(using proxy: ScrollViewProxy) {
-    guard state.rendererRevision == rendererRevision, state.hasLoaded, !hasRestoredPosition else { return }
+    guard state.containerSwapEpoch == containerSwapEpoch, state.hasLoaded, !hasRestoredPosition else { return }
     let target = state.restoredPosition(in: viewModel.filteredSnapshots)
     restorationTarget = target
     scroll(to: target, using: proxy)
@@ -116,7 +116,7 @@ struct TelemetryHistoryOverviewView: View {
   }
 
   private func recordVisiblePosition(_ id: TelemetryHistoryOverviewState.ScrollID) {
-    guard state.rendererRevision == rendererRevision else { return }
+    guard state.containerSwapEpoch == containerSwapEpoch else { return }
     visiblePosition = id
     if !hasRestoredPosition {
       guard id == restorationTarget else { return }

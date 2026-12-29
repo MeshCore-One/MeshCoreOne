@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -101,7 +102,7 @@ struct RxLogViewModelTests {
     try await withListeningHarness { harness in
       let viewModel = harness.viewModel
       await viewModel.subscribe()
-      #expect(viewModel.streamTaskForTesting != nil)
+      #expect(viewModel.isSubscribed)
 
       let first = Data([0x11])
       await harness.inject(payload: first)
@@ -110,7 +111,7 @@ struct RxLogViewModelTests {
       }
 
       viewModel.unsubscribe()
-      #expect(viewModel.streamTaskForTesting == nil)
+      #expect(!viewModel.isSubscribed)
 
       let dropped = Data([0x22])
       await harness.inject(payload: dropped)
@@ -129,20 +130,19 @@ struct RxLogViewModelTests {
 
   @Test
   func `unsubscribe during loadExistingEntries does not install a stream`() async throws {
-    try await withListeningHarness { harness in
+    let hang = HangingEntryLoad()
+    try await withListeningHarness(entryLoader: { _ in await hang.load() }) { harness in
       let viewModel = harness.viewModel
-      let hang = HangingEntryLoad()
-      viewModel.loadExistingEntriesForTesting = { await hang.load() }
 
       let subscribeTask = Task { await viewModel.subscribe() }
       try await waitUntil(timeout: .seconds(1), "load should start") { hang.started }
 
       viewModel.unsubscribe()
-      #expect(viewModel.streamTaskForTesting == nil)
+      #expect(!viewModel.isSubscribed)
 
       hang.complete()
       await subscribeTask.value
-      #expect(viewModel.streamTaskForTesting == nil)
+      #expect(!viewModel.isSubscribed)
 
       let dropped = Data([0x44])
       await harness.inject(payload: dropped)
@@ -221,12 +221,11 @@ struct RxLogViewModelTests {
 
   @Test
   func `resume after the cap keeps maxEntries and rebuilt group counts`() async throws {
-    try await withListeningHarness { harness in
+    let seed = (0..<RxLogViewModel.maxEntries).map { index in
+      makeDTO(packetPayload: Data([UInt8(index & 0xFF), UInt8((index >> 8) & 0xFF)]))
+    }
+    try await withListeningHarness(entryLoader: { _ in seed }) { harness in
       let viewModel = harness.viewModel
-      let seed = (0..<RxLogViewModel.maxEntries).map { index in
-        makeDTO(packetPayload: Data([UInt8(index & 0xFF), UInt8((index >> 8) & 0xFF)]))
-      }
-      viewModel.loadExistingEntriesForTesting = { seed }
       await viewModel.subscribe()
       #expect(viewModel.entries.count == RxLogViewModel.maxEntries)
 
@@ -284,8 +283,15 @@ struct RxLogViewModelTests {
       let servicesB = try ServiceContainer.forTesting()
       let (defaults, suiteName) = isolatedDefaults()
       defer { defaults.removePersistentDomain(forName: suiteName) }
+      let hang = HangingEntryLoad()
+      var shouldHang = false
       var current = harnessA.service
-      let viewModel = RxLogViewModel(defaults: defaults)
+      let viewModel = RxLogViewModel(defaults: defaults, entryLoader: { service in
+        if shouldHang {
+          return await hang.load()
+        }
+        return await service.loadExistingEntries()
+      })
       viewModel.configure(
         rxLogService: { current },
         dataStore: { nil },
@@ -300,8 +306,7 @@ struct RxLogViewModelTests {
       viewModel.selectedEntry = viewModel.pendingEntries[0]
 
       current = servicesB.rxLogService
-      let hang = HangingEntryLoad()
-      viewModel.loadExistingEntriesForTesting = { await hang.load() }
+      shouldHang = true
       let subscribeTask = Task { await viewModel.subscribe() }
       try await waitUntil(timeout: .seconds(1), "replacement load should start") { hang.started }
       #expect(viewModel.pendingEntries.isEmpty)
@@ -336,14 +341,13 @@ struct RxLogViewModelTests {
 
   @Test
   func `paused resubscribe keeps entries and holds newly loaded rows`() async throws {
-    try await withListeningHarness { harness in
+    let seed = [
+      makeDTO(packetPayload: Data([0x01])),
+      makeDTO(packetPayload: Data([0x02]))
+    ]
+    var loaded = seed
+    try await withListeningHarness(entryLoader: { _ in loaded }) { harness in
       let viewModel = harness.viewModel
-      let seed = [
-        makeDTO(packetPayload: Data([0x01])),
-        makeDTO(packetPayload: Data([0x02]))
-      ]
-      var loaded = seed
-      viewModel.loadExistingEntriesForTesting = { loaded }
       await viewModel.subscribe()
       let seededIDs = viewModel.entries.map(\.id)
       viewModel.setScrolledAway(true)
@@ -366,11 +370,10 @@ struct RxLogViewModelTests {
 
   @Test
   func `hidden types grouping and clearFilters`() async throws {
-    try await withListeningHarness { harness in
+    let advert = makeDTO(payloadType: .advert, packetPayload: Data([0x11]))
+    let ack = makeDTO(payloadType: .ack, packetPayload: Data([0x12]))
+    try await withListeningHarness(entryLoader: { _ in [advert, ack] }) { harness in
       let viewModel = harness.viewModel
-      let advert = makeDTO(payloadType: .advert, packetPayload: Data([0x11]))
-      let ack = makeDTO(payloadType: .ack, packetPayload: Data([0x12]))
-      viewModel.loadExistingEntriesForTesting = { [advert, ack] }
       await viewModel.subscribe()
 
       viewModel.filter.setHidden(true, for: .advert)
@@ -388,10 +391,9 @@ struct RxLogViewModelTests {
 
   @Test
   func `pendingVisibleCount respects filters while the list stays put`() async throws {
-    try await withListeningHarness { harness in
+    var loaded: [RxLogEntryDTO] = []
+    try await withListeningHarness(entryLoader: { _ in loaded }) { harness in
       let viewModel = harness.viewModel
-      var loaded: [RxLogEntryDTO] = []
-      viewModel.loadExistingEntriesForTesting = { loaded }
       await viewModel.subscribe()
       viewModel.setScrolledAway(true)
 
@@ -411,14 +413,13 @@ struct RxLogViewModelTests {
 
   @Test
   func `search matches text channel hash and contact name`() async throws {
-    try await withListeningHarness { harness in
+    let text = makeDTO(packetPayload: Data([0x31]), decodedText: "weather report")
+    let channel = makeDTO(packetPayload: Data([0x32]), channelName: "Ops")
+    let named = makeDTO(packetPayload: Data([0x33]), fromContactName: "Casey")
+    let hashed = makeDTO(packetPayload: Data([0x34, 0x56]))
+    let other = makeDTO(packetPayload: Data([0x35]), decodedText: "unrelated")
+    try await withListeningHarness(entryLoader: { _ in [text, channel, named, hashed, other] }) { harness in
       let viewModel = harness.viewModel
-      let text = makeDTO(packetPayload: Data([0x31]), decodedText: "weather report")
-      let channel = makeDTO(packetPayload: Data([0x32]), channelName: "Ops")
-      let named = makeDTO(packetPayload: Data([0x33]), fromContactName: "Casey")
-      let hashed = makeDTO(packetPayload: Data([0x34, 0x56]))
-      let other = makeDTO(packetPayload: Data([0x35]), decodedText: "unrelated")
-      viewModel.loadExistingEntriesForTesting = { [text, channel, named, hashed, other] }
       await viewModel.subscribe()
 
       viewModel.searchText = "weather"
@@ -452,14 +453,6 @@ struct RxLogViewModelTests {
     try await services.dataStore.saveContact(alpha)
     try await services.dataStore.saveContact(bravo)
 
-    let (defaults, suiteName) = isolatedDefaults()
-    defer { defaults.removePersistentDomain(forName: suiteName) }
-    let viewModel = RxLogViewModel(defaults: defaults)
-    viewModel.configure(
-      rxLogService: { services.rxLogService },
-      dataStore: { services.dataStore },
-      radioID: { radioID }
-    )
     let hopAA = makeDTO(pathLength: 0x01, pathNodes: [0xAA], packetPayload: Data([0x01]))
     let hopBB = makeDTO(pathLength: 0x41, pathNodes: [0xBB, 0x22], packetPayload: Data([0x02]))
     let hopCC = makeDTO(pathLength: 0x01, pathNodes: [0xCC], packetPayload: Data([0x03]))
@@ -468,7 +461,14 @@ struct RxLogViewModelTests {
       payloadType: .textMessage,
       packetPayload: Data([0xAA, 0x99, 0x00, 0x00])
     )
-    viewModel.loadExistingEntriesForTesting = { [hopAA, hopBB, hopCC, direct] }
+    let (defaults, suiteName) = isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let viewModel = RxLogViewModel(defaults: defaults, entryLoader: { _ in [hopAA, hopBB, hopCC, direct] })
+    viewModel.configure(
+      rxLogService: { services.rxLogService },
+      dataStore: { services.dataStore },
+      radioID: { radioID }
+    )
     await viewModel.subscribe()
     await viewModel.loadNodeNames()
 
@@ -494,13 +494,12 @@ struct RxLogViewModelTests {
 
   @Test
   func `selectedEntryArrivals tracks the selected packet and ignores unrelated arrivals`() async throws {
-    try await withListeningHarness { harness in
+    let shared = Data([0xB0])
+    let first = makeDTO(payloadType: .rawCustom, packetPayload: shared)
+    let second = makeDTO(payloadType: .rawCustom, packetPayload: shared)
+    let other = makeDTO(payloadType: .rawCustom, packetPayload: Data([0xB1]))
+    try await withListeningHarness(entryLoader: { _ in [first, second, other] }) { harness in
       let viewModel = harness.viewModel
-      let shared = Data([0xB0])
-      let first = makeDTO(payloadType: .rawCustom, packetPayload: shared)
-      let second = makeDTO(payloadType: .rawCustom, packetPayload: shared)
-      let other = makeDTO(payloadType: .rawCustom, packetPayload: Data([0xB1]))
-      viewModel.loadExistingEntriesForTesting = { [first, second, other] }
       await viewModel.subscribe()
 
       viewModel.selectedEntry = first
@@ -523,15 +522,14 @@ struct RxLogViewModelTests {
 
   @Test
   func `pruning the tapped entry keeps surviving sibling arrivals in selectedEntryArrivals`() async throws {
-    try await withListeningHarness { harness in
+    let shared = Data([0xC0])
+    let tapped = makeDTO(payloadType: .rawCustom, packetPayload: shared)
+    let sibling = makeDTO(payloadType: .rawCustom, packetPayload: shared)
+    let filler = (0..<(RxLogViewModel.maxEntries - 2)).map { index in
+      makeDTO(packetPayload: Data([UInt8(index & 0xFF), UInt8((index >> 8) & 0xFF), 0x01]))
+    }
+    try await withListeningHarness(entryLoader: { _ in [sibling] + filler + [tapped] }) { harness in
       let viewModel = harness.viewModel
-      let shared = Data([0xC0])
-      let tapped = makeDTO(payloadType: .rawCustom, packetPayload: shared)
-      let sibling = makeDTO(payloadType: .rawCustom, packetPayload: shared)
-      let filler = (0..<(RxLogViewModel.maxEntries - 2)).map { index in
-        makeDTO(packetPayload: Data([UInt8(index & 0xFF), UInt8((index >> 8) & 0xFF), 0x01]))
-      }
-      viewModel.loadExistingEntriesForTesting = { [sibling] + filler + [tapped] }
       await viewModel.subscribe()
 
       viewModel.selectedEntry = tapped
@@ -606,7 +604,7 @@ struct RxLogViewModelTests {
   private struct ListeningHarness {
     let container: TestRustContainer
     let manager: ConnectionManager
-    let radio: ConnectionTestRadioTransport
+    let radio: TestRadioTransport
     let service: RxLogService
     let viewModel: RxLogViewModel
     let defaults: UserDefaults
@@ -625,10 +623,13 @@ struct RxLogViewModelTests {
     }
   }
 
-  private func withListeningHarness(_ body: (ListeningHarness) async throws -> Void) async throws {
+  private func withListeningHarness(
+    entryLoader: (@MainActor (RxLogService) async -> [RxLogEntryDTO])? = nil,
+    _ body: (ListeningHarness) async throws -> Void
+  ) async throws {
     let (defaults, suiteName) = isolatedDefaults()
     let container = try TestRustContainer()
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
     pairing.isSessionActive = false
     let manager = ConnectionManager(
@@ -642,7 +643,7 @@ struct RxLogViewModelTests {
       _ = try await manager.connect(to: UUID())
       let services = try #require(manager.services)
       let service = services.rxLogService
-      let viewModel = RxLogViewModel(defaults: defaults)
+      let viewModel = RxLogViewModel(defaults: defaults, entryLoader: entryLoader)
       viewModel.configure(
         rxLogService: { service },
         dataStore: { services.dataStore },

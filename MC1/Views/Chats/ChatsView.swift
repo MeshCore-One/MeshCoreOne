@@ -7,7 +7,7 @@ struct ChatsView: View {
   @Environment(\.appState) private var appState
   @Environment(\.horizontalSizeClass) private var sizeClass
 
-  @State private var viewModel = ChatViewModel()
+  @State private var viewModel = ConversationListViewModel()
   @State private var columnVisibility = NavigationSplitViewVisibility.all
   @State private var preferredCompactColumn = NavigationSplitViewColumn.sidebar
   @State private var nestedPath = NavigationPath()
@@ -111,7 +111,7 @@ struct ChatsView: View {
 private struct ChatsDetailStack: View {
   @Environment(\.appState) private var appState
 
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   @Binding var path: NavigationPath
 
   var body: some View {

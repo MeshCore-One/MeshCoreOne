@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Nodes retained sidebar state", .timeLimit(.minutes(1)))
@@ -15,17 +16,17 @@ struct NodesSidebarStateTests {
     state.scrollPositionID = visibleID
     state.isSearchFocused = true
 
-    state.prepareRenderer(revision: 1)
-    state.updateSearchText("", rendererRevision: 0)
-    state.updateSearchFocus(false, rendererRevision: 0)
-    state.updateScrollPosition(UUID(), rendererRevision: 0)
-    state.updateScrollPosition(nil, rendererRevision: 1)
+    state.beginContainerSwap(epoch: 1)
+    state.updateSearchText("", containerSwapEpoch: 0)
+    state.updateSearchFocus(false, containerSwapEpoch: 0)
+    state.updateScrollPosition(UUID(), containerSwapEpoch: 0)
+    state.updateScrollPosition(nil, containerSwapEpoch: 1)
 
     #expect(state.searchText == "Alex")
     #expect(state.scrollPositionID == visibleID)
     #expect(state.isSearchFocused)
 
-    state.updateSearchFocus(false, rendererRevision: 1)
+    state.updateSearchFocus(false, containerSwapEpoch: 1)
     #expect(!state.isSearchFocused)
   }
 
@@ -34,14 +35,14 @@ struct NodesSidebarStateTests {
     let state = ContactsSidebarState()
     let visibleID = UUID()
     state.scrollPositionID = visibleID
-    state.prepareRenderer(revision: 1)
-    state.clearScrollPosition(rendererRevision: 0)
+    state.beginContainerSwap(epoch: 1)
+    state.clearScrollPosition(containerSwapEpoch: 0)
     #expect(state.scrollPositionID == visibleID)
-    state.clearScrollPosition(rendererRevision: 1)
+    state.clearScrollPosition(containerSwapEpoch: 1)
     #expect(state.scrollPositionID == nil)
-    state.updateScrollPosition(visibleID, rendererRevision: 1)
+    state.updateScrollPosition(visibleID, containerSwapEpoch: 1)
     state.end()
-    state.clearScrollPosition(rendererRevision: 1)
+    state.clearScrollPosition(containerSwapEpoch: 1)
     #expect(state.scrollPositionID == visibleID)
   }
 
@@ -54,20 +55,20 @@ struct NodesSidebarStateTests {
     state.scrollPositionID = visibleID
     state.isSearchFocused = true
 
-    state.prepareRenderer(revision: 1)
-    state.updateSearchText("", rendererRevision: 0)
-    state.updateSearchFocus(false, rendererRevision: 0)
-    state.updateScrollPosition(UUID(), rendererRevision: 0)
-    state.updateScrollPosition(nil, rendererRevision: 1)
+    state.beginContainerSwap(epoch: 1)
+    state.updateSearchText("", containerSwapEpoch: 0)
+    state.updateSearchFocus(false, containerSwapEpoch: 0)
+    state.updateScrollPosition(UUID(), containerSwapEpoch: 0)
+    state.updateScrollPosition(nil, containerSwapEpoch: 1)
 
     #expect(state.searchText == "Alex")
     #expect(state.scrollPositionID == visibleID)
     #expect(state.isSearchFocused)
 
     state.end()
-    state.updateSearchText("", rendererRevision: 1)
-    state.updateSearchFocus(false, rendererRevision: 1)
-    state.updateScrollPosition(UUID(), rendererRevision: 1)
+    state.updateSearchText("", containerSwapEpoch: 1)
+    state.updateSearchFocus(false, containerSwapEpoch: 1)
+    state.updateScrollPosition(UUID(), containerSwapEpoch: 1)
     #expect(state.isSearchFocused)
     #expect(state.searchText == "Alex")
     #expect(state.scrollPositionID == visibleID)
@@ -78,13 +79,13 @@ struct NodesSidebarStateTests {
     let state = BlockedContactsState()
     let visibleID = UUID()
     state.scrollPositionID = visibleID
-    state.prepareRenderer(revision: 1)
-    state.updateScrollPosition(UUID(), rendererRevision: 0)
-    state.updateScrollPosition(nil, rendererRevision: 1)
+    state.beginContainerSwap(epoch: 1)
+    state.updateScrollPosition(UUID(), containerSwapEpoch: 0)
+    state.updateScrollPosition(nil, containerSwapEpoch: 1)
     #expect(state.scrollPositionID == visibleID)
 
     state.end()
-    state.updateScrollPosition(UUID(), rendererRevision: 1)
+    state.updateScrollPosition(UUID(), containerSwapEpoch: 1)
     #expect(state.scrollPositionID == visibleID)
   }
 
@@ -131,7 +132,7 @@ struct NodesSidebarStateTests {
     #expect(state.selectedSegment == .favorites)
 
     state.selectedSegment = .contacts
-    state.prepareRenderer(revision: 1)
+    state.beginContainerSwap(epoch: 1)
     state.firstLoadCompleted()
     #expect(state.selectedSegment == .contacts)
   }
@@ -158,7 +159,7 @@ struct NodesSidebarStateTests {
     defer { state.end() }
     state.configure(appState: appState)
     state.reloadIfNeeded(appState: appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
 
     #expect(model.contacts.isEmpty)
     #expect(model.inboundHopByKey.isEmpty)
@@ -178,19 +179,19 @@ struct NodesSidebarStateTests {
     defer { state.end() }
     state.configure(appState: fixture.appState)
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(state.viewModel.contacts.map(\.name) == ["Alex"])
 
     _ = try await store.saveContact(radioID: fixture.radioID, from: frame(name: "Blair", byte: 0x22))
-    state.prepareRenderer(revision: 1)
+    state.beginContainerSwap(epoch: 1)
     state.configure(appState: fixture.appState)
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(state.viewModel.contacts.map(\.name) == ["Alex"])
 
     fixture.appState.contactsVersion += 1
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(Set(state.viewModel.contacts.map(\.name)) == ["Alex", "Blair"])
 
     state.end()
@@ -198,7 +199,7 @@ struct NodesSidebarStateTests {
     fixture.appState.contactsVersion += 1
     state.configure(appState: fixture.appState)
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(Set(state.viewModel.contacts.map(\.name)) == ["Alex", "Blair"])
   }
 
@@ -213,68 +214,80 @@ struct NodesSidebarStateTests {
     state.configure(appState: fixture.appState)
     state.selectedSegment = .favorites
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(favoriteNames(in: state) == [])
 
     let stored = try #require(try await store.fetchContact(id: saved.id))
     try await store.saveContact(stored.with(isFavorite: true))
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(favoriteNames(in: state) == [])
 
     fixture.appState.contactsVersion += 1
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(favoriteNames(in: state) == ["Alex"])
 
     let favorited = try #require(try await store.fetchContact(id: saved.id))
     try await store.saveContact(favorited.with(isFavorite: false))
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(favoriteNames(in: state) == ["Alex"])
 
     fixture.appState.contactsVersion += 1
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(favoriteNames(in: state) == [])
   }
 
   @Test
   func `Discovery scroll phase defers live reload until idle and clears missing scroll bookmark`() async throws {
-    let fixture = try makeFixture()
-    defer { fixture.cleanUp() }
-    let device = DeviceDTO.testFixture(
-      radioID: fixture.radioID,
+    let radioID = UUID()
+    let harness = try await ConnectedAppTestHarness(
       publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
-      nodeName: "Fixture"
+      nodeName: "Fixture",
+      preSeededRadioID: radioID
     )
-    fixture.appState.connectionManager.setTestState(
-      connectionState: .ready,
-      connectedDevice: .some(device)
-    )
-    let store = fixture.appState.connectionManager.persistenceStore
-    let (initial, _) = try await store.upsertDiscoveredNode(radioID: fixture.radioID, from: frame(name: "Alpha", byte: 0x61))
+    defer { Task { await harness.close() } }
+    let store = harness.manager.persistenceStore
+    let (initial, _) = try await store.upsertDiscoveredNode(radioID: radioID, from: frame(name: "Alpha", byte: 0x61))
+    _ = try await harness.connect()
 
     let model = DiscoveryViewModel(reloadDebounce: .milliseconds(20))
     let state = DiscoveryState(viewModel: model)
     defer { state.end() }
-    state.configure(appState: fixture.appState)
-    state.reloadIfNeeded(appState: fixture.appState)
+    state.configure(appState: harness.appState)
+    state.reloadIfNeeded(appState: harness.appState)
     try await waitUntil("initial load") { model.hasLoadedOnce }
     state.scrollPositionID = initial.id
 
-    state.updateScrollPhase(.interacting, rendererRevision: 0)
+    state.updateScrollPhase(.interacting, containerSwapEpoch: 0)
     // Outgoing renderer phase change must not clear active scroll deferral.
-    state.prepareRenderer(revision: 1)
-    state.updateScrollPhase(.interacting, rendererRevision: 1)
-    state.updateScrollPhase(.idle, rendererRevision: 0)
+    state.beginContainerSwap(epoch: 1)
+    state.updateScrollPhase(.interacting, containerSwapEpoch: 1)
+    state.updateScrollPhase(.idle, containerSwapEpoch: 0)
 
-    _ = try await store.upsertDiscoveredNode(radioID: fixture.radioID, from: frame(name: "Beta", byte: 0x62))
-    fixture.appState.contactsVersion += 1
-    state.reloadIfNeeded(appState: fixture.appState)
+    var advert = TestMeshLink.contactFrame(
+      publicKey: Data(repeating: 0x62, count: ProtocolLimits.publicKeySize),
+      name: "Beta",
+      typeRawValue: ContactType.chat.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 1,
+      lastModified: 1
+    )
+    advert[0] = ResponseCode.newAdvertisement.rawValue
+    await harness.radio.inject(advert)
+    try await waitUntil("discovered node Beta should persist") {
+      let nodes = await (try? store.fetchDiscoveredNodes(radioID: radioID)) ?? []
+      return nodes.contains { $0.name == "Beta" }
+    }
+    harness.appState.contactsVersion += 1
+    state.reloadIfNeeded(appState: harness.appState)
     #expect(model.visibleNodes.map(\.name) == ["Alpha"])
 
-    state.updateScrollPhase(.idle, rendererRevision: 1)
+    state.updateScrollPhase(.idle, containerSwapEpoch: 1)
     try await waitUntil("deferred reload should publish Beta") {
       Set(model.visibleNodes.map(\.name)) == ["Alpha", "Beta"]
     }
@@ -304,7 +317,7 @@ struct NodesSidebarStateTests {
     defer { state.end() }
     state.configure(appState: fixture.appState)
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     let listed = try #require(state.viewModel.contacts.first)
     let detail = ContactDetailState(contact: listed)
     detail.configure(appState: fixture.appState) {}
@@ -317,7 +330,7 @@ struct NodesSidebarStateTests {
     #expect(!detail.currentContact.isMyNode)
     fixture.appState.contactsVersion += 1
     state.reloadIfNeeded(appState: fixture.appState)
-    await state.waitForLoadForTesting()
+    await state.loadTask?.value
     #expect(state.viewModel.contacts.first?.isMyNode == true)
     #expect(fixture.appState.navigation.nodesSelection?.watchlistRadioID == nil)
   }

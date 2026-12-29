@@ -27,3 +27,6 @@ uniffi = { version = "0.31", optional = true }
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+
+[lints]
+workspace = true

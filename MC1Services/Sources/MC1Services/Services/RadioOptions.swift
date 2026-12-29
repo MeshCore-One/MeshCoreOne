@@ -5,12 +5,6 @@ private let radioLogger = PersistentLogger(subsystem: "com.mc1", category: "radi
 
 /// Standard LoRa radio parameter options for configuration UI
 public enum RadioOptions {
-  /// Available bandwidth options in Hz (internal representation for picker tags)
-  /// Display values: 7.8, 10.4, 15.6, 20.8, 31.25, 41.7, 62.5, 125, 250, 500 kHz
-  ///
-  /// Note: These values are passed directly to the protocol layer. Despite the
-  /// misleading parameter name `bandwidthKHz` in FrameCodec.encodeSetRadioParams,
-  /// the firmware actually expects bandwidth in Hz.
   public static let bandwidthsHz: [UInt32] = [
     7800, 10400, 15600, 20800, 31250, 41700, 62500, 125_000, 250_000, 500_000
   ]

@@ -67,13 +67,13 @@ final class MessageEventDispatcher {
           stream.send(.directMessageReceived(message: message, contact: contact, scope: scope))
           // Keep a closed conversation's warm coordinator current so a reopen
           // renders the new tail on the first frame (no-op when open or cold).
-          appState.ensureChatPrewarmRefresher().noteDirectMessage(contact: contact)
+          appState.ensureClosedChatTailSync().noteDirectMessage(contact: contact)
         case let .channelMessageReceived(message, channelIndex, scope):
           guard scope.isCurrent else { continue }
           stream.send(.channelMessageReceived(
             message: message, channelIndex: channelIndex, scope: scope
           ))
-          appState.ensureChatPrewarmRefresher().noteChannelMessage(
+          appState.ensureClosedChatTailSync().noteChannelMessage(
             radioID: message.radioID,
             channelIndex: channelIndex
           )

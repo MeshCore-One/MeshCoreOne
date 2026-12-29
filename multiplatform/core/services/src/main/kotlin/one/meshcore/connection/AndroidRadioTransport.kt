@@ -684,7 +684,7 @@ class AndroidRadioTransport(
         val attempt = ActiveRustAttempt(endpoint = endpoint, sessionGen = sessionGen)
         synchronized(eventLock) { activeAttempt = attempt }
         val engineGen = try {
-            bridge.attachLink(newLink, transportId, method, utcOffsetSeconds(), forceFull).also { gen ->
+            bridge.attachLink(newLink, transportId, method, utcOffsetSeconds()).also { gen ->
                 attempt.engineGen = gen
                 attempt.engineGenDeferred.complete(gen)
             }

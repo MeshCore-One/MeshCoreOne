@@ -4,6 +4,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Connection status lifecycle", .serialized)
@@ -12,7 +13,8 @@ struct ConnectionStatusLifecycleTests {
   @MainActor
   private final class Harness {
     let clock: TestClock
-    let transport: ConnectionTestRadioTransport
+    let reconnectionClock: TestClock
+    let transport: TestRadioTransport
     let manager: ConnectionManager
     let appState: AppState
     let deviceID = UUID()
@@ -20,10 +22,12 @@ struct ConnectionStatusLifecycleTests {
 
     init() throws {
       clock = TestClock()
-      transport = ConnectionTestRadioTransport(
+      reconnectionClock = TestClock()
+      transport = TestRadioTransport(
         publicKey: Data(repeating: 0x31, count: ProtocolLimits.publicKeySize)
       )
       let defaults = try #require(UserDefaults(suiteName: suiteName))
+      defaults.removePersistentDomain(forName: suiteName)
       let container = try PersistenceStore.createContainer(inMemory: true)
       #if canImport(UIKit)
         let picker = MockAccessorySetupKitService()
@@ -33,17 +37,18 @@ struct ConnectionStatusLifecycleTests {
           defaults: defaults,
           stateMachine: MockBLEStateMachine(),
           transport: transport,
-          pairing: picker
+          pairing: picker,
+          reconnectionClock: reconnectionClock
         )
       #else
         manager = ConnectionManager(
           modelContainer: container,
           defaults: defaults,
           stateMachine: MockBLEStateMachine(),
-          transport: transport
+          transport: transport,
+          reconnectionClock: reconnectionClock
         )
       #endif
-      manager.testForceNeverPaired = true
       appState = AppState(
         modelContainer: container,
         isPlaceholder: true,
@@ -59,24 +64,6 @@ struct ConnectionStatusLifecycleTests {
       appState.shutdown()
       UserDefaults().removePersistentDomain(forName: suiteName)
     }
-  }
-
-  private func wireManualConnection(_ appState: AppState) async throws -> ServiceContainer {
-    let radioID = UUID()
-    let host = try #require(appState.connectionManager.rustHost)
-    let services = ServiceContainer(
-      host: host,
-      dataStore: appState.connectionManager.persistenceStore,
-      radioID: radioID
-    )
-    let device = DeviceDTO.testFixture(
-      radioID: radioID, publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-    )
-    appState.connectionManager.setTestState(
-      connectionState: .connected, services: services, connectedDevice: device
-    )
-    await appState.wireServicesIfConnected()
-    return services
   }
 
   @Test
@@ -137,7 +124,7 @@ struct ConnectionStatusLifecycleTests {
       }
       #expect(env.appState.statusPillState == .ready)
       env.clock.advance(by: .seconds(1))
-      env.manager.setTestState(connectionState: .ready)
+      await env.appState.wireServicesIfConnected()
       env.clock.advance(by: .seconds(1))
       try await waitUntil("Ready should expire without restarting") { !env.appState.connectionUI.showReadyToast }
       #expect(env.appState.statusPillState == .hidden)
@@ -158,19 +145,18 @@ struct ConnectionStatusLifecycleTests {
   func `Ready remains visible over overlapping activity then activity resumes its pill`() async throws {
     let env = try Harness()
     do {
-      _ = try await wireManualConnection(env.appState)
-      env.manager.setTestState(connectionState: .ready)
+      _ = try await env.manager.connect(to: env.deviceID)
       try await waitUntil("Ready timer should park") { env.clock.sleeperCount == 1 }
-      env.appState.connectionUI.simulateSyncStarted()
-      env.appState.connectionUI.simulateSyncStarted()
+      env.appState.connectionUI.beginSyncActivity()
+      env.appState.connectionUI.beginSyncActivity()
       #expect(env.appState.statusPillState == .ready)
 
       env.clock.advance(by: .seconds(2))
       try await waitUntil("Ready should expire") { !env.appState.connectionUI.showReadyToast }
       #expect(env.appState.statusPillState == .syncing)
-      env.appState.connectionUI.simulateSyncEnded(succeeded: false, connectionState: env.appState.connectionState)
+      env.appState.connectionUI.endSyncActivity(succeeded: false, connectionState: env.appState.connectionState)
       #expect(env.appState.statusPillState == .syncing)
-      env.appState.connectionUI.simulateSyncEnded(succeeded: true, connectionState: env.appState.connectionState)
+      env.appState.connectionUI.endSyncActivity(succeeded: true, connectionState: env.appState.connectionState)
       #expect(env.appState.connectionUI.syncActivityCount == 0)
       #expect(env.appState.statusPillState == .ready)
     } catch {
@@ -202,9 +188,25 @@ struct ConnectionStatusLifecycleTests {
       #expect(!env.appState.connectionUI.showMessageSyncPill)
       #expect(env.appState.statusPillState == .failed(message: L10n.Localizable.StatusPill.syncFailed))
       env.appState.connectionUI.hideSyncFailedPill()
-      env.manager.setTestState(connectionState: .connecting)
+
+      await env.transport.releaseReplies(for: .getMessage)
+      _ = await connectTask.result
+      try await waitUntil("initial connect sync activity should clear") {
+        env.appState.connectionUI.syncActivityCount == 0
+      }
+      env.appState.connectionUI.hideReadyToast()
+      await env.manager.wireTransportHandlers()
+      await env.transport.simulateAutoReconnecting(deviceID: env.deviceID)
+      try await waitUntil("auto-reconnecting should enter connecting") {
+        env.manager.connectionState == .connecting && env.manager.activeBLERecovery != nil
+      }
       #expect(env.appState.statusPillState == .reconnecting)
-      env.manager.setTestState(connectionState: .disconnected)
+      await env.transport.setConnectError(BLEError.bluetoothUnavailable)
+      let failTask = Task { try? await env.manager.connect(to: env.deviceID, forceReconnect: true) }
+      try await waitUntilClockAdvances(env.reconnectionClock, "failed reconnect should settle disconnected while still wanting connection") {
+        env.manager.connectionState == .disconnected && env.manager.connectionIntent.wantsConnection
+      }
+      _ = await failTask.value
       #expect(env.appState.statusPillState == .waitingToReconnect)
     } catch {
       await env.transport.releaseAllGates()
@@ -233,17 +235,18 @@ struct ConnectionStatusLifecycleTests {
         env.appState.connectionUI.currentSyncPhase == .messages && env.clock.sleeperCount == 2
       }
 
-      let newServices = try await wireManualConnection(env.appState)
-      #expect(env.appState.syncCoordinator === newServices.syncCoordinator)
+      let oldCoordinator = try #require(env.appState.syncCoordinator)
+      await env.transport.releaseReplies(for: .getMessage)
+      let replacement = try await env.manager.connect(to: env.deviceID, forceReconnect: true)
+      guard case let .operational(snapshot) = replacement else {
+        Issue.record("Expected replacement connect to become operational")
+        return
+      }
+      _ = await connectTask.result
+      #expect(env.appState.syncCoordinator === snapshot.services.syncCoordinator)
+      #expect(env.appState.syncCoordinator !== oldCoordinator)
       #expect(env.appState.connectionUI.syncActivityCount == 0)
       #expect(env.appState.connectionUI.currentSyncPhase == nil)
-      #expect(!env.appState.connectionUI.showReadyToast)
-
-      await env.transport.releaseReplies(for: .getMessage)
-      _ = await connectTask.result
-      #expect(env.appState.connectionUI.currentSyncPhase == nil)
-
-      env.manager.setTestState(connectionState: .ready)
       #expect(!env.appState.connectionUI.showMessageSyncPill)
       try await waitUntil("new Ready timer should replace the old one") { env.clock.sleeperCount == 1 }
       env.clock.advance(by: .seconds(1))

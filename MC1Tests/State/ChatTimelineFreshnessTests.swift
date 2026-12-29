@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Freshness guarantees for the shared populate path and the arrival-time
@@ -11,7 +12,7 @@ import Testing
 /// be stale by the time populate runs.
 ///
 /// The hook-chain tests exercise the production
-/// `AppState.ensureChatPrewarmRefresher()` wiring end to end; the unit tests
+/// `AppState.ensureClosedChatTailSync()` wiring end to end; the unit tests
 /// in ChatPrewarmRefresherTests inject test hooks and cannot catch a
 /// production-wiring failure.
 @Suite("ChatTimelineFreshness", .serialized, .isolatedIncomingAvatarJPEGStore)
@@ -162,83 +163,24 @@ struct ChatTimelineFreshnessTests {
     #expect(dividerItemID == newMessage.id)
   }
 
-  @Test
-  func `populate bakeAll reads sender tables after the fetch await`() async throws {
-    let dataStore = try makeStore()
-    let registry = ChatCoordinatorRegistry(dataStore: dataStore)
-    let radioID = UUID()
-    let channel = makeChannel(radioID: radioID)
-    try await dataStore.saveChannel(channel)
-
-    let alice = makeChannelMessage(
-      radioID: radioID,
-      timestamp: 1000,
-      text: "hi",
-      senderNodeName: "Alice"
-    )
-    try await dataStore.saveMessage(alice)
-
-    let contactID = UUID()
-    let stale = IncomingAvatarIdentity(
-      name: "Alice",
-      matchedContactID: contactID,
-      imageRevision: 1
-    )
-    let live = IncomingAvatarIdentity(
-      name: "Alice",
-      matchedContactID: contactID,
-      imageRevision: 2
-    )
-    var tables = ChatSenderTables(
-      contacts: [],
-      nicknamesByLoweredName: [:],
-      incomingAvatars: ["alice": stale]
-    )
-
-    let coordinator = registry.coordinator(for: .channel(radioID: radioID, channelIndex: channel.index))
-    let timeline = ChatTimeline(role: .prime)
-    let bound = timeline.bind(
-      coordinator,
-      dataStore: { dataStore },
-      senderTables: { tables },
-      postApply: nil
-    )
-    #expect(bound)
-
-    coordinator.testPopulateAfterFetchHook = {
-      tables = ChatSenderTables(
-        contacts: [],
-        nicknamesByLoweredName: [:],
-        incomingAvatars: ["alice": live]
-      )
-    }
-    defer { coordinator.testPopulateAfterFetchHook = nil }
-
-    let outcome = await timeline.open(.channel(channel), populateMode: .replace)
-    guard case .loaded = outcome else {
-      Issue.record("populate outcome was \(outcome), expected .loaded")
-      return
-    }
-
-    await coordinator.buildItemsTask?.value
-    let item = coordinator.renderState.items.first { $0.id == alice.id }
-    #expect(item?.envelope.incomingAvatar == live)
-  }
-
   // MARK: - Production hook chain, arrival-time refresh
 
   @Test
   func `production AppState hook chain refreshes a warm closed channel on arrival`() async throws {
+    let suite = "ChatTimelineFreshness.channel.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
     let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     defer {
       appState.shutdown()
       container.shutdown()
     }
-    appState.connectionManager.testLastConnectedDeviceID = UUID()
+    let radioID = UUID()
+    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "TestRadio")
     let store = try #require(appState.offlineDataStore)
 
-    let radioID = UUID()
     let channel = makeChannel(radioID: radioID)
     try await store.saveChannel(channel)
     try await store.saveMessage(makeChannelMessage(radioID: radioID, timestamp: 1000, text: "old"))
@@ -254,11 +196,11 @@ struct ChatTimelineFreshnessTests {
 
     // Warm the coordinator the way the navigation-time prefetch does.
     let registry = try #require(appState.ensureChatCoordinatorRegistry())
-    let primer = ChatTimelinePrimer(
-      dependencies: appState.makeChatTimelinePrimerDependencies(),
+    let primer = ChatFirstFramePrimer(
+      dependencies: appState.makeChatFirstFramePrimerDependencies(),
       linkPreviewCache: nil
     )
-    await primer.prime(.channel(channel), envInputs: .default)
+    await primer.prebakeFirstFrame(.channel(channel), envInputs: .default)
 
     let id = ChatConversationID.channel(radioID: radioID, channelIndex: channel.index)
     let coordinator = try #require(registry.existingCoordinator(for: id))
@@ -269,7 +211,7 @@ struct ChatTimelineFreshnessTests {
     let newMessage = makeChannelMessage(radioID: radioID, timestamp: 2000, text: "new")
     try await store.saveMessage(newMessage)
 
-    let refresher = appState.ensureChatPrewarmRefresher()
+    let refresher = appState.ensureClosedChatTailSync()
     refresher.noteChannelMessage(radioID: radioID, channelIndex: channel.index)
 
     // The schedule gates must have passed for an entry to exist at all.
@@ -282,16 +224,20 @@ struct ChatTimelineFreshnessTests {
 
   @Test
   func `production AppState hook chain refreshes a warm closed DM on arrival`() async throws {
+    let suite = "ChatTimelineFreshness.dm.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
     let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(modelContainer: container, isPlaceholder: true)
+    let appState = AppState(modelContainer: container, isPlaceholder: true, defaults: defaults)
     defer {
       appState.shutdown()
       container.shutdown()
     }
-    appState.connectionManager.testLastConnectedDeviceID = UUID()
+    let radioID = UUID()
+    appState.connectionManager.persistConnection(deviceID: UUID(), radioID: radioID, deviceName: "TestRadio")
     let store = try #require(appState.offlineDataStore)
 
-    let radioID = UUID()
     let contact = makeContact(radioID: radioID)
     try await store.saveContact(contact)
     try await store.saveMessage(makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 1000, text: "old"))
@@ -305,11 +251,11 @@ struct ChatTimelineFreshnessTests {
     )
 
     let registry = try #require(appState.ensureChatCoordinatorRegistry())
-    let primer = ChatTimelinePrimer(
-      dependencies: appState.makeChatTimelinePrimerDependencies(),
+    let primer = ChatFirstFramePrimer(
+      dependencies: appState.makeChatFirstFramePrimerDependencies(),
       linkPreviewCache: nil
     )
-    await primer.prime(.dm(contact), envInputs: .default)
+    await primer.prebakeFirstFrame(.dm(contact), envInputs: .default)
 
     let id = ChatConversationID.dm(radioID: radioID, contactID: contact.id)
     let coordinator = try #require(registry.existingCoordinator(for: id))
@@ -318,7 +264,7 @@ struct ChatTimelineFreshnessTests {
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 2000, text: "new")
     try await store.saveMessage(newMessage)
 
-    let refresher = appState.ensureChatPrewarmRefresher()
+    let refresher = appState.ensureClosedChatTailSync()
     refresher.noteDirectMessage(contact: contact)
 
     let task = try #require(refresher.inFlight[id])
@@ -384,7 +330,7 @@ struct ChatTimelineFreshnessTests {
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contact.id, timestamp: 2000, text: "new")
     try await store.saveMessage(newMessage)
 
-    let refresher = appState.ensureChatPrewarmRefresher()
+    let refresher = appState.ensureClosedChatTailSync()
     refresher.noteDirectMessage(contact: contact)
 
     let task = try #require(refresher.inFlight[id])

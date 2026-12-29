@@ -111,47 +111,35 @@ struct ReconnectPolicy {
 
   // MARK: - Discovery-stall classification
 
+  enum DiscoveryStallTeardownReason: Sendable, Equatable {
+    case neverReachedConnectedLink
+    case exhaustedDiscoveryOnConnectedLinkSuspectedStaleBond
+  }
+
   enum ServiceDiscoveryStallDecision {
-    /// Give discovery another window instead of tearing down a live link.
     case extendDiscoveryWindow(extensionCount: Int, budget: Int)
-    /// Cancel the connection and fail the in-flight connect with `error`.
-    case tearDown(error: BLEError)
+    case tearDown(error: BLEError, reason: DiscoveryStallTeardownReason)
   }
 
   enum AutoReconnectStallDecision {
-    /// Keep the OS pending connect armed and re-arm the watchdog.
     case waitForPendingConnect
-    /// Give discovery another window instead of tearing down a live link.
     case extendDiscoveryWindow(extensionCount: Int, budget: Int)
-    /// End the episode, surfacing `error` through `BLELifecycleEvent.disconnected`.
-    case tearDown(error: BLEError)
+    case tearDown(error: BLEError, reason: DiscoveryStallTeardownReason)
   }
 
-  /// The service-discovery watchdog elapsed on an established link. When the
-  /// peripheral is already connected, the BLE link is up and a discovery
-  /// callback is in flight or merely slow; tearing it down kills a working
-  /// connection, so the window extends a bounded number of times. A link that
-  /// reached `.connected` yet never completed discovery across the full budget
-  /// is the strongest in-app signal of a silently invalidated bond —
-  /// CoreBluetooth delivers no error — so it surfaces as
-  /// `.authenticationFailed` and routes into guided re-pair instead of a
-  /// generic timeout retry loop. A link that never reached `.connected` is a
-  /// plain connection timeout.
   mutating func resolveServiceDiscoveryStall(peripheralConnected: Bool) -> ServiceDiscoveryStallDecision {
     guard peripheralConnected else {
-      return .tearDown(error: .connectionTimeout)
+      return .tearDown(error: .connectionTimeout, reason: .neverReachedConnectedLink)
     }
     if let extended = consumeDiscoveryExtension() {
       return .extendDiscoveryWindow(extensionCount: extended, budget: Self.maxDiscoveryTimeoutExtensions)
     }
-    return .tearDown(error: .authenticationFailed)
+    return .tearDown(
+      error: .authenticationFailed,
+      reason: .exhaustedDiscoveryOnConnectedLinkSuspectedStaleBond
+    )
   }
 
-  /// The auto-reconnect discovery watchdog elapsed. Same connected-stall
-  /// handling as service discovery, except a link that is not `.connected`
-  /// here is backed by an OS pending connect that never expires; cancelling it
-  /// abandons a reconnection iOS would complete once the radio is back in
-  /// range, so the watchdog waits without consuming extension budget.
   mutating func resolveAutoReconnectStall(peripheralConnected: Bool) -> AutoReconnectStallDecision {
     guard peripheralConnected else {
       return .waitForPendingConnect
@@ -159,7 +147,10 @@ struct ReconnectPolicy {
     if let extended = consumeDiscoveryExtension() {
       return .extendDiscoveryWindow(extensionCount: extended, budget: Self.maxDiscoveryTimeoutExtensions)
     }
-    return .tearDown(error: .authenticationFailed)
+    return .tearDown(
+      error: .authenticationFailed,
+      reason: .exhaustedDiscoveryOnConnectedLinkSuspectedStaleBond
+    )
   }
 
   /// Consumes one discovery-window extension, or returns nil when the budget

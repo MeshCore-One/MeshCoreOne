@@ -42,8 +42,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `messageStatusResolved applies status in place via the coordinator`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage()
     _ = coordinator.append(message)
@@ -69,8 +69,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `messageResent schedules a reload via the coordinator`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage(status: .failed)
     _ = coordinator.append(message)
@@ -84,8 +84,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `messageFailed schedules a reload via the coordinator`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage()
     _ = coordinator.append(message)
@@ -99,8 +99,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `heardRepeatRecorded schedules a reload via the coordinator`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage(status: .sent)
     _ = coordinator.append(message)
@@ -114,8 +114,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `reactionReceived schedules a reload via the coordinator`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage(status: .delivered)
     _ = coordinator.append(message)
@@ -129,8 +129,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `messageStatusResolved does not downgrade .delivered to .sent`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage()
     _ = coordinator.append(message)
@@ -146,8 +146,8 @@ struct ChatViewModelEventGuardTests {
   @Test
   func `messageStatusResolved with timestampUpdated schedules a reload and dispatcher forwards flag`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let message = makeMessage()
     _ = coordinator.append(message)

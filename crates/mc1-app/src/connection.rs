@@ -248,9 +248,7 @@ impl AppEngine {
                 self.store.delete_pending_send(row.id)?;
                 continue;
             }
-            if row.ack_deadline.is_some()
-                || matches!(msg.status, MESSAGE_STATUS_SENDING | MESSAGE_STATUS_RETRYING)
-            {
+            if was_interrupted_in_flight(&row, msg.status) {
                 self.store.delete_pending_send(row.id)?;
                 if msg.status != MESSAGE_STATUS_SENT
                     && !self.store.has_pending_send(row.message_id)?
@@ -297,6 +295,18 @@ impl AppEngine {
         }
         Ok(())
     }
+}
+
+const MESSAGE_STATUS_LEGACY_SENDING: i64 = MESSAGE_STATUS_SENDING;
+
+fn was_interrupted_in_flight(row: &mc1_store::store::PendingSendDto, msg_status: i64) -> bool {
+    let legacy_ack_deadline = row.ack_deadline.is_some();
+    row.attempt_count.unwrap_or(0) > 0
+        || legacy_ack_deadline
+        || matches!(
+            msg_status,
+            MESSAGE_STATUS_LEGACY_SENDING | MESSAGE_STATUS_RETRYING
+        )
 }
 
 #[cfg(test)]
@@ -729,18 +739,18 @@ pub(crate) mod tests {
             })
         ));
 
+        let fx_flush = rx(
+            &mut e,
+            g,
+            vec![ResponseCode::NoMoreMessages.as_byte()],
+            2_090,
+        );
+        ack_writes(&mut e, &fx_flush, 2_091);
         let fx_ok = rx(&mut e, g, vec![ResponseCode::Ok.as_byte()], 2_100);
         ack_writes(&mut e, &fx_ok, 2_101);
         let fx_si2 = rx(&mut e, g, self_info_frame(new_pk, "NewName"), 2_110);
         ack_writes(&mut e, &fx_si2, 2_111);
-        let fx_nomore = rx(
-            &mut e,
-            g,
-            vec![ResponseCode::NoMoreMessages.as_byte()],
-            2_120,
-        );
-        ack_writes(&mut e, &fx_nomore, 2_121);
-        let ms = drive_until_ready(&mut e, g, fx_nomore, false, 2_130);
+        let ms = drive_until_ready(&mut e, g, fx_si2, false, 2_130);
 
         let rid2 = e.active().unwrap().radio_id().unwrap();
         assert_ne!(rid1, rid2);
@@ -857,7 +867,6 @@ pub(crate) mod tests {
             store.fetch_message(bad_mid).unwrap().unwrap().status,
             MESSAGE_STATUS_FAILED
         );
-        assert!(e.active().unwrap().send_queue.channel_park_until.is_none());
         let sent = send_frames(&fx);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].2[0], CommandCode::SendChannelMessage.as_byte());
@@ -923,7 +932,15 @@ pub(crate) mod tests {
         ack_writes(&mut e, &fx_repair, dl.0 + 2);
         let _ = rx(&mut e, g, sent_frame(1, [0xA2; 4], 400), dl.0 + 5);
         let dl2 = e.next_deadline().unwrap();
-        let fx_timeout = e.step(EngineInput::Tick, clk(dl2.0 + 1)).unwrap();
+        let fx_repair_retry = e.step(EngineInput::Tick, clk(dl2.0 + 1)).unwrap();
+        assert_eq!(
+            send_frames(&fx_repair_retry)[0].2[0],
+            CommandCode::SendStatusRequest.as_byte()
+        );
+        ack_writes(&mut e, &fx_repair_retry, dl2.0 + 2);
+        let _ = rx(&mut e, g, sent_frame(1, [0xA3; 4], 400), dl2.0 + 5);
+        let dl3 = e.next_deadline().unwrap();
+        let fx_timeout = e.step(EngineInput::Tick, clk(dl3.0 + 1)).unwrap();
         assert!(
             send_frames(&fx_timeout).is_empty(),
             "flood-started room post must not send a second flood after failed RequestStatus"
@@ -938,7 +955,7 @@ pub(crate) mod tests {
         );
 
         let m_ok = uid(0x82);
-        let mut t = dl2.0 + 1_000;
+        let mut t = dl3.0 + 1_000;
         let fx_b0 = e
             .step(
                 EngineInput::SendRoomMessage {

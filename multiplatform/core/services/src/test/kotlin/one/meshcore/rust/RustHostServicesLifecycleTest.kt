@@ -35,9 +35,9 @@ import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.SyncResult
-import uniffi.mc1_ffi.FfiConversationMutationKey
+import uniffi.mc1_ffi.DirectOrChannelTarget
+import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiException
-import uniffi.mc1_ffi.FfiStoreMutation
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,9 +86,9 @@ class RustHostServicesLifecycleTest {
                 }
 
                 val radioId = Uuid.random()
-                rt.host.applyMutation(
-                    FfiStoreMutation.DeleteConversationMessages(
-                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                rt.host.applyEngineMutation(
+                    EngineStoreMutation.DeleteConversationMessages(
+                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
                     ),
                 )
                 waitUntil { conversationInvalidations.get() >= 1 && badgeQueries.get() >= 1 }
@@ -106,9 +106,9 @@ class RustHostServicesLifecycleTest {
                 )
                 services.deactivateSession()
 
-                rt.host.applyMutation(
-                    FfiStoreMutation.DeleteConversationMessages(
-                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                rt.host.applyEngineMutation(
+                    EngineStoreMutation.DeleteConversationMessages(
+                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
                     ),
                 )
                 waitUntil {
@@ -442,17 +442,17 @@ class RustHostServicesLifecycleTest {
                     }
                 }
                 val radioId = Uuid.random()
-                rt.host.applyMutation(
-                    FfiStoreMutation.DeleteConversationMessages(
-                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                rt.host.applyEngineMutation(
+                    EngineStoreMutation.DeleteConversationMessages(
+                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
                     ),
                 )
                 waitUntil { badgeAttempts.get() >= 1 && conversationInvalidations.get() >= 1 }
                 assertEquals(0, badgeSuccesses.get(), "Positive witness: first badge update must fail")
 
-                rt.host.applyMutation(
-                    FfiStoreMutation.DeleteConversationMessages(
-                        FfiConversationMutationKey.Channel(radioId.toFfiBytes(), 0u),
+                rt.host.applyEngineMutation(
+                    EngineStoreMutation.DeleteConversationMessages(
+                        DirectOrChannelTarget.Channel(radioId.toFfiBytes(), 0u),
                     ),
                 )
                 waitUntil { badgeSuccesses.get() >= 1 && conversationInvalidations.get() >= 2 }

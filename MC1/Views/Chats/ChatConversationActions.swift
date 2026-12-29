@@ -40,10 +40,7 @@ enum ChatConversationActions {
     guard let services = appState.services else {
       throw DeleteError.servicesUnavailable
     }
-    try await services.roomServerService.leaveRoom(
-      sessionID: session.id,
-      publicKey: session.publicKey
-    )
+    try await services.roomServerService.leaveRoom(sessionID: session.id)
     try await services.contactService.removeContact(
       radioID: session.radioID,
       publicKey: session.publicKey

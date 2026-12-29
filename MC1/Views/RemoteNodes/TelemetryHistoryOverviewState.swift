@@ -25,8 +25,8 @@ final class TelemetryHistoryOverviewState {
   @ObservationIgnored private var loadTask: Task<Void, Never>?
   @ObservationIgnored private var hasEnded = false
   @ObservationIgnored private var rendererID: UUID?
-  @ObservationIgnored private(set) var rendererRevision = 0
-  @ObservationIgnored private var mountedRenderers: [UUID] = []
+  @ObservationIgnored private(set) var containerSwapEpoch = 0
+  @ObservationIgnored private var overlappingViewInstances: [UUID] = []
 
   init(history: ContactRoute.TelemetryHistory) {
     self.history = history
@@ -60,28 +60,28 @@ final class TelemetryHistoryOverviewState {
     viewModel.cancelLoad()
   }
 
-  func prepareRenderer(revision: Int) {
-    guard !hasEnded, rendererRevision != revision else { return }
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    guard !hasEnded, containerSwapEpoch != epoch else { return }
+    containerSwapEpoch = epoch
     invalidateRenderer()
   }
 
-  func prepareRenderer(_ id: UUID, revision: Int = 0) {
-    guard !hasEnded, rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
-    mountedRenderers.append(id)
+  func registerActiveViewInstance(_ id: UUID, epoch: Int = 0) {
+    guard !hasEnded, containerSwapEpoch == epoch else { return }
+    overlappingViewInstances.removeAll { $0 == id }
+    overlappingViewInstances.append(id)
     rendererID = id
   }
 
   func invalidateRenderer() {
-    mountedRenderers = []
+    overlappingViewInstances = []
     rendererID = nil
   }
 
   func invalidateRenderer(_ id: UUID, revision: Int = 0) {
-    guard rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
-    if rendererID == id { rendererID = mountedRenderers.last }
+    guard containerSwapEpoch == revision else { return }
+    overlappingViewInstances.removeAll { $0 == id }
+    if rendererID == id { rendererID = overlappingViewInstances.last }
   }
 
   func recordVisiblePosition(_ position: ScrollID, renderer id: UUID) {

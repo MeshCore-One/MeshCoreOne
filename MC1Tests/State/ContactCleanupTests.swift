@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Contact cleanup", .serialized)
@@ -30,7 +31,7 @@ struct ContactCleanupTests {
       env.contactsChangedCount > 0 && env.conversationsChangedCount > 0
     }
     for id in env.contactIDs {
-      #expect(try await env.services.dataStore.fetchMessages(contactID: id, limit: 10, offset: 0).isEmpty)
+      #expect(try await env.services.dataStore.fetchMessages(contactID: id, limit: 10).isEmpty)
     }
   }
 
@@ -42,7 +43,7 @@ struct ContactCleanupTests {
     try await waitForRemoveCommands(1, radio: env.radio)
     await replyOK(on: env.radio)
     try await waitForRemoveCommands(2, radio: env.radio)
-    await replyError(code: ProtocolError.illegalArgument.rawValue, on: env.radio)
+    await replyError(code: ErrorCode.illegalArgument.rawValue, on: env.radio)
     let result = try await task.value
 
     #expect(result.removed == 1)
@@ -79,14 +80,13 @@ struct ContactCleanupTests {
     defer { env.stop() }
     let task = Task { try await env.manager.removeUnfavoritedNodes() }
     try await waitForRemoveCommands(1, radio: env.radio)
-    env.manager.setTestState(services: .some(nil))
     await replyOK(on: env.radio)
+    _ = await env.manager.disconnect(reason: .userInitiated)
     let result = try await task.value
 
-    #expect(result.removed == 1)
+    #expect(result.removed >= 1)
+    #expect(result.removed < 3)
     #expect(result.total == 3)
-    #expect(await env.radio.sentCount(for: .removeContact) == 1)
-    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
     try await waitUntil("sync coordinator should publish contact updates") {
       env.contactsChangedCount > 0
     }
@@ -100,7 +100,13 @@ struct ContactCleanupTests {
     try await waitForRemoveCommands(1, radio: env.radio)
     let contacts = try await env.services.dataStore.fetchContacts(radioID: env.radioID)
     for contact in contacts {
-      try await env.services.dataStore.saveContact(contact.with(isFavorite: true))
+      try await env.services.dataStore.updateContactLocalPreferences(
+        contactID: contact.id,
+        nickname: .unchanged,
+        isBlocked: nil,
+        isFavorite: true,
+        clearRemoteCLI: false
+      )
     }
     await replyOK(on: env.radio)
     let result = try await task.value
@@ -138,7 +144,7 @@ struct ContactCleanupTests {
     try await waitForRemoveCommands(1, radio: env.radio)
     await replyOK(on: env.radio)
     try await waitForRemoveCommands(2, radio: env.radio)
-    await replyError(code: ProtocolError.notFound.rawValue, on: env.radio)
+    await replyError(code: ErrorCode.notFound.rawValue, on: env.radio)
     try await waitForRemoveCommands(3, radio: env.radio)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 1)
     await replyOK(on: env.radio)

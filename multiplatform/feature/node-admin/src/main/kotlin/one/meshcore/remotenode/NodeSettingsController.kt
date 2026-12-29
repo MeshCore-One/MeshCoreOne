@@ -1,8 +1,10 @@
 package one.meshcore.remotenode
 
-import one.meshcore.contact.MAX_USABLE_NAME_BYTES
 import one.meshcore.settings.RadioOptions
 import one.meshcore.time.parseUtcCliClockEpochSeconds
+import uniffi.mc1_ffi.remoteNodeSettingsLimits
+import uniffi.mc1_ffi.validateRemoteBehaviorFields
+import uniffi.mc1_ffi.validateRemoteIdentityFields
 import uniffi.meshcore.CliResponse
 import kotlin.time.Duration
 
@@ -442,14 +444,16 @@ inline fun <T> adoptSettingsReading(current: T?, original: T?, reading: T, adopt
 }
 
 object NodeSettingsValidation {
-    const val OWNER_INFO_MAX_LENGTH: Int = 119
+    private val limits by lazy { remoteNodeSettingsLimits() }
 
-    val ADVERT_INTERVAL_MINUTES_RANGE = 60..240
-    val FLOOD_INTERVAL_HOURS_RANGE = 3..168
-    val FLOOD_MAX_HOPS_RANGE = 0..64
+    val OWNER_INFO_MAX_LENGTH: Int get() = limits.ownerInfoMaxLength.toInt()
 
-    private const val LATITUDE_LIMIT = 90.0
-    private const val LONGITUDE_LIMIT = 180.0
+    val ADVERT_INTERVAL_MINUTES_RANGE: IntRange
+        get() = limits.advertIntervalMinMinutes.toInt()..limits.advertIntervalMaxMinutes.toInt()
+    val FLOOD_INTERVAL_HOURS_RANGE: IntRange
+        get() = limits.floodIntervalMinHours.toInt()..limits.floodIntervalMaxHours.toInt()
+    val FLOOD_MAX_HOPS_RANGE: IntRange
+        get() = limits.floodMaxHopsMin.toInt()..limits.floodMaxHopsMax.toInt()
 
     data class IdentityValidation(
         val nameTooLong: Boolean = false,
@@ -468,23 +472,22 @@ object NodeSettingsValidation {
     }
 
     fun validateIdentityFields(name: String?, latitude: Double?, longitude: Double?): IdentityValidation =
-        IdentityValidation(
-            nameTooLong = name != null && name.encodeToByteArray().size > MAX_USABLE_NAME_BYTES,
-            latitudeOutOfRange = coordinateOutOfRange(latitude, LATITUDE_LIMIT),
-            longitudeOutOfRange = coordinateOutOfRange(longitude, LONGITUDE_LIMIT),
-        )
-
-    private fun coordinateOutOfRange(value: Double?, limit: Double): Boolean =
-        value != null && (!value.isFinite() || value !in -limit..limit)
+        validateRemoteIdentityFields(name, latitude, longitude).let {
+            IdentityValidation(
+                nameTooLong = it.nameTooLong,
+                latitudeOutOfRange = it.latitudeOutOfRange,
+                longitudeOutOfRange = it.longitudeOutOfRange,
+            )
+        }
 
     fun validateBehaviorFields(advertInterval: Int?, floodInterval: Int?, floodMaxHops: Int?): BehaviorValidation =
-        BehaviorValidation(
-            advertIntervalInvalid =
-            advertInterval != null && advertInterval != 0 && advertInterval !in ADVERT_INTERVAL_MINUTES_RANGE,
-            floodIntervalInvalid =
-            floodInterval != null && floodInterval != 0 && floodInterval !in FLOOD_INTERVAL_HOURS_RANGE,
-            floodMaxHopsInvalid = floodMaxHops != null && floodMaxHops !in FLOOD_MAX_HOPS_RANGE,
-        )
+        validateRemoteBehaviorFields(advertInterval, floodInterval, floodMaxHops).let {
+            BehaviorValidation(
+                advertIntervalInvalid = it.advertIntervalInvalid,
+                floodIntervalInvalid = it.floodIntervalInvalid,
+                floodMaxHopsInvalid = it.floodMaxHopsInvalid,
+            )
+        }
 }
 
 object NodeSettingsResponseParser {

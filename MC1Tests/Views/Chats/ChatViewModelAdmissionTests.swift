@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Messages appear immediately with preview placeholders. Background image
@@ -376,8 +377,8 @@ struct ChatViewModelAdmissionTests {
 
   private func makeBoundViewModel() -> ChatViewModel {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     return viewModel
   }
 

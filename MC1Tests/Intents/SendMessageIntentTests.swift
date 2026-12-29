@@ -2,7 +2,7 @@ import AppIntents
 import Foundation
 @testable import MC1
 @testable import MC1Services
-import SQLite3
+@testable import MC1TestSupport
 import Testing
 
 /// `SendMessageIntent` is the safety-critical send: a message reported as sent
@@ -66,25 +66,55 @@ struct SendMessageIntentTests {
     let container: TestRustContainer
     let appState: AppState
     let services: ServiceContainer
-    let radio: ConnectionTestRadioTransport
+    let radio: TestRadioTransport
     let device: DeviceDTO
   }
 
   private func makeConnectedHarness(
     state: DeviceConnectionState = .ready,
     firmwareVersion: UInt8 = 11,
-    nodeName: String = "Base Camp"
+    nodeName: String = "Base Camp",
+    contacts: [ContactDTO] = [],
+    channels: [ChannelDTO] = []
   ) async throws -> ConnectedHarness {
     let suite = "test.send-intent.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
-    let container = try PersistenceStore.createContainer(inMemory: true)
     let publicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
-    let radio = ConnectionTestRadioTransport(
+    let deviceID = UUID()
+    let seeded = Self.makeDevice(radioID: Self.radioID, name: nodeName, firmwareVersion: firmwareVersion).copy {
+      $0.id = deviceID
+      $0.publicKey = publicKey
+      $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nodeName)]
+    }
+    let container = try TestRustSeed.openContainer(
+      devices: [seeded],
+      contacts: contacts,
+      channels: channels
+    )
+    let radio = TestRadioTransport(
       publicKey: publicKey,
       firmwareVersion: firmwareVersion,
       maxChannels: 4,
       nodeName: nodeName
     )
+    for channel in channels {
+      await radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
+    }
+    for contact in contacts {
+      await radio.setContact(MeshContact(
+        id: contact.id.uuidString,
+        publicKey: contact.publicKey,
+        type: contact.type,
+        flags: ContactFlags(rawValue: contact.flags),
+        outPathLength: contact.outPathLength,
+        outPath: contact.outPath,
+        advertisedName: contact.name,
+        lastAdvertisement: Date(timeIntervalSince1970: TimeInterval(contact.lastAdvertTimestamp)),
+        latitude: contact.latitude,
+        longitude: contact.longitude,
+        lastModified: Date(timeIntervalSince1970: TimeInterval(contact.lastModified))
+      ))
+    }
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
@@ -100,25 +130,20 @@ struct SendMessageIntentTests {
       defaults: defaults,
       injectedConnectionManager: manager
     )
-    let deviceID = UUID()
-    let seeded = Self.makeDevice(radioID: Self.radioID, name: nodeName, firmwareVersion: firmwareVersion).copy {
-      $0.id = deviceID
-      $0.publicKey = publicKey
-      $0.connectionMethods = [.bluetooth(peripheralUUID: deviceID, displayName: nodeName)]
-    }
-    try await manager.persistenceStore.saveDevice(seeded)
-    _ = try await manager.connect(to: deviceID)
-    let services = try #require(manager.services)
-    let connected = try #require(manager.connectedDevice).copy { $0.nodeName = nodeName }
-    try await manager.persistenceStore.saveDevice(connected)
     await radio.holdReplies(for: .sendMessage)
     await radio.holdReplies(for: .sendChannelMessage)
     await radio.holdReplies(for: .sendChannelData)
-    if state != .ready {
-      manager.setTestState(connectionState: state, services: services, connectedDevice: connected)
+    if state == .syncing {
+      await radio.holdReplies(for: .getContacts)
+      Task { _ = try? await manager.connect(to: deviceID) }
+      try await waitUntil("connection should reach syncing") {
+        manager.connectionState == .syncing && manager.services != nil && manager.connectedDevice != nil
+      }
     } else {
-      manager.setTestState(connectedDevice: connected)
+      _ = try await manager.connect(to: deviceID)
     }
+    let services = try #require(manager.services)
+    let connected = try #require(manager.connectedDevice)
     return ConnectedHarness(
       container: container,
       appState: appState,
@@ -345,13 +370,12 @@ struct SendMessageIntentTests {
     let song = " sq1:#fKAyc7W0pXd1Em&+\"uJPY\" "
     let canonical = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
 
-    let v11 = try await makeConnectedHarness(firmwareVersion: 11)
+    let v11Channel = Self.makeChannel(name: "Ops")
+    let v11 = try await makeConnectedHarness(firmwareVersion: 11, channels: [v11Channel])
     defer {
       v11.appState.shutdown()
       v11.container.shutdown()
     }
-    let v11Channel = Self.makeChannel(name: "Ops")
-    try await v11.services.dataStore.saveChannel(v11Channel)
     let v11Outcome = try await SendMessageIntent.performSend(
       message: song, recipient: .channel(v11Channel), in: v11.appState
     )
@@ -359,15 +383,14 @@ struct SendMessageIntentTests {
     let v11Saved = try #require(try await v11.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: v11Channel.index).first)
     #expect(v11Saved.text == canonical)
     #expect(v11Saved.senderNodeName == v11.device.nodeName)
-    #expect(try Self.messageTransportRawValue(host: v11.container.host, messageID: v11Saved.id) == 2)
+    #expect(try await Self.messageTransportRawValue(dataStore: v11.services.dataStore, messageID: v11Saved.id) == 2)
 
-    let legacy = try await makeConnectedHarness(firmwareVersion: 10)
+    let legacyChannel = Self.makeChannel(name: "Ops")
+    let legacy = try await makeConnectedHarness(firmwareVersion: 10, channels: [legacyChannel])
     defer {
       legacy.appState.shutdown()
       legacy.container.shutdown()
     }
-    let legacyChannel = Self.makeChannel(name: "Ops")
-    try await legacy.services.dataStore.saveChannel(legacyChannel)
     let legacyOutcome = try await SendMessageIntent.performSend(
       message: song, recipient: .channel(legacyChannel), in: legacy.appState
     )
@@ -375,39 +398,21 @@ struct SendMessageIntentTests {
     let legacySaved = try #require(try await legacy.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: legacyChannel.index).first)
     #expect(legacySaved.text == canonical)
     #expect(legacySaved.senderNodeName == legacy.device.nodeName)
-    #expect(try Self.messageTransportRawValue(host: legacy.container.host, messageID: legacySaved.id) == 0)
+    #expect(try await Self.messageTransportRawValue(dataStore: legacy.services.dataStore, messageID: legacySaved.id) == 0)
   }
 
-  private static func messageTransportRawValue(host: RustRuntimeHost, messageID: UUID) throws -> Int64 {
-    let path = host.paths.dbDirectory.appendingPathComponent(RustRuntimeHost.sqliteFilePrefix).path
-    TestSQLiteSentinelRegistry.ensureOpen(for: host, path: path)
-    var db: OpaquePointer?
-    let openCode = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
-    guard openCode == SQLITE_OK, let db else {
-      if let db { sqlite3_close(db) }
-      Issue.record("Failed to open test SQLite database (\(openCode))")
-      throw CancellationError()
+  private static func messageTransportRawValue(dataStore: PersistenceStore, messageID: UUID) async throws -> Int64 {
+    struct ExportMessage: Decodable {
+      let id: UUID
+      let transportRawValue: Int64?
     }
-    defer { sqlite3_close(db) }
-    sqlite3_busy_timeout(db, 5000)
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, "SELECT transport_raw_value FROM messages WHERE id = ?1 LIMIT 1;", -1, &stmt, nil) == SQLITE_OK,
-          let stmt else {
-      Issue.record("Failed to prepare transport_raw_value query")
-      throw CancellationError()
+    struct ExportEnvelope: Decodable {
+      let messages: [ExportMessage]
     }
-    defer { sqlite3_finalize(stmt) }
-    let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    let rawID = messageID.ffiBytes
-    rawID.withUnsafeBytes { raw in
-      let ptr = raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1)
-      sqlite3_bind_blob(stmt, 1, ptr, Int32(rawID.count), sqliteTransient)
-    }
-    guard sqlite3_step(stmt) == SQLITE_ROW else {
-      Issue.record("Expected message row for \(messageID)")
-      throw CancellationError()
-    }
-    return sqlite3_column_int64(stmt, 0)
+    let json = try await dataStore.exportBackupJSON()
+    let decoded = try JSONDecoder().decode(ExportEnvelope.self, from: json)
+    let match = try #require(decoded.messages.first { $0.id == messageID })
+    return match.transportRawValue ?? 0
   }
 
   // MARK: - Error rewrap
@@ -453,37 +458,25 @@ struct SendMessageIntentTests {
 
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.secretHashingFailed), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.sendFailed("io")), .sendFailed))
-    #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.syncAlreadyInProgress), .sendFailed))
-    #expect(
-      isCase(
-        SendMessageIntent.mapToIntentError(ChannelServiceError.circuitBreakerOpen(consecutiveFailures: 3)),
-        .sendFailed
-      )
-    )
 
     let wrapped = SendMessageIntent.mapToIntentError(ChannelServiceError.sessionError(.timeout))
     #expect(isCase(wrapped, .sessionError(.timeout)))
     #expect(wrapped.errorDescription == L10n.Localizable.Error.MeshCore.timeout)
   }
 
-  /// A failure to persist or enqueue a connected send must speak as a send
-  /// failure, never "not connected"; the radio is up, the local write failed.
   @Test func `send write failures map to send failed not not connected`() {
-    let queuePersistFailed = ChatSendQueueServiceError.persistFailed(underlying: MeshCoreError.timeout)
-    #expect(isCase(SendMessageIntent.mapToIntentError(queuePersistFailed), .sendFailed))
+    let persistError = MessageServiceError.persistenceError(PersistenceStoreError.saveFailed("io"))
+    #expect(isCase(SendMessageIntent.mapToIntentError(persistError), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.sendFailed("io")), .sendFailed))
     #expect(isCase(SendMessageIntent.mapToIntentError(ChannelServiceError.saveFailed("io")), .sendFailed))
 
-    // The spoken line routes through L10n, not a raw error string.
     #expect(
-      SendMessageIntent.mapToIntentError(queuePersistFailed).errorDescription
+      SendMessageIntent.mapToIntentError(persistError).errorDescription
         == L10n.Localizable.Error.Intent.sendFailed
     )
 
-    // A genuine not-connected from the queue still reads as not connected.
-    #expect(isCase(SendMessageIntent.mapToIntentError(ChatSendQueueServiceError.notConnected), .notConnected))
+    #expect(isCase(SendMessageIntent.mapToIntentError(MessageServiceError.notConnected), .notConnected))
 
-    // An unrecognized error during a send is a send failure, not a disconnect.
     let unknown = NSError(domain: "test", code: 1)
     #expect(isCase(SendMessageIntent.mapToIntentError(unknown), .sendFailed))
   }
@@ -491,33 +484,31 @@ struct SendMessageIntentTests {
   // MARK: - .ready DM enqueue (durable write)
 
   @Test func `ready DM enqueues pending send`() async throws {
-    let run = try await makeConnectedHarness()
+    let contact = Self.makeContact(name: "Alice")
+    let run = try await makeConnectedHarness(contacts: [contact])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let contact = Self.makeContact(name: "Alice")
-    try await run.services.dataStore.saveContact(contact)
 
     let outcome = try await SendMessageIntent.performSend(
       message: "on my way", recipient: .contact(contact), in: run.appState
     )
     #expect(outcome == .queued)
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.count == 1)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(contactID: contact.id).first)
+    #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
   // MARK: - Conversation list refresh
 
   @Test func `ready send bumps conversations version so the list refreshes`() async throws {
-    let run = try await makeConnectedHarness()
+    let contact = Self.makeContact(name: "Alice")
+    let run = try await makeConnectedHarness(contacts: [contact])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let contact = Self.makeContact(name: "Alice")
-    try await run.services.dataStore.saveContact(contact)
     let before = run.appState.conversationsVersion
 
     let outcome = try await SendMessageIntent.performSend(
@@ -543,31 +534,29 @@ struct SendMessageIntentTests {
   // MARK: - .ready channel enqueue (durable write)
 
   @Test func `ready channel enqueues pending send`() async throws {
-    let run = try await makeConnectedHarness()
+    let channel = Self.makeChannel(name: "Ops")
+    let run = try await makeConnectedHarness(channels: [channel])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let channel = Self.makeChannel(name: "Ops")
-    try await run.services.dataStore.saveChannel(channel)
 
     let outcome = try await SendMessageIntent.performSend(
       message: "radio check", recipient: .channel(channel), in: run.appState
     )
     #expect(outcome == .queued)
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.count == 1)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).first)
+    #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
   @Test func `ready channel enqueues over-text-limit v4 MCOimg when firmware supports channel data`() async throws {
-    let run = try await makeConnectedHarness(firmwareVersion: 11)
+    let channel = Self.makeChannel(name: "Ops")
+    let run = try await makeConnectedHarness(firmwareVersion: 11, channels: [channel])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let channel = Self.makeChannel(name: "Ops")
-    try await run.services.dataStore.saveChannel(channel)
 
     let trimmed = Self.sampleV4WithWhitespace.trimmingCharacters(in: .whitespacesAndNewlines)
     #expect(trimmed.utf8.count > ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: run.device.nodeName.utf8.count))
@@ -577,22 +566,21 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.count == 1)
     let messages = try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index)
     #expect(messages.count == 1)
-    #expect(messages.first?.text == trimmed)
-    #expect(messages.first?.senderNodeName == run.device.nodeName)
+    let saved = try #require(messages.first)
+    #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
+    #expect(saved.text == trimmed)
+    #expect(saved.senderNodeName == run.device.nodeName)
   }
 
   @Test func `ready channel rejects v4 MCOimg on legacy firmware without writing pending send`() async throws {
-    let run = try await makeConnectedHarness(firmwareVersion: 10)
+    let channel = Self.makeChannel(name: "Ops")
+    let run = try await makeConnectedHarness(firmwareVersion: 10, channels: [channel])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let channel = Self.makeChannel(name: "Ops")
-    try await run.services.dataStore.saveChannel(channel)
 
     let thrown = await #expect(throws: IntentError.self) {
       try await SendMessageIntent.performSend(
@@ -600,20 +588,18 @@ struct SendMessageIntentTests {
       )
     }
     #expect(try isCase(#require(thrown), .sendFailed))
-    #expect(try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID).isEmpty)
     #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).isEmpty)
   }
 
   // MARK: - channel length re-validated against the live node name at send time
 
   @Test func `channel message revalidated against live node name at send time`() async throws {
-    let run = try await makeConnectedHarness()
+    let channel = Self.makeChannel(name: "Ops")
+    let run = try await makeConnectedHarness(channels: [channel])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let channel = Self.makeChannel(name: "Ops")
-    try await run.services.dataStore.saveChannel(channel)
 
     let overBudget = String(repeating: "x", count: ProtocolLimits.maxChannelMessageLength(nodeNameByteCount: 0))
 
@@ -624,20 +610,18 @@ struct SendMessageIntentTests {
     }
     #expect(try isCase(#require(thrown), .messageTooLong))
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.isEmpty)
+    #expect(try await run.services.dataStore.fetchMessages(radioID: Self.radioID, channelIndex: channel.index).isEmpty)
   }
 
   // MARK: - .syncing takes the queue
 
   @Test func `syncing enqueues pending send`() async throws {
-    let run = try await makeConnectedHarness(state: .syncing)
+    let contact = Self.makeContact(name: "Bravo")
+    let run = try await makeConnectedHarness(state: .syncing, contacts: [contact])
     defer {
       run.appState.shutdown()
       run.container.shutdown()
     }
-    let contact = Self.makeContact(name: "Bravo")
-    try await run.services.dataStore.saveContact(contact)
 
     #expect(SendMessageIntent.route(for: .syncing) == .queueAfterSync)
     let outcome = try await SendMessageIntent.performSend(
@@ -645,8 +629,8 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .queued)
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.count == 1)
+    let saved = try #require(try await run.services.dataStore.fetchMessages(contactID: contact.id).first)
+    #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
   }
 
   // MARK: - services-nil during confirmation re-routes to foreground (no fabricated queued)
@@ -658,7 +642,7 @@ struct SendMessageIntentTests {
       run.container.shutdown()
     }
     let contact = Self.makeContact()
-    run.appState.connectionManager.setTestState(services: .some(nil))
+    _ = await run.appState.connectionManager.disconnect(reason: .userInitiated)
 
     let outcome = try await SendMessageIntent.performSend(
       message: "dropped", recipient: .contact(contact), in: run.appState
@@ -682,23 +666,16 @@ struct SendMessageIntentTests {
     )
     #expect(outcome == .mustForeground)
 
-    let pending = try await run.services.dataStore.fetchPendingSends(radioID: Self.radioID)
-    #expect(pending.isEmpty)
-    let otherPending = try await run.services.dataStore.fetchPendingSends(radioID: otherRadioID)
-    #expect(otherPending.isEmpty)
+    #expect(try await run.services.dataStore.fetchMessages(contactID: contact.id).isEmpty)
   }
 
   // MARK: - bare .connected with no services never silently enqueues
 
   @Test func `connected without services never enqueues`() async throws {
-    let appState = AppState()
-    // Bare .connected: the rung is set before services are built, so services
-    // can be nil. The route classifies .foregroundEscalate (never the queue),
-    // and even if performSend were reached it returns .mustForeground.
-    appState.connectionManager.setTestState(
-      connectionState: .connected, services: .some(nil), connectedDevice: Self.makeDevice()
-    )
+    let appState = AppState(isPlaceholder: true)
+    defer { appState.shutdown() }
     #expect(SendMessageIntent.route(for: .connected) == .foregroundEscalate)
+    #expect(appState.services == nil)
 
     let outcome = try await SendMessageIntent.performSend(
       message: "nope", recipient: .contact(Self.makeContact()), in: appState

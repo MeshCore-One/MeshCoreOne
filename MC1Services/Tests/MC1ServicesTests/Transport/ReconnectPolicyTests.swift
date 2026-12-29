@@ -152,22 +152,24 @@ struct ReconnectPolicyDiscoveryStallTests {
   func `connected peripheral with exhausted budget escalates to an auth failure`() {
     var policy = ReconnectPolicy()
     policy.discoveryTimeoutExtensions = ReconnectPolicy.maxDiscoveryTimeoutExtensions
-    guard case let .tearDown(error) = policy.resolveAutoReconnectStall(peripheralConnected: true) else {
+    guard case let .tearDown(error, reason) = policy.resolveAutoReconnectStall(peripheralConnected: true) else {
       Issue.record("Expected .tearDown")
       return
     }
     #expect(isAuthenticationFailed(error))
+    #expect(reason == .exhaustedDiscoveryOnConnectedLinkSuspectedStaleBond)
   }
 
   @Test
   func `service discovery stall on a link that never reached connected is a plain timeout`() {
     var policy = ReconnectPolicy()
     policy.discoveryTimeoutExtensions = ReconnectPolicy.maxDiscoveryTimeoutExtensions
-    guard case let .tearDown(error) = policy.resolveServiceDiscoveryStall(peripheralConnected: false) else {
+    guard case let .tearDown(error, reason) = policy.resolveServiceDiscoveryStall(peripheralConnected: false) else {
       Issue.record("Expected .tearDown")
       return
     }
     #expect(isConnectionTimeout(error))
+    #expect(reason == .neverReachedConnectedLink)
   }
 
   @Test
@@ -180,11 +182,12 @@ struct ReconnectPolicyDiscoveryStallTests {
       }
       #expect(count == expected)
     }
-    guard case let .tearDown(error) = policy.resolveServiceDiscoveryStall(peripheralConnected: true) else {
+    guard case let .tearDown(error, reason) = policy.resolveServiceDiscoveryStall(peripheralConnected: true) else {
       Issue.record("Expected .tearDown once the budget is spent")
       return
     }
     #expect(isAuthenticationFailed(error))
+    #expect(reason == .exhaustedDiscoveryOnConnectedLinkSuspectedStaleBond)
   }
 
   @Test

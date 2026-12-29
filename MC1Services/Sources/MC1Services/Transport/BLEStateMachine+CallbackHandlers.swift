@@ -83,7 +83,7 @@ extension BLEStateMachine {
     bluetoothPowerOffGraceID = graceID
     logger.info("[BLE] poweredOff during waitingForBluetooth — starting grace period")
     bluetoothPowerOffGraceTask = Task {
-      try? await operationClock.sleep(for: Self.bluetoothPowerOffGrace)
+      try? await operationClock.sleep(for: Self.coldWakePoweredOffSettleGrace)
       guard !Task.isCancelled else { return }
       self.handleBluetoothPowerOffGraceExpired(id: graceID)
     }
@@ -530,12 +530,8 @@ extension BLEStateMachine {
         return
       }
 
-      captureWriteWithoutResponseCapability(from: tx)
-
-      // Store tx/rx in phase for use when notification subscription completes
       transition(to: .autoReconnecting(peripheral: peripheral, tx: tx, rx: rx))
 
-      // Subscribe to notifications to complete reconnection
       peripheral.setNotifyValue(true, for: rx)
       return
     }
@@ -563,8 +559,6 @@ extension BLEStateMachine {
       continuation.resume(throwing: BLEError.characteristicNotFound)
       return
     }
-
-    captureWriteWithoutResponseCapability(from: tx)
 
     transition(to: .subscribingToNotifications(
       peripheral: peripheral,
@@ -727,7 +721,6 @@ extension BLEStateMachine {
       continuation.resume()
     }
 
-    markNextWrite(after: .seconds(writePacingDelay))
     resumeNextWriteWaiter()
   }
 }

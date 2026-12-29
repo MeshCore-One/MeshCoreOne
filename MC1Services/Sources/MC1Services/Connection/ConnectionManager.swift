@@ -13,18 +13,12 @@ public final class ConnectionManager {
 
   // MARK: - Observable State
 
-  /// Broadcasts every `connectionState` change. Per-connection consumers
-  /// (`ServiceContainer`) subscribe at construction and end their
-  /// subscription by task cancellation in `tearDown()`. `ConnectionManager`
-  /// never calls `finish()`: it lives for the app lifetime, and the next
-  /// connection's container subscribes to this same broadcaster.
-  let connectionStateEvents = EventBroadcaster<DeviceConnectionState>()
+  let connectionStateEvents = StreamBroadcastHub<DeviceConnectionState>(bufferingPolicy: .bufferingNewest(8))
 
-  /// Current connection state
   public private(set) var connectionState: DeviceConnectionState = .disconnected {
     didSet {
       logLifecycle("state", context: lifecycleContext(request: desiredRequest, attempt: desiredRequest?.attempt, link: installedLink))
-      connectionStateEvents.yield(connectionState)
+      connectionStateEvents.publish(connectionState)
       #if DEBUG
         assertStateInvariants()
       #endif
@@ -32,18 +26,12 @@ public final class ConnectionManager {
     }
   }
 
-  /// Streams future connection states. The current state is available through `connectionState`.
   public func subscribeToConnectionState() -> AsyncStream<DeviceConnectionState> {
-    connectionStateEvents.subscribe(bufferingPolicy: .bufferingNewest(8))
+    connectionStateEvents.makeStream()
   }
 
-  /// Connected device info (nil when disconnected)
   public private(set) var connectedDevice: DeviceDTO?
 
-  /// Allowed repeat frequency ranges from connected device (empty when disconnected or unsupported)
-  public var allowedRepeatFreqRanges: [FrequencyRange] = []
-
-  /// Services container (nil when disconnected)
   public private(set) var services: ServiceContainer?
 
   /// Current transport type (bluetooth or wifi)
@@ -266,7 +254,10 @@ public final class ConnectionManager {
   var lastWiFiReconnectStartTime: Date?
 
   /// Minimum interval between reconnection attempts (prevents flapping)
-  static let wifiReconnectCooldown: TimeInterval = 35
+  public static let wifiReconnectCooldown: TimeInterval = 35
+
+  let wifiReconnectCooldown: TimeInterval
+  let notificationSystemOperations: NotificationService.SystemOperations?
 
   /// Task coordinating BLE scan startup to avoid start/stop races with stream termination.
   var bleScanTask: Task<Void, Never>?
@@ -372,23 +363,8 @@ public final class ConnectionManager {
   /// Generation token so a finishing watchdog Task cannot nil a replacement task.
   var reconnectionWatchdogGeneration = 0
 
-  /// Session IDs that need re-authentication after BLE reconnect.
-  /// Populated by `handleBLEDisconnection()`, consumed by `rebuildSession()`.
-  /// Empty after app restart, so rooms show "Tap to reconnect" instead of auto-connecting.
-  struct MembershipBatch {
-    let id: UUID
-    let radioID: UUID
-    var sessionIDs: Set<UUID>
-  }
-
-  var membershipBatch: MembershipBatch?
-
   // MARK: - Simulator Support
 
-  /// Simulator connection mode (used for demo mode on device)
-  let simulatorMode = SimulatorConnectionMode()
-
-  // Whether running in simulator mode
   #if targetEnvironment(simulator)
     public var isSimulatorMode: Bool {
       true
@@ -401,36 +377,13 @@ public final class ConnectionManager {
 
   // MARK: - Last Device Persistence
 
-  #if DEBUG
-    /// Test override for lastConnectedDeviceID
-    var testLastConnectedDeviceID: UUID?
-
-    /// When true, `lastConnectedDeviceID` is nil so never-paired tests can
-    /// drive `offlineDataStore` without touching the host UserDefaults.
-    var testForceNeverPaired = false
-
-    /// When set, a second WiFi reconnect inside this interval is suppressed.
-    var testWiFiReconnectCooldown: TimeInterval?
-
-    var testNotificationSystemOperations: NotificationService.SystemOperations?
-    var testBLELifecycleEventHandled: (@MainActor (BLELifecycleEvent) -> Void)?
-
-    /// True when the BLE reconnection watchdog task is active.
-    var isReconnectionWatchdogRunning: Bool {
-      reconnectionWatchdogTask != nil
-    }
-
-  #endif
+  var isReconnectionWatchdogRunning: Bool {
+    reconnectionWatchdogTask != nil
+  }
 
   /// The last connected device ID (for auto-reconnect)
   public var lastConnectedDeviceID: UUID? {
-    #if DEBUG
-      if testForceNeverPaired { return nil }
-      if let testID = testLastConnectedDeviceID {
-        return testID
-      }
-    #endif
-    return lastConnectionStore.deviceID
+    lastConnectionStore.deviceID
   }
 
   /// The last connected radio ID (for offline data scoping)
@@ -478,8 +431,8 @@ public final class ConnectionManager {
       "none"
     case .userDisconnected:
       "userDisconnected"
-    case let .wantsConnection(forceFullSync):
-      forceFullSync ? "wantsConnection(forceFullSync: true)" : "wantsConnection"
+    case .wantsConnection:
+      "wantsConnection"
     }
   }
 
@@ -517,8 +470,12 @@ public final class ConnectionManager {
     transport: (any iOSMeshTransport)? = nil,
     pairing: (any DevicePairingService)? = nil,
     reconnectionClock: (any Clock<Duration>)? = nil,
+    wifiReconnectCooldown: TimeInterval = ConnectionManager.wifiReconnectCooldown,
+    notificationSystemOperations: NotificationService.SystemOperations? = nil,
     makeWiFiTransport: @escaping @Sendable () -> any WiFiMeshTransport = { WiFiTransport() }
   ) {
+    self.wifiReconnectCooldown = wifiReconnectCooldown
+    self.notificationSystemOperations = notificationSystemOperations
     self.makeWiFiTransport = makeWiFiTransport
     self.reconnectionClock = reconnectionClock ?? ContinuousClock()
     persistenceStore = RustDataStore(host: host)
@@ -599,7 +556,7 @@ public final class ConnectionManager {
       guard let self else { return }
       self.linkDropReasons.withLock { $0[generation] = reason }
       Task { @MainActor [weak self] in
-        await self?.handleBridgeLinkDropped(reason: reason, rustGeneration: generation)
+        await self?.handleBridgeLinkDropped(rustGeneration: generation)
       }
     }
   }
@@ -709,7 +666,7 @@ public final class ConnectionManager {
 
   // MARK: - Owned Publication
 
-  func publish(_ link: ConnectionLink, repeatRanges: [FrequencyRange]) throws {
+  func publish(_ link: ConnectionLink) throws {
     guard desiredRequest?.id == link.requestID, link.resource.isActive else {
       logLifecycle("publicationRejected", context: lifecycleContext(request: nil, attempt: nil, link: link), reason: "requestOrResource")
       throw CancellationError()
@@ -720,7 +677,6 @@ public final class ConnectionManager {
     connectedDevice = link.device
     currentTransportType = link.target.transportType
     wifiTransport = link.resource.wifi
-    allowedRepeatFreqRanges = repeatRanges
     connectionState = .syncing
     logLifecycle("published", context: lifecycleContext(request: desiredRequest, attempt: desiredRequest?.attempt, link: link))
   }
@@ -758,7 +714,6 @@ public final class ConnectionManager {
     connectedDevice = nil
     wifiTransport = nil
     currentTransportType = nil
-    allowedRepeatFreqRanges = []
     connectionState = phase
     return old
   }
@@ -773,12 +728,7 @@ public final class ConnectionManager {
   }
 
   func setPublishedDevice(_ device: DeviceDTO) {
-    guard let link = installedLink else {
-      #if DEBUG
-        connectedDevice = device
-      #endif
-      return
-    }
+    guard let link = installedLink else { return }
     guard device.id == link.device.id else { return }
     link.device = device
     connectedDevice = device
@@ -787,10 +737,7 @@ public final class ConnectionManager {
   // MARK: - State Invariants
 
   #if DEBUG
-    private var suppressInvariantChecks = false
-
     private func assertStateInvariants() {
-      guard !suppressInvariantChecks else { return }
       switch connectionState {
       case .ready, .syncing:
         assert(services != nil, "Invariant: \(connectionState) requires services")
@@ -800,83 +747,6 @@ public final class ConnectionManager {
       }
       if connectionIntent.isUserDisconnected {
         assert(connectionState == .disconnected, "Invariant: .userDisconnected requires .disconnected state")
-      }
-    }
-  #endif
-
-  // MARK: - Test Helpers
-
-  #if DEBUG
-    func setTestState(
-      connectionState: DeviceConnectionState? = nil,
-      services: ServiceContainer?? = nil,
-      connectedDevice: DeviceDTO?? = nil,
-      currentTransportType: TransportType?? = nil,
-      wifiTransport: (any WiFiMeshTransport)?? = nil,
-      connectionIntent: ConnectionIntent? = nil,
-      connectingDeviceID: UUID?? = nil,
-      isPairingInProgress: Bool? = nil,
-      isPairingFlowActive: Bool? = nil
-    ) {
-      suppressInvariantChecks = true
-      defer { suppressInvariantChecks = false }
-
-      if let state = connectionState {
-        self.connectionState = state
-      }
-      if let svc = services {
-        self.services = svc
-      }
-      if let device = connectedDevice {
-        self.connectedDevice = device
-      }
-      if let transport = currentTransportType {
-        self.currentTransportType = transport
-      }
-      if let socket = wifiTransport { self.wifiTransport = socket }
-      if let intent = connectionIntent {
-        self.connectionIntent = intent
-      }
-      if let deviceID = connectingDeviceID {
-        if let deviceID {
-          desiredRequest = ConnectionRequest(
-            targets: [.bluetooth(deviceID)], origin: .explicit, forceFullSync: false, forceReconnect: false,
-            continuing: nil
-          )
-        } else if installedLink == nil {
-          desiredRequest = nil
-        }
-      }
-      if let pairing = isPairingInProgress {
-        self.isPairingInProgress = pairing
-      }
-      if let pairingFlow = isPairingFlowActive {
-        self.isPairingFlowActive = pairingFlow
-      }
-      if services != nil || connectedDevice != nil || wifiTransport != nil,
-         let liveServices = self.services, let device = self.connectedDevice {
-        let target: ConnectionRequest.Target = self.currentTransportType == .wifi ? .wifi(host: "test", port: 5000) : .bluetooth(device.id)
-        let request = desiredRequest ?? ConnectionRequest(
-          targets: [target], origin: .explicit, forceFullSync: false, forceReconnect: false, continuing: nil
-        )
-        desiredRequest = request
-        let resource = ConnectionResource(
-          rustGeneration: liveServices.connectionGeneration,
-          bridge: engineBridge,
-          wifi: self.wifiTransport,
-          ble: self.wifiTransport == nil ? self.transport : nil
-        )
-        installedLink = ConnectionLink(
-          rustGeneration: liveServices.connectionGeneration,
-          requestID: request.id,
-          target: target,
-          resource: resource,
-          services: liveServices,
-          device: device
-        )
-        request.committedGeneration = installedLink?.generation
-      } else if services != nil || connectedDevice != nil {
-        installedLink = nil
       }
     }
   #endif

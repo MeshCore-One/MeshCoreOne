@@ -282,7 +282,7 @@ final class ContactsViewModel {
     defer { progressTask.cancel() }
 
     do {
-      _ = try await contactService.syncContactsForRefresh(radioID: radioID)
+      try await contactService.syncContactsForRefresh(radioID: radioID)
 
       // Reload from database
       await loadContacts(radioID: radioID)

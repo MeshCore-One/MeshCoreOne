@@ -3,11 +3,9 @@ import Foundation
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of Channel for cross-actor transfers
-public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable, Codable {
+public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   public private(set) var id: UUID
   public var radioID: UUID
-  public internal(set) var textRulesID: UUID?
-  public internal(set) var textRulesOverride: TextRulesPreference.Override = .inherit
   public private(set) var index: UInt8
   public let name: String
   public let secret: Data

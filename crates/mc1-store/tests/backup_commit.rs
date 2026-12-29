@@ -512,298 +512,6 @@ fn commit_preserves_local_max_channels_and_deduplicates_staged_discovered_nodes_
 }
 
 #[test]
-fn commit_preserves_local_text_rules_on_merge_and_mints_inherit_for_new_rows() {
-    use rusqlite::params;
-
-    let tmp = TempDir::new().unwrap();
-    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
-    let cancel = AtomicBool::new(false);
-
-    let local_rid_s = ustr(1, 1);
-    let local_dev = dev_json(&local_rid_s, 0x77, 8);
-    let pk_c_existing = [0xC1u8; 32];
-    let pk_c_new = [0xC2u8; 32];
-    let pk_s_existing = [0x51u8; 32];
-    let pk_s_new = [0x52u8; 32];
-    let ch1_secret = [0xA1u8; 16];
-    let ch2_secret = [0xA2u8; 16];
-
-    let pre_env = env_with(&[
-        ("devices", vec![local_dev]),
-        (
-            "contacts",
-            vec![json!({
-                "id": ustr(2, 1), "radioID": local_rid_s, "publicKey": b64(&pk_c_existing),
-                "name": "LocalContact", "typeRawValue": 1, "flags": 0, "outPathLength": 0, "outPath": "",
-                "lastAdvertTimestamp": 10, "latitude": 0.0, "longitude": 0.0, "lastModified": 10,
-                "isBlocked": false, "isMuted": false, "isFavorite": false, "unreadCount": 0
-            })],
-        ),
-        (
-            "channels",
-            vec![json!({
-                "id": ustr(3, 1), "radioID": local_rid_s, "index": 1, "isEnabled": true,
-                "name": "LocalCh1", "secret": b64(&ch1_secret), "unreadCount": 0,
-                "notificationLevel": 2, "isPinned": false, "floodScopeModeRawValue": "inherit"
-            })],
-        ),
-        (
-            "remoteNodeSessions",
-            vec![json!({
-                "id": ustr(4, 1), "radioID": local_rid_s, "publicKey": b64(&pk_s_existing),
-                "name": "LocalRoom", "role": 3, "latitude": 0.0, "longitude": 0.0,
-                "isConnected": false, "permissionLevel": 1, "unreadCount": 0, "neighborCount": 0,
-                "lastSyncTimestamp": 10, "notificationLevel": 2, "isPinned": false
-            })],
-        ),
-    ]);
-    commit_staged_backup(
-        &store,
-        stage_env(&pre_env, tmp.path()),
-        1_000,
-        None,
-        &cancel,
-    )
-    .unwrap();
-
-    let local_rid = store.fetch_devices().unwrap()[0].radio_id;
-    let c_existing_id = store.fetch_contacts_without_avatars(local_rid).unwrap()[0].id;
-    let ch_existing_id = store.fetch_channels(local_rid).unwrap()[0].id;
-    let s_existing_id = store.fetch_remote_node_sessions(local_rid).unwrap()[0].id;
-
-    store
-        .with_write_tx(|tx| {
-            for (table, target, ovr) in [
-                ("contacts", c_existing_id, "off"),
-                ("channels", ch_existing_id, "on"),
-                ("remote_node_sessions", s_existing_id, "off"),
-            ] {
-                tx.execute(
-                    &format!(
-                        "UPDATE {table} SET text_rules_override = ?3
-                         WHERE radio_id = ?1 AND id = ?2;"
-                    ),
-                    params![&local_rid[..], &target[..], ovr],
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap();
-
-    store
-        .with_read(|conn| {
-            for (table, target, expected_ovr) in [
-                ("contacts", c_existing_id, "off"),
-                ("channels", ch_existing_id, "on"),
-                ("remote_node_sessions", s_existing_id, "off"),
-            ] {
-                let ovr: Option<String> = conn.query_row(
-                    &format!(
-                        "SELECT text_rules_override FROM {table}
-                         WHERE radio_id = ?1 AND id = ?2;"
-                    ),
-                    params![&local_rid[..], &target[..]],
-                    |r| r.get(0),
-                )?;
-                assert_eq!(ovr.as_deref(), Some(expected_ovr));
-            }
-            Ok(())
-        })
-        .unwrap();
-
-    let foreign_rid_s = ustr(1, 2);
-    let import_env = env_with(&[
-        ("devices", vec![dev_json(&foreign_rid_s, 0x77, 8)]),
-        (
-            "contacts",
-            vec![
-                json!({
-                    "id": ustr(2, 10), "radioID": foreign_rid_s, "publicKey": b64(&pk_c_existing),
-                    "name": "MergedContact", "typeRawValue": 1, "flags": 0, "outPathLength": 0, "outPath": "",
-                    "lastAdvertTimestamp": 20, "latitude": 0.0, "longitude": 0.0, "lastModified": 20,
-                    "isBlocked": false, "isMuted": false, "isFavorite": true, "unreadCount": 3
-                }),
-                json!({
-                    "id": ustr(2, 11), "radioID": foreign_rid_s, "publicKey": b64(&pk_c_new),
-                    "name": "NewContact", "typeRawValue": 1, "flags": 0, "outPathLength": 0, "outPath": "",
-                    "lastAdvertTimestamp": 20, "latitude": 0.0, "longitude": 0.0, "lastModified": 20,
-                    "isBlocked": false, "isMuted": false, "isFavorite": false, "unreadCount": 0
-                }),
-            ],
-        ),
-        (
-            "channels",
-            vec![
-                json!({
-                    "id": ustr(3, 10), "radioID": foreign_rid_s, "index": 1, "isEnabled": true,
-                    "name": "MergedCh1", "secret": b64(&ch1_secret), "unreadCount": 2,
-                    "notificationLevel": 2, "isPinned": true, "floodScopeModeRawValue": "inherit"
-                }),
-                json!({
-                    "id": ustr(3, 11), "radioID": foreign_rid_s, "index": 2, "isEnabled": true,
-                    "name": "NewCh2", "secret": b64(&ch2_secret), "unreadCount": 0,
-                    "notificationLevel": 2, "isPinned": false, "floodScopeModeRawValue": "inherit"
-                }),
-            ],
-        ),
-        (
-            "remoteNodeSessions",
-            vec![
-                json!({
-                    "id": ustr(4, 10), "radioID": foreign_rid_s, "publicKey": b64(&pk_s_existing),
-                    "name": "MergedRoom", "role": 3, "latitude": 0.0, "longitude": 0.0,
-                    "isConnected": false, "permissionLevel": 1, "unreadCount": 0, "neighborCount": 0,
-                    "lastSyncTimestamp": 20, "notificationLevel": 2, "isPinned": false
-                }),
-                json!({
-                    "id": ustr(4, 11), "radioID": foreign_rid_s, "publicKey": b64(&pk_s_new),
-                    "name": "NewRoom", "role": 3, "latitude": 0.0, "longitude": 0.0,
-                    "isConnected": false, "permissionLevel": 1, "unreadCount": 0, "neighborCount": 0,
-                    "lastSyncTimestamp": 20, "notificationLevel": 2, "isPinned": false
-                }),
-            ],
-        ),
-    ]);
-
-    let res = commit_staged_backup(
-        &store,
-        stage_env(&import_env, tmp.path()),
-        2_000,
-        None,
-        &cancel,
-    )
-    .unwrap();
-    for kind in [
-        BackupModelKind::Contacts,
-        BackupModelKind::Channels,
-        BackupModelKind::RemoteNodeSessions,
-    ] {
-        assert_eq!(
-            (res.counts[&kind].merged, res.counts[&kind].inserted),
-            (1, 1),
-            "{kind:?}"
-        );
-    }
-
-    let merged_c = store
-        .fetch_contact_without_avatar_by_id(c_existing_id)
-        .unwrap()
-        .unwrap();
-    assert!(
-        merged_c.is_favorite && (merged_c.flags & meshcore::ContactFlags::FAVORITE.0) != 0,
-        "backup merge with flags=0, isFavorite=true must set ContactFlags::FAVORITE"
-    );
-
-    let c_new_id = store
-        .fetch_contacts_without_avatars(local_rid)
-        .unwrap()
-        .into_iter()
-        .find(|c| c.public_key == pk_c_new)
-        .unwrap()
-        .id;
-    let ch_new_id = store
-        .fetch_channels(local_rid)
-        .unwrap()
-        .into_iter()
-        .find(|c| c.index == 2)
-        .unwrap()
-        .id;
-    let s_new_id = store
-        .fetch_remote_node_sessions(local_rid)
-        .unwrap()
-        .into_iter()
-        .find(|s| s.public_key == pk_s_new)
-        .unwrap()
-        .id;
-
-    store
-        .with_read(|conn| {
-            for (table, target, expected_ovr) in [
-                ("contacts", c_existing_id, "off"),
-                ("channels", ch_existing_id, "on"),
-                ("remote_node_sessions", s_existing_id, "off"),
-            ] {
-                let ovr: Option<String> = conn.query_row(
-                    &format!(
-                        "SELECT text_rules_override FROM {table}
-                         WHERE radio_id = ?1 AND id = ?2;"
-                    ),
-                    params![&local_rid[..], &target[..]],
-                    |r| r.get(0),
-                )?;
-                assert_eq!(ovr.as_deref(), Some(expected_ovr));
-            }
-
-            for (table, target) in [
-                ("contacts", c_new_id),
-                ("channels", ch_new_id),
-                ("remote_node_sessions", s_new_id),
-            ] {
-                let ovr: Option<String> = conn.query_row(
-                    &format!(
-                        "SELECT text_rules_override FROM {table}
-                         WHERE radio_id = ?1 AND id = ?2;"
-                    ),
-                    params![&local_rid[..], &target[..]],
-                    |r| r.get(0),
-                )?;
-                assert_eq!(ovr, None);
-            }
-            Ok(())
-        })
-        .unwrap();
-
-    assert_eq!(
-        store
-            .fetch_contact_by_id(local_rid, c_existing_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::Off
-    );
-    assert_eq!(
-        store
-            .fetch_channel_by_id(ch_existing_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::On
-    );
-    assert_eq!(
-        store
-            .fetch_remote_node_session_by_id(s_existing_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::Off
-    );
-    assert_eq!(
-        store
-            .fetch_contact_by_id(local_rid, c_new_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::Inherit
-    );
-    assert_eq!(
-        store
-            .fetch_channel_by_id(ch_new_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::Inherit
-    );
-    assert_eq!(
-        store
-            .fetch_remote_node_session_by_id(s_new_id)
-            .unwrap()
-            .unwrap()
-            .text_rules_override,
-        mc1_store::store::TextRulesOverride::Inherit
-    );
-}
-
-#[test]
 fn outgoing_identical_path_repeats_without_rx_log_survive_commit_while_incoming_dedup() {
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
@@ -1691,7 +1399,7 @@ fn commit_room_messages_dedups_exact_replay_with_distinct_id_and_allows_hash_col
     let sid = store.fetch_remote_node_sessions(rid).unwrap()[0].id;
     assert_eq!(
         store
-            .fetch_room_messages(sid, Some(10), Some(0))
+            .fetch_room_messages_for_radio(rid, sid, Some(10), Some(0))
             .unwrap()
             .len(),
         2
@@ -1951,8 +1659,14 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_eq!(s_r2.len(), 1);
     assert_ne!(s_r1[0].id, s_r2[0].id);
 
-    let r1_ch_msgs = store.fetch_messages_for_channel(r1, 0, 20, 0).unwrap();
-    let r2_ch_msgs = store.fetch_messages_for_channel(r2, 0, 20, 0).unwrap();
+    let r1_ch_msgs = store
+        .fetch_channel_message_window(r1, 0, None, 20)
+        .unwrap()
+        .messages;
+    let r2_ch_msgs = store
+        .fetch_channel_message_window(r2, 0, None, 20)
+        .unwrap()
+        .messages;
     assert_eq!(r1_ch_msgs.len(), 4);
     assert_eq!(r2_ch_msgs.len(), 4);
     let r2_in = r2_ch_msgs
@@ -1976,8 +1690,14 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_eq!(r2_reply.reply_to_id, Some(r2_in.id));
     assert_eq!(r2_rx_out.reaction_target_message_id, Some(r2_in.id));
 
-    let r1_dms = store.fetch_messages_for_contact(c_r1[0].id, 20, 0).unwrap();
-    let r2_dms = store.fetch_messages_for_contact(c_r2[0].id, 20, 0).unwrap();
+    let r1_dms = store
+        .fetch_dm_message_window(r1, c_r1[0].id, None, 20)
+        .unwrap()
+        .messages;
+    let r2_dms = store
+        .fetch_dm_message_window(r2, c_r2[0].id, None, 20)
+        .unwrap()
+        .messages;
     assert_eq!(r1_dms.len(), 1);
     assert_eq!(r2_dms.len(), 1);
     assert_ne!(r1_dms[0].id, r2_dms[0].id);
@@ -2007,10 +1727,10 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_ne!(r2_out_reps[0].id, helpers::uid(69, 2));
 
     let rm_r1 = store
-        .fetch_room_messages(s_r1[0].id, Some(10), Some(0))
+        .fetch_room_messages_for_radio(r1, s_r1[0].id, Some(10), Some(0))
         .unwrap();
     let rm_r2 = store
-        .fetch_room_messages(s_r2[0].id, Some(10), Some(0))
+        .fetch_room_messages_for_radio(r2, s_r2[0].id, Some(10), Some(0))
         .unwrap();
     assert_eq!(rm_r1.len(), 1);
     assert_eq!(rm_r2.len(), 1);
@@ -2061,15 +1781,17 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_eq!(store.fetch_devices().unwrap().len(), 2);
     assert_eq!(
         store
-            .fetch_messages_for_channel(r2, 0, 20, 0)
+            .fetch_channel_message_window(r2, 0, None, 20)
             .unwrap()
+            .messages
             .len(),
         4
     );
     assert_eq!(
         store
-            .fetch_messages_for_contact(c_r2[0].id, 20, 0)
+            .fetch_dm_message_window(r2, c_r2[0].id, None, 20)
             .unwrap()
+            .messages
             .len(),
         1
     );
@@ -2078,7 +1800,7 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_eq!(store.fetch_message_repeats(r2_out.id).unwrap().len(), 1);
     assert_eq!(
         store
-            .fetch_room_messages(s_r2[0].id, Some(10), Some(0))
+            .fetch_room_messages_for_radio(r2, s_r2[0].id, Some(10), Some(0))
             .unwrap()
             .len(),
         1
@@ -2303,7 +2025,9 @@ fn commit_remints_colliding_pks_for_contacts_sessions_and_trace_paths_and_stays_
 
     let s2 = &store.fetch_remote_node_sessions(r2).unwrap()[0];
     assert_ne!(s2.id, shared_s_id);
-    let rms2 = store.fetch_room_messages(s2.id, Some(10), Some(0)).unwrap();
+    let rms2 = store
+        .fetch_room_messages_for_radio(r2, s2.id, Some(10), Some(0))
+        .unwrap();
     assert_eq!(rms2.len(), 1);
     assert_eq!(rms2[0].session_id, s2.id);
 
@@ -2625,5 +2349,164 @@ fn commit_matches_32b_zero_padded_secrets() {
             .unwrap()
             .unwrap()
             .is_pinned
+    );
+}
+
+#[test]
+fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_message_date() {
+    use mc1_store::backup::export::{ExportMetadata, export_backup};
+
+    let tmp = TempDir::new().unwrap();
+    let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
+    let cancel = AtomicBool::new(false);
+    let rid = helpers::uid(88, 1);
+
+    src.save_device(&make_device(
+        helpers::uid(88, 2),
+        rid,
+        vec![0x88; 32],
+        "ReactionDateRadio",
+        false,
+        vec![],
+        vec![],
+    ))
+    .unwrap();
+
+    let (contact_id, _) = src
+        .save_contact_from_frame(
+            rid,
+            &common::persistence_seeds::make_contact_frame(
+                [0x71; 32],
+                "Alice",
+                meshcore::ContactType::Chat,
+                0,
+                1_700_000_050,
+            ),
+        )
+        .unwrap();
+
+    let _ = src
+        .apply_channel_batch_sync_plan(
+            rid,
+            &mc1_store::channel_slots::ChannelBatchSyncPlan {
+                upserts: vec![mc1_store::channel_slots::ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(1),
+                    name: "General".to_owned(),
+                    secret: meshcore::Secret::new([0x66; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+
+    let dm_visible_id = helpers::uid(88, 10);
+    let mut dm_visible = common::persistence_seeds::make_msg(
+        dm_visible_id,
+        rid,
+        Some(contact_id),
+        None,
+        "hello alice",
+        1_700_000_100,
+        1_700_000_100.0,
+        0,
+        3,
+    );
+    dm_visible.sort_date = 1_700_000_150.0;
+    src.save_message(&dm_visible).unwrap();
+
+    let dm_reaction_id = helpers::uid(88, 11);
+    let mut dm_reaction = common::persistence_seeds::make_msg(
+        dm_reaction_id,
+        rid,
+        Some(contact_id),
+        None,
+        "r:abcdef12:👍",
+        1_700_000_900,
+        1_700_000_900.0,
+        0,
+        3,
+    );
+    dm_reaction.sort_date = 1_700_000_900.0;
+    dm_reaction.reaction_target_message_id = Some(dm_visible_id);
+    src.save_message(&dm_reaction).unwrap();
+
+    let ch_visible_id = helpers::uid(88, 20);
+    let mut ch_visible = common::persistence_seeds::make_msg(
+        ch_visible_id,
+        rid,
+        None,
+        Some(1),
+        "hello channel",
+        1_700_000_200,
+        1_700_000_200.0,
+        0,
+        3,
+    );
+    ch_visible.sort_date = 1_700_000_250.0;
+    src.save_message(&ch_visible).unwrap();
+
+    let ch_reaction_id = helpers::uid(88, 21);
+    let mut ch_reaction = common::persistence_seeds::make_msg(
+        ch_reaction_id,
+        rid,
+        None,
+        Some(1),
+        "r:1234abcd:🔥",
+        1_700_000_950,
+        1_700_000_950.0,
+        0,
+        3,
+    );
+    ch_reaction.sort_date = 1_700_000_950.0;
+    ch_reaction.reaction_target_message_id = Some(ch_visible_id);
+    src.save_message(&ch_reaction).unwrap();
+
+    let meta = ExportMetadata {
+        export_date: 1_750_000_000.0,
+        app_version: "2.0.0".to_owned(),
+        app_build: "1".to_owned(),
+        user_defaults: None,
+    };
+    let mut exported = Vec::new();
+    export_backup(&src, &mut exported, &meta, &cancel).unwrap();
+
+    let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst"))).unwrap();
+    let staged = stage_backup_reader_with_limits(
+        Cursor::new(&exported),
+        tmp.path(),
+        &cancel,
+        BackupLimits::default(),
+    )
+    .unwrap();
+    commit_staged_backup(&dst, staged, 1_750_000_010, None, &cancel).unwrap();
+
+    let imported_contact = dst
+        .fetch_contact_without_avatar_by_id(contact_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        imported_contact.last_message_date,
+        Some(1_700_000_150.0),
+        "contact last_message_date must use visible message sort_date, not hidden reaction row"
+    );
+
+    let imported_channel = dst.fetch_channel_by_index(rid, 1).unwrap().unwrap();
+    assert_eq!(
+        imported_channel.last_message_date,
+        Some(1_700_000_250.0),
+        "channel last_message_date must use visible message sort_date, not hidden reaction row"
+    );
+
+    let imported_dm_rx = dst.fetch_message(dm_reaction_id).unwrap().unwrap();
+    assert_eq!(
+        imported_dm_rx.reaction_target_message_id,
+        Some(dm_visible_id)
+    );
+    let imported_ch_rx = dst.fetch_message(ch_reaction_id).unwrap().unwrap();
+    assert_eq!(
+        imported_ch_rx.reaction_target_message_id,
+        Some(ch_visible_id)
     );
 }

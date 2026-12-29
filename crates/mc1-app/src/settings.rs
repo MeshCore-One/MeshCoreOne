@@ -15,11 +15,14 @@ use crate::radio_wifi::{
 };
 use crate::region_discovery::{RegionDiscoveryOutcome, RegionDiscoveryState};
 use crate::secret_store::RemoteOpId;
-use crate::types::{DirtyScopes, EngineClock, EngineEffect, OtherParamsIntent, SecretString};
+use crate::types::{
+    DirtyScopes, EngineClock, EngineEffect, OtherParamsIntent, SecretString, TraceExecutionMode,
+    TraceExecutionOutput,
+};
 use mc1_codecs::{ChannelSlotIndex, DeviceId, MonotonicMillis, PublicKey, RadioId};
 use mc1_store::backup::dto::DeviceDto;
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, diff_channel_slots};
-use mc1_store::{LogRedaction, mc1_log};
+use mc1_store::{log_redaction, mc1_log};
 use meshcore::lpp::{LppDataPoint, decode_lpp};
 use meshcore::{
     AutoAddConfig, BatteryInfo, ChannelInfo, Command, DeviceCapabilities, ErrorCode, InboundPacket,
@@ -237,6 +240,7 @@ pub(crate) enum LocalRadioOp {
         contact: Box<MeshContact>,
     },
     ContactMutation(Box<ContactMutationOp>),
+    TraceExecute,
 }
 
 impl LocalRadioOp {
@@ -245,11 +249,75 @@ impl LocalRadioOp {
             Self::ContactMutation(m) => {
                 let _ = emit_cm_done(fx, op_id, m.contact_id, Err(err));
             }
+            Self::TraceExecute => emit_trace_done(fx, op_id, Err(err)),
             _ => {
                 let _ = emit_rc_err(fx, op_id, err);
             }
         }
     }
+}
+
+pub(crate) enum PendingTraceStage {
+    Submitting,
+    WaitingReply(MonotonicMillis),
+}
+
+pub(crate) struct PendingTrace {
+    pub(crate) radio_id: RadioId,
+    pub(crate) tag: u32,
+    pub(crate) mode: TraceExecutionMode,
+    pub(crate) started_mono: MonotonicMillis,
+    pub(crate) stage: PendingTraceStage,
+}
+
+const TRACE_PATH_FALLBACK_TIMEOUT_MS: u64 = 30_000;
+const TRACE_PATH_MIN_TIMEOUT_MS: u64 = 5_000;
+const TRACE_PATH_MAX_TIMEOUT_MS: u64 = 60_000;
+const TRACE_PATH_GRACE_MS: u64 = 8_000;
+const TRACE_PING_FALLBACK_TIMEOUT_MS: u64 = 5_000;
+const TRACE_PING_MIN_TIMEOUT_MS: u64 = 1_000;
+const TRACE_PING_MAX_TIMEOUT_MS: u64 = 30_000;
+
+pub const fn trace_response_timeout_ms(mode: TraceExecutionMode, suggested_timeout_ms: u32) -> u64 {
+    let suggested = suggested_timeout_ms as u64;
+    match mode {
+        TraceExecutionMode::PathTrace => {
+            if suggested == 0 {
+                return TRACE_PATH_FALLBACK_TIMEOUT_MS;
+            }
+            let scaled = (suggested * 12) / 10 + TRACE_PATH_GRACE_MS;
+            if scaled < TRACE_PATH_MIN_TIMEOUT_MS {
+                TRACE_PATH_MIN_TIMEOUT_MS
+            } else if scaled > TRACE_PATH_MAX_TIMEOUT_MS {
+                TRACE_PATH_MAX_TIMEOUT_MS
+            } else {
+                scaled
+            }
+        }
+        TraceExecutionMode::ZeroHopPing => {
+            if suggested == 0 {
+                return TRACE_PING_FALLBACK_TIMEOUT_MS;
+            }
+            let scaled = (suggested * 12) / 10;
+            if scaled < TRACE_PING_MIN_TIMEOUT_MS {
+                TRACE_PING_MIN_TIMEOUT_MS
+            } else if scaled > TRACE_PING_MAX_TIMEOUT_MS {
+                TRACE_PING_MAX_TIMEOUT_MS
+            } else {
+                scaled
+            }
+        }
+    }
+}
+
+pub(crate) fn emit_trace_done(
+    fx: &mut Fx,
+    op_id: RemoteOpId,
+    result: Result<TraceExecutionOutput, OpError>,
+) {
+    fx.push(EngineEffect::Op(
+        crate::types::OpCompletion::TraceCompleted { op_id, result },
+    ));
 }
 
 #[derive(Debug, Default, Clone)]
@@ -337,11 +405,23 @@ pub(crate) struct SettingsOpsState {
     pub(crate) active: Option<ActiveLaneOp>,
     pub(crate) queue: VecDeque<(Option<RemoteOpId>, LaneTask)>,
     pub(crate) local_ops: BTreeMap<RemoteOpId, (CommandHandle, LocalRadioOp)>,
+    pub(crate) pending_traces: BTreeMap<RemoteOpId, PendingTrace>,
 }
 
 impl SettingsOpsState {
     pub(crate) fn next_deadline(&self) -> Option<MonotonicMillis> {
-        self.region_discovery.next_deadline()
+        let trace_dl = self
+            .pending_traces
+            .values()
+            .filter_map(|t| match t.stage {
+                PendingTraceStage::WaitingReply(dl) => Some(dl),
+                PendingTraceStage::Submitting => None,
+            })
+            .min();
+        [self.region_discovery.next_deadline(), trace_dl]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 
@@ -807,6 +887,159 @@ impl AppEngine {
         self.enqueue_local_radio_op(op_id, cmd, state, clock, fx)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_execute_trace(
+        &mut self,
+        op_id: RemoteOpId,
+        radio_id: RadioId,
+        tag: u32,
+        auth_code: u32,
+        flags: u8,
+        path: Vec<u8>,
+        mode: TraceExecutionMode,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let Some((active_radio_id, _)) = self.ready_radio_id_and_max_channels() else {
+            emit_trace_done(fx, op_id, Err(OpError::NotConnected));
+            return Ok(());
+        };
+        if active_radio_id != radio_id {
+            emit_trace_done(fx, op_id, Err(OpError::NotConnected));
+            return Ok(());
+        }
+        if let Some(a) = self.active.as_mut() {
+            if !a.active_trace_tags.contains(&tag) {
+                crate::sync_inbound_extras::bounded_push_back(&mut a.active_trace_tags, 16, tag);
+            }
+            a.settings.pending_traces.insert(
+                op_id,
+                PendingTrace {
+                    radio_id,
+                    tag,
+                    mode,
+                    started_mono: clock.monotonic,
+                    stage: PendingTraceStage::Submitting,
+                },
+            );
+        }
+        self.enqueue_local_radio_op(
+            op_id,
+            Command::SendTrace {
+                tag,
+                auth_code,
+                flags,
+                path,
+            },
+            LocalRadioOp::TraceExecute,
+            clock,
+            fx,
+        )
+    }
+
+    pub(crate) fn complete_pending_trace_data(
+        &mut self,
+        trace: &meshcore::TraceInfo,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) {
+        let Some((op_id, started_mono)) = self.active.as_mut().and_then(|a| {
+            let active_radio = a.radio_id?;
+            let op_id = *a
+                .settings
+                .pending_traces
+                .iter()
+                .find(|(_, t)| t.tag == trace.tag && t.radio_id == active_radio)?
+                .0;
+            let t = a.settings.pending_traces.remove(&op_id)?;
+            Some((op_id, t.started_mono))
+        }) else {
+            return;
+        };
+        let round_trip_ms =
+            u32::try_from(clock.monotonic.0.saturating_sub(started_mono.0)).unwrap_or(u32::MAX);
+        emit_trace_done(
+            fx,
+            op_id,
+            Ok(TraceExecutionOutput::TraceData {
+                trace: trace.clone(),
+                round_trip_ms,
+            }),
+        );
+    }
+
+    pub(crate) fn complete_pending_trace_snr(
+        &mut self,
+        radio_id: RadioId,
+        tag: u32,
+        local_snr: f64,
+        remote_snr: Option<f64>,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) {
+        let Some((op_id, started_mono)) = self.active.as_mut().and_then(|a| {
+            if a.radio_id != Some(radio_id) {
+                return None;
+            }
+            let op_id = *a
+                .settings
+                .pending_traces
+                .iter()
+                .find(|(_, t)| {
+                    t.mode == TraceExecutionMode::ZeroHopPing
+                        && t.tag == tag
+                        && t.radio_id == radio_id
+                })?
+                .0;
+            let t = a.settings.pending_traces.remove(&op_id)?;
+            a.active_trace_tags.retain(|&x| x != tag);
+            Some((op_id, t.started_mono))
+        }) else {
+            return;
+        };
+        let round_trip_ms =
+            u32::try_from(clock.monotonic.0.saturating_sub(started_mono.0)).unwrap_or(u32::MAX);
+        emit_trace_done(
+            fx,
+            op_id,
+            Ok(TraceExecutionOutput::SnrObserved {
+                tag,
+                local_snr,
+                remote_snr,
+                round_trip_ms,
+            }),
+        );
+    }
+
+    pub(crate) fn fire_due_trace_timers(&mut self, clock: EngineClock, fx: &mut Fx) {
+        let expired: Vec<(RemoteOpId, u32)> = self
+            .active
+            .as_mut()
+            .map(|a| {
+                let ids: Vec<RemoteOpId> = a
+                    .settings
+                    .pending_traces
+                    .iter()
+                    .filter_map(|(&id, t)| match t.stage {
+                        PendingTraceStage::WaitingReply(dl) if clock.monotonic >= dl => Some(id),
+                        _ => None,
+                    })
+                    .collect();
+                ids.into_iter()
+                    .filter_map(|id| a.settings.pending_traces.remove(&id).map(|t| (id, t.tag)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (op_id, tag) in expired {
+            if let Some(a) = self.active.as_mut()
+                && !a.settings.pending_traces.values().any(|t| t.tag == tag)
+            {
+                a.active_trace_tags.retain(|&x| x != tag);
+            }
+            emit_trace_done(fx, op_id, Err(OpError::Timeout));
+        }
+    }
+
     pub(crate) fn handle_channel_write(
         &mut self,
         op_id: RemoteOpId,
@@ -902,6 +1135,29 @@ impl AppEngine {
         if let L::ContactMutation(m) = op {
             return self.on_contact_mutation_finished(op_id, *m, out, cx);
         }
+        if matches!(op, L::TraceExecute) {
+            let Some(a) = self.active.as_mut() else {
+                return Ok(());
+            };
+            let err = match out {
+                Ok(O::Packet(InboundPacket::MessageSent(sent))) => {
+                    if let Some(t) = a.settings.pending_traces.get_mut(&op_id) {
+                        let timeout = trace_response_timeout_ms(t.mode, sent.suggested_timeout_ms);
+                        t.stage = PendingTraceStage::WaitingReply(MonotonicMillis(
+                            cx.clock.monotonic.0.saturating_add(timeout),
+                        ));
+                    }
+                    return Ok(());
+                }
+                Ok(_) => OpError::InvalidResponse,
+                Err(err) => OpError::from_session_error(err),
+            };
+            if let Some(t) = a.settings.pending_traces.remove(&op_id) {
+                a.active_trace_tags.retain(|&x| x != t.tag);
+                emit_trace_done(cx.fx, op_id, Err(err));
+            }
+            return Ok(());
+        }
         let output = match out {
             Ok(out) => out,
             Err(SessionError::DeviceError { code })
@@ -952,7 +1208,6 @@ impl AppEngine {
                 self.store.save_contact_from_frame(radio_id.0, &contact)?;
                 let keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
                 if let Some(a) = self.active.as_mut() {
-                    a.note_contact_write(cx.clock.monotonic);
                     a.rx_log
                         .set_contact_keys_from_raw(keys, a.radio_private_key.as_ref());
                 }
@@ -1341,7 +1596,7 @@ impl AppEngine {
                 let is_secret = is_secret_cli_command(command.as_str());
                 let is_reboot =
                     crate::radio_link::is_reboot_cli_verb(command.as_str().trim_start_matches(' '));
-                mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %LogRedaction::cli_command(command.as_str()));
+                mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %log_redaction::cli_command(command.as_str()));
                 Ok(Some((
                     LaneState::RunCli {
                         is_secret,
@@ -1663,7 +1918,9 @@ impl AppEngine {
     }
 
     pub(crate) fn fire_due_settings_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
-        self.fire_due_region_discovery_timer(clock, fx)
+        self.fire_due_region_discovery_timer(clock, fx)?;
+        self.fire_due_trace_timers(clock, fx);
+        Ok(())
     }
 
     pub(crate) fn purge_radio_lane_secrets_on_lock(&mut self, cx: &mut Cx) {
@@ -1703,7 +1960,7 @@ impl AppEngine {
         for_erase: bool,
         cx: &mut Cx,
     ) -> AppRes {
-        self.abort_radio_lane(OpError::Cancelled, Some((cx.clock, cx.sq)), cx.fx);
+        self.abort_radio_lane(OpError::Cancelled, Some((cx.clock, cx.sq)), false, cx.fx);
         self.abort_region_discovery(
             RegionDiscoveryOutcome::Cancelled,
             Some((cx.clock, cx.sq)),
@@ -1715,8 +1972,12 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn teardown_settings_on_disconnect(&mut self, fx: &mut Fx) {
-        self.abort_radio_lane(OpError::NotConnected, None, fx);
+    pub(crate) fn teardown_settings_on_disconnect(
+        &mut self,
+        active_op_dispatched: bool,
+        fx: &mut Fx,
+    ) {
+        self.abort_radio_lane(OpError::NotConnected, None, active_op_dispatched, fx);
         self.abort_node_config_ops(OpError::NotConnected, fx);
         self.abort_region_discovery(RegionDiscoveryOutcome::NotConnected, None, fx);
     }
@@ -1725,6 +1986,7 @@ impl AppEngine {
         &mut self,
         err: OpError,
         mut live_cancel: Option<(EngineClock, &mut Lq)>,
+        active_op_dispatched: bool,
         fx: &mut Fx,
     ) {
         let Some(a) = self.active.as_mut() else {
@@ -1732,7 +1994,7 @@ impl AppEngine {
         };
         let is_disconnect = live_cancel.is_none();
         let active_op = a.settings.active.take().map(|op| {
-            let disconnect_out = (is_disconnect && a.link.is_handle_dispatched(op.handle))
+            let disconnect_out = (is_disconnect && active_op_dispatched)
                 .then(|| match &op.state {
                     LaneState::PowerOff => Some(SettingsOutput::Unit),
                     LaneState::Single(cmd) if matches!(cmd.as_ref(), Command::Reboot) => {
@@ -1750,6 +2012,9 @@ impl AppEngine {
         let local_ops: Vec<_> = std::mem::take(&mut a.settings.local_ops)
             .into_iter()
             .collect();
+        let pending_traces: Vec<_> = std::mem::take(&mut a.settings.pending_traces)
+            .into_iter()
+            .collect();
         if let Some((op, disconnect_out)) = active_op {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(op.handle, *clock, queue);
@@ -1763,11 +2028,20 @@ impl AppEngine {
                 emit_settings_done(fx, id, Err(err.clone()));
             }
         }
+        let mut emitted_trace_ops = std::collections::BTreeSet::new();
         for (op_id, (handle, op)) in local_ops {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(handle, *clock, queue);
             }
+            if matches!(op, LocalRadioOp::TraceExecute) {
+                emitted_trace_ops.insert(op_id);
+            }
             op.emit_error(op_id, err.clone(), fx);
+        }
+        for (op_id, _) in pending_traces {
+            if !emitted_trace_ops.contains(&op_id) {
+                emit_trace_done(fx, op_id, Err(err.clone()));
+            }
         }
     }
 }

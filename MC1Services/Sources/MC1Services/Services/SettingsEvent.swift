@@ -42,6 +42,5 @@ public enum SettingsEvent: Sendable {
   case autoAddConfigUpdated(AutoAddConfig)
   case clientRepeatUpdated(Bool)
   case pathHashModeUpdated(UInt8)
-  case allowedRepeatFreqUpdated([FrequencyRange])
   case defaultFloodScopeUpdated(String?)
 }

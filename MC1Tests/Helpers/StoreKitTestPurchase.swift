@@ -1,4 +1,5 @@
 @testable import MC1Services
+@testable import MC1TestSupport
 import StoreKit
 import StoreKitTest
 

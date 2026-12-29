@@ -10,11 +10,6 @@ final class RadioWiFiViewModel {
 
   private enum Confirmation { case save, disable, clear, reboot }
 
-  private static let minSSIDBytes = 1
-  private static let maxSSIDBytes = 32
-  private static let maxPasswordBytes = 63
-  private static let unrepresentableBytes: Set<UInt8> = [0, 0x0A, 0x0D]
-
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
   private var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
@@ -90,16 +85,13 @@ final class RadioWiFiViewModel {
   }
 
   private var editorValidationError: String? {
-    let bytes = ssidField.utf8.count
-    if bytes < Self.minSSIDBytes { return L10n.Settings.RadioWiFi.Editor.emptyName }
-    if bytes > Self.maxSSIDBytes { return L10n.Settings.RadioWiFi.Editor.nameLength }
-    if passwordField.utf8.count > Self.maxPasswordBytes {
-      return L10n.Settings.RadioWiFi.Editor.passwordLength
+    switch SettingsService.validateRadioWiFiCredentials(ssid: ssidField, password: passwordField) {
+    case nil: nil
+    case .emptySSID: L10n.Settings.RadioWiFi.Editor.emptyName
+    case .ssidTooLong: L10n.Settings.RadioWiFi.Editor.nameLength
+    case .passwordTooLong: L10n.Settings.RadioWiFi.Editor.passwordLength
+    case .unsupportedCharacter: L10n.Settings.RadioWiFi.Editor.unsupportedCharacter
     }
-    if !Self.isRepresentable(ssidField) || !Self.isRepresentable(passwordField) {
-      return L10n.Settings.RadioWiFi.Editor.unsupportedCharacter
-    }
-    return nil
   }
 
   var clearMessage: String {
@@ -463,9 +455,5 @@ final class RadioWiFiViewModel {
     ipAddress = nil
     errorMessage = nil
     closeEditor()
-  }
-
-  private static func isRepresentable(_ text: String) -> Bool {
-    !text.utf8.contains { unrepresentableBytes.contains($0) }
   }
 }

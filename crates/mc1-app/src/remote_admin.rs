@@ -5,7 +5,7 @@ use crate::link_types::{MeshRequestPriority, SessionError};
 use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::secret_store::RemoteOpId;
 use crate::types::{AccessListEntry, EngineClock, EngineEffect, RemoteAdminOutput};
-use crate::watchlist_directory::WATCHLIST_SELF_TELEMETRY_CHANNEL;
+use crate::watchlist::WATCHLIST_SELF_TELEMETRY_CHANNEL;
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -27,6 +27,15 @@ pub(crate) struct ActivePathDiscovery {
     pub(crate) handle: CommandHandle,
     pub(crate) stage: PathDiscoveryStage,
 }
+
+pub const REPEATER_NEIGHBOUR_BUFFER_BYTES: usize = 130;
+const NEIGHBOUR_ENTRY_FIXED_BYTES: usize = 4 + 1;
+
+pub const fn max_neighbours_per_page(prefix_len: usize) -> usize {
+    REPEATER_NEIGHBOUR_BUFFER_BYTES / (prefix_len + NEIGHBOUR_ENTRY_FIXED_BYTES)
+}
+
+const _: () = assert!(max_neighbours_per_page(6) == 11);
 
 pub const NEIGHBOUR_PAGE_SIZE: u8 = 255;
 pub const MAX_NEIGHBOUR_PAGES: usize = 8;
@@ -601,24 +610,6 @@ impl AppEngine {
                     )
                 }
             },
-            Err(SessionError::Timeout)
-                if matches!(
-                    &q.kind,
-                    RemoteQueryKind::AllNeighbours { accumulated, .. } if !accumulated.is_empty()
-                ) =>
-            {
-                let RemoteQueryKind::AllNeighbours {
-                    total_count,
-                    pages_fetched,
-                    accumulated,
-                    ..
-                } = &mut q.kind
-                else {
-                    return Ok(());
-                };
-                let (tc, pf, acc) = (*total_count, *pages_fetched, std::mem::take(accumulated));
-                self.finish_all_neighbours(op.op_id, op.public_key, tc, pf, acc, cx)
-            }
             Err(err) => emit_admin_done(
                 cx.fx,
                 op.op_id,

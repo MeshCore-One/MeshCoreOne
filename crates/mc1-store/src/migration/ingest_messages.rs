@@ -9,7 +9,6 @@ use crate::migration::records::{
 };
 use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
 use crate::store::rooms::REMOTE_NODE_ROLE_REPEATER;
-use crate::store::text_rules::migration_override_to_db;
 use mc1_codecs::media::MessageTransport;
 use mc1_codecs::{ContactId, content_based_dedup_key};
 use rusqlite::{TransactionBehavior, params};
@@ -203,7 +202,7 @@ impl LocalMigrationWriter {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date, text_rules_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
                 ON CONFLICT(id) DO UPDATE SET
                     radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
                     role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
@@ -219,8 +218,7 @@ impl LocalMigrationWriter {
                     last_rx_airtime_seconds=excluded.last_rx_airtime_seconds,
                     neighbor_count=excluded.neighbor_count,
                     last_sync_timestamp=excluded.last_sync_timestamp,
-                    last_message_date=excluded.last_message_date,
-                    text_rules_override=excluded.text_rules_override
+                    last_message_date=excluded.last_message_date
                 ON CONFLICT(radio_id, public_key) DO UPDATE SET
                     name=excluded.name,
                     role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
@@ -236,8 +234,7 @@ impl LocalMigrationWriter {
                     last_rx_airtime_seconds=excluded.last_rx_airtime_seconds,
                     neighbor_count=excluded.neighbor_count,
                     last_sync_timestamp=excluded.last_sync_timestamp,
-                    last_message_date=excluded.last_message_date,
-                    text_rules_override=excluded.text_rules_override;",
+                    last_message_date=excluded.last_message_date;",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
@@ -252,7 +249,6 @@ impl LocalMigrationWriter {
                 } else {
                     row.unread_count
                 };
-                let ovr = migration_override_to_db(&row.text_rules_override);
                 stmt.execute(params![
                     &row.id[..],
                     &row.radio_id[..],
@@ -273,7 +269,6 @@ impl LocalMigrationWriter {
                     row.neighbor_count,
                     row.last_sync_timestamp,
                     row.last_message_date,
-                    ovr,
                 ])?;
             }
         }

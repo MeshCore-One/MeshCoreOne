@@ -425,7 +425,6 @@ object ContactUpsert {
         publicKey = existing.publicKey,
         isPinned = existing.isPinned,
         textRulesId = existing.textRulesId,
-        textRulesOverride = existing.textRulesOverride,
         isMyNode = existing.isMyNode,
         myNodeFirmwareVersion = existing.myNodeFirmwareVersion,
     )

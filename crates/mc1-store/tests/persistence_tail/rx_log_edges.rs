@@ -5,10 +5,14 @@ use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::diagnostics::{
     DECRYPT_STATUS_NO_MATCHING_KEY, DECRYPT_STATUS_SUCCESS, RX_LOG_KEEP_COUNT,
-    RX_LOG_PRUNE_THRESHOLD, RxLogDecryptionUpdate, RxLogRegionUpdate, compute_packet_hash,
+    RX_LOG_PRUNE_THRESHOLD, RxLogDecryptionUpdate, RxLogRegionUpdate,
 };
-use meshcore::{PayloadType, RouteType};
+use meshcore::{PayloadType, RouteType, calculate_packet_hash, encode_hex_lower};
 use std::time::Duration;
+
+fn count_rx(store: &mc1_store::db::SqliteStore, radio_id: UuidBytes) -> usize {
+    store.fetch_rx_log_entries(radio_id, 10_000).unwrap().len()
+}
 
 #[allow(clippy::too_many_arguments)]
 fn make_rx(
@@ -34,7 +38,11 @@ fn make_rx(
         transport_code,
         path_length: 1,
         path_nodes: vec![0xAA],
-        packet_hash: compute_packet_hash(payload_type.as_byte(), 1, &packet_payload),
+        packet_hash: encode_hex_lower(&calculate_packet_hash(
+            payload_type.as_byte(),
+            1,
+            &packet_payload,
+        )),
         raw_payload: packet_payload.clone(),
         packet_payload,
         channel_index,
@@ -110,13 +118,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
             .unwrap();
     }
 
-    assert_eq!(
-        (
-            store.count_rx_log_entries(r1).unwrap(),
-            store.count_rx_log_entries(r2).unwrap()
-        ),
-        (18, 1)
-    );
+    assert_eq!((count_rx(&store, r1), count_rx(&store, r2)), (18, 1));
     assert_eq!(
         store.fetch_rx_log_entries(r1, 5).unwrap()[0].id,
         seed_uuid(117)
@@ -171,13 +173,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     );
 
     store.clear_rx_log_entries(r2).unwrap();
-    assert_eq!(
-        (
-            store.count_rx_log_entries(r2).unwrap(),
-            store.count_rx_log_entries(r1).unwrap()
-        ),
-        (0, 18)
-    );
+    assert_eq!((count_rx(&store, r2), count_rx(&store, r1)), (0, 18));
 
     store
         .batch_update_rx_log_decryption(&[RxLogDecryptionUpdate {
@@ -207,7 +203,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     repl.channel_name = Some("ThreeUpdated".into());
     repl.received_at = seed_date(1500);
     store.save_rx_log_entry(repl).unwrap();
-    assert_eq!(store.count_rx_log_entries(r1).unwrap(), 18);
+    assert_eq!(count_rx(&store, r1), 18);
     assert_eq!(
         store
             .find_rx_log_entry(r1, Some(3), 1_700_009_999)
@@ -228,7 +224,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     let dev = store.fetch_device_by_id(seed_uuid(901)).unwrap().unwrap();
     store.begin_radio_erase(&dev, false).unwrap();
     store.complete_radio_erase(r1).unwrap();
-    assert_eq!(store.count_rx_log_entries(r1).unwrap(), 0);
+    assert_eq!(count_rx(&store, r1), 0);
 
     for i in 0..(RX_LOG_KEEP_COUNT + RX_LOG_PRUNE_THRESHOLD + 1) {
         store
@@ -245,10 +241,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
             ))
             .unwrap();
     }
-    assert_eq!(
-        store.count_rx_log_entries(r2).unwrap(),
-        RX_LOG_KEEP_COUNT + 1
-    );
+    assert_eq!(count_rx(&store, r2), RX_LOG_KEEP_COUNT + 1);
 
     store
         .save_rx_log_entry(make_rx(

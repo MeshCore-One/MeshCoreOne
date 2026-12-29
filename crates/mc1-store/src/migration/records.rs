@@ -33,7 +33,6 @@ migration_row_structs! {
     pub struct ContactMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
-        text_rules_override: String,
         #[serde(with = "base64_or_seq")] public_key: Vec<u8>,
         name: String, type_raw_value: u8,
         flags: u8, out_path_length: i64,
@@ -55,7 +54,7 @@ migration_row_structs! {
     pub struct ChannelMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
-        text_rules_override: String, channel_index: u8, name: String,
+        channel_index: u8, name: String,
         #[serde(with = "base64_or_seq")] secret: Vec<u8>,
         is_enabled: bool, last_message_date: Option<f64>, unread_count: i64,
         unread_mention_count: i64, notification_level: i64, legacy_is_muted: Option<bool>,
@@ -103,7 +102,6 @@ migration_row_structs! {
     pub struct RemoteNodeSessionMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
-        text_rules_override: String,
         #[serde(with = "base64_or_seq")] public_key: Vec<u8>,
         name: String, role_raw_value: u8,
         latitude: f64, longitude: f64, #[serde(default)] is_connected: bool, permission_level_raw_value: u8,

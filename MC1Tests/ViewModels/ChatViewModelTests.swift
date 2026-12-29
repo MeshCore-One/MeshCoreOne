@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Test Helpers
@@ -160,70 +161,39 @@ struct ChatViewModelTests {
 
   // MARK: - Timestamp Logic Tests
 
-  @Test
-  func `First message always shows timestamp`() {
-    let messages = [
-      createTestMessage(timestamp: 1000)
-    ]
-
-    let flags = ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil)
-    #expect(flags.showTimestamp == true)
+  @Test(arguments: [
+    (nil as UInt32?, UInt32(1000), true),
+    (1000, 1000, false),
+    (1000, 1060, false),
+    (1000, 1300, false),
+    (1000, 1301, true),
+    (1000, 87400, true)
+  ])
+  func `Timestamp visibility follows the 5-minute send-time threshold`(
+    previousTimestamp: UInt32?,
+    currentTimestamp: UInt32,
+    expectedShowTimestamp: Bool
+  ) {
+    let previous = previousTimestamp.map { createTestMessage(timestamp: $0) }
+    let current = createTestMessage(timestamp: currentTimestamp)
+    let flags = ChatMessageBakeState.computeDisplayFlags(for: current, previous: previous, next: nil)
+    #expect(flags.showTimestamp == expectedShowTimestamp)
   }
 
   @Test
-  func `Consecutive messages within 5 minutes don't show timestamp`() {
-    let baseTime: UInt32 = 1000
-    let messages = [
-      createTestMessage(timestamp: baseTime),
-      createTestMessage(timestamp: baseTime + 60), // 1 minute later
-      createTestMessage(timestamp: baseTime + 120), // 2 minutes later
-      createTestMessage(timestamp: baseTime + 180), // 3 minutes later
-      createTestMessage(timestamp: baseTime + 240) // 4 minutes later
-    ]
-
-    // First message always shows timestamp
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-
-    // Messages 1-4 shouldn't show timestamp (within 5 min of previous)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showTimestamp == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showTimestamp == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[3], previous: messages[2], next: nil).showTimestamp == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[4], previous: messages[3], next: nil).showTimestamp == false)
-  }
-
-  @Test
-  func `Message after 5+ minute gap shows timestamp`() {
-    let baseTime: UInt32 = 1000
-    let messages = [
-      createTestMessage(timestamp: baseTime),
-      createTestMessage(timestamp: baseTime + 301) // 5 min 1 sec later
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showTimestamp == true)
-  }
-
-  @Test
-  func `Exactly 5 minute gap does not show timestamp`() {
-    let baseTime: UInt32 = 1000
-    let messages = [
-      createTestMessage(timestamp: baseTime),
-      createTestMessage(timestamp: baseTime + 300) // Exactly 5 minutes
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showTimestamp == false) // 300 is not > 300
-  }
-
-  @Test
-  func `Backlog block keys divider grouping on send time, not the shared drain anchor`() {
-    // Two backlog rows drained together share the anchor as their sortDate, but were
-    // sent ten minutes apart. Grouping must follow send time so the divider still
-    // appears inside the block; keying on the shared sortDate would collapse it.
-    let anchor = Date(timeIntervalSince1970: 5_000_000)
-    let earlier = createTestMessage(timestamp: 1000, sortDate: anchor)
-    let later = createTestMessage(timestamp: 1600, sortDate: anchor) // +10 min send time
+  func `Divider grouping keys on send time rather than sortDate or createdAt drain anchors`() {
+    let sharedAnchor = Date(timeIntervalSince1970: 5_000_000)
+    let earlier = createTestMessage(timestamp: 1000, sortDate: sharedAnchor)
+    let later = createTestMessage(timestamp: 1600, sortDate: sharedAnchor)
     #expect(ChatMessageBakeState.computeDisplayFlags(for: later, previous: earlier, next: nil).showTimestamp == true)
+
+    let splitSort1 = createTestMessage(timestamp: 1000, sortDate: Date(timeIntervalSince1970: 1_000_000))
+    let splitSort2 = createTestMessage(timestamp: 1001, sortDate: Date(timeIntervalSince1970: 1_000_600))
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: splitSort2, previous: splitSort1, next: nil).showTimestamp == false)
+
+    let splitDrain1 = createTestMessage(timestamp: 1000, createdAt: Date(timeIntervalSince1970: 2_000_000))
+    let splitDrain2 = createTestMessage(timestamp: 1001, createdAt: Date(timeIntervalSince1970: 2_000_600))
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: splitDrain2, previous: splitDrain1, next: nil).showTimestamp == false)
   }
 
   @Test
@@ -289,71 +259,31 @@ struct ChatViewModelTests {
     #expect(vm.bake.newMessagesDividerMessageID == firstVisibleUnread.id)
   }
 
-  @Test
+  @Test(arguments: [
+    (5, 0, nil as Int?),
+    (5, 1, 4),
+    (30, 50, 0)
+  ])
   @MainActor
-  func `Divider clamps to the oldest loaded row when unread exceeds the first page`() {
-    // computeDividerPosition sees only the first page while unreadCount is uncapped. When
-    // unread >= the loaded count, the positional index clamps to 0, anchoring the divider on
-    // the oldest loaded row. Documents that behavior; pagination does not recompute it.
+  func `Divider position handles zero, single, and clamped-overflow unread counts`(
+    messageCount: Int,
+    unreadCount: Int,
+    expectedIndex: Int?
+  ) {
     let vm = ChatViewModel()
-    let messages = (0..<30).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
+    let messages = (0..<messageCount).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
 
-    vm.bake.computeDividerPosition(from: messages, unreadCount: 50, isDM: true)
+    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount, isDM: true)
 
-    #expect(vm.bake.newMessagesDividerMessageID == messages[0].id)
-  }
-
-  @Test
-  @MainActor
-  func `Divider shows for a single unread message`() {
-    // Threshold is zero: any unread backlog gets a divider. The one-unread case
-    // lands the divider on the last row (count - 1).
-    let vm = ChatViewModel()
-    let messages = (0..<5).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
-
-    vm.bake.computeDividerPosition(from: messages, unreadCount: 1, isDM: true)
-
-    #expect(vm.bake.newMessagesDividerMessageID == messages[4].id)
-  }
-
-  @Test
-  @MainActor
-  func `Divider absent when there are no unread messages`() {
-    // Zero unread must not produce a divider even at the zero threshold.
-    let vm = ChatViewModel()
-    let messages = (0..<5).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
-
-    vm.bake.computeDividerPosition(from: messages, unreadCount: 0, isDM: true)
-
-    #expect(vm.bake.newMessagesDividerMessageID == nil)
-  }
-
-  @Test
-  func `Mixed gaps show correct timestamps`() {
-    let baseTime: UInt32 = 1000
-    let messages = [
-      createTestMessage(timestamp: baseTime), // 0: Always show
-      createTestMessage(timestamp: baseTime + 60), // 1: 1 min - no show
-      createTestMessage(timestamp: baseTime + 420), // 2: 6 min gap from prev - show
-      createTestMessage(timestamp: baseTime + 480), // 3: 1 min - no show
-      createTestMessage(timestamp: baseTime + 900), // 4: 7 min gap - show
-      createTestMessage(timestamp: baseTime + 920) // 5: 20 sec - no show
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showTimestamp == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showTimestamp == true) // 360s gap
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[3], previous: messages[2], next: nil).showTimestamp == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[4], previous: messages[3], next: nil).showTimestamp == true) // 420s gap
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[5], previous: messages[4], next: nil).showTimestamp == false)
+    #expect(vm.bake.newMessagesDividerMessageID == expectedIndex.map { messages[$0].id })
   }
 
   @Test
   func `buildItems with empty messages produces empty output`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
-    coordinator.replaceAllForTesting([])
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
+    coordinator.seedMessages([])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -365,8 +295,8 @@ struct ChatViewModelTests {
   @Test
   func `buildItems clears stale mapPreviewRequestIndex so theme-toggle keys do not leak`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // Incoming so the mention run bakes identity color from chrome darkness.
     let message = createChannelMessage(
@@ -399,8 +329,8 @@ struct ChatViewModelTests {
   @Test
   func `a themeID-only EnvInputs change rebuilds items with newly baked theme colors`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // The hashtag run bakes hashtagColor, which differs between default and ember, so a
     // themeID change must produce a different MessageItem. This guards the deliberate baking of
@@ -432,65 +362,15 @@ struct ChatViewModelTests {
     await coordinator.buildItemsTask?.value
 
     let after = try #require(viewModel.items.first)
-    #expect(after.id == before.id) // same row, re-baked in place
-    #expect(after != before) // baked colors changed
-  }
-
-  @Test
-  func `computeDisplayFlags with same timestamp messages`() {
-    let baseTime: UInt32 = 1000
-    let first = createTestMessage(timestamp: baseTime, text: "Hello")
-    let second = createTestMessage(timestamp: baseTime, text: "World")
-
-    let flags = ChatMessageBakeState.computeDisplayFlags(for: second, previous: first, next: nil)
-    #expect(flags.showTimestamp == false)
-    #expect(flags.showDirectionGap == false)
-  }
-
-  @Test
-  func `Single message array shows timestamp`() {
-    let messages = [
-      createTestMessage(timestamp: 1000)
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-  }
-
-  @Test
-  func `Divider grouping hides the header when send times are close despite a large sortDate gap`() {
-    // Sent one second apart but assigned far-apart sortDates (e.g. drained in separate
-    // sessions, so distinct anchors). Grouping follows send time, so no header appears.
-    let msg1 = createTestMessage(timestamp: 1000, sortDate: Date(timeIntervalSince1970: 1_000_000))
-    let msg2 = createTestMessage(timestamp: 1001, sortDate: Date(timeIntervalSince1970: 1_000_600))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: msg2, previous: msg1, next: nil).showTimestamp == false)
-  }
-
-  @Test
-  func `Divider grouping ignores drain time: far createdAt with close send times hides the header`() {
-    // Received ten minutes apart (createdAt) but sent one second apart. Grouping must
-    // follow send time, not drain time, so the rows stay grouped with no header.
-    let msg1 = createTestMessage(timestamp: 1000, createdAt: Date(timeIntervalSince1970: 2_000_000))
-    let msg2 = createTestMessage(timestamp: 1001, createdAt: Date(timeIntervalSince1970: 2_000_600))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: msg2, previous: msg1, next: nil).showTimestamp == false)
-  }
-
-  @Test
-  func `Large time gaps show timestamp`() {
-    let baseTime: UInt32 = 1000
-    let messages = [
-      createTestMessage(timestamp: baseTime),
-      createTestMessage(timestamp: baseTime + 86400) // 24 hours later
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showTimestamp == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showTimestamp == true)
+    #expect(after.id == before.id)
+    #expect(after != before)
   }
 
   // MARK: - Conversation Filtering Tests
 
   @Test
   func `allConversations excludes repeaters`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let radioID = UUID()
 
     // Create a mix of contact types
@@ -522,7 +402,7 @@ struct ChatViewModelTests {
 
   @Test
   func `allConversations returns empty when only repeaters exist`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let radioID = UUID()
 
     // Only repeaters in conversations
@@ -539,14 +419,8 @@ struct ChatViewModelTests {
   // MARK: - Loading State Tests
 
   @Test
-  func `hasLoadedOnce starts false`() {
-    let viewModel = ChatViewModel()
-    #expect(viewModel.hasLoadedOnce == false)
-  }
-
-  @Test
   func `requestConversationReload with nil currentRadioID clears conversations and marks loaded`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [createTestContact(name: "Alice")]
     viewModel.recomputeSnapshot()
     #expect(!viewModel.allConversations.isEmpty)
@@ -561,24 +435,12 @@ struct ChatViewModelTests {
   }
 
   @Test
-  func `isLoading starts false`() {
-    let viewModel = ChatViewModel()
-    #expect(viewModel.isLoading == false)
-  }
-
-  @Test
-  func `renderState.phase starts .uninitialized when no coordinator is bound`() {
-    let viewModel = ChatViewModel()
-    #expect(viewModel.renderState.phase == .uninitialized)
-  }
-
-  @Test
   func `renderState.phase is .loaded after replaceAll on bound coordinator`() {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
-    coordinator.replaceAllForTesting([])
+    coordinator.seedMessages([])
 
     #expect(viewModel.renderState.phase == .loaded)
     #expect(viewModel.messages.isEmpty)
@@ -587,8 +449,8 @@ struct ChatViewModelTests {
   @Test
   func `loadMessages settles phase to .loaded when dataStore is nil`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     await viewModel.loadMessages(for: createTestContact(), populateMode: .replace)
 
@@ -598,8 +460,8 @@ struct ChatViewModelTests {
   @Test
   func `loadChannelMessages settles phase to .loaded when dataStore is nil`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let channel = ChannelDTO(
       id: UUID(),
@@ -722,7 +584,7 @@ struct BlockedContactFilteringTests {
   @Test
   func `Blocked contacts are excluded from allConversations`() {
     let radioID = UUID()
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
 
     // Create contacts - one blocked, one not
     let normalContact = createTestContact(
@@ -753,7 +615,7 @@ struct BlockedContactFilteringTests {
   @Test
   func `allConversations returns empty when all contacts are blocked`() {
     let radioID = UUID()
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
 
     viewModel.conversations = [
       createTestContact(radioID: radioID, name: "Blocked1", type: .chat, isBlocked: true),
@@ -768,7 +630,7 @@ struct BlockedContactFilteringTests {
   @Test
   func `Blocked repeaters are also excluded`() {
     let radioID = UUID()
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
 
     // Mix of blocked chat, normal chat, and repeater (blocked or not)
     viewModel.conversations = [
@@ -794,206 +656,72 @@ struct BlockedContactFilteringTests {
 @Suite("Display Flags")
 @MainActor
 struct DisplayFlagsTests {
-  @Test
-  func `First message always shows sender name`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice")
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
+  struct SenderGroupingCase: Sendable {
+    let prevSender: String?
+    let prevOutgoing: Bool
+    let prevTimestamp: UInt32?
+    let currSender: String?
+    let currOutgoing: Bool
+    let currTimestamp: UInt32
+    let expectedShowSender: Bool
   }
 
-  @Test
-  func `Consecutive messages from same sender within 5 min hide sender name`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: "Alice"), // 1 min later
-      createChannelMessage(timestamp: 1120, senderName: "Alice") // 2 min later
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showSenderName == false)
-  }
-
-  @Test
-  func `Different sender shows sender name`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: "Bob")
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Gap over 5 minutes shows sender name`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1301, senderName: "Alice") // 5 min 1 sec later
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Exactly 5 minute gap still groups`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1300, senderName: "Alice") // Exactly 5 min
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == false)
-  }
-
-  @Test
-  func `Outgoing message between incoming breaks group`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: nil, isOutgoing: true),
-      createChannelMessage(timestamp: 1120, senderName: "Alice")
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Consecutive outgoing channel messages hide sender name`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: nil, isOutgoing: true),
-      createChannelMessage(timestamp: 1060, senderName: nil, isOutgoing: true),
-      createChannelMessage(timestamp: 1120, senderName: nil, isOutgoing: true)
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == false)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showSenderName == false)
-  }
-
-  @Test
-  func `Interleaved senders all show names`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: "Bob"),
-      createChannelMessage(timestamp: 1120, senderName: "Alice")
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Nil sender name shows name to be safe`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: nil) // malformed message
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Empty string sender name treated as different sender`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: "")
-    ]
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil).showSenderName == true)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil).showSenderName == true)
-  }
-
-  @Test
-  func `Direct messages always return true`() {
-    // Direct messages have contactID set
-    let dto = MessageDTO(
-      id: UUID(),
-      radioID: UUID(),
-      contactID: UUID(),
-      channelIndex: nil,
-      text: "Test",
-      timestamp: 1000,
-      createdAt: Date(timeIntervalSince1970: 1000),
-      direction: .incoming,
-      status: .delivered,
-      textType: .plain,
-      ackCode: nil,
-      pathLength: 0,
-      snr: nil,
-      senderKeyPrefix: nil,
-      senderNodeName: nil,
-      isRead: false,
-      replyToID: nil,
-      roundTripTime: nil,
-      heardRepeats: 0,
-      retryAttempt: 0,
-      maxRetryAttempts: 0
+  @Test(arguments: [
+    SenderGroupingCase(prevSender: nil, prevOutgoing: false, prevTimestamp: nil, currSender: "Alice", currOutgoing: false, currTimestamp: 1000, expectedShowSender: true),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: "Alice", currOutgoing: false, currTimestamp: 1060, expectedShowSender: false),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: "Alice", currOutgoing: false, currTimestamp: 1300, expectedShowSender: false),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: "Alice", currOutgoing: false, currTimestamp: 1301, expectedShowSender: true),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: "Bob", currOutgoing: false, currTimestamp: 1060, expectedShowSender: true),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: nil, currOutgoing: true, currTimestamp: 1060, expectedShowSender: false),
+    SenderGroupingCase(prevSender: nil, prevOutgoing: true, prevTimestamp: 1060, currSender: "Alice", currOutgoing: false, currTimestamp: 1120, expectedShowSender: true),
+    SenderGroupingCase(prevSender: nil, prevOutgoing: true, prevTimestamp: 1000, currSender: nil, currOutgoing: true, currTimestamp: 1060, expectedShowSender: false),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: nil, currOutgoing: false, currTimestamp: 1060, expectedShowSender: true),
+    SenderGroupingCase(prevSender: "Alice", prevOutgoing: false, prevTimestamp: 1000, currSender: "", currOutgoing: false, currTimestamp: 1060, expectedShowSender: true)
+  ])
+  func `Channel sender grouping respects sender identity, direction, and 5-minute window`(
+    _ tc: SenderGroupingCase
+  ) {
+    let previous = tc.prevTimestamp.map {
+      createChannelMessage(timestamp: $0, senderName: tc.prevSender, isOutgoing: tc.prevOutgoing)
+    }
+    let current = createChannelMessage(
+      timestamp: tc.currTimestamp,
+      senderName: tc.currSender,
+      isOutgoing: tc.currOutgoing
     )
-
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: dto, previous: nil, next: nil).showSenderName == true)
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: current, previous: previous, next: nil).showSenderName == tc.expectedShowSender)
   }
 
   @Test
-  func `Direction change shows direction gap`() {
-    let messages = [
-      createChannelMessage(timestamp: 1000, senderName: "Alice"),
-      createChannelMessage(timestamp: 1060, senderName: "Alice", isOutgoing: true),
-      createChannelMessage(timestamp: 1120, senderName: "Alice")
-    ]
-    let flags0 = ChatMessageBakeState.computeDisplayFlags(for: messages[0], previous: nil, next: nil)
-    let flags1 = ChatMessageBakeState.computeDisplayFlags(for: messages[1], previous: messages[0], next: nil)
-    let flags2 = ChatMessageBakeState.computeDisplayFlags(for: messages[2], previous: messages[1], next: nil)
-    #expect(flags0.showDirectionGap == false)
-    #expect(flags1.showDirectionGap == true)
-    #expect(flags2.showDirectionGap == true)
+  func `Direct messages always show sender flag and direction changes set direction gap`() {
+    let dm = createTestMessage(timestamp: 1000, text: "Test")
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: dm, previous: nil, next: nil).showSenderName == true)
+
+    let m0 = createChannelMessage(timestamp: 1000, senderName: "Alice")
+    let m1 = createChannelMessage(timestamp: 1060, senderName: "Alice", isOutgoing: true)
+    let m2 = createChannelMessage(timestamp: 1120, senderName: "Alice")
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: m0, previous: nil, next: nil).showDirectionGap == false)
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: m1, previous: m0, next: nil).showDirectionGap == true)
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: m2, previous: m1, next: nil).showDirectionGap == true)
   }
 
-  // MARK: - Day Divider
-
-  @Test
-  func `First message always shows day divider`() {
-    let message = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 10))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: message, previous: nil, next: nil).showDayDivider == true)
-  }
-
-  @Test
-  func `Same calendar day hides day divider`() {
-    let m0 = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 10, 0))
-    let m1 = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 10, 1))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: m1, previous: m0, next: nil).showDayDivider == false)
-  }
-
-  @Test
-  func `Calendar day change shows day divider`() {
-    let m0 = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 10))
-    let m1 = createTestMessage(timestamp: makeTimestamp(2024, 5, 2, 10))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: m1, previous: m0, next: nil).showDayDivider == true)
-  }
-
-  @Test
-  func `Day change detection ignores a shared local receive day`() {
-    // Both rows were stored locally on the same day (a one-session backlog sync),
-    // but were sent on different days; the divider must key on the send day.
-    let receiveDay = makeDate(2024, 6, 2, 14)
-    let m0 = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 10), createdAt: receiveDay)
-    let m1 = createTestMessage(timestamp: makeTimestamp(2024, 5, 2, 10), createdAt: receiveDay)
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: m1, previous: m0, next: nil).showDayDivider == true)
-  }
-
-  @Test
-  func `Day change divides even under the grouping gap`() {
-    // 180s send-time gap is under the 300s grouping threshold, but the two
-    // messages straddle midnight, so the day divider must still show.
-    let m0 = createTestMessage(timestamp: makeTimestamp(2024, 5, 1, 23, 58))
-    let m1 = createTestMessage(timestamp: makeTimestamp(2024, 5, 2, 0, 1))
-    #expect(ChatMessageBakeState.computeDisplayFlags(for: m1, previous: m0, next: nil).showDayDivider == true)
+  @Test(arguments: [
+    (nil as UInt32?, makeTimestamp(2024, 5, 1, 10), false, true),
+    (makeTimestamp(2024, 5, 1, 10, 0), makeTimestamp(2024, 5, 1, 10, 1), false, false),
+    (makeTimestamp(2024, 5, 1, 10), makeTimestamp(2024, 5, 2, 10), false, true),
+    (makeTimestamp(2024, 5, 1, 10), makeTimestamp(2024, 5, 2, 10), true, true),
+    (makeTimestamp(2024, 5, 1, 23, 58), makeTimestamp(2024, 5, 2, 0, 1), false, true)
+  ])
+  func `Day divider follows send-time calendar day`(
+    prevTimestamp: UInt32?,
+    currTimestamp: UInt32,
+    sharedReceiveDay: Bool,
+    expectedShowDayDivider: Bool
+  ) {
+    let receiveDay = sharedReceiveDay ? makeDate(2024, 6, 2, 14) : nil
+    let prev = prevTimestamp.map { createTestMessage(timestamp: $0, createdAt: receiveDay) }
+    let curr = createTestMessage(timestamp: currTimestamp, createdAt: receiveDay)
+    #expect(ChatMessageBakeState.computeDisplayFlags(for: curr, previous: prev, next: nil).showDayDivider == expectedShowDayDivider)
   }
 }
 
@@ -1040,8 +768,8 @@ struct ChatViewModelImageGatingTests {
     scopeOn: Bool
   ) -> ChatViewModel {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.appendMessageIfNew(message)
     viewModel.bake.cachedURLs[message.id] = imageURL
     viewModel.envInputs = makeEnv(previewsEnabled: previewsEnabled)
@@ -1181,8 +909,8 @@ struct ChatViewModelImageGatingTests {
     let url = try #require(URL(string: "https://MALWARE-TEST.EXAMPLE./bad"))
     let message = createTestMessage(timestamp: 1000, text: "see \(url.absoluteString)")
     let viewModel = ChatViewModel(isMalwareHost: { await filter.isBlocked($0) })
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.appendMessageIfNew(message)
     viewModel.bake.cachedURLs[message.id] = url
     viewModel.envInputs = makeEnv(previewsEnabled: false)
@@ -1236,8 +964,8 @@ struct ChatViewModelOrphanRecoveryTests {
   @Test
   func `recovering an orphaned loading row rearms the cell's fetch`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.envInputs = makeEnv()
 
     let message = createTestMessage(

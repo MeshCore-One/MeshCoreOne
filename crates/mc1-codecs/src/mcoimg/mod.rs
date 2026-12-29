@@ -340,10 +340,6 @@ pub fn mco_image_app_payload_from_text(text: &str) -> Option<Vec<u8>> {
     (decoded[0] == ((SUBTYPE << SUBTYPE_SHIFT) | version)).then_some(decoded)
 }
 
-pub fn app_payload_from_text(text: &str) -> Result<Vec<u8>, McoImageError> {
-    mco_image_app_payload_from_text(text).ok_or(McoImageError::Damaged)
-}
-
 pub fn text_from_app_payload(payload: &[u8]) -> Result<String, McoImageError> {
     let &header = payload.first().ok_or(McoImageError::Damaged)?;
     if (header >> SUBTYPE_SHIFT) != SUBTYPE {
@@ -359,7 +355,7 @@ pub fn text_from_app_payload(payload: &[u8]) -> Result<String, McoImageError> {
 }
 
 pub fn channel_app_payload(text: &str) -> Result<Vec<u8>, McoImageError> {
-    let payload = app_payload_from_text(text)?;
+    let payload = mco_image_app_payload_from_text(text).ok_or(McoImageError::Damaged)?;
     let body = &payload[1..];
     match payload[0] {
         V3_SUBTYPE => {
@@ -378,7 +374,7 @@ pub fn channel_app_payload(text: &str) -> Result<Vec<u8>, McoImageError> {
 }
 
 pub fn refresh_nonce(text: &str, candidate_nonce: u8) -> Result<String, McoImageError> {
-    let mut payload = app_payload_from_text(text)?;
+    let mut payload = mco_image_app_payload_from_text(text).ok_or(McoImageError::Damaged)?;
     if payload.len() <= 1 {
         return Err(McoImageError::Damaged);
     }
@@ -397,10 +393,6 @@ pub fn mco_image_data_field(text: &str, sender_name: &str) -> Option<Vec<u8>> {
         &mco_image_app_payload_from_text(text)?,
         sender_name,
     ))
-}
-
-pub fn data_field(text: &str, sender_name: &str) -> Result<Vec<u8>, McoImageError> {
-    mco_image_data_field(text, sender_name).ok_or(McoImageError::Damaged)
 }
 
 pub fn encode_channel_data(text: &str, sender_name: &str) -> Result<Vec<u8>, McoImageError> {
@@ -427,7 +419,7 @@ pub(crate) fn decode_for_channel(
     if version != V3_VERSION && version != V4_VERSION {
         return Err(McoImageError::Unsupported);
     }
-    let payload = app_payload_from_text(trimmed)?;
+    let payload = mco_image_app_payload_from_text(trimmed).ok_or(McoImageError::Damaged)?;
     let body = &payload[1..];
     let content = match version {
         V3_VERSION => McoImageContent::Raster {

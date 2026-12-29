@@ -12,7 +12,6 @@ use crate::store::devices::{
     clear_locally_paired_radio_tx, insert_radio_regions_tx, mark_locally_paired_radio_tx,
     replace_radio_endpoints_tx,
 };
-use crate::store::text_rules::migration_override_to_db;
 use meshcore::decode_hex;
 use rusqlite::{TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
@@ -121,7 +120,7 @@ impl LocalMigrationWriter {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, text_rules_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25);",
+                "INSERT OR REPLACE INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24);",
             )?;
             let mut av_stmt = tx.prepare(
                 "INSERT OR REPLACE INTO contact_avatars (public_key, image_data, updated_at) VALUES (?1, ?2, ?3);",
@@ -132,7 +131,6 @@ impl LocalMigrationWriter {
                 check_finite(row.longitude, "longitude")?;
                 check_opt_finite(row.last_message_date, "last_message_date")?;
                 let norm_path_len = normalize_out_path_length(row.out_path_length);
-                let ovr = migration_override_to_db(&row.text_rules_override);
                 let flags = if row.is_favorite {
                     row.flags | meshcore::ContactFlags::FAVORITE.0
                 } else {
@@ -175,7 +173,6 @@ impl LocalMigrationWriter {
                     row.custom_ocv_array_string.as_deref(),
                     row.is_my_node,
                     row.my_node_firmware_version.as_deref(),
-                    ovr,
                 ])?;
 
                 if let Some(av_data) = row.avatar_image_data.as_ref().filter(|d| !d.is_empty())
@@ -219,7 +216,7 @@ impl LocalMigrationWriter {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO channels (id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, text_rules_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14);",
+                "INSERT OR REPLACE INTO channels (id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
@@ -234,7 +231,6 @@ impl LocalMigrationWriter {
                 } else {
                     base_mode
                 };
-                let ovr = migration_override_to_db(&row.text_rules_override);
                 let canon_secret = canonical_channel_secret(&row.secret);
                 stmt.execute(params![
                     &row.id[..],
@@ -250,7 +246,6 @@ impl LocalMigrationWriter {
                     row.is_pinned,
                     row.region_scope.as_deref(),
                     mode,
-                    ovr,
                 ])?;
             }
         }

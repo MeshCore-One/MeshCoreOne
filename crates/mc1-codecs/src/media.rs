@@ -2,7 +2,8 @@ use std::ops::RangeInclusive;
 
 use crate::dedup::content_based_dedup_key;
 pub use meshcore::protocol_limits::{
-    MAX_CHANNEL_TEXT_BYTES_FALLBACK, MAXIMUM_CHANNEL_DATA_BYTES, max_channel_text_bytes,
+    MAX_CHANNEL_TEXT_BYTES_FALLBACK, MAX_USABLE_NAME_BYTES, MAXIMUM_CHANNEL_DATA_BYTES,
+    max_channel_text_bytes,
 };
 use thiserror::Error;
 
@@ -90,25 +91,67 @@ pub fn decode_base91(text: &str) -> Result<Vec<u8>, Base91Error> {
     Ok(out)
 }
 
+const BASE91_PAIR_CHARS: usize = 2;
+const BASE91_MINIMUM_PAIR_BITS: usize = 13;
+const BITS_PER_BYTE: usize = 8;
+
+pub const fn base91_decoded_len_lower_bound(encoded_char_count: usize) -> usize {
+    let pairs = encoded_char_count / BASE91_PAIR_CHARS;
+    match pairs.checked_mul(BASE91_MINIMUM_PAIR_BITS) {
+        Some(bits) => bits / BITS_PER_BYTE,
+        None => usize::MAX,
+    }
+}
+
 pub use crate::mcoimg::{
     MCO_IMAGE_APP_DATA_TYPE, is_mco_image_channel_data_text, is_mco_image_text,
     mco_image_app_payload_from_text, mco_image_data_field,
 };
 pub use crate::meshseq::{
-    clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, find_mesh_seq_spans,
-    is_valid_v4_song, mesh_seq_data_field, mesh_seq_raw_payload_from_text, parse_channel_mesh_seq,
-    parse_pasted_mesh_seq, prose_excluding_sequences, trim_mesh_seq_text_edges,
+    clean_mesh_seq_message, clean_mesh_seq_name, clean_mesh_seq_text, mesh_seq_data_field,
+    parse_channel_mesh_seq, prose_excluding_sequences, trim_mesh_seq_text_edges,
 };
 pub const MESH_SEQ_APP_DATA_TYPE: u16 = 0x0180;
 pub const CHANNEL_DATA_MIN_FIRMWARE_VERSION: u8 = 11;
 pub const DATAGRAM_MATCH_WINDOW_SECONDS: u32 = 300;
-pub const MAX_COMPOSED_CHANNEL_TEXT_BYTES: usize = 139;
+const RF_HEADER_BYTES: usize = 1;
+const TRANSPORT_FLOOD_CODE_BYTES: usize = 4;
+const RF_PATH_LEN_BYTES: usize = 1;
+const ONE_HOP_HASH_BYTES: usize = 1;
+const CHANNEL_HASH_BYTES: usize = 1;
+const REGIONAL_1HOP_GRP_TXT_ENVELOPE_BYTES: usize = RF_HEADER_BYTES
+    + TRANSPORT_FLOOD_CODE_BYTES
+    + RF_PATH_LEN_BYTES
+    + ONE_HOP_HASH_BYTES
+    + CHANNEL_HASH_BYTES
+    + meshcore::MAC_LEN;
+const GRP_TXT_TIMESTAMP_BYTES: usize = 4;
+const GRP_TXT_TYPE_BYTES: usize = 1;
+const GRP_TXT_PLAINTEXT_HEADER_BYTES: usize = GRP_TXT_TIMESTAMP_BYTES + GRP_TXT_TYPE_BYTES;
+pub const MAX_COMPOSED_CHANNEL_TEXT_BYTES: usize = ((meshcore::LEGACY_MAX_FRAME_PAYLOAD_LEN
+    - meshcore::LOG_RX_DATA_HEADER_LEN
+    - REGIONAL_1HOP_GRP_TXT_ENVELOPE_BYTES)
+    / meshcore::AES_BLOCK_LEN)
+    * meshcore::AES_BLOCK_LEN
+    - GRP_TXT_PLAINTEXT_HEADER_BYTES;
+const _: () = assert!(MAX_COMPOSED_CHANNEL_TEXT_BYTES == 139);
 pub const CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES: usize = 2;
+pub const MAX_COMPOSED_CHANNEL_TEXT_BYTES_FALLBACK: usize =
+    max_composed_channel_text_bytes(MAX_USABLE_NAME_BYTES);
 
 pub const fn max_composed_channel_text_bytes(sender_name_byte_count: usize) -> usize {
-    MAX_COMPOSED_CHANNEL_TEXT_BYTES.saturating_sub(
-        sender_name_byte_count.saturating_add(CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES),
-    )
+    let clamped = if sender_name_byte_count > MAX_USABLE_NAME_BYTES {
+        MAX_USABLE_NAME_BYTES
+    } else {
+        sender_name_byte_count
+    };
+    MAX_COMPOSED_CHANNEL_TEXT_BYTES
+        .saturating_sub(clamped.saturating_add(CHANNEL_SENDER_PREFIX_SEPARATOR_UTF8_BYTES))
+}
+
+pub fn max_composed_channel_text_bytes_for_name(node_name: &str) -> usize {
+    let wire_name_len = meshcore::utf8_prefix(node_name, MAX_USABLE_NAME_BYTES).len();
+    max_composed_channel_text_bytes(wire_name_len)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +198,55 @@ fn prepared_msg(
     })
 }
 
+enum OutgoingMediaKind {
+    ImageV4 { canonical: String, body: Vec<u8> },
+    ImageV3 { canonical: String, body: Vec<u8> },
+    MeshSeq { canonical: String, raw: Vec<u8> },
+    PlainText,
+}
+
+fn classify_outgoing_media(text: &str) -> Result<OutgoingMediaKind, ChannelMessagePreflightError> {
+    if let Some((trimmed, version, body_b91)) = crate::mcoimg::parse_prefix(text) {
+        let decoded = decode_base91(body_b91)
+            .ok()
+            .filter(|d| !d.is_empty())
+            .ok_or(ChannelMessagePreflightError::InvalidDatagramPayload)?;
+        return match version {
+            4 => Ok(OutgoingMediaKind::ImageV4 {
+                canonical: trimmed.to_owned(),
+                body: decoded,
+            }),
+            3 if decoded[0] == crate::mcoimg::V3_SUBTYPE => Ok(OutgoingMediaKind::ImageV3 {
+                canonical: trimmed.to_owned(),
+                body: decoded[1..].to_vec(),
+            }),
+            _ => Err(ChannelMessagePreflightError::InvalidDatagramPayload),
+        };
+    }
+    if let Some((canonical, raw)) = parse_channel_mesh_seq(text) {
+        return Ok(OutgoingMediaKind::MeshSeq { canonical, raw });
+    }
+    Ok(OutgoingMediaKind::PlainText)
+}
+
+fn prepare_v4_datagram(
+    canonical: String,
+    app_payload_len: usize,
+    node_name: &str,
+) -> Result<PreparedChannelMessage, ChannelMessagePreflightError> {
+    if node_name.is_empty() {
+        return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
+    }
+    let envelope_len = channel_app_data_envelope_len(app_payload_len, node_name);
+    prepared_msg(
+        canonical,
+        Some(node_name.to_owned()),
+        false,
+        envelope_len,
+        MAXIMUM_CHANNEL_DATA_BYTES,
+    )
+}
+
 pub fn prepare_channel_message_for_device(
     text: &str,
     device: Option<(&str, u8)>,
@@ -171,7 +263,7 @@ pub fn prepare_channel_message_for_device(
         None,
         true,
         text.len(),
-        MAX_CHANNEL_TEXT_BYTES_FALLBACK,
+        MAX_COMPOSED_CHANNEL_TEXT_BYTES_FALLBACK,
     )
 }
 
@@ -181,92 +273,58 @@ pub fn prepare_channel_message(
     firmware_version: u8,
     force_group_text: bool,
 ) -> Result<PreparedChannelMessage, ChannelMessagePreflightError> {
-    if is_mco_image_text(text) {
-        let trimmed = text.trim();
-        let app_payload = mco_image_app_payload_from_text(trimmed)
-            .ok_or(ChannelMessagePreflightError::InvalidDatagramPayload)?;
-        let sender = (!node_name.is_empty()).then(|| node_name.to_owned());
-        if !force_group_text {
-            if is_mco_image_channel_data_text(trimmed) {
-                if firmware_version < CHANNEL_DATA_MIN_FIRMWARE_VERSION {
-                    return Err(ChannelMessagePreflightError::ChannelDataUnsupported);
-                }
-                if node_name.is_empty() {
-                    return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
-                }
-                let envelope_len = channel_app_data_envelope_len(app_payload.len(), node_name);
-                return prepared_msg(
-                    trimmed.to_owned(),
-                    sender,
-                    false,
-                    envelope_len,
-                    MAXIMUM_CHANNEL_DATA_BYTES,
-                );
+    let max_text_bytes = max_composed_channel_text_bytes_for_name(node_name);
+    let can_send_datagram =
+        !force_group_text && firmware_version >= CHANNEL_DATA_MIN_FIRMWARE_VERSION;
+    let sender = (!node_name.is_empty()).then(|| node_name.to_owned());
+
+    match classify_outgoing_media(text)? {
+        OutgoingMediaKind::ImageV4 { canonical, body } => {
+            if !force_group_text && firmware_version < CHANNEL_DATA_MIN_FIRMWARE_VERSION {
+                return Err(ChannelMessagePreflightError::ChannelDataUnsupported);
             }
-            if app_payload[0] == crate::mcoimg::V3_SUBTYPE
-                && firmware_version >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
-            {
-                if node_name.is_empty() {
-                    return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
-                }
-                let wrapped = crate::mcoimg::wrap_v3_body(&app_payload[1..])
+            crate::mcoimg::decode_v4_body(&body)
+                .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
+            if !force_group_text {
+                return prepare_v4_datagram(canonical, 1 + body.len(), node_name);
+            }
+            let wire_len = canonical.len();
+            prepared_msg(canonical, sender, true, wire_len, max_text_bytes)
+        }
+        OutgoingMediaKind::ImageV3 { canonical, body } => {
+            if can_send_datagram {
+                let wrapped = crate::mcoimg::wrap_v3_body(&body)
                     .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
                 let promoted = format!("im4:{}", encode_base91(&wrapped));
-                let envelope_len = channel_app_data_envelope_len(1 + wrapped.len(), node_name);
+                return prepare_v4_datagram(promoted, 1 + wrapped.len(), node_name);
+            }
+            crate::mcoimg::decode_v3_body(&body)
+                .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
+            let wire_len = canonical.len();
+            prepared_msg(canonical, sender, true, wire_len, max_text_bytes)
+        }
+        OutgoingMediaKind::MeshSeq { canonical, raw } => {
+            if can_send_datagram {
+                let cleaned_name = clean_mesh_seq_name(node_name);
+                let envelope_len = channel_app_data_envelope_len(5 + raw.len(), &cleaned_name);
                 return prepared_msg(
-                    promoted,
-                    sender,
+                    canonical,
+                    Some(cleaned_name),
                     false,
                     envelope_len,
                     MAXIMUM_CHANNEL_DATA_BYTES,
                 );
             }
+            let wire_len = canonical.len();
+            if wire_len > max_text_bytes && !force_group_text {
+                return Err(ChannelMessagePreflightError::ChannelDataUnsupported);
+            }
+            prepared_msg(canonical, None, true, wire_len, max_text_bytes)
         }
-        if app_payload[0] == crate::mcoimg::V3_SUBTYPE {
-            crate::mcoimg::decode_v3_body(&app_payload[1..])
-                .map_err(|_| ChannelMessagePreflightError::InvalidDatagramPayload)?;
-        } else if app_payload[0] != crate::mcoimg::V4_SUBTYPE {
-            return Err(ChannelMessagePreflightError::InvalidDatagramPayload);
+        OutgoingMediaKind::PlainText => {
+            prepared_msg(text.to_owned(), None, true, text.len(), max_text_bytes)
         }
-        return prepared_msg(
-            trimmed.to_owned(),
-            sender,
-            true,
-            trimmed.len(),
-            max_channel_text_bytes(node_name),
-        );
     }
-
-    if let Some((canonical, raw)) = parse_channel_mesh_seq(text) {
-        if !force_group_text && firmware_version >= CHANNEL_DATA_MIN_FIRMWARE_VERSION {
-            let cleaned_name = clean_mesh_seq_name(node_name);
-            let envelope_len = channel_app_data_envelope_len(5 + raw.len(), &cleaned_name);
-            return prepared_msg(
-                canonical,
-                Some(cleaned_name),
-                false,
-                envelope_len,
-                MAXIMUM_CHANNEL_DATA_BYTES,
-            );
-        }
-        let max = max_channel_text_bytes(node_name);
-        if canonical.len() > max
-            && !force_group_text
-            && firmware_version < CHANNEL_DATA_MIN_FIRMWARE_VERSION
-        {
-            return Err(ChannelMessagePreflightError::ChannelDataUnsupported);
-        }
-        let wire_len = canonical.len();
-        return prepared_msg(canonical, None, true, wire_len, max);
-    }
-
-    prepared_msg(
-        text.to_owned(),
-        None,
-        true,
-        text.len(),
-        max_channel_text_bytes(node_name),
-    )
 }
 
 pub const fn datagram_match_window(anchor: u32) -> RangeInclusive<u32> {
@@ -417,10 +475,10 @@ impl MessageTransport {
             return Self::Text;
         }
         let is_mesh_seq = if is_outgoing {
-            sender_node_name.is_some() && mesh_seq_raw_payload_from_text(text).is_some()
+            sender_node_name.is_some() && parse_channel_mesh_seq(text).is_some()
         } else {
             deduplication_key.is_some_and(|k| k.starts_with(&format!("ch-{ch}-sq1-")))
-                && mesh_seq_raw_payload_from_text(text).is_some()
+                && parse_channel_mesh_seq(text).is_some()
         };
         if is_mesh_seq {
             Self::ChannelDataMeshSeq

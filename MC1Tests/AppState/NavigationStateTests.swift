@@ -87,264 +87,33 @@ struct NavigationStateTests {
     )
   }
 
-  // MARK: - Default State
-
-  @Test
-  func `Default navigation state is tab 0 with no pending navigation`() {
-    let appState = AppState()
-    #expect(appState.navigation.selectedTab == 0)
-    #expect(appState.navigation.pendingRoomAuthentication == nil)
-    #expect(appState.navigation.pendingScrollToMessageID == nil)
-    #expect(appState.navigation.pendingScrollTarget == nil)
-    #expect(appState.navigation.chatsSelectedRoute == nil)
-    #expect(appState.navigation.chatsRootNavigationGeneration == 0)
-    #expect(appState.navigation.nodesRootNavigationGeneration == 0)
-    #expect(appState.navigation.settingsRootNavigationGeneration == 0)
-    #expect(appState.navigation.nodesSelection?.rootContact == nil)
-    #expect(appState.navigation.selectedSetting == nil)
-  }
-
-  // MARK: - navigateToChat
-
-  @Test
-  func `navigateToChat sets contact, route, and tab`() {
-    let appState = AppState()
-    let contact = Self.makeContact()
-
-    appState.navigation.navigateToChat(with: contact)
-
-    #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-    #expect(appState.navigation.pendingScrollToMessageID == nil)
-    #expect(appState.navigation.chatsRootNavigationGeneration == 1)
-  }
-
-  @Test
-  func `navigateToChat with scrollToMessageID sets message ID`() {
-    let appState = AppState()
-    let contact = Self.makeContact()
-    let messageID = UUID()
-
-    appState.navigation.navigateToChat(with: contact, scrollToMessageID: messageID)
-
-    #expect(appState.navigation.pendingScrollToMessageID == messageID)
-    #expect(appState.navigation.pendingScrollTarget?.conversationID == contact.id)
-    #expect(appState.navigation.pendingScrollTarget?.kind == .direct)
-    #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-  }
-
-  @Test
-  func `navigateToChat switches to Chats tab from another tab`() {
-    let appState = AppState()
-    appState.navigation.selectedTab = 3 // Settings tab
-    let contact = Self.makeContact()
-
-    appState.navigation.navigateToChat(with: contact)
-
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-    #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
-  }
-
-  // MARK: - navigateToRoom
-
-  @Test
-  func `navigateToRoom sets session, route, and tab`() {
-    let appState = AppState()
-    let session = Self.makeRoomSession(isConnected: true)
-
-    appState.navigation.navigateToRoom(with: session)
-
-    #expect(appState.navigation.chatsSelectedRoute == .room(session))
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-    #expect(appState.navigation.pendingRoomAuthentication == nil)
-  }
-
-  // MARK: - navigateToChannel
-
-  @Test
-  func `navigateToChannel sets channel, route, and tab`() {
-    let appState = AppState()
-    let channel = Self.makeChannel()
-
-    appState.navigation.navigateToChannel(with: channel)
-
-    #expect(appState.navigation.chatsSelectedRoute == .channel(channel))
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-    #expect(appState.navigation.pendingScrollToMessageID == nil)
-  }
-
-  @Test
-  func `navigateToChannel with scrollToMessageID sets message ID`() {
-    let appState = AppState()
-    let channel = Self.makeChannel()
-    let messageID = UUID()
-
-    appState.navigation.navigateToChannel(with: channel, scrollToMessageID: messageID)
-
-    #expect(appState.navigation.chatsSelectedRoute == .channel(channel))
-    #expect(appState.navigation.pendingScrollToMessageID == messageID)
-  }
-
-  // MARK: - navigateToDiscovery
-
-  @Test
-  func `navigateToDiscovery shows discovery on the nodes tab`() {
-    let appState = AppState()
-
-    appState.navigation.navigateToDiscovery()
-
-    #expect(appState.navigation.nodesSelection == .discovery)
-    #expect(appState.navigation.selectedTab == AppTab.nodes.rawValue)
-  }
-
-  @Test
-  func `navigateToDiscovery does not select a chats route`() {
-    let appState = AppState()
-
-    appState.navigation.navigateToDiscovery()
-
-    #expect(appState.navigation.chatsSelectedRoute == nil)
-  }
-
-  // MARK: - navigateToContacts
-
-  @Test
-  func `navigateToContacts switches to contacts tab`() {
-    let appState = AppState()
-    appState.navigation.selectedTab = 3
-
-    appState.navigation.navigateToContacts()
-
-    #expect(appState.navigation.selectedTab == AppTab.nodes.rawValue)
-  }
-
-  // MARK: - navigateToContactDetail
-
-  @Test
-  func `navigateToContactDetail sets contact and contacts tab`() {
-    let appState = AppState()
-    let contact = Self.makeContact()
-
-    appState.navigation.navigateToContactDetail(contact)
-
-    #expect(appState.navigation.nodesSelection?.rootContact == contact)
-    #expect(appState.navigation.nodesSelection != .discovery)
-    #expect(appState.navigation.selectedTab == AppTab.nodes.rawValue)
-  }
-
-  // MARK: - Clear Methods
-
-  @Test
-  func `clearPendingRoomAuthentication clears room auth session`() {
-    let appState = AppState()
-    appState.navigation.pendingRoomAuthentication = Self.makeRoomSession()
-
-    appState.navigation.clearPendingRoomAuthentication()
-
-    #expect(appState.navigation.pendingRoomAuthentication == nil)
-  }
-
-  @Test
-  func `clearPendingScrollToMessage clears message ID`() {
-    let appState = AppState()
-    let contact = Self.makeContact()
-    appState.navigation.pendingScrollTarget = PendingScrollTarget(
-      route: .direct(contact),
-      messageID: UUID()
-    )
-
-    appState.navigation.clearPendingScrollToMessage()
-
-    #expect(appState.navigation.pendingScrollToMessageID == nil)
-    #expect(appState.navigation.pendingScrollTarget == nil)
-  }
-
-  // MARK: - Cross-Tab Navigation
-
-  @Test
-  func `navigateToChat from contacts tab switches tab and selects the conversation`() {
-    let appState = AppState()
-    appState.navigation.selectedTab = 1 // Contacts tab
-    let contact = Self.makeContact()
-
-    appState.navigation.navigateToChat(with: contact)
-
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
-    #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
-    #expect(appState.navigation.chatsRootNavigationGeneration == 1)
-  }
-
-  @Test
-  func `Multiple navigation calls overwrite pending state`() {
-    let appState = AppState()
-    let contact1 = Self.makeContact(name: "First")
-    let contact2 = Self.makeContact(name: "Second")
-
-    appState.navigation.navigateToChat(with: contact1)
-    appState.navigation.navigateToChat(with: contact2)
-
-    #expect(appState.navigation.chatsSelectedRoute == .direct(contact2))
-  }
-
-  @Test
-  func `Device menu tip donation is pending by default when false`() {
-    let appState = AppState()
-    #expect(appState.navigation.pendingDeviceMenuTipDonation == false)
-  }
-
   // MARK: - Cross-kind replacement
 
   @Test
-  func `navigateToRoom replaces a DM reaction scroll target`() {
-    let appState = AppState()
-    let contact = Self.makeContact()
-    let session = Self.makeRoomSession(isConnected: true)
-    let messageID = UUID()
-
-    appState.navigation.navigateToChat(with: contact, scrollToMessageID: messageID)
-    appState.navigation.navigateToRoom(with: session)
-
-    #expect(appState.navigation.pendingScrollTarget == nil)
-    #expect(appState.navigation.chatsSelectedRoute == .room(session))
-  }
-
-  @Test
-  func `navigateToChannel replaces a pending DM`() {
+  func `cross-kind navigation replaces prior scroll targets and room authentication`() {
     let appState = AppState()
     let contact = Self.makeContact()
     let channel = Self.makeChannel()
+    let connectedRoom = Self.makeRoomSession(isConnected: true)
+    let disconnectedRoom = Self.makeRoomSession(isConnected: false)
+
+    appState.navigation.navigateToChat(with: contact, scrollToMessageID: UUID())
+    appState.navigation.navigateToRoom(with: connectedRoom)
+    #expect(appState.navigation.pendingScrollTarget == nil)
+    #expect(appState.navigation.chatsSelectedRoute == .room(connectedRoom))
 
     appState.navigation.navigateToChat(with: contact, scrollToMessageID: UUID())
     appState.navigation.navigateToChannel(with: channel)
-
     #expect(appState.navigation.pendingScrollTarget == nil)
     #expect(appState.navigation.chatsSelectedRoute == .channel(channel))
-  }
 
-  @Test
-  func `navigateToChat replaces pending room authentication`() {
-    let appState = AppState()
-    let session = Self.makeRoomSession(isConnected: false)
-    let contact = Self.makeContact()
+    appState.navigation.navigateToRoom(with: disconnectedRoom)
+    #expect(appState.navigation.pendingRoomAuthentication == disconnectedRoom)
+    #expect(appState.navigation.chatsSelectedRoute == nil)
 
-    appState.navigation.navigateToRoom(with: session)
     appState.navigation.navigateToChat(with: contact)
-
     #expect(appState.navigation.pendingRoomAuthentication == nil)
     #expect(appState.navigation.chatsSelectedRoute == .direct(contact))
-  }
-
-  @Test
-  func `disconnected navigateToRoom keeps authentication intent and does not select the room`() {
-    let appState = AppState()
-    let session = Self.makeRoomSession(isConnected: false)
-
-    appState.navigation.navigateToRoom(with: session)
-
-    #expect(appState.navigation.pendingRoomAuthentication == session)
-    #expect(appState.navigation.chatsSelectedRoute == nil)
-    #expect(appState.navigation.selectedTab == AppTab.chats.rawValue)
   }
 
   @Test

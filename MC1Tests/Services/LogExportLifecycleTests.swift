@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Lifecycle diagnostic export", .serialized, .timeLimit(.minutes(1)))
@@ -11,7 +12,7 @@ struct LogExportLifecycleTests {
     let run = try Harness()
     do {
       await run.manager.wireTransportHandlers()
-      _ = try await run.manager.connect(to: run.deviceID, forceFullSync: true, forceReconnect: true)
+      _ = try await run.manager.connect(to: run.deviceID, forceReconnect: true)
       let link = try #require(run.manager.installedLink)
       let request = try #require(run.manager.desiredRequest)
       let attempt = try #require(request.attempt)
@@ -59,12 +60,21 @@ struct LogExportLifecycleTests {
     await run.close()
   }
 
+  @Test(arguments: [(UInt32(250_000), "BW 250 kHz"), (UInt32(62500), "BW 62.5 kHz")])
+  func `device section scales bandwidth from Hz to kHz`(bandwidthHz: UInt32, expected: String) {
+    var device = MockDataProvider.simulatorDevice
+    device.bandwidth = bandwidthHz
+    let section = LogExportService.generateDeviceSection(device: device, isConnected: true)
+    #expect(section.contains(expected))
+    #expect(!section.contains("BW \(bandwidthHz) kHz"))
+  }
+
   @Test
   func `real same-radio recovery export retains the request and replacement stack`() async throws {
     let run = try Harness()
     do {
       await run.manager.wireTransportHandlers()
-      _ = try await run.manager.connect(to: run.deviceID, forceFullSync: true, forceReconnect: true)
+      _ = try await run.manager.connect(to: run.deviceID, forceReconnect: true)
       let first = try #require(run.manager.installedLink)
       let request = try #require(run.manager.desiredRequest)
       let firstAttempt = try #require(request.attempt)
@@ -74,11 +84,12 @@ struct LogExportLifecycleTests {
       #expect(try await first.services.settingsService.getBattery().level == 3700)
 
       await run.radio.simulateAutoReconnecting(deviceID: run.deviceID)
-      try await waitUntil("loss handling must join retirement") { run.handledEvents.count == 1 }
-      guard case .autoReconnecting = run.handledEvents.first else {
-        Issue.record("The first completed lifecycle event must be auto-reconnecting")
-        await run.close()
-        return
+      try await waitUntil("loss handling must join retirement") {
+        run.manager.activeBLERecovery != nil
+          && run.manager.installedLink == nil
+          && run.manager.connectionState == .connecting
+          && !first.resource.isActive
+          && !first.services.isAcceptingRuntimeWork
       }
       let cycle = try #require(run.manager.activeBLERecovery)
       let lossOrigin = try #require(request.physicalOrigin)
@@ -91,11 +102,10 @@ struct LogExportLifecycleTests {
       #expect(await run.radio.disconnectCount == 0)
 
       await run.radio.simulateReconnected()
-      try await waitUntil("reconnection handling must join the rebuilt stack") { run.handledEvents.count == 2 }
-      guard case .reconnected = run.handledEvents.last else {
-        Issue.record("The second completed lifecycle event must be reconnected")
-        await run.close()
-        return
+      try await waitUntil("reconnection handling must join the rebuilt stack") {
+        run.manager.connectionState == .ready
+          && run.manager.installedLink != nil
+          && run.manager.activeBLERecovery == nil
       }
       let next = try #require(run.manager.installedLink)
       let nextAttempt = try #require(request.attempt)
@@ -155,7 +165,7 @@ struct LogExportLifecycleTests {
   private final class Harness {
     let app: AppState
     let manager: ConnectionManager
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     let deviceID = UUID()
     private let defaults: UserDefaults
     private let suite = "test.lifecycle-export.\(UUID().uuidString)"
@@ -164,7 +174,6 @@ struct LogExportLifecycleTests {
     private let bootstrap: DebugLogBuffer
     private var ownedBuffers: [DebugLogBuffer]
     private var appWorkers: [Task<Void, Never>] = []
-    var handledEvents: [BLELifecycleEvent] = []
     private static let settleTimeout: Duration = .seconds(2)
     private static let pollInterval: Duration = .milliseconds(10)
 
@@ -181,7 +190,6 @@ struct LogExportLifecycleTests {
       bootstrap = DebugLogBuffer(dataStore: manager.persistenceStore)
       ownedBuffers = [bootstrap]
       DebugLogBuffer.shared = bootstrap
-      manager.testBLELifecycleEventHandled = { [weak self] event in self?.handledEvents.append(event) }
       UserDefaults.standard.set(true, forKey: AppStorageKey.collectDebugLogs.rawValue)
     }
 
@@ -219,7 +227,6 @@ struct LogExportLifecycleTests {
     }
 
     func close() async {
-      manager.testBLELifecycleEventHandled = nil
       await radio.releaseAllGates()
       _ = trackAppWorkers()
       _ = await manager.disconnect(reason: .userInitiated)

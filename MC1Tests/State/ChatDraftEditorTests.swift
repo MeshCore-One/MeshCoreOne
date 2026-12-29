@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Chat draft editor")
@@ -62,12 +63,8 @@ struct ChatDraftEditorTests {
 
     editor.setText("first")
     try await waitUntil("first save should park") { clock.sleeperCount == 1 }
-    let firstSave = try #require(editor.saveTaskForTesting)
-    defer { firstSave.cancel() }
     clock.advance(by: .milliseconds(100))
     editor.setText("second")
-    try #require(firstSave.isCancelled)
-    await firstSave.value
     try await waitUntil("replacement save should park") { clock.sleeperCount == 1 }
 
     clock.advance(by: .milliseconds(400))
@@ -84,12 +81,8 @@ struct ChatDraftEditorTests {
 
     editor.setText("third")
     try await waitUntil("third save should park") { clock.sleeperCount == 1 }
-    let pendingSave = try #require(editor.saveTaskForTesting)
-    defer { pendingSave.cancel() }
     editor.flush()
-    try #require(pendingSave.isCancelled)
-    try #require(clock.sleeperCount == 0)
-    await pendingSave.value
+    try await waitUntil("flush should cancel pending debounce") { clock.sleeperCount == 0 }
     clock.advance(by: .seconds(1))
     #expect(persistedDraft(in: defaults, for: id) == "third")
   }
@@ -128,12 +121,8 @@ struct ChatDraftEditorTests {
 
     editor.setText("live")
     try await waitUntil("save should park before retirement") { clock.sleeperCount == 1 }
-    let pendingSave = try #require(editor.saveTaskForTesting)
-    defer { pendingSave.cancel() }
     editor.retire()
-    try #require(pendingSave.isCancelled)
-    try #require(clock.sleeperCount == 0)
-    await pendingSave.value
+    try await waitUntil("retire should cancel pending debounce") { clock.sleeperCount == 0 }
     clock.advance(by: .seconds(1))
     #expect(persistedDraft(in: defaults, for: id) == nil)
 
@@ -154,12 +143,8 @@ struct ChatDraftEditorTests {
 
     editor.setText("pending")
     try await waitUntil("save should park before reset") { clock.sleeperCount == 1 }
-    let pendingSave = try #require(editor.saveTaskForTesting)
-    defer { pendingSave.cancel() }
     editor.reset()
-    try #require(pendingSave.isCancelled)
-    try #require(clock.sleeperCount == 0)
-    await pendingSave.value
+    try await waitUntil("reset should cancel pending debounce") { clock.sleeperCount == 0 }
     #expect(editor.text.isEmpty)
     #expect(persistedDraft(in: defaults, for: id) == nil)
 
@@ -173,7 +158,7 @@ struct ChatDraftEditorTests {
   }
 
   @Test
-  func `backup reset clears affected slots and keeps every other draft`() async throws {
+  func `backup reset clears affected slots and keeps every other draft`() {
     let defaults = makeDefaults()
     let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
@@ -198,11 +183,7 @@ struct ChatDraftEditorTests {
     directEditor.setText("dm")
     directEditor.flush()
 
-    let pendingSave = try #require(affectedEditor.saveTaskForTesting)
-    defer { pendingSave.cancel() }
     appState.resetChannelDrafts(slotsByRadio: [radioA: [1]])
-    try #require(pendingSave.isCancelled)
-    await pendingSave.value
 
     #expect(affectedEditor === appState.chatDraftEditor(for: affected))
     #expect(affectedEditor.text.isEmpty)
@@ -220,19 +201,15 @@ struct ChatDraftEditorTests {
   }
 
   @Test
-  func `shutdown flushes dirty text and retirement rejects later writes`() async throws {
+  func `shutdown flushes dirty text and retirement rejects later writes`() {
     let defaults = makeDefaults()
     let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
     let id = dmID()
     let editor = appState.chatDraftEditor(for: id)
     editor.setText("dirty")
-    let pendingSave = try #require(editor.saveTaskForTesting)
-    defer { pendingSave.cancel() }
 
     appState.shutdown()
-    try #require(pendingSave.isCancelled)
-    await pendingSave.value
 
     #expect(persistedDraft(in: defaults, for: id) == "dirty")
     editor.setText("after")

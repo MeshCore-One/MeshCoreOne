@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatViewModel detached window & search jump", .serialized)
@@ -253,10 +254,11 @@ struct ChatViewModelDetachedWindowTests {
 
     let conversation = ChatConversationType.channel(channel)
     let registry = ChatCoordinatorRegistry(dataStore: store)
+    var activeStore: PersistenceStore = store
     let viewModel = ChatViewModel()
     viewModel.configure(
       dependencies: .testDefaults(
-        dataStore: { store },
+        dataStore: { activeStore },
         currentRadioID: { radioID }
       ),
       onNavigateToMap: nil,
@@ -277,10 +279,10 @@ struct ChatViewModelDetachedWindowTests {
     #expect(try await store.fetchReactions(for: olderTargetID).isEmpty)
 
     // loadNewerMessages error surfaces errorBannerMessage.
-    viewModel.timeline.loadNewerTestError = SimulatedFailure()
+    activeStore = RustDataStore(host: nil)
     await viewModel.loadNewerMessages()
     #expect(viewModel.errorBannerMessage == L10n.Chats.Chats.Error.loadOlderMessagesFailed)
-    viewModel.timeline.loadNewerTestError = nil
+    activeStore = store
     viewModel.errorBannerMessage = nil
 
     // Intermediate loadNewerMessages registers NewerPageSender while staying detached.
@@ -289,11 +291,11 @@ struct ChatViewModelDetachedWindowTests {
     #expect(viewModel.channelSenderNames.contains("NewerPageSender"))
 
     // returnToLiveTail failure surfaces errorBannerMessage and returns false.
-    viewModel.timeline.testPopulateError = SimulatedFailure()
+    activeStore = RustDataStore(host: nil)
     #expect(await !viewModel.returnToLiveTail())
     #expect(viewModel.errorBannerMessage == L10n.Chats.Chats.Error.loadOlderMessagesFailed)
     #expect(viewModel.renderState.hasNewerMessages)
-    viewModel.timeline.testPopulateError = nil
+    activeStore = store
     viewModel.errorBannerMessage = nil
 
     // Reaching live tail via loadNewerMessages re-attaches and enables reaction indexing.
@@ -309,25 +311,56 @@ struct ChatViewModelDetachedWindowTests {
     isChannel: Bool
   ) async throws {
     let container = try PersistenceStore.createContainer(inMemory: true)
-    let transport = ConnectionTestRadioTransport(maxChannels: 2)
-    let (bridge, radioID) = try await container.connectTestRadio(transport)
-    defer {
-      bridge.close()
-      container.shutdown()
-    }
     let store = PersistenceStore(modelContainer: container)
-    let services = ServiceContainer.forTesting(
-      host: container.host,
+    let radioID = UUID()
+    let deviceID = UUID()
+    let publicKey = Data(repeating: 0x11, count: ProtocolLimits.publicKeySize)
+    try await store.saveDevice(DeviceDTO.testFixture(
+      id: deviceID,
       radioID: radioID,
-      dataStore: store
-    )
-    defer { Task { await services.tearDown() } }
+      publicKey: publicKey,
+      nodeName: "TestRadio"
+    ))
+    let transport = TestRadioTransport(publicKey: publicKey, maxChannels: 2, nodeName: "TestRadio")
     let contact = makeContact(radioID: radioID)
-    let channel = makeChannel(radioID: radioID)
+    let channel: ChannelDTO
     if isChannel {
-      try await store.saveChannel(channel)
+      let seededChannel = ChannelDTO(
+        id: UUID(),
+        radioID: radioID,
+        index: 1,
+        name: "General",
+        secret: Data(repeating: 0x33, count: 16),
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0,
+        unreadMentionCount: 0,
+        notificationLevel: .all,
+        isPinned: false
+      )
+      try await store.saveChannel(seededChannel)
+      await transport.setChannel(
+        index: seededChannel.index,
+        name: seededChannel.name,
+        secret: seededChannel.secret
+      )
+      channel = try #require(try await store.fetchChannel(radioID: radioID, index: seededChannel.index))
     } else {
+      channel = makeChannel(radioID: radioID)
       try await store.saveContact(contact)
+      await transport.setContact(MeshContact(
+        id: contact.id.uuidString,
+        publicKey: contact.publicKey,
+        type: contact.type,
+        flags: ContactFlags(rawValue: contact.flags),
+        outPathLength: contact.outPathLength,
+        outPath: contact.outPath,
+        advertisedName: contact.name,
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
     }
 
     var ids: [UUID] = []
@@ -353,6 +386,19 @@ struct ChatViewModelDetachedWindowTests {
       try await store.saveMessage(message)
     }
 
+    let (bridge, connectedRadioID) = try await container.connectTestRadio(transport, deviceID: deviceID)
+    defer {
+      bridge.close()
+      container.shutdown()
+    }
+    try #require(connectedRadioID == radioID)
+    let services = ServiceContainer.forTesting(
+      host: container.host,
+      radioID: radioID,
+      dataStore: store
+    )
+    defer { Task { await services.tearDown() } }
+
     let conversation: ChatConversationType = isChannel ? .channel(channel) : .dm(contact)
     let registry = ChatCoordinatorRegistry(dataStore: store)
     let viewModel = ChatViewModel()
@@ -360,8 +406,7 @@ struct ChatViewModelDetachedWindowTests {
       dependencies: .testDefaults(
         dataStore: { store },
         messageService: { services.messageService },
-        currentRadioID: { radioID },
-        chatSendQueueService: { services.chatSendQueueService }
+        currentRadioID: { radioID }
       ),
       onNavigateToMap: nil,
       linkPreviewCache: nil,
@@ -429,6 +474,5 @@ struct ChatViewModelDetachedWindowTests {
     #expect(viewModel.items.contains { item in
       viewModel.messages.first(where: { $0.id == item.id })?.text == "Back to live tail"
     })
-    await services.chatSendQueueService.shutdown()
   }
 }

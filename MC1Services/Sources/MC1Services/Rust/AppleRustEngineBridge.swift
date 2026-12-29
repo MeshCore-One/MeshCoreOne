@@ -34,20 +34,6 @@ public final class AppleRustEngineBridge: Sendable {
     }
   }
 
-  public enum ConnectionEndpoint: Sendable, Equatable {
-    case bluetooth(peripheralUUID: UUID, displayName: String?)
-    case wifi(host: String, port: UInt16, displayName: String?)
-
-    var ffiConnectionMethod: ConnectionMethodDto {
-      switch self {
-      case let .bluetooth(peripheralUUID, displayName):
-        .bluetooth(displayName: displayName, peripheralUuid: peripheralUUID.ffiBytes)
-      case let .wifi(host, port, displayName):
-        .wifi(displayName: displayName, host: host, port: port)
-      }
-    }
-  }
-
   public enum PairingRemovalDisposition: Sendable, Equatable {
     case removed
     case cancelled
@@ -116,7 +102,6 @@ public final class AppleRustEngineBridge: Sendable {
     host: RustRuntimeHost,
     clock: (any RustBridgeClock)? = nil,
     bleStateMachine: (any BLEStateMachineProtocol)? = nil,
-    pairingService: (any DevicePairingService)? = nil,
     onRemovePairing: (@Sendable (_ radioID: UUID, _ pairingID: UUID) async -> PairingRemovalDisposition)? = nil,
     onWarning: (@Sendable (String) -> Void)? = nil
   ) {
@@ -131,22 +116,6 @@ public final class AppleRustEngineBridge: Sendable {
         case .removed: .removed
         case .cancelled: .cancelled
         case .failed: .failed
-        }
-      }
-    } else if let pairingService {
-      nonisolated(unsafe) let mainActorPairingService = pairingService
-      pairingRemovalHandler = { _, peripheralID in
-        do {
-          try await MainActor.run {
-            Task { @MainActor in
-              try await mainActorPairingService.removeDevice(peripheralID)
-            }
-          }.value
-          return .removed
-        } catch DevicePairingError.cancelled {
-          return .cancelled
-        } catch {
-          return .failed
         }
       }
     } else {
@@ -223,8 +192,7 @@ public final class AppleRustEngineBridge: Sendable {
     preservePhysicalOnFailure: Bool = false,
     installLifecycleHandler: Bool = true,
     displayName: String? = nil,
-    utcOffsetSeconds: Int32? = nil,
-    forceFullSync: Bool = false
+    utcOffsetSeconds: Int32? = nil
   ) async throws -> UInt64 {
     let reconnectedHandler = bleReconnectedBox.withLock { $0 }
     let lifecycleHandler = bleLifecycleBox.withLock { $0 }
@@ -240,8 +208,7 @@ public final class AppleRustEngineBridge: Sendable {
       adapter,
       transportID: deviceID,
       endpoint: .bluetooth(peripheralUUID: deviceID, displayName: displayName),
-      utcOffsetSeconds: utcOffsetSeconds,
-      forceFullSync: forceFullSync
+      utcOffsetSeconds: utcOffsetSeconds
     )
   }
 
@@ -252,7 +219,6 @@ public final class AppleRustEngineBridge: Sendable {
     port: UInt16,
     displayName: String? = nil,
     utcOffsetSeconds: Int32? = nil,
-    forceFullSync: Bool = false,
     onSocketDisconnected: (@Sendable (Error?, CFAbsoluteTime) -> Void)? = nil
   ) async throws -> UInt64 {
     let adapter = WiFiTransportLinkAdapter(
@@ -265,17 +231,15 @@ public final class AppleRustEngineBridge: Sendable {
       adapter,
       transportID: transportID,
       endpoint: .wifi(host: host, port: port, displayName: displayName),
-      utcOffsetSeconds: utcOffsetSeconds,
-      forceFullSync: forceFullSync
+      utcOffsetSeconds: utcOffsetSeconds
     )
   }
 
   func attachLink(
     _ link: any RustMeshLink,
     transportID: UUID,
-    endpoint: ConnectionEndpoint,
-    utcOffsetSeconds: Int32? = nil,
-    forceFullSync: Bool = false
+    endpoint: ConnectionMethod,
+    utcOffsetSeconds: Int32? = nil
   ) async throws -> UInt64 {
     if isClosed {
       await link.disconnect()
@@ -318,8 +282,7 @@ public final class AppleRustEngineBridge: Sendable {
         onDisconnected: onDisconnected,
         transportID: transportID,
         endpoint: endpoint,
-        utcOffsetSeconds: utcOffsetSeconds,
-        forceFullSync: forceFullSync
+        utcOffsetSeconds: utcOffsetSeconds
       )
       if let bleAdapter = link as? BLEMeshLinkAdapter {
         bleAdapter.clearAttachFailurePreservation()
@@ -434,9 +397,8 @@ public final class AppleRustEngineBridge: Sendable {
     holder: ActiveLink,
     onDisconnected: @escaping @Sendable (LinkDropReason) -> Void,
     transportID: UUID,
-    endpoint: ConnectionEndpoint,
-    utcOffsetSeconds: Int32?,
-    forceFullSync: Bool
+    endpoint: ConnectionMethod,
+    utcOffsetSeconds: Int32?
   ) async throws -> UInt64 {
     do {
       return try await host.runWrite { [self] runtime in
@@ -454,9 +416,8 @@ public final class AppleRustEngineBridge: Sendable {
         do {
           generation = try runtime.transportConnected(
             transportId: transportID.ffiBytes,
-            connectionMethod: endpoint.ffiConnectionMethod,
+            connectionMethod: endpoint.ffiValue,
             utcOffsetSecs: utcOffsetSeconds,
-            forceFullSync: forceFullSync,
             monotonicMs: clock.monotonicMilliseconds(),
             unixSecs: clock.unixSeconds()
           )
@@ -1106,14 +1067,8 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
           return .linkRejectedBeforeSubmit
         }
       }
-      if await transport.supportsWriteWithoutResponse {
-        try await transport.sendWithoutResponse(bytes) {
-          submitted.withLock { $0 = true }
-        }
-      } else {
-        try await transport.send(bytes) {
-          submitted.withLock { $0 = true }
-        }
+      try await transport.send(bytes) {
+        submitted.withLock { $0 = true }
       }
       return .acked
     } catch MeshTransportError.cancelledBeforeSubmission {
@@ -1262,7 +1217,7 @@ final class WiFiTransportLinkAdapter: RustMeshLink, Sendable {
   }
 
   func writeFrame(_ bytes: Data) async -> WriteOutcome {
-    guard isBindingActive, (try? encodeOutboundFrame(payload: bytes)) != nil else {
+    guard isBindingActive else {
       return .linkRejectedBeforeSubmit
     }
     let submitted = Mutex(false)

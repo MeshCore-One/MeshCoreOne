@@ -17,21 +17,6 @@ extension AppState {
     let transitionTask = Task { @MainActor in
       await priorTask?.value
 
-      #if DEBUG
-        switch transition {
-        case .enterBackground:
-          if let override = bleEnterBackgroundOverride {
-            await override()
-            return
-          }
-        case .becomeActive:
-          if let override = bleBecomeActiveOverride {
-            await override()
-            return
-          }
-        }
-      #endif
-
       switch transition {
       case .enterBackground:
         await manager.appDidEnterBackground()
@@ -49,7 +34,7 @@ extension AppState {
     updateScenePhase(.background)
     meshSeqPlaybackController.stop()
     flushChatDrafts()
-    chatPrewarmRefresher?.handleEnterBackground()
+    closedChatTailSync?.handleEnterBackground()
 
     liveActivityManager.handleEnterBackground()
     batteryMonitor.stop()
@@ -115,7 +100,6 @@ extension AppState {
 
     resumeFreshPairingIfNeeded()
 
-    tracePathViewModel?.expireWaitingRunIfDeadlinePassed()
     nodeDiscoveryViewModel?.expireScanIfDeadlinePassed()
 
     liveActivityManager.handleReturnToForeground()

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Observation
 import Testing
 
@@ -132,56 +133,98 @@ struct TelemetrySharingStateTests {
 
   @Test
   func `tab switch deactivate and activate clears optimistic saving ignores stale result and reloads persisted flags`() async throws {
-    let radioID = UUID()
-    let store = try PersistenceStore.createContainer(inMemory: true)
-    let persistence = PersistenceStore(modelContainer: store)
-    let contact = makeChatContact(radioID: radioID, flags: 0x02)
-    try await persistence.saveContact(contact)
+    let suite = "test.telemetrysharing.tab.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
 
-    let device = makeDevice(radioID: radioID, base: 1, location: 1, environment: 1)
-    let state = TelemetrySharingState(contactID: contact.id)
-    state.configure(
-      contactService: { nil },
-      dataStore: { persistence },
-      connectedDevice: { device },
-      connectionState: { .ready }
+    let container = try TestRustContainer()
+    let transport = TestRadioTransport()
+    let contactKey = Data(repeating: 0xA3, count: ProtocolLimits.publicKeySize)
+    await transport.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: contactKey,
+      type: .chat,
+      flags: [.telemetryBase],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "Mara Chen",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
+    let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
+    pairing.isSessionActive = false
+    let manager = ConnectionManager(
+      modelContainer: container,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      transport: transport,
+      pairing: pairing
     )
+    do {
+      _ = try await manager.connect(to: UUID())
+      let services = try #require(manager.services)
+      let radioID = try #require(manager.connectedDevice?.radioID)
+      let seededContact = try #require(
+        try await services.dataStore.fetchContacts(radioID: radioID).first { $0.publicKey == contactKey }
+      )
+      let offlineContainer = try PersistenceStore.createContainer(inMemory: true)
+      defer { offlineContainer.shutdown() }
+      let offlineStore = PersistenceStore(modelContainer: offlineContainer)
+      try await offlineStore.saveContact(seededContact)
+      let device = makeDevice(radioID: radioID, base: 1, location: 1, environment: 1)
 
-    var writeEntered = false
-    var releaseWrite: CheckedContinuation<ContactDTO, Error>?
-    state.setPermissionsForTesting = { _, _ in
-      writeEntered = true
-      return try await withCheckedThrowingContinuation { continuation in
-        releaseWrite = continuation
+      let state = TelemetrySharingState(contactID: seededContact.id)
+      state.configure(
+        contactService: { services.contactService },
+        dataStore: { offlineStore },
+        connectedDevice: { device },
+        connectionState: { .ready }
+      )
+
+      state.activate()
+      await state.reload()
+      #expect(state.displayedFlags == 0x02)
+
+      await transport.holdReplies(for: .updateContact)
+      state.setCategory(.location, granted: true)
+      try await waitUntil("toggle write begins") {
+        await transport.heldReplyCount(for: .updateContact) == 1
       }
+      #expect(state.isSaving)
+      #expect(state.displayedFlags == 0x06)
+
+      state.deactivate()
+      #expect(!state.isSaving)
+
+      let updatedContact = makeChatContact(id: seededContact.id, radioID: radioID, flags: 0x0A)
+      try await offlineStore.saveContact(updatedContact)
+
+      state.activate()
+      await state.reload()
+      #expect(state.displayedFlags == 0x0A)
+      #expect(!state.isSaving)
+
+      await transport.releaseReplies(for: .updateContact)
+      try await waitUntil("held updateContact finishes") {
+        await transport.heldReplyCount(for: .updateContact) == 0
+      }
+      await Task.yield()
+      await Task.yield()
+
+      #expect(state.displayedFlags == 0x0A)
+      #expect(state.errorMessage == nil)
+      #expect(!state.isSaving)
+
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+    } catch {
+      await transport.releaseAllGates()
+      _ = await manager.disconnect(reason: .userInitiated)
+      container.shutdown()
+      throw error
     }
-
-    state.activate()
-    await state.reload()
-    #expect(state.displayedFlags == 0x02)
-
-    state.setCategory(.location, granted: true)
-    try await waitUntil("toggle write begins") { writeEntered }
-    #expect(state.isSaving)
-    #expect(state.displayedFlags == 0x06)
-
-    state.deactivate()
-    #expect(!state.isSaving)
-
-    try await persistence.saveContact(makeChatContact(id: contact.id, radioID: radioID, flags: 0x0A))
-
-    state.activate()
-    await state.reload()
-    #expect(state.displayedFlags == 0x0A)
-    #expect(!state.isSaving)
-
-    releaseWrite?.resume(returning: makeChatContact(id: contact.id, radioID: radioID, flags: 0x06))
-    await Task.yield()
-    await Task.yield()
-
-    #expect(state.displayedFlags == 0x0A)
-    #expect(state.errorMessage == nil)
-    #expect(!state.isSaving)
   }
 
   @Test

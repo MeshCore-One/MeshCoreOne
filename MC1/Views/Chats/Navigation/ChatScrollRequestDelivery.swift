@@ -2,6 +2,37 @@ import Foundation
 
 /// Route-matched consumption of a pending reaction-scroll request.
 enum ChatScrollRequestDelivery {
+  private enum ScrollDeliveryStep {
+    case consume
+    case awaitBake
+    case centeredLoad
+    case dropRequest
+    case loadOlder
+  }
+
+  @MainActor
+  private static func nextStep(
+    request: PendingScrollTarget,
+    timeline: ChatTimeline,
+    attemptedCenteredLoad: Bool,
+    hasCenteredLoader: Bool
+  ) -> ScrollDeliveryStep {
+    if timeline.itemIndexByID[request.messageID] != nil {
+      return .consume
+    }
+    if timeline.messagesByID[request.messageID] != nil {
+      return .awaitBake
+    }
+    let shouldUseCenteredLoad = request.deliveryMode == .centeredWindow || timeline.renderState.hasNewerMessages
+    if !attemptedCenteredLoad, shouldUseCenteredLoad, hasCenteredLoader {
+      return .centeredLoad
+    }
+    if attemptedCenteredLoad || !timeline.renderState.hasMoreMessages {
+      return .dropRequest
+    }
+    return .loadOlder
+  }
+
   /// Pages and bakes the target before consuming its request. A replaced or
   /// cancelled request cannot scroll a conversation after an await.
   @MainActor
@@ -51,31 +82,30 @@ enum ChatScrollRequestDelivery {
     var attemptedCenteredLoad = false
 
     while isCurrent() {
-      if timeline.itemIndexByID[request.messageID] != nil {
+      switch nextStep(
+        request: request,
+        timeline: timeline,
+        attemptedCenteredLoad: attemptedCenteredLoad,
+        hasCenteredLoader: loadTargetByID != nil
+      ) {
+      case .consume:
         return navigation.takePendingScrollTargetRequest(
           matchingKind: kind,
           conversationID: conversationID
         )
-      }
 
-      if timeline.messagesByID[request.messageID] != nil {
+      case .awaitBake:
         let baked = await timeline.awaitBakedItem(
           id: request.messageID,
           coordinator: coordinator,
           canContinue: isCurrent
         )
         guard isCurrent() else { return nil }
-        if baked || timeline.messagesByID[request.messageID] == nil {
-          continue
-        }
-        return nil
-      }
+        guard baked || timeline.messagesByID[request.messageID] == nil else { return nil }
 
-      let shouldUseCenteredLoad = request.deliveryMode == .centeredWindow || timeline.renderState.hasNewerMessages
-      if !attemptedCenteredLoad,
-         shouldUseCenteredLoad,
-         let loadTargetByID {
+      case .centeredLoad:
         attemptedCenteredLoad = true
+        guard let loadTargetByID else { continue }
         let outcome = await loadTargetByID(request.messageID)
         guard isCurrent() else { return nil }
         switch outcome {
@@ -90,40 +120,28 @@ enum ChatScrollRequestDelivery {
         case .cancelled:
           return nil
         }
-      }
 
-      if attemptedCenteredLoad {
+      case .dropRequest:
         _ = navigation.takePendingScrollTargetRequest(
           matchingKind: kind,
           conversationID: conversationID
         )
         return nil
-      }
 
-      guard timeline.renderState.hasMoreMessages else {
-        _ = navigation.takePendingScrollTargetRequest(
-          matchingKind: kind,
-          conversationID: conversationID
-        )
-        return nil
+      case .loadOlder:
+        // Hidden reaction rows still advance the persisted paging offset.
+        let fetchedCount = timeline.renderState.totalFetchedCount
+        await loadOlder()
+        guard isCurrent() else { return nil }
+        let targetPresent = timeline.itemIndexByID[request.messageID] != nil
+          || timeline.messagesByID[request.messageID] != nil
+        if timeline.renderState.totalFetchedCount > fetchedCount
+          || !timeline.renderState.hasMoreMessages
+          || targetPresent {
+          continue
+        }
+        await coordinator.waitForHonorableScrollRender(messageID: request.messageID)
       }
-
-      // Hidden reaction rows still advance the persisted paging offset.
-      let fetchedCount = timeline.renderState.totalFetchedCount
-      await loadOlder()
-      guard isCurrent() else { return nil }
-      let targetPresent = timeline.itemIndexByID[request.messageID] != nil
-        || timeline.messagesByID[request.messageID] != nil
-      if timeline.renderState.totalFetchedCount > fetchedCount
-        || !timeline.renderState.hasMoreMessages
-        || targetPresent {
-        continue
-      }
-
-      // This page made no progress, the target is still absent, and history
-      // remains. Wait for a later page or for that id to be indexed.
-      await coordinator.waitForHonorableScrollRender(messageID: request.messageID)
-      guard isCurrent() else { return nil }
     }
     return nil
   }

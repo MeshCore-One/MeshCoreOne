@@ -3,7 +3,7 @@ use crate::error::{AppRes, CmdOut, Cx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandHandle;
-use crate::send_queue::{QueuedChannelItem, enqueue_err_to_session, is_transport_error};
+use crate::send_queue::{QueuedChannelItem, enqueue_err_to_session};
 use crate::types::{
     CHANNEL_DATA_MIN_FIRMWARE_VERSION, EngineEffect, FLOOD_SCOPE_MIN_FIRMWARE_VERSION,
     UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION,
@@ -17,7 +17,7 @@ use mc1_store::backup::dto::{ChannelDto, MessageDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::ChannelFloodScope;
-use mc1_store::store::messages::{MESSAGE_STATUS_PENDING, MESSAGE_STATUS_SENT};
+use mc1_store::store::messages::MESSAGE_STATUS_SENT;
 use meshcore::{Command, ErrorCode, FloodScopeKey, derive_scope_key};
 use tracing::Level;
 
@@ -86,6 +86,88 @@ fn resolve_channel_flood_scope(channel: &ChannelDto, fw: u8) -> Option<FloodScop
     }
 }
 
+struct PreparedChannelPayload {
+    wire_ts: u32,
+    timestamp_updated: bool,
+    payload: ChannelPayload,
+    updated_dedup_key: Option<String>,
+}
+
+fn prepare_outgoing_channel_payload(
+    item: &QueuedChannelItem,
+    msg: MessageDto,
+    fw: u8,
+    self_name: &str,
+    bumps: i64,
+    now_unix: u32,
+) -> Option<PreparedChannelPayload> {
+    let initial_ts = msg.timestamp;
+    let transport = resolve_outgoing_channel_transport(
+        item.channel_index,
+        &msg,
+        item.local_node_name.as_deref(),
+    );
+    let is_mesh_seq = transport == MessageTransport::ChannelDataMeshSeq
+        && fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION;
+    let wire_ts = if bumps > 1 {
+        initial_ts
+    } else if item.is_resend && is_mesh_seq && now_unix == initial_ts {
+        now_unix.wrapping_add(1)
+    } else {
+        now_unix
+    };
+    let sender = msg
+        .sender_node_name
+        .as_deref()
+        .or(item.local_node_name.as_deref());
+    let datagram = if transport != MessageTransport::Text && fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
+    {
+        classify_channel_datagram_for_transport(transport, &msg.text, wire_ts, None, sender)
+    } else {
+        None
+    };
+    let (payload, updated_dedup_key, is_datagram) = match datagram {
+        Some((data_type, payload)) => {
+            if payload.len() > MAXIMUM_CHANNEL_DATA_BYTES {
+                return None;
+            }
+            let updated_dedup_key = crate::sync_inbound_extras::channel_datagram_dedup_key(
+                item.channel_index,
+                data_type,
+                &payload,
+            )
+            .filter(|dk| msg.deduplication_key.as_deref() != Some(dk.as_str()));
+            (
+                ChannelPayload::Datagram { data_type, payload },
+                updated_dedup_key,
+                true,
+            )
+        }
+        None => {
+            if (transport == MessageTransport::ChannelDataMcoImage
+                && fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION)
+                || msg.text.len() > max_channel_text_bytes(self_name)
+            {
+                return None;
+            }
+            (
+                ChannelPayload::Text {
+                    text: msg.text,
+                    timestamp: wire_ts,
+                },
+                None,
+                false,
+            )
+        }
+    };
+    Some(PreparedChannelPayload {
+        wire_ts,
+        timestamp_updated: wire_ts != initial_ts || (bumps > 1 && is_datagram),
+        payload,
+        updated_dedup_key,
+    })
+}
+
 impl AppEngine {
     pub(crate) fn try_start_next_channel_send(&mut self, cx: &mut Cx) -> AppRes {
         if !self.is_connection_ready() {
@@ -95,7 +177,7 @@ impl AppEngine {
             let Some((radio_id, fw, self_name, mut item)) = self.active.as_mut().and_then(|a| {
                 let name = a.node_name().to_owned();
                 let q = &mut a.send_queue;
-                if q.active_channel.is_some() || q.channel_park_until.is_some() {
+                if q.active_channel.is_some() {
                     return None;
                 }
                 Some((
@@ -131,39 +213,14 @@ impl AppEngine {
                 self.store.delete_pending_send(ps_id)?;
                 continue;
             };
-            let initial_ts = msg.timestamp;
-            let transport = resolve_outgoing_channel_transport(
-                item.channel_index,
-                &msg,
-                item.local_node_name.as_deref(),
-            );
-            let is_mesh_seq = transport == MessageTransport::ChannelDataMeshSeq
-                && fw >= CHANNEL_DATA_MIN_FIRMWARE_VERSION;
-            let wire_ts = if bumps > 1 {
-                initial_ts
-            } else if item.is_resend && is_mesh_seq && cx.clock.unix.0 == initial_ts {
-                cx.clock.unix.0.wrapping_add(1)
-            } else {
-                cx.clock.unix.0
-            };
-            let datagram = classify_outgoing_channel_datagram(
-                item.channel_index,
+            let Some(prepared) = prepare_outgoing_channel_payload(
+                &item,
+                msg,
                 fw,
-                &msg,
-                item.local_node_name.as_deref(),
-                wire_ts,
-            );
-            let invalid = match &datagram {
-                Some((_, p)) => {
-                    fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION || p.len() > MAXIMUM_CHANNEL_DATA_BYTES
-                }
-                None => {
-                    (transport == MessageTransport::ChannelDataMcoImage
-                        && fw < CHANNEL_DATA_MIN_FIRMWARE_VERSION)
-                        || msg.text.len() > max_channel_text_bytes(&self_name)
-                }
-            };
-            if invalid {
+                &self_name,
+                bumps,
+                cx.clock.unix.0,
+            ) else {
                 self.delete_pending_send_and_fail_if_orphaned(
                     ps_id,
                     item.message_id,
@@ -171,22 +228,15 @@ impl AppEngine {
                     cx.fx,
                 )?;
                 continue;
-            }
-            if let Some((dt, ref df)) = datagram
-                && let Some(dedup_key) = crate::sync_inbound_extras::channel_datagram_dedup_key(
-                    item.channel_index,
-                    dt,
-                    df,
-                )
-                && msg.deduplication_key.as_deref() != Some(dedup_key.as_str())
-            {
+            };
+            if let Some(dedup_key) = prepared.updated_dedup_key.as_deref() {
                 self.store
-                    .update_message_deduplication_key(item.message_id, &dedup_key)?;
+                    .update_message_deduplication_key(item.message_id, dedup_key)?;
             }
             if bumps == 1 {
                 if item.is_resend {
                     self.store
-                        .prepare_channel_message_resend(item.message_id, wire_ts)?;
+                        .prepare_channel_message_resend(item.message_id, prepared.wire_ts)?;
                     cx.fx.push(EngineEffect::Push(
                         crate::types::PushEvent::HeardRepeatRecorded {
                             message_id: item.message_id,
@@ -195,32 +245,12 @@ impl AppEngine {
                     ));
                 } else {
                     self.store
-                        .update_message_timestamp(item.message_id, wire_ts)?;
-                    if wire_ts != initial_ts
-                        && let Some((dt, ref df)) = datagram
-                    {
-                        let mut updated = msg.clone();
-                        updated.timestamp = wire_ts;
-                        self.harvest_datagram_paths(
-                            radio_id,
-                            &updated,
-                            dt,
-                            df,
-                            f64::from(wire_ts),
-                            cx.fx,
-                        )?;
-                    }
+                        .update_message_timestamp(item.message_id, prepared.wire_ts)?;
                 }
             }
             let ch = ActiveChannelSend {
-                timestamp_updated: wire_ts != initial_ts || (bumps > 1 && datagram.is_some()),
-                payload: match datagram {
-                    Some((data_type, payload)) => ChannelPayload::Datagram { data_type, payload },
-                    None => ChannelPayload::Text {
-                        text: msg.text,
-                        timestamp: wire_ts,
-                    },
-                },
+                timestamp_updated: prepared.timestamp_updated,
+                payload: prepared.payload,
                 item,
                 channel_id: channel.id,
                 flood_scope: resolve_channel_flood_scope(&channel, fw),
@@ -332,7 +362,33 @@ impl AppEngine {
         }
         self.try_start_next_channel_send(cx)
     }
+}
 
+enum ChannelSubmitErrorKind {
+    TxPacketPoolExhausted,
+    Terminal,
+}
+
+fn classify_channel_submit_error(
+    is_datagram: bool,
+    channel_index: u8,
+    max_channels: Option<u8>,
+    err: &SessionError,
+) -> ChannelSubmitErrorKind {
+    let pool_exhausted = if is_datagram {
+        matches!(err, SessionError::DeviceError { code } if *code == ErrorCode::TableFull.as_byte())
+    } else {
+        max_channels.is_some_and(|max| channel_index < max)
+            && matches!(err, SessionError::DeviceError { code } if *code == ErrorCode::NotFound.as_byte())
+    };
+    if pool_exhausted {
+        ChannelSubmitErrorKind::TxPacketPoolExhausted
+    } else {
+        ChannelSubmitErrorKind::Terminal
+    }
+}
+
+impl AppEngine {
     fn handle_channel_submit_error(
         &mut self,
         mut ch: ActiveChannelSend,
@@ -340,45 +396,21 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let is_datagram = matches!(ch.payload, ChannelPayload::Datagram { .. });
-        let retryable_pool_err = if is_datagram {
-            matches!(err, SessionError::DeviceError { code } if code == ErrorCode::TableFull.as_byte())
-        } else {
-            let valid_slot = self
-                .active
-                .as_ref()
-                .is_some_and(|a| ch.item.channel_index < a.max_channels);
-            valid_slot
-                && matches!(err, SessionError::DeviceError { code } if code == ErrorCode::NotFound.as_byte())
-        };
-        if retryable_pool_err {
-            if let Some(dl) =
-                self.next_pool_backoff(&mut ch.pool_backoff_retries, cx.clock.monotonic)
-            {
-                ch.pool_backoff_deadline = Some(dl);
-                if let Some(a) = self.active.as_mut() {
-                    a.send_queue.active_channel = Some(Box::new(ch));
-                }
-                return Ok(());
-            }
-        } else if is_transport_error(&err) {
-            if self
-                .store
-                .fetch_pending_sends_for_message(ch.item.message_id)?
-                .iter()
-                .any(|r| r.id == ch.item.pending_send_id)
-            {
-                let _ = self
-                    .store
-                    .update_message_status_unless_delivered_with_reaction(
-                        ch.item.message_id,
-                        MESSAGE_STATUS_PENDING,
-                    )?;
-                if let Some(a) = self.active.as_mut() {
-                    a.send_queue.channel_queue.push_front(ch.item);
-                    a.send_queue.channel_park_until = Some(Self::park_deadline_from(cx.clock));
+        let max_channels = self.active.as_ref().map(|a| a.max_channels);
+        match classify_channel_submit_error(is_datagram, ch.item.channel_index, max_channels, &err)
+        {
+            ChannelSubmitErrorKind::TxPacketPoolExhausted => {
+                if let Some(dl) =
+                    self.next_pool_backoff(&mut ch.pool_backoff_retries, cx.clock.monotonic)
+                {
+                    ch.pool_backoff_deadline = Some(dl);
+                    if let Some(a) = self.active.as_mut() {
+                        a.send_queue.active_channel = Some(Box::new(ch));
+                    }
+                    return Ok(());
                 }
             }
-            return Ok(());
+            ChannelSubmitErrorKind::Terminal => {}
         }
         self.delete_pending_send_and_fail_if_orphaned(
             ch.item.pending_send_id,
@@ -403,14 +435,6 @@ impl AppEngine {
                 .map(|b| *b)
         }) {
             return self.submit_channel_send(ch, cx);
-        }
-        if self.active.as_mut().is_some_and(|a| {
-            a.send_queue
-                .channel_park_until
-                .take_if(|dl| cx.clock.monotonic >= *dl)
-                .is_some()
-        }) {
-            self.try_start_next_channel_send(cx)?;
         }
         Ok(())
     }

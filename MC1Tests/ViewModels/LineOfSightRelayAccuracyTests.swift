@@ -1,6 +1,7 @@
 import CoreLocation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Line of Sight relay accuracy")
@@ -105,7 +106,7 @@ struct LineOfSightRelayAccuracyTests {
     let result = RFCalculator.analyzePath(
       elevationProfile: profile, pointAHeightMeters: 7, pointBHeightMeters: 7, frequencyMHz: 906, refractionK: 1
     )
-    model.setAnalysisStatusForTesting(result)
+    model.analysisStatus = .result(result)
 
     model.addRepeater()
 
@@ -143,7 +144,7 @@ struct LineOfSightRelayAccuracyTests {
     let model = LineOfSightViewModel(elevationService: service)
     model.pointA = SelectedPoint(coordinate: profile[0].coordinate, contact: nil, groundElevation: profile[0].elevation)
     model.pointB = SelectedPoint(coordinate: profile[profile.count - 1].coordinate, contact: nil, groundElevation: profile[profile.count - 1].elevation)
-    model.setElevationProfileForTesting(profile)
+    model.elevationProfile = profile
     return model
   }
 

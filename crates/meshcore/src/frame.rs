@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 use crate::WireError;
 
 pub const MAX_FRAME_PAYLOAD_LEN: usize = 176;
+pub const LEGACY_MAX_FRAME_PAYLOAD_LEN: usize = 172;
+pub const LOG_RX_DATA_HEADER_LEN: usize = 3;
 
 pub fn encode_outbound_frame(payload: &[u8]) -> Result<Vec<u8>, WireError> {
     let len = payload.len();

@@ -17,7 +17,6 @@ extension ChatViewModel.Dependencies {
     connectionState: @escaping @MainActor () -> DeviceConnectionState = { .disconnected },
     connectedDevice: @escaping @MainActor () -> DeviceDTO? = { nil },
     currentRadioID: @escaping @MainActor () -> UUID? = { nil },
-    chatSendQueueService: @escaping @MainActor () -> ChatSendQueueService? = { nil },
     inlineImageDimensionsStore: @escaping @MainActor () -> InlineImageDimensionsStore? = { nil },
     prefetchDataStore: @escaping @MainActor () -> DataStore? = { nil }
   ) -> Self {
@@ -32,7 +31,6 @@ extension ChatViewModel.Dependencies {
       connectionState: connectionState,
       connectedDevice: connectedDevice,
       currentRadioID: currentRadioID,
-      chatSendQueueService: chatSendQueueService,
       inlineImageDimensionsStore: inlineImageDimensionsStore,
       prefetchDataStore: prefetchDataStore
     )
@@ -49,5 +47,29 @@ extension ChatViewModel {
       chatCoordinatorRegistry: nil,
       conversation: nil
     )
+  }
+}
+
+extension ConversationListViewModel.Dependencies {
+  static func testDefaults(
+    dataStore: @escaping @MainActor () -> DataStore? = { nil },
+    notificationService: @escaping @MainActor () -> NotificationService? = { nil },
+    syncCoordinator: @escaping @MainActor () -> SyncCoordinator? = { nil },
+    connectionState: @escaping @MainActor () -> DeviceConnectionState = { .disconnected },
+    currentRadioID: @escaping @MainActor () -> UUID? = { nil }
+  ) -> Self {
+    ConversationListViewModel.Dependencies(
+      dataStore: dataStore,
+      notificationService: notificationService,
+      syncCoordinator: syncCoordinator,
+      connectionState: connectionState,
+      currentRadioID: currentRadioID
+    )
+  }
+}
+
+extension ConversationListViewModel {
+  func configureForTesting(dependencies: ConversationListViewModel.Dependencies) {
+    configure(dependencies: dependencies)
   }
 }

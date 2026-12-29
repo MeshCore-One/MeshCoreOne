@@ -46,8 +46,8 @@ final class ContactDetailState {
   var cropRequest: AvatarCropRequest?
   private(set) var isEnded = false
   private(set) var rendererID: UUID?
-  @ObservationIgnored private(set) var rendererRevision = 0
-  @ObservationIgnored private var mountedRenderers: [UUID] = []
+  @ObservationIgnored private(set) var containerSwapEpoch = 0
+  @ObservationIgnored private var overlappingViewInstances: [UUID] = []
 
   @ObservationIgnored private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
   @ObservationIgnored private var dataStoreProvider: @MainActor () -> PersistenceStore? = { nil }
@@ -68,12 +68,8 @@ final class ContactDetailState {
   @ObservationIgnored var avatarOperationID: UUID?
   @ObservationIgnored var avatarOperationIsWrite = false
   @ObservationIgnored var avatarTask: Task<Void, Never>?
-  #if DEBUG
-    @ObservationIgnored var beforeCommandForTesting: (@MainActor (BusyOperation) async throws -> Void)?
-    @ObservationIgnored var operationContextForTesting: OperationContext?
-  #endif
 
-  var hasPresentationOwnership: Bool {
+  var isStillPresentedRoute: Bool {
     !isEnded && isCurrentPresentation()
   }
 
@@ -82,19 +78,19 @@ final class ContactDetailState {
   }
 
   var contactService: ContactService? {
-    hasPresentationOwnership ? contactServiceProvider() : nil
+    isStillPresentedRoute ? contactServiceProvider() : nil
   }
 
   var dataStore: PersistenceStore? {
-    hasPresentationOwnership ? dataStoreProvider() : nil
+    isStillPresentedRoute ? dataStoreProvider() : nil
   }
 
   var notificationService: NotificationService? {
-    hasPresentationOwnership ? notificationServiceProvider() : nil
+    isStillPresentedRoute ? notificationServiceProvider() : nil
   }
 
   var connectedDevice: DeviceDTO? {
-    hasPresentationOwnership ? connectedDeviceProvider() : nil
+    isStillPresentedRoute ? connectedDeviceProvider() : nil
   }
 
   var contactTypeLabel: String {
@@ -102,10 +98,7 @@ final class ContactDetailState {
   }
 
   var operationContext: OperationContext {
-    #if DEBUG
-      if let operationContextForTesting { return operationContextForTesting }
-    #endif
-    return OperationContext(servicesVersion: appState?.servicesVersion, radioID: appState?.connectedDevice?.radioID)
+    OperationContext(servicesVersion: appState?.servicesVersion, radioID: appState?.connectedDevice?.radioID)
   }
 
   var isVContact: Bool {
@@ -166,7 +159,7 @@ final class ContactDetailState {
 
   func setActive(_ active: Bool, appState: AppState) {
     reconcileOperationContext()
-    guard hasPresentationOwnership, isActive != active || (active && activityServicesVersion != appState.servicesVersion) else { return }
+    guard isStillPresentedRoute, isActive != active || (active && activityServicesVersion != appState.servicesVersion) else { return }
     isActive = active
     activityTask?.cancel()
     activityTask = nil
@@ -207,47 +200,47 @@ final class ContactDetailState {
   }
 
   func updateContact(_ contact: ContactDTO) {
-    guard hasPresentationOwnership, contact.id == currentContact.id else { return }
+    guard isStillPresentedRoute, contact.id == currentContact.id else { return }
     currentContact = contact
   }
 
   func accepts(_ context: OperationContext) -> Bool {
-    hasPresentationOwnership && !Task.isCancelled && operationContext == context
+    isStillPresentedRoute && !Task.isCancelled && operationContext == context
   }
 
   func close() {
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     onClose()
   }
 
   func didClearMessages() {
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     onClearMessages()
     close()
   }
 
-  func prepareRenderer(revision: Int) {
-    guard hasPresentationOwnership, rendererRevision != revision else { return }
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    guard isStillPresentedRoute, containerSwapEpoch != epoch else { return }
+    containerSwapEpoch = epoch
     invalidateRenderer()
   }
 
-  func mountRenderer(_ id: UUID, revision: Int = 0) {
-    guard hasPresentationOwnership, rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
-    mountedRenderers.append(id)
+  func registerActiveViewInstance(_ id: UUID, epoch: Int = 0) {
+    guard isStillPresentedRoute, containerSwapEpoch == epoch else { return }
+    overlappingViewInstances.removeAll { $0 == id }
+    overlappingViewInstances.append(id)
     rendererID = id
   }
 
-  func unmountRenderer(_ id: UUID, revision: Int = 0) {
-    guard rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
+  func unregisterViewInstance(_ id: UUID, epoch: Int = 0) {
+    guard containerSwapEpoch == epoch else { return }
+    overlappingViewInstances.removeAll { $0 == id }
     // Recover the remaining mounted renderer because native navigation can briefly overlap renderers.
-    if rendererID == id { rendererID = mountedRenderers.last }
+    if rendererID == id { rendererID = overlappingViewInstances.last }
   }
 
   func invalidateRenderer() {
-    mountedRenderers = []
+    overlappingViewInstances = []
     rendererID = nil
   }
 

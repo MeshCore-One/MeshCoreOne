@@ -201,7 +201,7 @@ private struct MyDeviceSection: View {
       ? RadioPresets.matchingRepeatPreset(frequencyKHz: device.frequency)
       : RadioPresets.resolvedPreset(
         frequencyKHz: device.frequency,
-        bandwidthKHz: device.bandwidth,
+        bandwidthHz: device.bandwidth,
         spreadingFactor: device.spreadingFactor,
         codingRate: device.codingRate,
         preferredID: device.appliedRadioPresetID,

@@ -38,24 +38,17 @@ struct SendAdvertIntentTests {
   // MARK: - Error mapping
 
   @Test func `map to intent error routes every case`() {
-    #expect(Self.tag(SendAdvertIntent.mapToIntentError(.notConnected)) == "notConnected")
-    #expect(Self.tag(SendAdvertIntent.mapToIntentError(.sendFailed)) == "advertFailed")
-    #expect(Self.tag(SendAdvertIntent.mapToIntentError(.invalidResponse)) == "advertFailed")
+    #expect(Self.tag(SendAdvertIntent.mapToIntentError(MeshCoreError.notConnected)) == "notConnected")
 
-    let mapped = SendAdvertIntent.mapToIntentError(.sessionError(.timeout))
+    let mapped = SendAdvertIntent.mapToIntentError(MeshCoreError.timeout)
     #expect(Self.tag(mapped) == "sessionError")
     #expect(mapped.errorDescription == L10n.Localizable.Error.MeshCore.timeout)
   }
 
   @Test func `general error mapping never leaks raw errors`() {
-    // An AdvertisementError routes through the typed, exhaustive mapper.
-    #expect(Self.tag(SendAdvertIntent.mapToIntentError(AdvertisementError.notConnected as Error)) == "notConnected")
-    // A MeshCoreError the service forwards becomes a localized session error.
+    #expect(Self.tag(SendAdvertIntent.mapToIntentError(MeshCoreError.notConnected as Error)) == "notConnected")
     #expect(Self.tag(SendAdvertIntent.mapToIntentError(MeshCoreError.timeout as Error)) == "sessionError")
-    // A raw transport error the service does not rewrap still maps, so Siri
-    // never speaks it verbatim.
     #expect(Self.tag(SendAdvertIntent.mapToIntentError(Self.UnmappedError())) == "advertFailed")
-    // An already-localized IntentError passes through unchanged.
     #expect(Self.tag(SendAdvertIntent.mapToIntentError(IntentError.messageTooLong as Error)) == "messageTooLong")
   }
 
@@ -112,7 +105,7 @@ struct SendAdvertIntentTests {
     do {
       try await appState.sendSelfAdvert(flood: false)
       Issue.record("expected sendSelfAdvert to throw while disconnected")
-    } catch let error as AdvertisementError {
+    } catch let error as MeshCoreError {
       guard case .notConnected = error else {
         Issue.record("expected .notConnected, got \(error)")
         return

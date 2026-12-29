@@ -386,7 +386,6 @@ class AndroidRustRuntimeControllerTest {
                     TRANSPORT_ID.toFfiBytes(),
                     method,
                     null,
-                    false,
                     host.nowMonotonicMs(),
                     host.nowUnixSecs(),
                 )
@@ -402,7 +401,6 @@ class AndroidRustRuntimeControllerTest {
                         TRANSPORT_ID.toFfiBytes(),
                         method,
                         null,
-                        false,
                         host.nowMonotonicMs(),
                         host.nowUnixSecs(),
                     )

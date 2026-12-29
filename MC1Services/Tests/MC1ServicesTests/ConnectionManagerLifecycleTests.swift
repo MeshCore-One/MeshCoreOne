@@ -1,6 +1,7 @@
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 
@@ -206,7 +207,6 @@ struct ConnectionManagerLifecycleTests {
       }
       #expect(distinctStates == [.connecting, .connected, .syncing, .ready])
       #expect(manager.connectionState == .ready)
-      #expect(manager.simulatorMode.isConnected)
       #expect(manager.wasSimulatorConnection)
       #expect(snapshot.device.id == MockDataProvider.simulatorDeviceID)
       #expect(manager.connectedDevice?.id == MockDataProvider.simulatorDeviceID)
@@ -218,7 +218,6 @@ struct ConnectionManagerLifecycleTests {
 
       let receipt = await manager.disconnect(reason: .userInitiated)
       #expect(manager.isCurrent(receipt))
-      #expect(!manager.simulatorMode.isConnected)
       #expect(manager.connectionState == .disconnected)
       #expect(manager.connectedDevice == nil)
       #expect(manager.services == nil)
@@ -257,7 +256,6 @@ struct ConnectionManagerLifecycleTests {
       #expect(recoveredGeneration != initialGeneration)
       #expect(lostReceipts.isEmpty)
 
-      manager.testWiFiReconnectCooldown = 60
       await harness.wifiTransport.setConnectError(WiFiTransportError.connectionFailed("Unreachable"))
       await harness.wifiTransport.simulateSocketDrop()
 

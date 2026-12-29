@@ -303,7 +303,11 @@ class CLICompletionEngineTest {
         val sensor = engine.completions("", isLocal = false, includeSessionCommands = false, CliRemoteTarget.SENSOR)
         assertFalse(sensor.contains("room.post"))
         assertFalse(sensor.contains("discover.neighbors"))
-        assertFalse(sensor.contains("region"))
+        assertFalse(sensor.contains("neighbors"))
+        assertTrue(sensor.contains("region"))
+        assertTrue(sensor.contains("io"))
+        assertTrue(sensor.contains("poweroff"))
+        assertTrue(sensor.contains("shutdown"))
     }
 
     @Test

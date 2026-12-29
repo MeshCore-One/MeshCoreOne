@@ -5,32 +5,21 @@ use crate::channel_slots::{
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, query_all, query_opt};
 use crate::error::StorageError;
-use crate::store::{
-    TextRulesOverride, blob_uuid, check_opt_finite, text_rules::parse_opt_override,
-};
+use crate::store::{blob_uuid, check_opt_finite};
 use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::ChannelSecret;
 use rusqlite::{Connection, Row, Transaction, params};
 
 pub(crate) const CHANNEL_SELECT_COLS: &str = "id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value";
 
-const CHANNEL_SELECT_COLS_WITH_LOCAL: &str = "id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, text_rules_override";
-
-const INSERT_CHANNEL_DEFAULT_SQL: &str = "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, text_rules_override) VALUES (?1,?2,?3,?4,?5,1,NULL,0,0,?6,0,NULL,'inherit',NULL);";
-
-fn map_channel_with_local_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
-    let mut channel = map_channel_row(row)?;
-    let ovr: Option<String> = row.get(13)?;
-    channel.text_rules_override = parse_opt_override(ovr);
-    Ok(channel)
-}
+const INSERT_CHANNEL_DEFAULT_SQL: &str = "INSERT INTO channels (id, radio_id, channel_index, name, secret, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value) VALUES (?1,?2,?3,?4,?5,1,NULL,0,0,?6,0,NULL,'inherit');";
 
 pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
     crate::db::row_dto!(row => ChannelDto {
         id: u 0, radio_id: u 1, index: g 2, name: g 3, secret: g 4, is_enabled: g 5,
         last_message_date: g 6, unread_count: g 7, unread_mention_count: g 8,
         notification_level: g 9, is_pinned: g 10, region_scope: g 11,
-        flood_scope_mode_raw_value: g 12, text_rules_override = TextRulesOverride::Inherit,
+        flood_scope_mode_raw_value: g 12,
     })
 }
 
@@ -63,18 +52,16 @@ fn fetch_channel_opt(
     where_clause: &str,
     params: impl rusqlite::Params,
 ) -> Result<Option<ChannelDto>, StorageError> {
-    let sql = format!(
-        "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE {where_clause} LIMIT 1;"
-    );
-    store.with_read(|conn| query_opt(conn, &sql, params, map_channel_with_local_row))
+    let sql = format!("SELECT {CHANNEL_SELECT_COLS} FROM channels WHERE {where_clause} LIMIT 1;");
+    store.with_read(|conn| query_opt(conn, &sql, params, map_channel_row))
 }
 
 impl SqliteStore {
     pub fn fetch_channels(&self, radio_id: UuidBytes) -> Result<Vec<ChannelDto>, StorageError> {
         let sql = format!(
-            "SELECT {CHANNEL_SELECT_COLS_WITH_LOCAL} FROM channels WHERE radio_id = ?1 ORDER BY channel_index ASC;"
+            "SELECT {CHANNEL_SELECT_COLS} FROM channels WHERE radio_id = ?1 ORDER BY channel_index ASC;"
         );
-        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_with_local_row))
+        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_row))
     }
 
     pub fn fetch_channel_by_index(
@@ -151,7 +138,7 @@ impl SqliteStore {
                         delete_channel_recently_blocked_tx(tx, &radio_id, &id.0)?;
                         let new_id = new_uuid_v4()?;
                         tx.execute(
-                            "UPDATE channels SET id = ?6, last_message_date = NULL, unread_count = 0, unread_mention_count = 0, notification_level = ?2, is_pinned = 0, flood_scope_mode_raw_value = 'inherit', region_scope = NULL, is_enabled = 1, name = ?3, secret = ?4, text_rules_override = NULL WHERE id = ?1 AND radio_id = ?5;",
+                            "UPDATE channels SET id = ?6, last_message_date = NULL, unread_count = 0, unread_mention_count = 0, notification_level = ?2, is_pinned = 0, flood_scope_mode_raw_value = 'inherit', region_scope = NULL, is_enabled = 1, name = ?3, secret = ?4 WHERE id = ?1 AND radio_id = ?5;",
                             params![&id.0[..], NOTIFICATION_LEVEL_ALL, name, secret.as_slice(), &radio_id[..], &new_id[..]],
                         )?;
                     }

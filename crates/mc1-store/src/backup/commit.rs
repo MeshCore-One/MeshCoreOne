@@ -253,11 +253,17 @@ impl<'tx> IdResolver<'tx> {
             .optional()?)
     }
 
-    fn opt_owner(&mut self, id: &UuidBytes) -> Result<Option<Option<UuidBytes>>, BackupError> {
+    fn opt_owner(&mut self, id: &UuidBytes) -> Result<OptOwnerLookup, BackupError> {
         let stmt = self.owner.as_mut().ok_or(BackupError::CorruptedManifest)?;
-        Ok(stmt
-            .query_row([&id[..]], |r| crate::db::opt_blob_uuid(r, 0))
-            .optional()?)
+        Ok(
+            match stmt
+                .query_row([&id[..]], |r| crate::db::opt_blob_uuid(r, 0))
+                .optional()?
+            {
+                Some(existing) => OptOwnerLookup::Present(existing),
+                None => OptOwnerLookup::Missing,
+            },
+        )
     }
 
     fn resolve_owned(
@@ -278,11 +284,18 @@ impl<'tx> IdResolver<'tx> {
         expected_owner: Option<UuidBytes>,
     ) -> Result<OwnedIdResolution, BackupError> {
         match self.opt_owner(&id)? {
-            Some(existing) if existing == expected_owner => Ok(OwnedIdResolution::SameOwner),
-            Some(_) => Ok(OwnedIdResolution::Use(self.remint()?)),
-            None => Ok(OwnedIdResolution::Use(id)),
+            OptOwnerLookup::Present(existing) if existing == expected_owner => {
+                Ok(OwnedIdResolution::SameOwner)
+            }
+            OptOwnerLookup::Present(_) => Ok(OwnedIdResolution::Use(self.remint()?)),
+            OptOwnerLookup::Missing => Ok(OwnedIdResolution::Use(id)),
         }
     }
+}
+
+enum OptOwnerLookup {
+    Missing,
+    Present(Option<UuidBytes>),
 }
 
 fn remap_msg_target(
@@ -629,8 +642,8 @@ fn commit_sessions(
     ctx: &mut CommitCtx<'_>,
 ) -> Result<(HashMap<UuidBytes, UuidBytes>, HashSet<UuidBytes>), BackupError> {
     let ins_sql = format!(
-        "INSERT INTO main.remote_node_sessions ({SESSION_SELECT_COLS}, text_rules_override)
-         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date, NULL
+        "INSERT INTO main.remote_node_sessions ({SESSION_SELECT_COLS})
+         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date
          FROM staging.remote_node_sessions WHERE rowid = ?1
          ON CONFLICT(radio_id, public_key) DO NOTHING;"
     );
@@ -713,8 +726,8 @@ fn commit_contacts_and_avatars(
     let v_keys = v_contact_keys_by_radio(tx)?;
     let avatar_winners = load_avatar_winners(tx)?;
     let ins_sql = format!(
-        "INSERT INTO main.contacts ({CONTACT_SELECT_COLS}, text_rules_override)
-         SELECT ?6, ?2, public_key, name, type_raw_value, ?3, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, ?4, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, ?5, my_node_firmware_version, NULL
+        "INSERT INTO main.contacts ({CONTACT_SELECT_COLS})
+         SELECT ?6, ?2, public_key, name, type_raw_value, ?3, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, ?4, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, ?5, my_node_firmware_version
          FROM staging.contacts WHERE rowid = ?1
          ON CONFLICT(radio_id, public_key) DO NOTHING;"
     );
@@ -953,7 +966,7 @@ fn commit_channels_and_dropped(
 
     let mut upd = tx.prepare("UPDATE main.channels SET last_message_date = ?2, unread_count = ?3, unread_mention_count = ?4, notification_level = ?5, is_pinned = ?6, flood_scope_mode_raw_value = ?7, region_scope = ?8 WHERE id = ?1;")?;
     let ins_sql = format!(
-        "INSERT INTO main.channels ({CHANNEL_SELECT_COLS}, text_rules_override) SELECT ?1, ?2, ?3, name, ?5, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, NULL FROM staging.channels WHERE rowid = ?4;"
+        "INSERT INTO main.channels ({CHANNEL_SELECT_COLS}) SELECT ?1, ?2, ?3, name, ?5, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value FROM staging.channels WHERE rowid = ?4;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
 
@@ -1086,6 +1099,43 @@ struct CommitMessagesOutput {
     channel_max_dates: HashMap<(UuidBytes, u8), f64>,
 }
 
+struct VisibleSortDateCandidate<'a> {
+    cid: Option<UuidBytes>,
+    ch_idx: Option<u8>,
+    rid: UuidBytes,
+    has_reaction_target: bool,
+    text: &'a str,
+    dir: i64,
+    status: i64,
+    sort_date: f64,
+}
+
+fn record_visible_message_sort_date(
+    out: &mut CommitMessagesOutput,
+    candidate: VisibleSortDateCandidate<'_>,
+) {
+    let is_dm = candidate.ch_idx.is_none();
+    if crate::store::reactions::is_hidden_reaction_row(
+        candidate.has_reaction_target,
+        candidate.text,
+        candidate.dir,
+        candidate.status,
+        is_dm,
+    ) {
+        return;
+    }
+    if let Some(c) = candidate.cid {
+        bump_max_date(&mut out.contact_max_dates, c, candidate.sort_date);
+    }
+    if let Some(cidx) = candidate.ch_idx {
+        bump_max_date(
+            &mut out.channel_max_dates,
+            (candidate.rid, cidx),
+            candidate.sort_date,
+        );
+    }
+}
+
 fn commit_messages(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
@@ -1129,7 +1179,7 @@ fn commit_messages(
 
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, contact_id, channel_index, text, timestamp, created_at, direction_raw_value, path_length, snr, rssi, path_nodes, sender_node_name, deduplication_key, sender_timestamp, reaction_target_message_id, reaction_sender_name, reply_to_id, transport_raw_value FROM staging.messages ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, contact_id, channel_index, text, timestamp, created_at, direction_raw_value, path_length, snr, rssi, path_nodes, sender_node_name, deduplication_key, sender_timestamp, reaction_target_message_id, reaction_sender_name, reply_to_id, transport_raw_value, sort_date, status_raw_value FROM staging.messages ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
@@ -1172,6 +1222,7 @@ fn commit_messages(
                 staged_opt_blob_16(r, 18)?,
             );
             let transport = MessageTransport::from_i64(r.get(19)?);
+            let (sort_date, status): (f64, i64) = (r.get(20)?, r.get(21)?);
 
             remap_msg_target(
                 &mut cid,
@@ -1353,12 +1404,19 @@ fn commit_messages(
                     .or_insert(target_id);
             }
             inserted += 1;
-            if let Some(c) = cid {
-                bump_max_date(&mut out.contact_max_dates, c, created_at);
-            }
-            if let Some(cidx) = ch_idx {
-                bump_max_date(&mut out.channel_max_dates, (rid, cidx), created_at);
-            }
+            record_visible_message_sort_date(
+                &mut out,
+                VisibleSortDateCandidate {
+                    cid,
+                    ch_idx,
+                    rid,
+                    has_reaction_target: rx_target.is_some(),
+                    text: &text,
+                    dir,
+                    status,
+                    sort_date,
+                },
+            );
             if reply_to.is_some() || rx_target.is_some() {
                 pending_ref_remaps.push((target_id, reply_to, rx_target));
             }

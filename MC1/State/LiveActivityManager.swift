@@ -106,7 +106,7 @@ final class LiveActivityManager {
   /// Packets in the trailing `packetWindowSeconds` as a per-minute rate. A
   /// full-minute window makes this the true count for that minute, so the
   /// displayed value matches the RX Log instead of extrapolating a burst.
-  private var recentPacketsPerMinute: Int {
+  var recentPacketsPerMinute: Int {
     let now = Date.now
     return rateTracker.withLock { state in
       let cutoff = now.addingTimeInterval(-Self.packetWindowSeconds)
@@ -131,15 +131,9 @@ final class LiveActivityManager {
     currentActivity != nil
   }
 
-  #if DEBUG
-    var isDecayTimerActiveForTesting: Bool {
-      decayTimer != nil
-    }
-
-    var recentPacketsPerMinuteForTesting: Int {
-      recentPacketsPerMinute
-    }
-  #endif
+  var isDecayTimerActive: Bool {
+    decayTimer != nil
+  }
 
   var isEnabled: Bool {
     didSet { UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey) }
@@ -393,18 +387,6 @@ final class LiveActivityManager {
     }
   }
 
-  func handlePacketReceived() async {
-    let now = Date.now
-    let rate = rateTracker.withLock { state in
-      let cutoff = now.addingTimeInterval(-Self.packetWindowSeconds)
-      state.timestamps.removeAll { $0 < cutoff }
-      state.timestamps.append(now)
-      return Self.packetsPerMinute(timestamps: state.timestamps, now: now)
-    }
-    guard !isDeviceLocked else { return }
-    await scheduleUpdate(packetsPerMinute: .some(rate))
-  }
-
   func handleBatteryChanged(battery: BatteryInfo) async {
     guard let activity = currentActivity else { return }
     let generation = lifecycleGeneration
@@ -517,7 +499,7 @@ final class LiveActivityManager {
     decayTimer = nil
   }
 
-  private func syncRateTracker(
+  func syncRateTracker(
     isActive: Bool? = nil,
     isInForeground: Bool? = nil,
     isDeviceLocked: Bool? = nil,

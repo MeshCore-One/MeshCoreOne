@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Disconnected Pill Tests")
@@ -48,7 +49,6 @@ struct DisconnectedPillTests {
 
     #expect(state.disconnectedPillVisible == false)
     #expect(clock.sleeperCount == 0)
-    #expect(state.disconnectedPillTaskForTesting == nil)
   }
 
   @Test
@@ -84,7 +84,6 @@ struct DisconnectedPillTests {
 
     #expect(state.disconnectedPillVisible == false)
     #expect(clock.sleeperCount == 0)
-    #expect(state.disconnectedPillTaskForTesting == nil)
   }
 
   @Test
@@ -116,14 +115,12 @@ struct DisconnectedPillTests {
       shouldSuppressDisconnectedPill: false
     )
     try await waitUntil("pill delay should park") { clock.sleeperCount == 1 }
-    let pendingDelay = try #require(state.disconnectedPillTaskForTesting)
     #expect(state.disconnectedPillVisible == false)
 
     clock.advance(by: .milliseconds(500))
     try #require(clock.sleeperCount == 1)
     state.hideDisconnectedPill()
-    try #require(clock.sleeperCount == 0)
-    await pendingDelay.value
+    try await waitUntil("hide should cancel pending pill delay") { clock.sleeperCount == 0 }
 
     clock.advance(by: .seconds(1))
     #expect(state.disconnectedPillVisible == false)

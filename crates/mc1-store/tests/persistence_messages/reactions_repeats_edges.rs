@@ -168,9 +168,11 @@ fn admit_incoming_path_canonical_context_and_region_route_backfill() {
     ] {
         store.save_message(&m).unwrap();
     }
-    store.update_message_region(inc_unk, None, &[]).unwrap();
     store
-        .update_message_region(out_id, Some("Cascade"), &["Cascade".into()])
+        .batch_update_message_regions(&[
+            (inc_unk, None, vec![]),
+            (out_id, Some("Cascade".into()), vec!["Cascade".into()]),
+        ])
         .unwrap();
     store
         .batch_update_channel_message_region(

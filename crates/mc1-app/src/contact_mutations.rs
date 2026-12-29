@@ -6,7 +6,7 @@ use crate::radio_link::CommandOutput;
 use crate::secret_store::RemoteOpId;
 use crate::settings::{LocalRadioOp, scaled_latitude_e6, scaled_longitude_e6};
 use crate::types::{EngineClock, EngineEffect};
-use crate::watchlist_directory::is_watchlist_eligible;
+use crate::watchlist::is_watchlist_eligible;
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::backup::dto::ContactDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -300,9 +300,6 @@ impl AppEngine {
             (S::PreReading, Ok(CommandOutput::Contact(None))) => Err(E::ContactNotFound),
             (S::PreReading, Ok(_)) => Err(E::InvalidResponse),
             (S::Writing, Ok(_)) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.note_contact_write(cx.clock.monotonic);
-                }
                 match m.action {
                     A::SetPath {
                         out_path_length,
@@ -352,9 +349,6 @@ impl AppEngine {
                 if matches!(m.action, A::RemoveContact)
                     && code == meshcore::ErrorCode::NotFound.as_byte() =>
             {
-                if let Some(a) = self.active.as_mut() {
-                    a.note_contact_write(cx.clock.monotonic);
-                }
                 self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?;
                 Ok(())
             }

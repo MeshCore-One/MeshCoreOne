@@ -3,6 +3,7 @@ import Foundation
 import MapKit
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("MapViewModel Focus Tests")

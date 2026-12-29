@@ -8,10 +8,9 @@ use mc1_codecs::meshseq::{
     MeshSeqCodecError, MeshSeqDrumPattern, MeshSeqPastedBody, MeshSeqPastedSummary, MeshSeqSong,
     TEXT_PREFIX, WAVEFORM_BAR_COUNT, clean_mesh_seq_message, clean_mesh_seq_name,
     clean_mesh_seq_text, decode_song, decode_song_capped, evaluate_channel_draft,
-    fast_display_summary_text, find_mesh_seq_spans, inspect_pasted_mesh_seq, is_valid_v4_song,
-    make_summary, max_composed_channel_text_bytes, mesh_seq_data_field,
-    mesh_seq_raw_payload_from_text, parse_channel_mesh_seq, parse_chat_summaries,
-    parse_pasted_mesh_seq, parse_pasted_summary, prose_excluding_sequences,
+    fast_display_summary_text, inspect_pasted_mesh_seq, make_summary,
+    max_composed_channel_text_bytes, mesh_seq_data_field, parse_channel_mesh_seq,
+    parse_chat_summaries, parse_pasted_summary, prose_excluding_sequences,
     trim_mesh_seq_text_edges, validate_payload,
 };
 use serde_json::Value;
@@ -428,22 +427,24 @@ fn passes_all_55_official_meshseq_test_vectors() {
 
         let payload: Vec<u8> = if let Some(text) = vector["text"].as_str() {
             let cleaned = clean_mesh_seq_text(text);
-            assert!(cleaned.starts_with(TEXT_PREFIX), "{name}: cleaned prefix");
+            let body = cleaned
+                .strip_prefix(TEXT_PREFIX)
+                .unwrap_or_else(|| panic!("{name}: cleaned prefix"));
+            let decoded_canonical = decode_base91(body)
+                .ok()
+                .filter(|raw| !raw.is_empty() && encode_base91(raw) == body);
             if let Some(err_label) = expected_error {
                 error_count += 1;
-                match parse_pasted_mesh_seq(&cleaned, None) {
+                match decoded_canonical {
                     None => {
                         assert_eq!(err_label, "not canonical", "{name}: unexpected text reject");
                         assert!(parse_pasted_summary(&cleaned, None).is_none(), "{name}");
                         continue;
                     }
-                    Some(MeshSeqPastedBody::Valid { raw_payload, .. }) => raw_payload,
-                    Some(MeshSeqPastedBody::Oversized { .. }) => {
-                        panic!("{name}: unexpected oversized when max_body_bytes is None")
-                    }
+                    Some(raw_payload) => raw_payload,
                 }
             } else {
-                match parse_pasted_mesh_seq(&cleaned, None) {
+                match inspect_pasted_mesh_seq(&cleaned, None) {
                     Some(MeshSeqPastedBody::Valid { raw_payload, .. }) => {
                         if let Some(hex) = vector["hex"].as_str() {
                             assert_eq!(raw_payload, decode_hex(hex), "{name}: hex parity");
@@ -478,7 +479,6 @@ fn passes_all_55_official_meshseq_test_vectors() {
                 Err(expected_codec_err),
                 "{name}: validate_payload ({err_label})"
             );
-            assert!(!is_valid_v4_song(&payload), "{name}: is_valid_v4_song");
             continue;
         }
 
@@ -559,7 +559,7 @@ fn closes_all_four_legacy_validator_bugs() {
         decode_song(&multi_bar_over_limit),
         Err(MeshSeqCodecError::Damaged)
     );
-    assert!(!is_valid_v4_song(&multi_bar_over_limit));
+    assert!(validate_payload(&multi_bar_over_limit).is_err());
 
     multi_bar_over_limit[15] = 0x13;
     multi_bar_over_limit.pop();
@@ -571,13 +571,13 @@ fn closes_all_four_legacy_validator_bugs() {
 
     let empty_drums = [0x44, 0x50, 0x04, 0x00];
     assert_eq!(decode_song(&empty_drums), Err(MeshSeqCodecError::Damaged));
-    assert!(!is_valid_v4_song(&empty_drums));
+    assert!(validate_payload(&empty_drums).is_err());
 
     let ext1_only_drums = [0x44, 0x50, 0x10, 0x01, 0x05, 0x01, 0x01, 0x01, 0x00, 0x20];
     let ext1_song = decode_song(&ext1_only_drums).unwrap();
     assert_eq!(ext1_song.total_steps(), 16);
     assert_eq!(ext1_song.drum_events(None).len(), 1);
-    assert!(is_valid_v4_song(&ext1_only_drums));
+    assert!(validate_payload(&ext1_only_drums).is_ok());
 
     let newer_rev = [0x54, 0x50, 0x01, 60, 4, 1, 0x08];
     let older_rev = [0x34, 0x50, 0x01, 60, 4, 1, 0x08];
@@ -612,7 +612,7 @@ fn closes_all_four_legacy_validator_bugs() {
         decode_song_capped(&bomb, DEFAULT_SYNCHRONOUS_EVENT_CAP),
         Err(MeshSeqCodecError::Damaged)
     );
-    assert!(!is_valid_v4_song(&bomb));
+    assert!(validate_payload(&bomb).is_err());
     let canonical = format!("{TEXT_PREFIX}{}", encode_base91(&bomb));
     assert!(parse_pasted_summary(&canonical, None).is_none());
     assert!(inspect_pasted_mesh_seq(&canonical, None).is_none());
@@ -752,7 +752,11 @@ fn chat_scan_utf16_spans_prose_display_summary_and_text_cleaner() {
         "sq1:!\u{200B}",
         "sq1:hello",
     ] {
-        assert!(find_mesh_seq_spans(edge).is_empty(), "{edge}");
+        assert_eq!(
+            prose_excluding_sequences(edge).as_deref(),
+            Some(edge),
+            "{edge}"
+        );
         assert!(parse_chat_summaries(edge).is_none(), "{edge}");
         assert!(
             inspect_pasted_mesh_seq(edge, Some(MAXIMUM_INSPECTABLE_BODY_CHARS)).is_none(),
@@ -892,7 +896,7 @@ fn chat_scan_utf16_spans_prose_display_summary_and_text_cleaner() {
         parse_channel_mesh_seq(&format!("  {song1}  ")),
         Some((song1.to_owned(), raw.clone()))
     );
-    assert_eq!(mesh_seq_raw_payload_from_text(song1), Some(raw));
+    assert_eq!(parse_channel_mesh_seq(song1).map(|(_, p)| p), Some(raw));
     let df = mesh_seq_data_field(song1, "Alice", 1_700_000_000).unwrap();
     assert_eq!(df[0], 5);
     assert_eq!(&df[1..6], b"Alice");
@@ -971,6 +975,12 @@ fn inspect_pasted_and_channel_draft_evaluate_165_and_139_budgets() {
         }
         other => panic!("expected GroupText, got {other:?}"),
     }
+
+    let clamped_group = evaluate_channel_draft(ringtone, 40, Some(false), None).unwrap();
+    assert!(matches!(
+        clamped_group,
+        MeshSeqChannelDraft::GroupText { max_bytes: 106, .. }
+    ));
 
     let mut big_payload = vec![0x44, 0x50, 0x01, 60, 4, 118];
     big_payload.extend(std::iter::repeat_n(0x0B, 118));

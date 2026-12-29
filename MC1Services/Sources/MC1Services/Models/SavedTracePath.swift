@@ -3,7 +3,7 @@ import Foundation
 // MARK: - DTOs
 
 /// Sendable snapshot of SavedTracePath for cross-actor transfers
-public struct SavedTracePathDTO: Sendable, Identifiable, Equatable, Hashable, Codable {
+public struct SavedTracePathDTO: Sendable, Identifiable, Equatable, Hashable {
   public let id: UUID
   public var radioID: UUID
   public let name: String

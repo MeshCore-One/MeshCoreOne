@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Contact detail Management handoff")
@@ -55,12 +56,16 @@ struct ContactDetailManagementTests {
 
   @Test
   func `pending Management destination from a replaced context is discarded`() {
+    let appState = AppState(isPlaceholder: true)
+    defer { appState.shutdown() }
     let contact = makeContact()
     let state = ContactDetailState(contact: contact)
     defer { state.end() }
+    state.configure(appState: appState, onClose: {})
     state.pendingSheet = .adminSettings(makeSession(contact: contact))
     state.pendingSheetContext = state.operationContext
-    state.replaceOperationContextForTesting(.init(servicesVersion: nil, radioID: UUID()))
+    appState.bumpServicesVersion()
+    state.reconcileOperationContext()
 
     state.presentPendingSheet()
 

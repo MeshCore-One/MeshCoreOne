@@ -30,7 +30,7 @@ struct AccessoryPickerStateTests {
   }
 
   @Test
-  func `cancellation keeps late selection cleanup owned until dismissal`() async {
+  func `cancellation ignores late selection until dismissal`() async {
     let harness = Harness()
     defer { harness.state.invalidate() }
     let attemptID = UUID()
@@ -44,10 +44,9 @@ struct AccessoryPickerStateTests {
       if case AccessorySetupKitError.pickerAlreadyActive = error { return true }
       return false
     }
-    #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .removeAccessory)
     #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .ignored)
     #expect(harness.state.isActive)
-    #expect(harness.state.dismiss()?.outcome == .orphanedAfterCancellation)
+    #expect(harness.state.dismiss()?.outcome == nil)
     #expect(!harness.state.isActive)
   }
 
@@ -116,7 +115,7 @@ struct AccessoryPickerStateTests {
   }
 
   @Test
-  func `failure after caller cancellation preserves late selection cleanup`() async {
+  func `failure after caller cancellation ignores late selection`() async {
     let harness = Harness()
     defer { harness.state.invalidate() }
     let attemptID = UUID()
@@ -129,12 +128,12 @@ struct AccessoryPickerStateTests {
     )
 
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .removeAccessory)
-    #expect(harness.state.dismiss()?.outcome == .orphanedAfterCancellation)
+    #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .ignored)
+    #expect(harness.state.dismiss()?.outcome == nil)
   }
 
   @Test
-  func `failure before queued cancellation still cleans up late selection`() async {
+  func `failure before queued cancellation ignores late selection`() async {
     let harness = Harness()
     defer { harness.state.invalidate() }
     let attemptID = UUID()
@@ -150,8 +149,8 @@ struct AccessoryPickerStateTests {
       if case AccessorySetupKitError.pairingFailed = error { return true }
       return false
     }
-    #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .removeAccessory)
-    #expect(harness.state.dismiss()?.outcome == .orphanedAfterCancellation)
+    #expect(harness.state.accessoryAdded(bluetoothID: UUID()) == .ignored)
+    #expect(harness.state.dismiss()?.outcome == nil)
   }
 
   @Test

@@ -75,7 +75,7 @@ XCSIFT_WITH_HEARTBEAT = { \
 	}
 
 .DEFAULT_GOAL := help
-.PHONY: help generate test test-packages test-services test-app test-store mecp-sync rust-check rust-ios rust-android rust-host-kotlin rust-ffi-test-swift rust-ffi-test-kotlin
+.PHONY: help generate test test-packages test-services test-app test-store mecp-sync complexity complexity-diff rust-check rust-ios rust-android rust-host-kotlin rust-ffi-test-swift rust-ffi-test-kotlin
 # Package suites run on the host. The app and StoreKit passes use separate simulator OSes.
 # .NOTPARALLEL keeps `make -j` from colliding on shared builds and simulators.
 .NOTPARALLEL:
@@ -101,6 +101,12 @@ generate: dev.yml ## Regenerate MC1.xcodeproj from project.yml (xcodegen)
 mecp-sync: ## Vendor MECP language packs and conformance vectors for VER=vX.Y.Z
 	@test -n "$(VER)" || { echo "usage: make mecp-sync VER=vX.Y.Z" >&2; exit 2; }
 	scripts/mecp-sync.sh $(VER)
+
+complexity: ## Report production cognitive complexity hotspots (moznion/cccc)
+	python3 scripts/check-complexity.py
+
+complexity-diff: ## Check touched production functions for cognitive complexity spikes
+	python3 scripts/check-complexity.py --diff
 
 test: test-packages test-app test-store ## Run package suites, app tests (iOS 27), and StoreKit tests (iOS 18)
 

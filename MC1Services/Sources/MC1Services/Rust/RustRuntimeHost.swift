@@ -76,21 +76,25 @@ extension EngineConnectionState {
     }
   }
 
-  var asConnectionPhase: RustRuntimeHost.ConnectionPhase {
+  var asConnectionPhase: RustRuntimeHost.ConnectionPhase? {
     switch self {
     case let .disconnected(generation):
       .disconnected(generation: generation)
     case let .handshaking(generation):
       .handshaking(generation: generation)
     case let .syncing(generation, radioId):
-      .syncing(generation: generation, radioID: UUID(ffiBytes: radioId) ?? UUID())
+      UUID(ffiBytes: radioId).map { .syncing(generation: generation, radioID: $0) }
     case let .ready(generation, deviceId, radioId, publicKey):
-      .ready(
-        generation: generation,
-        deviceID: UUID(ffiBytes: deviceId) ?? UUID(),
-        radioID: UUID(ffiBytes: radioId) ?? UUID(),
-        publicKey: publicKey
-      )
+      if let deviceID = UUID(ffiBytes: deviceId), let radioID = UUID(ffiBytes: radioId) {
+        .ready(
+          generation: generation,
+          deviceID: deviceID,
+          radioID: radioID,
+          publicKey: publicKey
+        )
+      } else {
+        nil
+      }
     }
   }
 }
@@ -386,9 +390,9 @@ public final class RustRuntimeHost: Sendable {
       try fileManager.createDirectory(
         at: directory,
         withIntermediateDirectories: true,
-        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        attributes: [.protectionKey: StorageFileProtection.backgroundAccessibleProtection]
       )
-      try applyProtectionAndBackupExclusion(to: directory, fileManager: fileManager)
+      try StorageFileProtection.applyBackgroundAccessibleNoBackup(to: directory, fileManager: fileManager)
     }
 
     try protectSQLiteFiles(in: paths.dbDirectory, fileManager: fileManager)
@@ -405,22 +409,8 @@ public final class RustRuntimeHost: Sendable {
       options: []
     )
     for entry in dbEntries where entry.lastPathComponent.hasPrefix(sqliteFilePrefix) {
-      try applyProtectionAndBackupExclusion(to: entry, fileManager: fileManager)
+      try StorageFileProtection.applyBackgroundAccessibleNoBackup(to: entry, fileManager: fileManager)
     }
-  }
-
-  private static func applyProtectionAndBackupExclusion(
-    to url: URL,
-    fileManager: FileManager
-  ) throws {
-    try fileManager.setAttributes(
-      [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-      ofItemAtPath: url.path
-    )
-    var resourceValues = URLResourceValues()
-    resourceValues.isExcludedFromBackup = true
-    var mutableURL = url
-    try mutableURL.setResourceValues(resourceValues)
   }
 
   public static func openDefault(
@@ -530,7 +520,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public var connectionPhase: ConnectionPhase {
-    connectionStateHub.current.asConnectionPhase
+    connectionStateHub.current.asConnectionPhase ?? .disconnected(generation: nil)
   }
 
   var connectionState: EngineConnectionState {
@@ -546,7 +536,9 @@ public final class RustRuntimeHost: Sendable {
     return AsyncStream { continuation in
       let forwardingTask = Task {
         for await state in rawStream {
-          continuation.yield(state.asConnectionPhase)
+          if let phase = state.asConnectionPhase {
+            continuation.yield(phase)
+          }
         }
         continuation.finish()
       }
@@ -791,11 +783,17 @@ public final class RustRuntimeHost: Sendable {
     }
   }
 
-  func applyMutation(_ mutation: FfiStoreMutation) async throws {
+  func applyPureStoreMutation(_ mutation: PureStoreMutation) async throws {
+    try await runWrite { runtime in
+      try runtime.applyPureStoreMutation(mutation: mutation)
+    }
+  }
+
+  func applyEngineMutation(_ mutation: EngineStoreMutation) async throws {
     let mono = clock.monotonicMilliseconds()
     let unix = clock.unixSeconds()
     try await runWrite { runtime in
-      try runtime.applyMutation(mutation: mutation, monotonicMs: mono, unixSecs: unix)
+      try runtime.applyEngineMutation(mutation: mutation, monotonicMs: mono, unixSecs: unix)
     }
   }
 
@@ -881,7 +879,7 @@ public final class RustRuntimeHost: Sendable {
     }
   }
 
-  public func prepareForBackground(
+  public func drainReadersAndCheckpointBeforeSuspend(
     timeoutMilliseconds: UInt32 = RustRuntimeHost.defaultBackgroundCheckpointTimeoutMs
   ) async throws -> BackgroundCheckpointSummary {
     do {

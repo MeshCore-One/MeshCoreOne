@@ -397,7 +397,7 @@ impl AppEngine {
         if let Some(a) = self.active.as_mut() {
             a.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
                 since_secs,
-                auto_unknown: Some(unknown),
+                auto_unknown: unknown,
             });
         }
         if let Err(err) = self.enqueue_contact_fetch(true, since_secs, cx.clock, cx.sq) {
@@ -406,9 +406,9 @@ impl AppEngine {
                 && let ActiveSyncWork::Advert(run) = std::mem::take(&mut a.sync.work)
             {
                 a.live_discovery.needs_delta_sync = true;
-                if let Some(restored) = run.auto_unknown {
-                    a.live_discovery.pending_unknown_adverts.extend(restored);
-                }
+                a.live_discovery
+                    .pending_unknown_adverts
+                    .extend(run.auto_unknown);
                 a.live_discovery.arm(cx.clock.monotonic);
             }
             self.maybe_promote_waiting_ordinary_sync(cx)?;

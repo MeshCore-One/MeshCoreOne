@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -72,20 +73,21 @@ struct ChatViewModelConversationTests {
       connectionState: { .disconnected },
       connectedDevice: { nil },
       currentRadioID: { nil },
-      chatSendQueueService: { nil },
       inlineImageDimensionsStore: { nil },
       prefetchDataStore: { nil }
     )
   }
 
-  private func configuredViewModel(dataStore: MC1Services.DataStore?) -> ChatViewModel {
-    let viewModel = ChatViewModel()
+  private func configuredViewModel(dataStore: MC1Services.DataStore?) -> ConversationListViewModel {
+    let viewModel = ConversationListViewModel()
     viewModel.configure(
-      dependencies: makeDependencies(dataStore: dataStore),
-      onNavigateToMap: nil,
-      linkPreviewCache: nil,
-      chatCoordinatorRegistry: nil,
-      conversation: nil
+      dependencies: ConversationListViewModel.Dependencies(
+        dataStore: { dataStore },
+        notificationService: { nil },
+        syncCoordinator: { nil },
+        connectionState: { .disconnected },
+        currentRadioID: { nil }
+      )
     )
     return viewModel
   }
@@ -99,7 +101,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `pinnedConversations returns only pins`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [
       makeContact(name: "Alice", isPinned: true),
       makeContact(name: "Bob", isPinned: false),
@@ -118,7 +120,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `pinnedConversations sorts by lastMessageDate descending`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let older = Date(timeIntervalSince1970: 1000)
     let newer = Date(timeIntervalSince1970: 2000)
 
@@ -137,7 +139,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `pinnedConversations returns empty when no chats are pinned`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [
       makeContact(name: "Alice", isPinned: false),
       makeContact(name: "Bob", isPinned: false)
@@ -149,7 +151,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `a favorite contact that is not pinned sorts with the unpinned chats`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [
       makeContact(name: "Ada", isFavorite: true, isPinned: false, lastMessageDate: Date())
     ]
@@ -163,7 +165,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `unpinnedConversations returns only unpinned chats`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [
       makeContact(name: "Alice", isPinned: true),
       makeContact(name: "Bob", isPinned: false),
@@ -179,7 +181,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `unpinnedConversations sorts by lastMessageDate descending`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let older = Date(timeIntervalSince1970: 1000)
     let newer = Date(timeIntervalSince1970: 2000)
 
@@ -200,7 +202,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `allConversations returns pins first then the other chats`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let now = Date()
 
     viewModel.conversations = [
@@ -220,7 +222,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `snapshot reflects pin state changes after recompute`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let contact = makeContact(name: "Test", isPinned: false)
     viewModel.conversations = [contact]
     viewModel.recomputeSnapshot()
@@ -241,7 +243,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `handles empty conversations array`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = []
     viewModel.channels = []
     viewModel.roomSessions = []
@@ -254,7 +256,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `handles nil lastMessageDate by sorting to end`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let withDate = Date()
 
     viewModel.conversations = [
@@ -271,7 +273,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `a repeater with both pin and favorite stays out of the list`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [
       makeContact(
         name: "Tower",
@@ -292,7 +294,7 @@ struct ChatViewModelConversationTests {
   /// Swipe chrome keeps the row from first reveal; a second tap must invert live mute state.
   @Test
   func `toggleMute with stale unmuted snapshot unmutes live row`() async {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.connectionStateProvider = { .ready }
     let contact = makeContact(name: "Alice")
     viewModel.conversations = [contact]
@@ -308,7 +310,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `toggleMentionsOnly with stale all snapshot returns the live channel to all`() async {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.connectionStateProvider = { .ready }
     let channel = makeChannel()
     viewModel.channels = [channel]
@@ -326,8 +328,9 @@ struct ChatViewModelConversationTests {
   @Test
   func `togglePinned with stale unpinned snapshot unpins the live channel while disconnected`() async throws {
     let store = try makeStore()
-    let channel = makeChannel(isPinned: false)
-    try await store.saveChannel(channel)
+    let seededChannel = makeChannel(isPinned: false)
+    try await store.saveChannel(seededChannel)
+    let channel = try #require(try await store.fetchChannel(radioID: seededChannel.radioID, index: seededChannel.index))
 
     let viewModel = configuredViewModel(dataStore: store)
     viewModel.channels = [channel]
@@ -368,13 +371,16 @@ struct ChatViewModelConversationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let channel = makeChannel(isPinned: initialPin)
+    let seededChannel = makeChannel(isPinned: initialPin)
+    let savedChannelID: UUID
 
     do {
       let container = try TestRustContainer(rootDirectory: directory)
       defer { container.shutdown(removeDirectory: false) }
       let store = PersistenceStore(modelContainer: container)
-      try await store.saveChannel(channel)
+      try await store.saveChannel(seededChannel)
+      let channel = try #require(try await store.fetchChannel(radioID: seededChannel.radioID, index: seededChannel.index))
+      savedChannelID = channel.id
       let viewModel = configuredViewModel(dataStore: store)
       try await viewModel.setPinned(.channel(channel), isPinned: !initialPin)
       #expect(try await store.fetchChannel(id: channel.id)?.isPinned == !initialPin)
@@ -384,7 +390,7 @@ struct ChatViewModelConversationTests {
     let reopened = try TestRustContainer(rootDirectory: directory)
     defer { reopened.shutdown() }
     let store = PersistenceStore(modelContainer: reopened)
-    #expect(try await store.fetchChannel(id: channel.id)?.isPinned == initialPin)
+    #expect(try await store.fetchChannel(id: savedChannelID)?.isPinned == initialPin)
   }
 
   @Test
@@ -418,7 +424,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `errorBannerMessage round-trips through setting and clearing`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     #expect(viewModel.errorBannerMessage == nil)
     viewModel.errorBannerMessage = "Test banner"
     #expect(viewModel.errorBannerMessage == "Test banner")
@@ -428,7 +434,7 @@ struct ChatViewModelConversationTests {
 
   @Test
   func `lastMessagePreview formats MeshSeq summaries, caches misses, and invalidates on update`() throws {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let conversationID = UUID()
     let untitled = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let raw = try MeshSeqCodec.rawPayload(fromText: untitled)

@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Notification quick reply wiring")
@@ -27,26 +28,28 @@ struct NotificationQuickReplyWiringTests {
   func `replaced service container rejects stale container on the same radio`() async throws {
     let harness = try await makeHarness()
     defer { harness.cleanup() }
-    let replacement = ServiceContainer(
-      host: harness.container.host,
-      dataStore: harness.services.dataStore,
-      radioID: harness.radioID
-    )
-    defer { Task { await replacement.tearDown() } }
-    harness.appState.connectionManager.setTestState(services: replacement)
+    let staleServices = harness.services
+    _ = try await harness.appState.connectionManager.connect(to: UUID(), forceReconnect: true)
+    #expect(harness.appState.connectionManager.services !== staleServices)
 
-    await harness.services.notificationActionHandler.handleChannelQuickReply(
+    await staleServices.notificationActionHandler.handleChannelQuickReply(
       radioID: harness.radioID,
       channelIndex: Self.channelIndex,
       text: Self.replyText
     )
 
-    #expect(try await messages(in: harness.services, radioID: harness.radioID).isEmpty)
+    #expect(try await messages(in: staleServices, radioID: harness.radioID).isEmpty)
   }
 
   @Test
   func `matching radio sends the reply and clears channel unread count`() async throws {
-    let harness = try await makeHarness()
+    let radioID = UUID()
+    let channel = ChannelDTO(
+      id: UUID(), radioID: radioID, index: Self.channelIndex, name: "Ops",
+      secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
+      lastMessageDate: nil, unreadCount: 3
+    )
+    let harness = try await makeHarness(preSeededRadioID: radioID, channels: [channel])
     defer { harness.cleanup() }
     try await verifyAcceptedReply(harness, radioID: harness.radioID)
   }
@@ -129,14 +132,6 @@ struct NotificationQuickReplyWiringTests {
   }
 
   private func verifyAcceptedReply(_ harness: Harness, radioID: UUID) async throws {
-    let channel = ChannelDTO(
-      id: UUID(), radioID: radioID, index: Self.channelIndex, name: "Ops",
-      secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
-      lastMessageDate: nil, unreadCount: 3
-    )
-    try await harness.services.dataStore.saveChannel(channel)
-    await harness.radio.setChannel(index: Self.channelIndex, name: "Ops", secret: channel.secret)
-
     await harness.appState.handleNotificationAction(
       .channelReply(radioID: radioID, channelIndex: Self.channelIndex, text: Self.replyText)
     )
@@ -159,7 +154,7 @@ struct NotificationQuickReplyWiringTests {
 
   private func messages(in services: ServiceContainer, radioID: UUID) async throws -> [MessageDTO] {
     try await services.dataStore.fetchMessages(
-      radioID: radioID, channelIndex: Self.channelIndex, limit: 50, offset: 0
+      radioID: radioID, channelIndex: Self.channelIndex, limit: 50
     )
   }
 
@@ -167,22 +162,35 @@ struct NotificationQuickReplyWiringTests {
     let container: TestRustContainer
     let appState: AppState
     let services: ServiceContainer
-    let radio: ConnectionTestRadioTransport
+    let radio: TestRadioTransport
     let radioID: UUID
     let defaults: UserDefaults
     let cleanup: () -> Void
   }
 
   private func makeHarness(
+    preSeededRadioID: UUID? = nil,
+    channels: [ChannelDTO] = [],
     prepareDefaults: ((UserDefaults, UUID) -> Void)? = nil
   ) async throws -> Harness {
-    let container = try PersistenceStore.createContainer(inMemory: true)
+    let publicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
+    let deviceID = UUID()
+    let devices: [DeviceDTO] = if let preSeededRadioID {
+      [DeviceDTO.testFixture(id: deviceID, radioID: preSeededRadioID, publicKey: publicKey)]
+    } else {
+      []
+    }
+    let container = try TestRustSeed.openContainer(devices: devices, channels: channels)
     let suite = "test.notification-reply.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
-    let radio = ConnectionTestRadioTransport(
-      publicKey: Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
+    defaults.removePersistentDomain(forName: suite)
+    let radio = TestRadioTransport(
+      publicKey: publicKey,
       maxChannels: 4
     )
+    for channel in channels {
+      await radio.setChannel(index: channel.index, name: channel.name, secret: channel.secret)
+    }
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
@@ -192,7 +200,7 @@ struct NotificationQuickReplyWiringTests {
       transport: radio,
       pairing: picker
     )
-    _ = try await manager.connect(to: UUID())
+    _ = try await manager.connect(to: deviceID)
     let services = try #require(manager.services)
     let radioID = try #require(manager.connectedDevice?.radioID)
     prepareDefaults?(defaults, radioID)

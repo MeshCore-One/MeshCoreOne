@@ -32,7 +32,7 @@ public extension ConnectionManager {
       try Task.checkCancellation()
       guard desiredRequest?.id == observedRequestID else { return .superseded }
       let result = try await requestConnection(
-        targets: [.bluetooth(deviceID)], origin: .pairing, forceFullSync: true, forceReconnect: true
+        targets: [.bluetooth(deviceID)], origin: .pairing, forceReconnect: true
       )
       switch result {
       case .operational, .superseded:
@@ -48,12 +48,10 @@ public extension ConnectionManager {
       }
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return .superseded }
-      let pairingError: PairingError = if case BLEError.deviceConnectedToOtherApp = failure.underlying {
-        .deviceConnectedToOtherApp(deviceID: deviceID)
-      } else {
-        .connectionFailed(deviceID: deviceID, underlying: failure.underlying)
-      }
-      throw ConnectionRequestFailure(requestID: failure.requestID, underlying: pairingError)
+      throw ConnectionRequestFailure(
+        requestID: failure.requestID,
+        underlying: PairingError.connectionFailed(deviceID: deviceID, underlying: failure.underlying)
+      )
     } catch is CancellationError {
       await cleanupPartialPairing(deviceID: deviceID, requestID: handoffRequestID ?? observedRequestID)
       return .cancelled
@@ -300,7 +298,8 @@ extension ConnectionManager: DevicePairingDelegate {
 
   private func isRemovingPairing(_ bluetoothID: UUID) -> Bool {
     removalDeviceID == bluetoothID || radioCleanup.values.contains {
-      $0.target.pairingID == bluetoothID && radioEraseTasks[$0.target.radioID] != nil
+      $0.target.pairingID == bluetoothID
+        && (radioEraseTasks[$0.target.radioID] != nil || radioEraseTargets[$0.target.radioID] != nil)
     }
   }
 

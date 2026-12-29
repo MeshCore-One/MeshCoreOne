@@ -202,9 +202,6 @@ final class DeviceInfoTelemetryViewModel: TelemetryDisclosurePresenting {
   }
 
   private static func message(for error: Error) -> String {
-    if case BinaryProtocolError.sessionError(MeshCoreError.timeout) = error {
-      return L10n.Localizable.Error.MeshCore.timeout
-    }
-    return error.userFacingMessage
+    error.userFacingMessage
   }
 }

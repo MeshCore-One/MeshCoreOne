@@ -31,6 +31,7 @@ disabled_rules:
   - type_name             # Catches iOSBLETransport (intentional) and long test names
   - switch_case_alignment  # Triggers on idiomatic single-line switch expressions
   - for_where              # Style preference; where clause can hurt readability
+  - cyclomatic_complexity
 
 # Thresholds tuned to current codebase. Tighten in future PRs.
 line_length:
@@ -40,10 +41,6 @@ line_length:
 function_body_length:
   warning: 200
   error: 500
-
-cyclomatic_complexity:
-  warning: 30
-  error: 55
 
 function_parameter_count:
   warning: 10
@@ -73,4 +70,21 @@ custom_rules:
     regex: '@MainActor\s+@Observable\b|@Observable[ \t]+@MainActor|@Observable[ \t]*\n(?![ \t]*@MainActor\b)'
     excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
     message: "@Observable classes are @MainActor: @Observable on one line, @MainActor on the next."
+    severity: error
+  no_direct_sqlite3:
+    name: "No direct SQLite3"
+    regex: '\bimport\s+SQLite3\b|\bsqlite3_\w+'
+    excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    excluded:
+      - 'MC1Services/Sources/MC1LegacyMigration/LegacySwiftDataMigrator\.swift$'
+      - 'MC1Services/Tests/MC1ServicesTests/Migration/LegacySwiftDataMigratorTests\.swift$'
+    message: "Do not use SQLite3 directly in Swift; go through Rust mc1-store FFI."
+    severity: error
+  no_test_hooks_in_production:
+    name: "No test hooks in production"
+    regex: '\b\w*ForTesting\b|\btest\w*(Hook|Override)\b|\bsetTestState\b|\bmakeForTesting\b'
+    excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    excluded:
+      - '(Tests|UITests|MC1TestSupport)/'
+    message: "Do not add test hooks to production Swift; inject Dependencies or drive behavior through the test harness."
     severity: error

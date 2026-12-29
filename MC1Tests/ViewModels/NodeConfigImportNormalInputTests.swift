@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Node config normal import input", .serialized, .timeLimit(.minutes(1)))
@@ -192,7 +193,7 @@ struct NodeConfigImportNormalInputTests {
     try #require(confirmationReady)
   }
 
-  private func positionWriteCount(_ transport: ConnectionTestRadioTransport) async -> Int {
+  private func positionWriteCount(_ transport: TestRadioTransport) async -> Int {
     await transport.sentData.filter { $0.first == CommandCode.setCoordinates.rawValue }.count
   }
 

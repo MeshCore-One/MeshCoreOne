@@ -43,6 +43,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "RustDataStore")
   private let hostBox: Mutex<RustRuntimeHost?>
   private let textRulesBox: Mutex<TextRulesState>
+  private let textRulesQueue = DispatchQueue(label: "com.mc1.text-rules", qos: .userInitiated)
 
   public init(
     host: RustRuntimeHost? = nil,
@@ -137,9 +138,17 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  private func applyMutation(_ mutation: FfiStoreMutation, notFoundError: (any Error)? = nil) async throws {
+  private func applyPureMutation(_ mutation: PureStoreMutation, notFoundError: (any Error)? = nil) async throws {
     do {
-      try await requireHost(isWrite: true).applyMutation(mutation)
+      try await requireHost(isWrite: true).applyPureStoreMutation(mutation)
+    } catch {
+      throw RustErrorBridge.mapPersistenceError(error, isWrite: true, notFoundError: notFoundError)
+    }
+  }
+
+  private func applyEngineMutation(_ mutation: EngineStoreMutation, notFoundError: (any Error)? = nil) async throws {
+    do {
+      try await requireHost(isWrite: true).applyEngineMutation(mutation)
     } catch {
       throw RustErrorBridge.mapPersistenceError(error, isWrite: true, notFoundError: notFoundError)
     }
@@ -191,7 +200,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     preset: String,
     customArray: String?
   ) async throws -> DeviceDTO? {
-    try await applyMutation(
+    try await applyPureMutation(
       .updateDeviceOcv(deviceId: id.ffiBytes, preset: preset, customArray: customArray)
     )
     return try await fetchDevice(id: id)
@@ -204,7 +213,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     spreadingFactor: UInt8?,
     codingRate: UInt8?
   ) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .updateDevicePreRepeatParams(
         deviceId: id.ffiBytes,
         frequency: frequency,
@@ -216,23 +225,23 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func addDeviceKnownRegion(radioID: UUID, region: String) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .addKnownRegion(radioId: radioID.ffiBytes, region: region)
     )
   }
 
   public func removeDeviceKnownRegion(radioID: UUID, region: String) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .removeKnownRegion(radioId: radioID.ffiBytes, region: region)
     )
   }
 
   public func demoteDeviceToGhost(id: UUID) async throws {
-    try await applyMutation(.demoteDeviceToGhost(deviceId: id.ffiBytes))
+    try await applyEngineMutation(.demoteDeviceToGhost(deviceId: id.ffiBytes))
   }
 
   public func deleteDevice(id: UUID) async throws {
-    try await applyMutation(.deleteDevice(deviceId: id.ffiBytes))
+    try await applyEngineMutation(.deleteDevice(deviceId: id.ffiBytes))
   }
 
   public func removeBluetoothMethod(peripheralID: UUID) async throws -> DeviceDTO? {
@@ -340,7 +349,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   public func updateContactAvatar(contactID: UUID, imageData: Data?) async throws -> ContactDTO {
     let normalized = (imageData?.isEmpty == true) ? nil : imageData
     let updatedAt = Double(clock.unixSeconds())
-    try await applyMutation(
+    try await applyPureMutation(
       .updateContactAvatar(
         contactId: contactID.ffiBytes,
         imageData: normalized,
@@ -357,26 +366,20 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     return updated
   }
 
-  @discardableResult
   public func updateContactLocalPreferences(
     contactID: UUID,
     nickname: ContactNicknameUpdate,
     isBlocked: Bool?,
     isFavorite: Bool?,
     clearRemoteCLI: Bool
-  ) async throws -> ContactPreferenceCommit {
-    let previous = try await fetchContact(id: contactID)
-    guard let previous else {
-      throw PersistenceStoreError.contactNotFound
-    }
-
+  ) async throws {
     let (updateNickname, nicknameValue): (Bool, String?) = switch nickname {
     case .unchanged: (false, nil)
     case .clear: (true, nil)
     case let .set(value): (true, value)
     }
 
-    try await applyMutation(
+    try await applyEngineMutation(
       .updateContactLocalFields(
         contactId: contactID.ffiBytes,
         updateNickname: updateNickname,
@@ -392,20 +395,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       ),
       notFoundError: PersistenceStoreError.contactNotFound
     )
-
-    guard let updated = try await fetchContact(id: contactID) else {
-      throw PersistenceStoreError.contactNotFound
-    }
-
-    let transition: ContactPreferenceCommit.BlockTransition = if previous.isBlocked == updated.isBlocked {
-      .none
-    } else if updated.isBlocked {
-      .blocked
-    } else {
-      .unblocked
-    }
-
-    return ContactPreferenceCommit(contact: updated, blockTransition: transition)
   }
 
   @discardableResult
@@ -414,7 +403,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     preset: String,
     customArray: String?
   ) async throws -> ContactDTO {
-    try await applyMutation(
+    try await applyEngineMutation(
       .updateContactLocalFields(
         contactId: contactID.ffiBytes,
         updateNickname: false,
@@ -437,14 +426,14 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func setContactPinned(_ contactID: UUID, isPinned: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationPinned(kind: .direct, id: contactID.ffiBytes, isPinned: isPinned),
       notFoundError: PersistenceStoreError.contactNotFound
     )
   }
 
   public func setContactMuted(_ contactID: UUID, isMuted: Bool) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .updateContactLocalFields(
         contactId: contactID.ffiBytes,
         updateNickname: false,
@@ -463,36 +452,36 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func setContactReadState(_ contactID: UUID, isRead: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationReadState(kind: .direct, id: contactID.ffiBytes, isRead: isRead),
       notFoundError: PersistenceStoreError.contactNotFound
     )
   }
 
   public func clearUnreadCount(contactID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .clearConversationUnread(kind: .direct, id: contactID.ffiBytes)
     )
   }
 
   public func clearUnreadMentionCount(contactID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .clearContactUnreadMentions(contactId: contactID.ffiBytes)
     )
   }
 
   public func deleteContact(id: UUID) async throws {
-    try await applyMutation(.deleteContact(contactId: id.ffiBytes))
+    try await applyEngineMutation(.deleteContact(contactId: id.ffiBytes))
   }
 
   public func deleteMessagesForContact(contactID: UUID) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .deleteConversationMessages(target: .direct(contactId: contactID.ffiBytes))
     )
   }
 
   public func removeContactFromWatchlist(radioID: UUID, contactID: UUID) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .removeContactFromWatchlist(radioId: radioID.ffiBytes, contactId: contactID.ffiBytes)
     )
   }
@@ -524,8 +513,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     guard scope.isCurrent,
           contact.radioID == scope.radioID,
           let current = try await fetchContact(id: contact.id),
-          current.radioID == scope.radioID,
-          current.textRulesID == contact.textRulesID else {
+          current.radioID == scope.radioID else {
       return nil
     }
     return current
@@ -560,35 +548,35 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func setChannelPinned(_ channelID: UUID, isPinned: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationPinned(kind: .channel, id: channelID.ffiBytes, isPinned: isPinned),
       notFoundError: PersistenceStoreError.channelNotFound
     )
   }
 
   public func setChannelNotificationLevel(_ channelID: UUID, level: NotificationLevel) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setChannelNotificationLevel(channelId: channelID.ffiBytes, level: UInt8(clamping: level.rawValue)),
       notFoundError: PersistenceStoreError.channelNotFound
     )
   }
 
   public func setChannelFloodScope(_ channelID: UUID, floodScope: ChannelFloodScope) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setChannelFloodScope(channelId: channelID.ffiBytes, scope: floodScope.ffiValue),
       notFoundError: PersistenceStoreError.channelNotFound
     )
   }
 
   public func setChannelReadState(_ channelID: UUID, isRead: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationReadState(kind: .channel, id: channelID.ffiBytes, isRead: isRead),
       notFoundError: PersistenceStoreError.channelNotFound
     )
   }
 
   public func clearChannelUnreadCount(channelID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .clearConversationUnread(kind: .channel, id: channelID.ffiBytes)
     )
   }
@@ -599,7 +587,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func deleteMessagesForChannel(radioID: UUID, channelIndex: UInt8) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .deleteConversationMessages(
         target: .channel(radioId: radioID.ffiBytes, channelIndex: channelIndex)
       )
@@ -607,13 +595,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func deleteChannelMessages(fromSender senderName: String, radioID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .deleteChannelMessagesFromSender(radioId: radioID.ffiBytes, senderName: senderName)
     )
   }
 
   public func saveBlockedChannelSender(_ dto: BlockedChannelSenderDTO) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .saveBlockedChannelSender(
         id: dto.id.ffiBytes,
         radioId: dto.radioID.ffiBytes,
@@ -624,7 +612,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func deleteBlockedChannelSender(radioID: UUID, name: String) async throws {
-    try await applyMutation(
+    try await applyEngineMutation(
       .deleteBlockedChannelSender(radioId: radioID.ffiBytes, name: name)
     )
   }
@@ -654,7 +642,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       fetched.reserveCapacity(rawIDs.count)
       for (id, rawID) in rawIDs {
         if let message = try runtime.fetchMessageById(id: rawID) {
-          fetched[id] = MessageDTO(ffi: message)
+          fetched[id] = try MessageDTO(ffi: message)
         }
       }
       return fetched
@@ -664,15 +652,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   public func fetchMessages(
     radioID: UUID,
     contactID: UUID,
-    limit: Int = 50,
-    offset: Int = 0
+    limit: Int = 50
   ) async throws -> [MessageDTO] {
     guard limit > 0 else { return [] }
     let key = FfiConversationKey.direct(radioId: radioID.ffiBytes, contactId: contactID.ffiBytes)
     let clampedLimit = UInt32(clamping: limit)
-    let clampedOffset = UInt32(clamping: max(0, offset))
     return try await runRead { runtime in
-      try runtime.fetchMessagePage(target: key, limit: clampedLimit, offset: clampedOffset)
+      try runtime.fetchMessageWindow(target: key, anchorSortDate: nil, limit: clampedLimit)
         .messages
         .map(MessageDTO.init(ffi:))
     }
@@ -680,19 +666,17 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
 
   public func fetchMessages(
     contactID: UUID,
-    limit: Int = 50,
-    offset: Int = 0
+    limit: Int = 50
   ) async throws -> [MessageDTO] {
     guard limit > 0 else { return [] }
     let rawContactID = contactID.ffiBytes
     let clampedLimit = UInt32(clamping: limit)
-    let clampedOffset = UInt32(clamping: max(0, offset))
     return try await runRead { runtime in
       guard let contact = try runtime.fetchContact(query: .byId(radioId: nil, contactId: rawContactID)) else {
         return []
       }
       let key = FfiConversationKey.direct(radioId: contact.radioId, contactId: rawContactID)
-      return try runtime.fetchMessagePage(target: key, limit: clampedLimit, offset: clampedOffset)
+      return try runtime.fetchMessageWindow(target: key, anchorSortDate: nil, limit: clampedLimit)
         .messages
         .map(MessageDTO.init(ffi:))
     }
@@ -701,15 +685,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   public func fetchMessages(
     radioID: UUID,
     channelIndex: UInt8,
-    limit: Int = 50,
-    offset: Int = 0
+    limit: Int = 50
   ) async throws -> [MessageDTO] {
     guard limit > 0 else { return [] }
     let key = FfiConversationKey.channel(radioId: radioID.ffiBytes, channelIndex: channelIndex)
     let clampedLimit = UInt32(clamping: limit)
-    let clampedOffset = UInt32(clamping: max(0, offset))
     return try await runRead { runtime in
-      try runtime.fetchMessagePage(target: key, limit: clampedLimit, offset: clampedOffset)
+      try runtime.fetchMessageWindow(target: key, anchorSortDate: nil, limit: clampedLimit)
         .messages
         .map(MessageDTO.init(ffi:))
     }
@@ -727,7 +709,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     let clampedLimit = UInt32(clamping: floorLimit)
     return try await runRead { runtime in
       let window = try runtime.fetchMessageWindow(target: key, anchorSortDate: anchor, limit: clampedLimit)
-      return (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
+      return try (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
     }
   }
 
@@ -746,7 +728,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       }
       let key = FfiConversationKey.direct(radioId: contact.radioId, contactId: rawContactID)
       let window = try runtime.fetchMessageWindow(target: key, anchorSortDate: anchor, limit: clampedLimit)
-      return (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
+      return try (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
     }
   }
 
@@ -762,7 +744,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     let clampedLimit = UInt32(clamping: floorLimit)
     return try await runRead { runtime in
       let window = try runtime.fetchMessageWindow(target: key, anchorSortDate: anchor, limit: clampedLimit)
-      return (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
+      return try (window.messages.map(MessageDTO.init(ffi:)), window.hasMore)
     }
   }
 
@@ -891,7 +873,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         newer: newer,
         limit: clampedLimit
       )
-      return MessageCursorPage(ffi: page)
+      return try MessageCursorPage(ffi: page)
     }
   }
 
@@ -923,7 +905,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
           channelIds: [],
           limit: clampedLimit
         )
-        return Self.projectLastMessages(entries)
+        return try Self.projectLastMessages(entries)
       }
       return try Self.fetchLastMessagesGroupedByRadio(
         runtime: runtime,
@@ -936,18 +918,18 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   private static func projectLastMessages(
     _ entries: [FfiLastMessagesEntry],
     into result: inout [UUID: [MessageDTO]]
-  ) {
+  ) throws {
     for entry in entries {
       if let id = UUID(ffiBytes: entry.conversationId) {
-        result[id] = entry.messages.map(MessageDTO.init(ffi:))
+        result[id] = try entry.messages.map(MessageDTO.init(ffi:))
       }
     }
   }
 
-  private static func projectLastMessages(_ entries: [FfiLastMessagesEntry]) -> [UUID: [MessageDTO]] {
+  private static func projectLastMessages(_ entries: [FfiLastMessagesEntry]) throws -> [UUID: [MessageDTO]] {
     var result: [UUID: [MessageDTO]] = [:]
     result.reserveCapacity(entries.count)
-    projectLastMessages(entries, into: &result)
+    try projectLastMessages(entries, into: &result)
     return result
   }
 
@@ -971,7 +953,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         channelIds: [],
         limit: limit
       )
-      projectLastMessages(entries, into: &result)
+      try projectLastMessages(entries, into: &result)
     }
     return result
   }
@@ -998,7 +980,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         channelIds: rawChannelIDs,
         limit: clampedLimit
       )
-      return Self.projectLastMessages(entries)
+      return try Self.projectLastMessages(entries)
     }
   }
 
@@ -1052,7 +1034,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func markMentionSeen(messageID: UUID) async throws {
-    try await applyMutation(.markMentionSeen(messageId: messageID.ffiBytes))
+    try await applyPureMutation(.markMentionSeen(messageId: messageID.ffiBytes))
   }
 
   @discardableResult
@@ -1075,11 +1057,11 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func markMessageAsRead(id: UUID) async throws {
-    try await applyMutation(.markMessageAsRead(messageId: id.ffiBytes))
+    try await applyPureMutation(.markMessageAsRead(messageId: id.ffiBytes))
   }
 
   public func deleteMessage(id: UUID) async throws {
-    try await applyMutation(.deleteMessage(messageId: id.ffiBytes))
+    try await applyEngineMutation(.deleteMessage(messageId: id.ffiBytes))
   }
 
   public func hasPendingSend(messageID: UUID) async throws -> Bool {
@@ -1162,28 +1144,28 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func setSessionPinned(_ sessionID: UUID, isPinned: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationPinned(kind: .room, id: sessionID.ffiBytes, isPinned: isPinned),
       notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
     )
   }
 
   public func setSessionNotificationLevel(_ sessionID: UUID, level: NotificationLevel) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setRoomNotificationLevel(sessionId: sessionID.ffiBytes, level: UInt8(clamping: level.rawValue)),
       notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
     )
   }
 
   public func setRoomReadState(_ sessionID: UUID, isRead: Bool) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .setConversationReadState(kind: .room, id: sessionID.ffiBytes, isRead: isRead),
       notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
     )
   }
 
   public func resetRoomUnreadCount(_ sessionID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .clearConversationUnread(kind: .room, id: sessionID.ffiBytes)
     )
   }
@@ -1357,13 +1339,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func deleteDiscoveredNode(radioID: UUID, publicKey: Data) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .deleteDiscoveredNode(radioId: radioID.ffiBytes, publicKey: publicKey)
     )
   }
 
   public func clearDiscoveredNodes(radioID: UUID) async throws {
-    try await applyMutation(.clearDiscoveredNodes(radioId: radioID.ffiBytes))
+    try await applyPureMutation(.clearDiscoveredNodes(radioId: radioID.ffiBytes))
   }
 
   // MARK: - Saved Trace Paths
@@ -1395,7 +1377,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     createdDate: Date = .now,
     initialRun: TracePathRunDTO? = nil
   ) async throws -> SavedTracePathDTO {
-    try await applyMutation(
+    try await applyPureMutation(
       .createSavedTracePath(
         id: id.ffiBytes,
         radioId: radioID.ffiBytes,
@@ -1413,17 +1395,17 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func updateSavedTracePathName(id: UUID, name: String) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .renameSavedTracePath(savedPathId: id.ffiBytes, name: name)
     )
   }
 
   public func deleteSavedTracePath(id: UUID) async throws {
-    try await applyMutation(.deleteSavedTracePath(savedPathId: id.ffiBytes))
+    try await applyPureMutation(.deleteSavedTracePath(savedPathId: id.ffiBytes))
   }
 
   public func appendTracePathRun(pathID: UUID, run: TracePathRunDTO) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .appendTracePathRun(savedPathId: pathID.ffiBytes, run: run.ffiValue)
     )
   }
@@ -1512,7 +1494,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       var result: [Data: NodeStatusSnapshotDTO] = [:]
       result.reserveCapacity(rows.count)
       for row in rows {
-        result[row.nodePublicKey] = NodeStatusSnapshotDTO(ffi: row)
+        result[row.nodePublicKey] = try NodeStatusSnapshotDTO(ffi: row)
       }
       return result
     }
@@ -1527,7 +1509,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     capturedAt: Date? = nil
   ) async throws {
     let resolvedCapturedAt = capturedAt?.timeIntervalSince1970 ?? Double(clock.unixSeconds())
-    try await applyMutation(
+    try await applyPureMutation(
       .recordSelfTelemetrySnapshot(
         deviceId: deviceID.ffiBytes,
         radioId: radioID.ffiBytes,
@@ -1542,7 +1524,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func deleteOldNodeStatusSnapshots(olderThan date: Date) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .pruneNodeStatusSnapshots(olderThan: date.timeIntervalSince1970)
     )
   }
@@ -1565,12 +1547,12 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func clearRxLogEntries(radioID: UUID) async throws {
-    try await applyMutation(.clearRxLogEntries(radioId: radioID.ffiBytes))
+    try await applyPureMutation(.clearRxLogEntries(radioId: radioID.ffiBytes))
   }
 
   public func saveDebugLogEntries(_ dtos: [DebugLogEntryDTO]) async throws {
     guard !dtos.isEmpty else { return }
-    try await applyMutation(
+    try await applyPureMutation(
       .saveDebugLogEntries(entries: dtos.map(\.ffiValue))
     )
   }
@@ -1592,7 +1574,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func pruneDebugLogEntries(olderThan cutoff: Date, keepCount: Int) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .pruneDebugLogEntries(
         olderThan: cutoff.timeIntervalSince1970,
         maxRows: UInt32(clamping: max(0, keepCount))
@@ -1601,7 +1583,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func clearDebugLogEntries() async throws {
-    try await applyMutation(.clearDebugLogEntries)
+    try await applyPureMutation(.clearDebugLogEntries)
     attachedHost?.clearDiagnosticsLogRing()
   }
 
@@ -1612,11 +1594,11 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func saveLinkPreview(_ dto: LinkPreviewDataDTO) async throws {
-    try await applyMutation(.saveLinkPreview(preview: dto.ffiValue))
+    try await applyPureMutation(.saveLinkPreview(preview: dto.ffiValue))
   }
 
   public func pruneLinkPreviews(olderThan: TimeInterval, maxRows: Int) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .pruneLinkPreviews(
         olderThan: olderThan,
         maxRows: UInt32(clamping: max(0, maxRows))
@@ -1625,7 +1607,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func clearLinkPreviews() async throws {
-    try await applyMutation(.clearLinkPreviews)
+    try await applyPureMutation(.clearLinkPreviews)
   }
 
   // MARK: - Unread Counts & Failed Sends
@@ -1664,13 +1646,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func markFailedSendsSeen(contactID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .markFailedSendsSeen(target: .direct(contactId: contactID.ffiBytes))
     )
   }
 
   public func markFailedSendsSeen(radioID: UUID, channelIndex: UInt8) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .markFailedSendsSeen(
         target: .channel(radioId: radioID.ffiBytes, channelIndex: channelIndex)
       )
@@ -1678,7 +1660,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func markFailedSendsSeen(roomSessionID: UUID) async throws {
-    try await applyMutation(
+    try await applyPureMutation(
       .markFailedSendsSeen(target: .room(sessionId: roomSessionID.ffiBytes))
     )
   }
@@ -1718,22 +1700,27 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     observer?()
   }
 
-  public func loadTextRules() {
-    let (url, legacyURL) = textRulesBox.withLock { ($0.textRulesURL, $0.legacyTextRulesURL) }
-    let loaded: TextRulesPreference?
-    do {
-      let data = try Data(contentsOf: url)
-      loaded = try decodeValidatedTextRules(from: data)
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-      loaded = loadLegacyTextRulesFallback(from: legacyURL)
-    } catch {
-      loaded = nil
-      logger.error("Could not load Text Rules: \(error.localizedDescription)")
-    }
-    let observer = textRulesBox.withLock { state -> (@Sendable () -> Void)? in
-      state.preference = loaded
-      state.isLoading = false
-      return state.onChange
+  public func loadTextRules() async {
+    let observer = await withCheckedContinuation { continuation in
+      textRulesQueue.async { [self] in
+        let (url, legacyURL) = textRulesBox.withLock { ($0.textRulesURL, $0.legacyTextRulesURL) }
+        let loaded: TextRulesPreference?
+        do {
+          let data = try Data(contentsOf: url)
+          loaded = try decodeValidatedTextRules(from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+          loaded = loadLegacyTextRulesFallback(from: legacyURL)
+        } catch {
+          loaded = nil
+          logger.error("Could not load Text Rules: \(error.localizedDescription)")
+        }
+        let observer = textRulesBox.withLock { state -> (@Sendable () -> Void)? in
+          state.preference = loaded
+          state.isLoading = false
+          return state.onChange
+        }
+        continuation.resume(returning: observer)
+      }
     }
     observer?()
     Task { [weak self] in
@@ -1768,32 +1755,43 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
     guard shouldRetry.0 else { return }
     shouldRetry.1?()
-    await Task.yield()
-    loadTextRules()
+    await loadTextRules()
   }
 
-  public func updateTextRules(_ update: (inout TextRulesPreference) -> Void) throws {
-    let (url, currentPreference, isLoading) = textRulesBox.withLock { ($0.textRulesURL, $0.preference, $0.isLoading) }
-    guard !isLoading, var preference = currentPreference else {
-      throw CocoaError(.fileReadCorruptFile)
+  public func updateTextRules(_ update: @Sendable @escaping (inout TextRulesPreference) -> Void) async throws {
+    let outcome: (didChange: Bool, observer: (@Sendable () -> Void)?) = try await withCheckedThrowingContinuation { continuation in
+      textRulesQueue.async { [self] in
+        do {
+          let (url, currentPreference, isLoading) = textRulesBox.withLock {
+            ($0.textRulesURL, $0.preference, $0.isLoading)
+          }
+          guard !isLoading, var preference = currentPreference else {
+            throw CocoaError(.fileReadCorruptFile)
+          }
+          update(&preference)
+          guard preference.isValid else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+          guard preference != currentPreference else {
+            continuation.resume(returning: (false, nil))
+            return
+          }
+          let data = try JSONEncoder().encode(preference)
+          let parentDir = url.deletingLastPathComponent()
+          try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+          try data.write(to: url, options: .atomic)
+          try StorageFileProtection.applyBackgroundAccessibleNoBackup(to: url)
+          let updatedPreference = preference
+          let observer = textRulesBox.withLock { state -> (@Sendable () -> Void)? in
+            state.preference = updatedPreference
+            return state.onChange
+          }
+          continuation.resume(returning: (true, observer))
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
     }
-    update(&preference)
-    guard preference.isValid else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
-    guard preference != currentPreference else { return }
-    let data = try JSONEncoder().encode(preference)
-    let parentDir = url.deletingLastPathComponent()
-    if parentDir.lastPathComponent == RustRuntimeHost.rootDirectoryName {
-      _ = try RustRuntimeHost.configureStorageDirectories(rootDirectory: parentDir)
-    } else {
-      try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-    }
-    try data.write(to: url, options: .atomic)
-    let updatedPreference = preference
-    let observer = textRulesBox.withLock { state -> (@Sendable () -> Void)? in
-      state.preference = updatedPreference
-      return state.onChange
-    }
-    observer?()
+    guard outcome.didChange else { return }
+    outcome.observer?()
     Task { [weak self] in
       await self?.pushTextRulesToRuntime()
     }
@@ -1858,7 +1856,8 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func recentlyBlockedCount() async throws -> Int {
-    let rows = try await recentlyBlockedMessages()
-    return rows.count
+    try await runRead { runtime in
+      try Int(runtime.countRecentlyBlockedMessages())
+    }
   }
 }

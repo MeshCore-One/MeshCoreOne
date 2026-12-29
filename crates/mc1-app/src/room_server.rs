@@ -7,7 +7,7 @@ use crate::remote_ops::LookupFailure;
 use crate::secret_store::RemoteOpId;
 use crate::send_queue::QueuedRoomSend;
 use crate::types::{EngineClock, EngineEffect};
-use mc1_codecs::media::{clean_mesh_seq_text, mesh_seq_raw_payload_from_text};
+use mc1_codecs::media::{clean_mesh_seq_text, parse_channel_mesh_seq};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId, room_message_dedup_key};
 use mc1_store::backup::dto::{RemoteNodeSessionDto, RoomMessageDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -22,15 +22,38 @@ use meshcore::{Command, ContactMessage, ContactType, StatusResponse};
 use std::collections::BTreeMap;
 use tracing::Level;
 
-// Firmware `PostInfo.text` uses `StrHelper::strncpy(dest, src, MAX_POST_TEXT_LEN)` where
-// `MAX_POST_TEXT_LEN = 160 - 9 = 151`, storing at most 150 UTF-8 bytes plus a NUL byte.
-pub const ROOM_MAX_POST_TEXT_LEN: usize = 150;
+const ROOM_MAX_POST_FRAME_BYTES: usize = 160;
+const ROOM_POST_HEADER_BYTES: usize = 9;
+const NUL_BYTE_LEN: usize = 1;
+pub const ROOM_MAX_POST_TEXT_LEN: usize =
+    ROOM_MAX_POST_FRAME_BYTES - ROOM_POST_HEADER_BYTES - NUL_BYTE_LEN;
+const _: () = assert!(ROOM_MAX_POST_TEXT_LEN == 150);
+
 pub const ROOM_INITIAL_SEND_ATTEMPTS: u8 = 4;
 pub const ROOM_FALLBACK_SEND_ATTEMPTS: u8 = 1;
 pub const ROOM_TOTAL_SEND_ATTEMPTS: u8 = ROOM_INITIAL_SEND_ATTEMPTS + ROOM_FALLBACK_SEND_ATTEMPTS;
 pub const ROOM_KEEP_ALIVE_INTERVAL_MS: u64 = 90_000;
 pub const ROOM_VIEW_ENTRY_POKE_COOLDOWN_MS: u64 = 30_000;
 const ROOM_AUTHOR_PREFIX_LEN: usize = 4;
+const MAX_SAFE_WIRE_ATTEMPT_OFFSET: u8 = u8::MAX - 1 - ROOM_TOTAL_SEND_ATTEMPTS;
+
+const fn next_retry_wire_attempt_offset(next_retry: i64) -> u8 {
+    if next_retry <= 0 {
+        return 0;
+    }
+    let product = (next_retry as u64).saturating_mul(ROOM_TOTAL_SEND_ATTEMPTS as u64);
+    if product >= MAX_SAFE_WIRE_ATTEMPT_OFFSET as u64 {
+        MAX_SAFE_WIRE_ATTEMPT_OFFSET
+    } else {
+        product as u8
+    }
+}
+
+fn flood_safe_room_keep_alive(public_key: PublicKey) -> Command {
+    Command::RequestStatus {
+        public_key: public_key.0,
+    }
+}
 
 pub(crate) fn emit_room_status(
     fx: &mut Fx,
@@ -97,7 +120,7 @@ pub(crate) fn room_can_post(s: &RemoteNodeSessionDto, rid: RadioId) -> Result<()
 }
 
 pub fn prepare_room_post_text(text: &str) -> Result<String, OpError> {
-    let prepared = if mesh_seq_raw_payload_from_text(text).is_some() {
+    let prepared = if parse_channel_mesh_seq(text).is_some() {
         clean_mesh_seq_text(text)
     } else {
         text.to_owned()
@@ -198,7 +221,7 @@ impl AppEngine {
             session_id: sid,
             manual,
         };
-        let cmd = Command::RequestStatus { public_key: pk.0 };
+        let cmd = flood_safe_room_keep_alive(pk);
         let h = self
             .enqueue_mesh_command_into(
                 tag,
@@ -627,13 +650,7 @@ impl AppEngine {
                     .update_room_message_wire_timestamp(mid, ts, &dedup)?;
                 (ts, 0)
             } else {
-                // Advance the firmware wire attempt byte past prior sends so SimpleMeshTables(160)
-                // does not drop a same-timestamp retry as an RF duplicate while avoiding 0xFF.
-                let offset =
-                    u8::try_from(next_retry.saturating_mul(i64::from(ROOM_TOTAL_SEND_ATTEMPTS)))
-                        .unwrap_or(254 - ROOM_TOTAL_SEND_ATTEMPTS)
-                        .min(254 - ROOM_TOTAL_SEND_ATTEMPTS);
-                (ex.timestamp, offset)
+                (ex.timestamp, next_retry_wire_attempt_offset(next_retry))
             };
             self.advance_room_wire_ts(pk, wire_ts);
             self.store.update_room_message_retry_status(

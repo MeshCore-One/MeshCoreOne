@@ -11,7 +11,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.emptyFlow
 import one.meshcore.connection.ActiveSessionProvider
 import one.meshcore.connection.lastConnectedDeviceName
 import one.meshcore.contact.ContactStore
@@ -22,6 +21,7 @@ import one.meshcore.map.LatLng
 import one.meshcore.map.bestAvailableLocation
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.meshcore.TraceNode
 import one.meshcore.pathedit.RecentHopsStore
 import one.meshcore.pathedit.toPathEditDiscoveredNode
 import one.meshcore.prefs.PreferencesStore
@@ -37,8 +37,12 @@ import one.meshcore.trace.TracePathBuilder
 import one.meshcore.trace.TracePathRequest
 import one.meshcore.trace.TracePathWaiter
 import one.meshcore.trace.TraceResult
+import one.meshcore.trace.buildTraceResultHops
+import uniffi.mc1_app.TraceExecutionMode
+import uniffi.mc1_app.TraceExecutionOutput
 
 private const val TRACE_AUTH_CODE = 0L
+private const val SNR_QUARTER_DB_SCALE = 4.0
 
 @ContributesTo(AppScope::class)
 interface ToolsRuntimeBindings {
@@ -82,15 +86,14 @@ interface ToolsRuntimeBindings {
         ),
     )
 
+    @Suppress("TooGenericExceptionCaught")
     @Provides
     @SingleIn(AppScope::class)
     fun provideTracePathRunner(
         appContext: Context,
-        waiter: TracePathWaiter,
         activeSession: ActiveSessionProvider,
         activePartition: ActivePartitionTracker,
         preferences: PreferencesStore,
-        clock: AppClock,
     ): suspend (ByteArray, Int, Int) -> TraceResult = runner@{ pathBytes, hashSize, flags ->
         val expectedRadio = activePartition.currentRadioId()
         val failureMessages = TraceFailureMessages(
@@ -103,25 +106,50 @@ interface ToolsRuntimeBindings {
         if (expectedRadio == null || activePartition.currentRadioId() != expectedRadio) {
             throw CancellationException()
         }
-        runTracePathWithWaiter(
-            waiter = waiter,
-            request = TracePathRequest(
-                pathBytes = pathBytes,
-                hashSize = hashSize,
-                flags = flags,
-                events = activeSession.services?.traceEvents ?: emptyFlow(),
-                sendTrace = { tag, traceFlags, path ->
-                    currentCoroutineContext().ensureActive()
-                    if (activePartition.currentRadioId() != expectedRadio) throw CancellationException()
-                    val liveServices = activeSession.services
-                        ?: throw MeshBridgeException(BridgeErrorCode.NOT_CONNECTED, failureMessages.sendFailed)
-                    liveServices.sendTrace(tag = tag, authCode = TRACE_AUTH_CODE, flags = traceFlags, path = path)
-                },
-                deviceName = deviceName,
-                failureMessages = failureMessages,
-                nowMs = clock::nowEpochMillis,
-            ),
-        )
+        if (pathBytes.isEmpty()) {
+            return@runner TraceResult.failure(failureMessages.noResponse, pathBytes, hashSize)
+        }
+        try {
+            val liveServices = activeSession.services
+                ?: return@runner TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
+            when (
+                val output = liveServices.executeTrace(
+                    radioId = expectedRadio,
+                    tag = null,
+                    flags = flags,
+                    path = pathBytes,
+                    mode = TraceExecutionMode.PATH_TRACE,
+                    authCode = TRACE_AUTH_CODE,
+                )
+            ) {
+                is TraceExecutionOutput.TraceData -> {
+                    val nodes = output.trace.path.map {
+                        TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+                    }
+                    TraceResult(
+                        hops = buildTraceResultHops(nodes, deviceName) { null },
+                        durationMs = output.roundTripMs.toInt(),
+                        success = true,
+                        errorMessage = null,
+                        tracedPathBytes = pathBytes,
+                        hashSize = hashSize,
+                    )
+                }
+                is TraceExecutionOutput.SnrObserved ->
+                    TraceResult.failure(failureMessages.noResponse, pathBytes, hashSize)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: MeshBridgeException) {
+            val msg = if (error.code == BridgeErrorCode.TIMEOUT) {
+                failureMessages.noResponse
+            } else {
+                failureMessages.sendFailed
+            }
+            TraceResult.failure(msg, pathBytes, hashSize)
+        } catch (_: Exception) {
+            TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
+        }
     }
 
     @Provides

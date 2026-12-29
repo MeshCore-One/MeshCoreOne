@@ -87,13 +87,7 @@ data class TextRulesPreference(
         val conversationId: Uuid,
     )
 
-    data class Conversation(
-        val key: Key,
-        val kind: Kind,
-        val name: String,
-        val radioName: String,
-        val override: Override,
-    )
+    data class Conversation(val key: Key, val kind: Kind, val name: String, val radioName: String)
 
     @Serializable
     sealed interface Selection {
@@ -116,27 +110,6 @@ data class TextRulesPreference(
             All -> true
             is Fixed -> key in keys
         }
-    }
-
-    @Serializable
-    enum class Override(val rawValue: String) {
-        @SerialName("inherit")
-        INHERIT("inherit"),
-
-        @SerialName("on")
-        ON("on"),
-
-        @SerialName("off")
-        OFF("off"),
-        ;
-
-        companion object {
-            fun fromRaw(rawValue: String): Override = entries.firstOrNull { it.rawValue == rawValue } ?: INHERIT
-        }
-    }
-
-    data class Effective(val isOn: Boolean, val source: Source) {
-        enum class Source { TYPE, FIXED_EXCLUSION, EXPLICIT }
     }
 
     @Serializable
@@ -183,20 +156,6 @@ data class TextRulesPreference(
     fun withRule(rule: Rule): TextRulesPreference = copy(rules = rules + rule)
 
     fun withoutRule(id: Uuid): TextRulesPreference = copy(rules = rules.filterNot { it.id == id })
-
-    fun effective(kind: Kind, key: Key?, override: Override): Effective = when (override) {
-        Override.ON -> Effective(true, Effective.Source.EXPLICIT)
-        Override.OFF -> Effective(false, Effective.Source.EXPLICIT)
-        Override.INHERIT -> when (val selection = selection(kind)) {
-            Selection.Off -> Effective(false, Effective.Source.TYPE)
-            Selection.All -> Effective(true, Effective.Source.TYPE)
-            is Selection.Fixed -> if (key != null && key in selection.keys) {
-                Effective(true, Effective.Source.TYPE)
-            } else {
-                Effective(false, Effective.Source.FIXED_EXCLUSION)
-            }
-        }
-    }
 
     companion object {
         fun channelKind(isPublic: Boolean, name: String): Kind = when {

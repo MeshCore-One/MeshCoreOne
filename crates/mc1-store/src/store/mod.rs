@@ -15,7 +15,7 @@ pub mod watchlist;
 pub(crate) use crate::db::{blob_uuid, opt_blob_uuid};
 pub use crate::text_rules::{
     TextRule, TextRuleHighlight, TextRuleLookIn, TextRuleMatch, TextRuleMatchKind, TextRulesKey,
-    TextRulesKind, TextRulesOverride, TextRulesPreference, TextRulesSelection,
+    TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
 pub use text_rules::{ChannelTextRulesDecision, ChannelTextRulesInput};
 
@@ -192,7 +192,6 @@ pub struct TextRulesConversation {
     pub kind: TextRulesKind,
     pub name: String,
     pub radio_name: String,
-    pub text_rules_override: TextRulesOverride,
 }
 
 store_structs! {

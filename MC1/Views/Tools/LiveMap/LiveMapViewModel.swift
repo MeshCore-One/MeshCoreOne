@@ -111,17 +111,20 @@ final class LiveMapViewModel {
     ([LiveMapAnimationScheduler.Crossing], _ packetsInFlight: Int, _ radioLocation: CLLocationCoordinate2D?) -> Void
   )?
 
-  #if DEBUG
-    @ObservationIgnored var fetchIndexNodesForTesting: (
-      @MainActor (UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])
-    )?
-  #endif
-
   @ObservationIgnored let now: () -> Date
+  @ObservationIgnored let indexNodeLoader: (
+    @MainActor (UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])?
+  )?
   @ObservationIgnored private let subscription = RxLogSubscription()
 
-  init(now: @escaping () -> Date = Date.init) {
+  init(
+    now: @escaping () -> Date = Date.init,
+    indexNodeLoader: (
+      @MainActor (UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])?
+    )? = nil
+  ) {
     self.now = now
+    self.indexNodeLoader = indexNodeLoader
     trailDisplayDate = now()
   }
 

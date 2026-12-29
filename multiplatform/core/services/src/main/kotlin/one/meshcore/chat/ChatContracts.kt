@@ -246,12 +246,12 @@ class ChatPreviewPrewarmer(
         val store = store() ?: return
         val radioID = radioId() ?: return
         val isChannel = conversation is Conversation.Channel
-        val messages = when (conversation) {
-            is Conversation.Direct -> store.fetchDirectMessages(conversation.contact.id, PREVIEW_WARM_TAIL, 0)
-            is Conversation.Channel ->
-                store.fetchChannelMessages(radioID, conversation.channel.index, PREVIEW_WARM_TAIL, 0)
+        val conversationId = when (conversation) {
+            is Conversation.Direct -> ChatConversationID.dm(radioID, conversation.contact.id)
+            is Conversation.Channel -> ChatConversationID.channel(radioID, conversation.channel.index)
             is Conversation.Room -> return
         }
+        val messages = store.fetchMessageWindow(conversationId, null, PREVIEW_WARM_TAIL).messages
         val allowImageProbes = shouldAutoResolve(isChannel)
         for (message in messages) {
             if (LinkPreviewUrlExtractor.extractAll(message.text).isEmpty()) continue

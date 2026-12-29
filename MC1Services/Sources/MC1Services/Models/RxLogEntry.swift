@@ -52,12 +52,21 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
   /// Group-datagram data field. Filled by decryption and not stored.
   public var datagramData: Data?
 
-  /// Initialize from ParsedRxLogData (for new entries).
   public init(
     id: UUID = UUID(),
     radioID: UUID,
     receivedAt: Date = Date(),
-    from parsed: ParsedRxLogData,
+    snr: Double? = nil,
+    rssi: Int? = nil,
+    routeType: RouteType,
+    payloadType: PayloadType,
+    payloadVersion: UInt8 = 0,
+    transportCode: Data? = nil,
+    pathLength: UInt8 = 0,
+    pathNodes: Data = Data(),
+    packetPayload: Data = Data(),
+    rawPayload: Data = Data(),
+    packetHash: String = "",
     channelIndex: UInt8? = nil,
     channelName: String? = nil,
     decryptStatus: DecryptStatus = .notApplicable,
@@ -66,65 +75,10 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     senderTimestamp: UInt32? = nil,
     regionScope: String? = nil,
     regionScopeMatches: [String] = [],
+    payloadTypeBits: UInt8 = 0,
     decodedText: String? = nil,
     datagramDataType: UInt16? = nil,
     datagramData: Data? = nil
-  ) {
-    self.id = id
-    self.radioID = radioID
-    self.receivedAt = receivedAt
-    snr = parsed.snr
-    rssi = parsed.rssi
-    routeType = parsed.routeType
-    payloadType = parsed.payloadType
-    payloadVersion = parsed.payloadVersion
-    transportCode = parsed.transportCode
-    pathLength = parsed.pathLength
-    pathNodes = Data(parsed.pathNodes)
-    packetPayload = parsed.packetPayload
-    rawPayload = parsed.rawPayload
-    packetHash = parsed.packetHash
-    self.channelIndex = channelIndex
-    self.channelName = channelName
-    self.decryptStatus = decryptStatus
-    self.fromContactName = fromContactName
-    self.toContactName = toContactName
-    self.senderTimestamp = senderTimestamp
-    self.regionScope = regionScope
-    self.regionScopeMatches = regionScopeMatches
-    payloadTypeBits = parsed.payloadTypeBits
-    self.decodedText = decodedText
-    self.datagramDataType = datagramDataType
-    self.datagramData = datagramData
-  }
-
-  init(
-    id: UUID,
-    radioID: UUID,
-    receivedAt: Date,
-    snr: Double?,
-    rssi: Int?,
-    routeType: RouteType,
-    payloadType: PayloadType,
-    payloadVersion: UInt8,
-    transportCode: Data?,
-    pathLength: UInt8,
-    pathNodes: Data,
-    packetPayload: Data,
-    rawPayload: Data,
-    packetHash: String,
-    channelIndex: UInt8?,
-    channelName: String?,
-    decryptStatus: DecryptStatus,
-    fromContactName: String?,
-    toContactName: String?,
-    senderTimestamp: UInt32?,
-    regionScope: String?,
-    regionScopeMatches: [String],
-    payloadTypeBits: UInt8,
-    decodedText: String?,
-    datagramDataType: UInt16?,
-    datagramData: Data?
   ) {
     self.id = id
     self.radioID = radioID

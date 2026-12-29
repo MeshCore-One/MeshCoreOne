@@ -1,9 +1,12 @@
 use crate::custom_types::{PublicKey32, UuidBytes};
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::mutations::{
-    FfiStoreMutation, execute_engine_store_mutation, try_execute_pure_store_mutation,
+    EngineStoreMutation, PureStoreMutation, ensure_not_active_bluetooth_method,
+    execute_engine_store_mutation, execute_pure_store_mutation,
 };
-use crate::observer::{EventDispatcher, Mc1EventObserver, QueuedCompletion};
+use crate::observer::{
+    AtomicLockEpoch, EventDispatcher, LockEpoch, Mc1EventObserver, QueuedCompletion,
+};
 use crate::ops::{FfiConfigImportProgressObserver, FfiFloodRetryObserver};
 use mc1_app::{
     AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput, OpCompletion, PushEvent,
@@ -11,7 +14,7 @@ use mc1_app::{
     is_secret_cli_command,
 };
 use mc1_codecs::{DeviceId, MonotonicMillis, PublicKey, UnixSeconds};
-use mc1_store::backup::dto::ConnectionMethodDto;
+use mc1_store::backup::dto::{ConnectionMethodDto, DeviceDto};
 use mc1_store::db::{CheckpointReport, SqliteStore, StoragePaths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -380,7 +383,7 @@ impl Drop for ActiveBackupCommitGuard {
 struct RuntimeControl {
     state: Mutex<RuntimeState>,
     worker_cv: Condvar,
-    lock_epoch: Arc<AtomicU64>,
+    lock_epoch: Arc<AtomicLockEpoch>,
 }
 
 impl RuntimeControl {
@@ -467,7 +470,7 @@ fn partition_effects(
     effects: Vec<EngineEffect>,
     pending_ops: &mut BTreeMap<u64, PendingOp>,
     redact: bool,
-    lock_epoch: u64,
+    lock_epoch: LockEpoch,
 ) -> (
     Vec<TransportDirective>,
     Vec<PushEvent>,
@@ -519,19 +522,15 @@ fn partition_effects(
                     match pending_ops.remove(&op_id.0) {
                         Some(p) if p.secret_sensitive && redact => {
                             zeroize_secret_completion(&mut op);
-                            done.push(QueuedCompletion {
-                                complete: p.complete,
-                                result: Err(FfiError::DeviceLocked),
-                                secret_sensitive: true,
-                                lock_epoch,
-                            });
+                            done.push(QueuedCompletion::public(
+                                p.complete,
+                                Err(FfiError::DeviceLocked),
+                            ));
                         }
-                        Some(p) => done.push(QueuedCompletion {
-                            complete: p.complete,
-                            result: Ok(op),
-                            secret_sensitive: p.secret_sensitive,
-                            lock_epoch,
-                        }),
+                        Some(p) if p.secret_sensitive => {
+                            done.push(QueuedCompletion::secret(p.complete, op, lock_epoch));
+                        }
+                        Some(p) => done.push(QueuedCompletion::public(p.complete, Ok(op))),
                         None if redact => zeroize_secret_completion(&mut op),
                         None => {}
                     }
@@ -570,13 +569,18 @@ impl WorkerState {
         let (transport, push, completed, cbs, dirty) = {
             let mut g = lock_unpoisoned(&self.control.state);
             let redact = g.device_locked;
-            let lock_epoch = self.control.lock_epoch.load(Ordering::Acquire);
+            let lock_epoch = self.control.lock_epoch.load();
             partition_effects(effects, &mut g.pending_ops, redact, lock_epoch)
         };
-        let dl = (next != self.last_deadline).then(|| {
+        let dl = if next != self.last_deadline {
             self.last_deadline = next;
-            next
-        });
+            match next {
+                Some(monotonic_ms) => crate::events::FfiDeadlineUpdate::At { monotonic_ms },
+                None => crate::events::FfiDeadlineUpdate::Cleared,
+            }
+        } else {
+            crate::events::FfiDeadlineUpdate::Unchanged
+        };
         self.dispatcher
             .push_effects(transport, push, cbs, completed, dirty, dl);
     }
@@ -607,11 +611,15 @@ impl WorkerState {
         self.last_deadline = next;
         let (transport, push, completed, _, dirty) = {
             let mut g = lock_unpoisoned(&self.control.state);
-            let lock_epoch = self.control.lock_epoch.load(Ordering::Acquire);
+            let lock_epoch = self.control.lock_epoch.load();
             partition_effects(effects, &mut g.pending_ops, true, lock_epoch)
         };
+        let dl = match next {
+            Some(monotonic_ms) => crate::events::FfiDeadlineUpdate::At { monotonic_ms },
+            None => crate::events::FfiDeadlineUpdate::Cleared,
+        };
         self.dispatcher
-            .push_effects(transport, push, Vec::new(), completed, dirty, Some(next));
+            .push_effects(transport, push, Vec::new(), completed, dirty, dl);
         res
     }
 }
@@ -652,13 +660,9 @@ fn run_engine_worker(store: Arc<SqliteStore>, mut state: WorkerState) {
                 if let Some(err) = err
                     && let Some(p) = lock_unpoisoned(&control.state).pending_ops.remove(&op_id)
                 {
-                    let lock_epoch = control.lock_epoch.load(Ordering::Acquire);
-                    state.dispatcher.push_completions(vec![QueuedCompletion {
-                        complete: p.complete,
-                        result: Err(err),
-                        secret_sensitive: p.secret_sensitive,
-                        lock_epoch,
-                    }]);
+                    state
+                        .dispatcher
+                        .push_completions(vec![QueuedCompletion::public(p.complete, Err(err))]);
                 }
             }
             C::CancelPendingOp { op_id, clock } => {
@@ -689,6 +693,20 @@ impl Mc1Runtime {
         let store = guard.as_ref().ok_or(FfiError::Closed)?;
         f(store)
     }
+    pub(crate) fn with_registered_cancel_token<T>(
+        &self,
+        cancel: &Arc<FfiCancelToken>,
+        f: impl FnOnce(&SqliteStore, &Arc<AtomicBool>) -> Result<T, FfiError>,
+    ) -> Result<T, FfiError> {
+        self.with_store(|store| {
+            if cancel.is_cancelled() {
+                return Err(FfiError::Cancelled);
+            }
+            let _cancel_guard = store.register_cancel_token(cancel.flag())?;
+            self.ensure_open()?;
+            f(store, cancel.flag())
+        })
+    }
     pub(crate) fn store_write<T>(
         &self,
         dirty_bits: u8,
@@ -701,6 +719,21 @@ impl Mc1Runtime {
                 .push_dirty_scopes(DirtyScopes::from_bits(dirty_bits));
         }
         Ok(out)
+    }
+    pub(crate) fn remove_bluetooth_method_on_worker(
+        &self,
+        peripheral_id: UuidBytes,
+    ) -> Result<Option<DeviceDto>, FfiError> {
+        self.call_worker(WorkerFlags::NONE, None, move |store, state| {
+            ensure_not_active_bluetooth_method(&state.engine, peripheral_id)?;
+            let updated = store.remove_bluetooth_method(peripheral_id)?;
+            if updated.is_some() {
+                state
+                    .dispatcher
+                    .push_dirty_scopes(DirtyScopes::DEVICES | DirtyScopes::SETTINGS);
+            }
+            Ok(updated)
+        })
     }
     fn call_worker<T: Send + 'static>(
         &self,
@@ -969,7 +1002,6 @@ impl Mc1Runtime {
         transport_id: UuidBytes,
         connection_method: Option<ConnectionMethodDto>,
         utc_offset_secs: Option<i32>,
-        _force_full_sync: bool,
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<u64, FfiError> {
@@ -989,23 +1021,21 @@ impl Mc1Runtime {
                 })
         })
     }
-    pub fn apply_mutation(
+    pub fn apply_pure_store_mutation(&self, mutation: PureStoreMutation) -> Result<(), FfiError> {
+        let dirty = self.with_store(|s| execute_pure_store_mutation(s, mutation))?;
+        self.dispatcher.push_dirty_scopes(dirty);
+        Ok(())
+    }
+    pub fn apply_engine_mutation(
         &self,
-        mutation: FfiStoreMutation,
+        mutation: EngineStoreMutation,
         monotonic_ms: u64,
         unix_secs: u32,
     ) -> Result<(), FfiError> {
-        let remaining = match self.with_store(|s| try_execute_pure_store_mutation(s, mutation))? {
-            Ok(dirty) => {
-                self.dispatcher.push_dirty_scopes(dirty);
-                return Ok(());
-            }
-            Err(engine_mutation) => engine_mutation,
-        };
         let clock = make_clock(monotonic_ms, unix_secs);
         self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
             let (dirty, mut effects) =
-                execute_engine_store_mutation(store, &mut state.engine, remaining, clock)?;
+                execute_engine_store_mutation(store, &mut state.engine, mutation, clock)?;
             if !dirty.is_empty() {
                 effects.push(EngineEffect::Dirty(dirty));
             }
@@ -1116,7 +1146,7 @@ impl Mc1Runtime {
             let mut g = lock_unpoisoned(&self.control.state);
             g.last_clock = clock;
             g.device_locked = true;
-            self.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
+            self.control.lock_epoch.advance();
             if g.closed {
                 (Vec::new(), Vec::new(), true)
             } else {
@@ -1179,7 +1209,7 @@ impl Mc1Runtime {
         let _ = self.call_worker(WorkerFlags::PRIORITY, None, |_, state| {
             let mut g = lock_unpoisoned(&state.control.state);
             g.device_locked = false;
-            state.control.lock_epoch.fetch_add(1, Ordering::AcqRel);
+            state.control.lock_epoch.advance();
             Ok(())
         });
     }
@@ -1496,20 +1526,16 @@ mod tests {
         });
         entered.wait();
 
-        rt.apply_mutation(
-            FfiStoreMutation::SaveDebugLogEntries {
-                entries: vec![mc1_store::store::DebugLogEntryDto {
-                    id: [0xAB; 16],
-                    timestamp: 1_700_000_001.0,
-                    level: 1,
-                    subsystem: "test".into(),
-                    category: "direct".into(),
-                    message: "bypassed worker".into(),
-                }],
-            },
-            20,
-            1_700_000_001,
-        )
+        rt.apply_pure_store_mutation(PureStoreMutation::SaveDebugLogEntries {
+            entries: vec![mc1_store::store::DebugLogEntryDto {
+                id: [0xAB; 16],
+                timestamp: 1_700_000_001.0,
+                level: 1,
+                subsystem: "test".into(),
+                category: "direct".into(),
+                message: "bypassed worker".into(),
+            }],
+        })
         .expect("pure SQLite mutation must complete while engine worker is blocked");
         assert_eq!(rt.count_debug_log_entries().unwrap(), 1);
 
@@ -1630,8 +1656,8 @@ mod tests {
             })
             .expect("seed store");
 
-        rt.apply_mutation(
-            FfiStoreMutation::RemoveContactFromWatchlist {
+        rt.apply_engine_mutation(
+            EngineStoreMutation::RemoveContactFromWatchlist {
                 radio_id,
                 contact_id,
             },
@@ -1654,12 +1680,8 @@ mod tests {
         };
         wait_until(&|bs| !bs.is_empty());
 
-        rt.apply_mutation(
-            FfiStoreMutation::ClearRxLogEntries { radio_id },
-            101,
-            1_700_000_001,
-        )
-        .expect("sentinel mutation");
+        rt.apply_pure_store_mutation(PureStoreMutation::ClearRxLogEntries { radio_id })
+            .expect("sentinel mutation");
         wait_until(&|bs| {
             bs.iter()
                 .any(|b| (b.dirty_scopes_bits & DirtyScopes::RX_LOG.bits()) != 0)

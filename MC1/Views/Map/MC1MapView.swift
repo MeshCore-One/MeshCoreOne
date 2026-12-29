@@ -232,9 +232,32 @@ struct MC1MapView: UIViewRepresentable {
     }
   }
 
-  /// Maximum absolute latitude MapLibre's `mbgl::LatLng` accepts; it throws an
-  /// uncaught `std::domain_error` (aborting the app) for any value beyond ±90.
-  private static let latitudeLimit = 90.0
+  enum MapLibreSafeBounds {
+    static let latitudeLimit = 90.0
+
+    static func clamp(region: MKCoordinateRegion) -> MLNCoordinateBounds? {
+      guard CLLocationCoordinate2DIsValid(region.center),
+            region.center.latitude.isFinite,
+            region.center.longitude.isFinite,
+            region.span.latitudeDelta.isFinite,
+            region.span.longitudeDelta.isFinite else {
+        return nil
+      }
+      let halfLat = region.span.latitudeDelta / 2
+      let halfLon = region.span.longitudeDelta / 2
+      guard halfLat.isFinite, halfLon.isFinite else { return nil }
+      return MLNCoordinateBounds(
+        sw: CLLocationCoordinate2D(
+          latitude: min(latitudeLimit, max(-latitudeLimit, region.center.latitude - halfLat)),
+          longitude: region.center.longitude - halfLon
+        ),
+        ne: CLLocationCoordinate2D(
+          latitude: min(latitudeLimit, max(-latitudeLimit, region.center.latitude + halfLat)),
+          longitude: region.center.longitude + halfLon
+        )
+      )
+    }
+  }
 
   static func selectionBounds(in mapView: MLNMapView, padding: CGFloat) -> MLNCoordinateBounds? {
     guard mapView.bounds.width > padding * 2, mapView.bounds.height > padding * 2 else { return nil }
@@ -485,17 +508,7 @@ extension MC1MapView {
       guard let command = pendingCameraCommand,
             command.version != lastAppliedRegionVersion else { return }
 
-      let region = command.region
-      guard CLLocationCoordinate2DIsValid(region.center) else {
-        lastAppliedRegionVersion = command.version
-        return
-      }
-
-      // Corners are center ± span/2, so a non-finite span makes MapLibre's LatLng
-      // constructor throw and abort the process — and the latitude clamp below can't
-      // catch it because Swift's max/min propagate NaN. Skip the update when non-finite.
-      guard region.span.latitudeDelta.isFinite,
-            region.span.longitudeDelta.isFinite else {
+      guard let bounds = MC1MapView.MapLibreSafeBounds.clamp(region: command.region) else {
         lastAppliedRegionVersion = command.version
         return
       }
@@ -505,19 +518,7 @@ extension MC1MapView {
       let animated = lastAppliedRegionVersion > 0 && canAnimate && !isInflated
       lastAppliedRegionVersion = command.version
 
-      // Clamp latitude so a near-pole center can't push a corner past ±90 (another
-      // LatLng abort). Longitude is left unclamped because MapLibre wraps it.
-      let limit = MC1MapView.latitudeLimit
-      let bounds = MLNCoordinateBounds(
-        sw: CLLocationCoordinate2D(
-          latitude: max(-limit, region.center.latitude - region.span.latitudeDelta / 2),
-          longitude: region.center.longitude - region.span.longitudeDelta / 2
-        ),
-        ne: CLLocationCoordinate2D(
-          latitude: min(limit, region.center.latitude + region.span.latitudeDelta / 2),
-          longitude: region.center.longitude + region.span.longitudeDelta / 2
-        )
-      )
+      let limit = MC1MapView.MapLibreSafeBounds.latitudeLimit
       var padding = command.fitPadding
       if command.isInteractive {
         let insets = mapView.safeAreaInsets

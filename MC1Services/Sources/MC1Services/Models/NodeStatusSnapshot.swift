@@ -131,7 +131,7 @@ public struct TelemetrySnapshotEntry: Codable, Sendable, Equatable {
 
 // MARK: - Sendable DTO
 
-public struct NodeStatusSnapshotDTO: Sendable, Equatable, Identifiable, Codable {
+public struct NodeStatusSnapshotDTO: Sendable, Equatable, Identifiable {
   public let id: UUID
   public let timestamp: Date
   public let nodePublicKey: Data

@@ -871,8 +871,14 @@ fn request_regions_disables_auto_retransmit_and_reset_clears_in_flight_writes() 
 
     let _ = h.enqueue(2, Command::GetBattery, None);
     let wid = h.take_sent()[0].0;
-    h.link.reset_for_switchover(switchover_info());
-    assert!(!h.link.on_transport_disconnected().contains(&wid));
+    let retained = h.link.confirmed_flood_scope();
+    h.link.reset_for_switchover(switchover_info(), retained);
+    assert!(
+        !h.link
+            .on_transport_disconnected_observing(|_| ())
+            .1
+            .contains(&wid)
+    );
 }
 
 #[test]
@@ -886,7 +892,8 @@ fn reset_for_switchover_preserves_flood_scope_and_resets_before_baseline_tx() {
         h.deliver(vec![ResponseCode::Ok.as_byte()]);
         assert_eq!(h.take_finished(), vec![(1, Ok(CommandOutput::Unit))]);
 
-        h.link.reset_for_switchover(switchover_info());
+        let retained = h.link.confirmed_flood_scope();
+        h.link.reset_for_switchover(switchover_info(), retained);
 
         let _ = h.enqueue(2, dm_cmd("post-switchover dm"), None);
         assert_eq!(h.ack_sent(), vec![CommandCode::SetFloodScope.as_byte(), 0]);
@@ -928,7 +935,7 @@ fn then_send_disabled_and_reboot_clears_scope_cache() {
 }
 
 #[test]
-fn login_and_request_timeout_floors_and_single_flood_and_background_cap() {
+fn login_and_request_timeout_floors_headrooms_and_send_budgets() {
     let mut h = TestHarness::new();
     let pk = [0x42; 32];
     let login = || Command::SendLogin {
@@ -949,10 +956,31 @@ fn login_and_request_timeout_floors_and_single_flood_and_background_cap() {
     h.advance(1);
     assert_eq!(h.take_finished(), vec![(1, Err(SessionError::Timeout))]);
 
-    for (owner, cmd, route, est_ms, wait_ms) in [
-        (2u64, login(), 1u8, 980u32, 15_000u64),
-        (3, Command::RequestStatus { public_key: pk }, 1, 980, 10_000),
-        (4, login(), 1, 50_000, 60_000),
+    for (owner, cmd, route, est_ms, wait_ms, expected_op) in [
+        (
+            2u64,
+            login(),
+            1u8,
+            980u32,
+            15_000u64,
+            CommandCode::SendLogin.as_byte(),
+        ),
+        (
+            3,
+            Command::RequestStatus { public_key: pk },
+            1,
+            980,
+            10_000,
+            CommandCode::SendStatusRequest.as_byte(),
+        ),
+        (
+            4,
+            login(),
+            1,
+            50_000,
+            62_500,
+            CommandCode::SendLogin.as_byte(),
+        ),
     ] {
         let _ = h.enqueue_mesh(
             owner,
@@ -964,6 +992,11 @@ fn login_and_request_timeout_floors_and_single_flood_and_background_cap() {
         h.deliver(sent_frame_route(route, [owner as u8; 4], est_ms));
         h.advance(wait_ms - 1);
         assert!(h.take_sent().is_empty() && h.take_finished().is_empty());
+        h.advance(1);
+        assert_eq!(h.take_sent()[0].1[0], expected_op);
+        h.deliver(sent_frame_route(route, [(owner as u8) + 10; 4], est_ms));
+        h.advance(wait_ms - 1);
+        assert!(h.take_finished().is_empty());
         h.advance(1);
         assert!(h.take_sent().is_empty());
         assert_eq!(h.take_finished(), vec![(owner, Err(SessionError::Timeout))]);
@@ -978,8 +1011,134 @@ fn login_and_request_timeout_floors_and_single_flood_and_background_cap() {
     let _ = h.take_sent();
     h.deliver(sent_frame_route(0, [6; 4], 930));
     h.advance(3_000);
+    assert_eq!(
+        h.take_sent()[0].1[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+    h.deliver(sent_frame_route(0, [7; 4], 930));
+    h.advance(3_000);
     assert!(h.take_sent().is_empty());
     assert_eq!(h.take_finished(), vec![(5, Err(SessionError::Timeout))]);
+
+    let _ = h.enqueue_mesh(
+        6,
+        Command::RequestStatus { public_key: pk },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    let _ = h.take_sent();
+    h.deliver(sent_frame_route(0, [10; 4], 7_500));
+    h.advance(14_999);
+    assert!(h.take_sent().is_empty());
+    h.advance(1);
+    assert_eq!(
+        h.take_sent()[0].1[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+    h.deliver(sent_frame_route(0, [11; 4], 7_500));
+    h.advance(15_000);
+    assert_eq!(
+        h.take_sent()[0].1[0],
+        CommandCode::SendStatusRequest.as_byte()
+    );
+    h.deliver(sent_frame_route(0, [12; 4], 7_500));
+    h.advance(9_999);
+    assert!(h.take_finished().is_empty());
+    h.advance(1);
+    assert!(h.take_sent().is_empty());
+    assert_eq!(h.take_finished(), vec![(6, Err(SessionError::Timeout))]);
+
+    let _ = h.enqueue_mesh(
+        7,
+        Command::DiscoverPath { destination: pk },
+        MeshRequestPriority::Interactive,
+        None,
+    );
+    let _ = h.take_sent();
+    h.deliver(sent_frame_route(0, [13; 4], 2_000));
+    h.advance(4_000);
+    assert!(h.take_sent().is_empty());
+    assert_eq!(h.take_finished(), vec![(7, Err(SessionError::Timeout))]);
+}
+
+#[test]
+fn zero_hop_direct_policy_runs_inside_mesh_gate_and_rolls_back_on_completion_and_cancel() {
+    let mut h = TestHarness::new();
+    let pk_a = [0x51; 32];
+    let pk_b = [0x52; 32];
+    let zero_hop = meshcore::MeshPath::direct(1, Vec::new()).unwrap();
+
+    let _ = h.enqueue_mesh(
+        1,
+        Command::RequestStatus { public_key: pk_a },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    let _ = h.take_sent();
+    h.deliver(sent_frame_route(0, [1; 4], 1_000));
+
+    let h_regions = h.enqueue_mesh_with_repair(
+        2,
+        Command::RequestRegions {
+            public_key: pk_b,
+            path: zero_hop.clone(),
+        },
+        MeshRequestPriority::Interactive,
+        None,
+        RouteRepairPolicy::ZeroHopDirect,
+    );
+    assert!(
+        h.take_sent().is_empty(),
+        "ZeroHopDirect must wait behind active_mesh before issuing GetContactByKey"
+    );
+
+    let mut bin = vec![ResponseCode::BinaryResponse.as_byte(), 0];
+    bin.extend_from_slice(&[1; 4]);
+    bin.extend_from_slice(&[0u8; 52]);
+    h.deliver(bin);
+    assert_eq!(h.take_finished().len(), 1);
+
+    let sent_lookup = h.take_sent();
+    assert_eq!(sent_lookup[0].1[0], CommandCode::GetContactByKey.as_byte());
+    assert_eq!(&sent_lookup[0].1[1..33], &pk_b);
+
+    let mut cf = vec![ResponseCode::Contact.as_byte()];
+    cf.extend_from_slice(&pk_b);
+    cf.push(ContactType::Repeater.as_byte());
+    cf.push(0);
+    cf.push(1);
+    let mut path_buf = [0u8; 64];
+    path_buf[0] = 0xAA;
+    cf.extend_from_slice(&path_buf);
+    let mut name_buf = [0u8; 32];
+    name_buf[..4].copy_from_slice(b"RepB");
+    cf.extend_from_slice(&name_buf);
+    cf.extend_from_slice(&100u32.to_le_bytes());
+    cf.extend_from_slice(&0i32.to_le_bytes());
+    cf.extend_from_slice(&0i32.to_le_bytes());
+    cf.extend_from_slice(&100u32.to_le_bytes());
+    h.deliver(cf);
+
+    let sent_zero = h.take_sent();
+    assert_eq!(sent_zero[0].1[0], CommandCode::UpdateContact.as_byte());
+    assert_eq!(sent_zero[0].1[35], 0);
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+
+    let sent_anon = h.take_sent();
+    assert_eq!(sent_anon[0].1[0], CommandCode::SendAnonReq.as_byte());
+    h.deliver(sent_frame_route(0, [2; 4], 1_000));
+
+    let fx_cancel = h.link.cancel(h_regions, MonotonicMillis(h.now_ms));
+    let rollback = fx_cancel
+        .into_iter()
+        .find_map(|e| match e {
+            LinkEffect::SendFrame { bytes, .. } => Some(bytes.to_vec()),
+            _ => None,
+        })
+        .expect("cancel during ZeroHopAttempt must roll back original out_path");
+    assert_eq!(rollback[0], CommandCode::UpdateContact.as_byte());
+    assert_eq!(rollback[35], 1);
+    assert_eq!(rollback[36], 0xAA);
 }
 
 #[test]
@@ -1060,6 +1219,9 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
     h.drive_fallback_login_to_flood(1, pk, "pw", &saved_path, [[1; 4], [2; 4], [3; 4]], 5_000);
     assert_eq!(h.retrying_via_flood, vec![1]);
     assert!(h.route_changes.is_empty());
+    h.advance(15_000);
+    assert_eq!(h.ack_sent()[0], CommandCode::SendLogin.as_byte());
+    h.deliver(sent_frame_route(1, [9; 4], 980));
     h.advance(15_000);
 
     assert_eq!(h.take_finished(), vec![(1, Err(SessionError::Timeout))]);
@@ -1426,21 +1588,21 @@ fn cancel_local_zeroizes_and_clears_then_send_secret_frame() {
     assert_eq!(set_scope, vec![CommandCode::SetFloodScope.as_byte(), 0]);
 
     let has_secret_before = match &h.link.active_local.as_ref().unwrap().expect {
-        super::Expect::ThenSend { next_frame, .. } => next_frame
+        super::Expect::ApplyFloodScopeThenSend { next_frame, .. } => next_frame
             .windows(secret_pw.len())
             .any(|w| w == secret_pw.as_bytes()),
         _ => false,
     };
     assert!(
         has_secret_before,
-        "witness: ThenSend holds secret next_frame before cancel"
+        "witness: ApplyFloodScopeThenSend holds secret next_frame before cancel"
     );
 
     let eff = h.link.cancel(handle, MonotonicMillis(h.now_ms));
     h.record(eff);
 
     match &h.link.active_local.as_ref().unwrap().expect {
-        super::Expect::ThenSend { next_frame, .. } => {
+        super::Expect::ApplyFloodScopeThenSend { next_frame, .. } => {
             assert!(next_frame.is_empty());
             assert!(
                 !next_frame
@@ -1448,7 +1610,7 @@ fn cancel_local_zeroizes_and_clears_then_send_secret_frame() {
                     .any(|w| w == secret_pw.as_bytes())
             );
         }
-        other => panic!("expected detached ThenSend, got {other:?}"),
+        other => panic!("expected detached ApplyFloodScopeThenSend, got {other:?}"),
     }
     h.deliver(vec![ResponseCode::Ok.as_byte()]);
     assert!(h.take_sent().is_empty());

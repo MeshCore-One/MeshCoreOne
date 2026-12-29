@@ -1,14 +1,11 @@
 use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppEngineError, AppRes, Cx, Fx, Lq};
-use crate::link_types::{SessionError, WriteError};
+use crate::link_types::SessionError;
 use crate::radio_link::CommandHandle;
 use crate::room_server::emit_room_status;
 use crate::send_channel::{ActiveChannelSend, classify_outgoing_channel_datagram};
 use crate::send_dm::{ActiveDmSend, DmSendStage, PendingAck};
-use crate::types::{
-    EngineClock, EngineEffect, POOL_BACKOFF_BASE_MS, POOL_BACKOFF_MAX_RETRIES,
-    SEND_QUEUE_PARK_TIMEOUT_MS,
-};
+use crate::types::{EngineClock, EngineEffect, POOL_BACKOFF_BASE_MS, POOL_BACKOFF_MAX_RETRIES};
 use mc1_codecs::media::{
     ChannelMessagePreflightError, MessageTransport, is_mco_image_channel_data_text,
     parse_channel_mesh_seq, prepare_channel_message,
@@ -45,16 +42,6 @@ pub(crate) fn enqueue_err_to_session(err: AppEngineError) -> SessionError {
     }
 }
 
-pub(crate) const fn is_transport_error(err: &SessionError) -> bool {
-    matches!(
-        err,
-        SessionError::Timeout
-            | SessionError::NotConnected
-            | SessionError::ConnectionLost
-            | SessionError::WriteFailed(WriteError::Failed)
-    )
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedDmItem {
     pub(crate) pending_send_id: UuidBytes,
@@ -82,18 +69,29 @@ pub(crate) struct QueuedRoomSend {
     pub(crate) wire_attempt_offset: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendPurgeFilter {
+    Message {
+        message_id: UuidBytes,
+    },
+    DirectConversation {
+        contact_id: UuidBytes,
+    },
+    ChannelConversation {
+        radio_id: RadioId,
+        channel_index: u8,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct SendQueueState {
     pub(crate) dm_queue: VecDeque<QueuedDmItem>,
     pub(crate) active_dms: BTreeMap<UuidBytes, ActiveDmSend>,
-    pub(crate) dm_park_until: Option<MonotonicMillis>,
     pub(crate) channel_queue: VecDeque<QueuedChannelItem>,
     pub(crate) active_channel: Option<Box<ActiveChannelSend>>,
-    pub(crate) channel_park_until: Option<MonotonicMillis>,
     pub(crate) room_queue: VecDeque<QueuedRoomSend>,
     pub(crate) last_room_wire_ts: BTreeMap<PublicKey, u32>,
     pub(crate) seeded_room_wire_ts: BTreeSet<PublicKey>,
-    pub(crate) ready_woken: bool,
 }
 
 impl SendQueueState {
@@ -116,10 +114,7 @@ impl SendQueueState {
             .active_channel
             .as_deref()
             .and_then(|ch| ch.pool_backoff_deadline);
-        [dm_dl, self.dm_park_until, ch_dl, self.channel_park_until]
-            .into_iter()
-            .flatten()
-            .min()
+        [dm_dl, ch_dl].into_iter().flatten().min()
     }
 
     pub(crate) fn has_in_flight_room_message(&self, message_id: UuidBytes) -> bool {
@@ -373,18 +368,8 @@ impl AppEngine {
     }
 
     pub(crate) fn on_connection_ready_wake_send_queue(&mut self, cx: &mut Cx) -> AppRes {
-        let should_wake = self.active.as_mut().is_some_and(|a| {
-            let was = a.send_queue.ready_woken;
-            a.send_queue.ready_woken = true;
-            a.send_queue.dm_park_until = None;
-            a.send_queue.channel_park_until = None;
-            !was
-        });
-        if should_wake {
-            self.pump_unacked_sends(cx)?;
-            self.try_start_next_channel_send(cx)?;
-        }
-        Ok(())
+        self.pump_unacked_sends(cx)?;
+        self.try_start_next_channel_send(cx)
     }
 
     pub(crate) fn handle_dm_stage_request(
@@ -581,9 +566,6 @@ impl AppEngine {
                 );
             }
             self.store.save_message(&msg)?;
-            if let Some((dt, df)) = datagram {
-                self.harvest_datagram_paths(radio_id, &msg, dt, &df, f64::from(msg.timestamp), fx)?;
-            }
         }
         let pending_id = self.stage_pending_send(
             radio_id,
@@ -690,6 +672,95 @@ impl AppEngine {
         self.cancel_and_wake_send_lane(None, is_dm, clock, fx)
     }
 
+    pub fn purge_sends(&mut self, filter: SendPurgeFilter, clock: EngineClock) -> AppRes<Fx> {
+        let mut fx = Vec::new();
+        self.with_sq(clock, &mut fx, |this, cx| {
+            let mut cancel_handles = Vec::new();
+            let mut pump_dm = false;
+            let mut pump_channel = false;
+            if let Some(a) = this.active.as_mut() {
+                match filter {
+                    SendPurgeFilter::Message { message_id } => {
+                        a.send_queue.dm_queue.retain(|i| i.message_id != message_id);
+                        if a.send_queue
+                            .active_dms
+                            .get(&message_id)
+                            .is_some_and(|dm| !dm.is_room())
+                            && let Some(dm) = a.send_queue.active_dms.remove(&message_id)
+                        {
+                            cancel_handles.extend(dm.handle);
+                            pump_dm = true;
+                        }
+                        a.send_queue
+                            .channel_queue
+                            .retain(|i| i.message_id != message_id);
+                        if a.send_queue
+                            .active_channel
+                            .as_ref()
+                            .is_some_and(|ch| ch.item.message_id == message_id)
+                            && let Some(ch) = a.send_queue.active_channel.take()
+                        {
+                            cancel_handles.extend(ch.handle);
+                            pump_channel = true;
+                        }
+                    }
+                    SendPurgeFilter::DirectConversation { contact_id } => {
+                        a.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
+                        let active_ids: Vec<UuidBytes> = a
+                            .send_queue
+                            .active_dms
+                            .iter()
+                            .filter_map(|(&mid, dm)| {
+                                matches!(
+                                    &dm.target,
+                                    crate::send_dm::SendTarget::Dm { item, .. }
+                                        if item.contact_id == contact_id
+                                )
+                                .then_some(mid)
+                            })
+                            .collect();
+                        for mid in active_ids {
+                            if let Some(dm) = a.send_queue.active_dms.remove(&mid) {
+                                cancel_handles.extend(dm.handle);
+                                pump_dm = true;
+                            }
+                        }
+                    }
+                    SendPurgeFilter::ChannelConversation {
+                        radio_id,
+                        channel_index,
+                    } => {
+                        if a.radio_id == Some(radio_id) {
+                            a.send_queue
+                                .channel_queue
+                                .retain(|i| i.channel_index != channel_index);
+                            if a.send_queue
+                                .active_channel
+                                .as_ref()
+                                .is_some_and(|ch| ch.item.channel_index == channel_index)
+                                && let Some(ch) = a.send_queue.active_channel.take()
+                            {
+                                cancel_handles.extend(ch.handle);
+                                pump_channel = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for h in cancel_handles {
+                this.cancel_session_handle_into(h, cx.clock, cx.sq);
+            }
+            if pump_dm {
+                this.pump_unacked_sends(cx)?;
+            }
+            if pump_channel {
+                this.try_start_next_channel_send(cx)?;
+            }
+            Ok(())
+        })?;
+        Ok(fx)
+    }
+
     pub(crate) fn fire_due_send_queue_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
         self.with_sq(clock, fx, |this, cx| {
             this.fire_due_dm_timers(cx)?;
@@ -781,9 +852,5 @@ impl AppEngine {
             ));
         }
         Ok(updated)
-    }
-
-    pub(crate) fn park_deadline_from(clock: EngineClock) -> MonotonicMillis {
-        MonotonicMillis(clock.monotonic.0.saturating_add(SEND_QUEUE_PARK_TIMEOUT_MS))
     }
 }

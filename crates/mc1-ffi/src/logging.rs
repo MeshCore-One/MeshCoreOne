@@ -166,8 +166,9 @@ mod apple_log {
     #[derive(Clone, Copy)]
     struct OsLog(*mut c_void);
 
-    // Apple os_log_t handles are immutable OS objects safe to share across threads.
+    // SAFETY: Apple os_log_t handles are immutable OS objects safe to share across threads.
     unsafe impl Send for OsLog {}
+    // SAFETY: Apple os_log_t handles are immutable OS objects safe to share across threads.
     unsafe impl Sync for OsLog {}
 
     unsafe extern "C" {

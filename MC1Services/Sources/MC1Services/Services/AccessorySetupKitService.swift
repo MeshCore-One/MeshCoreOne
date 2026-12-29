@@ -174,17 +174,6 @@ import Foundation
       case .accessoryAdded:
         if let accessory = event.accessory {
           switch pickerState.accessoryAdded(bluetoothID: accessory.bluetoothIdentifier) {
-          case .removeAccessory:
-            logger.info("[ASK] Removing orphaned accessory after picker cancellation: \(accessory.displayName)")
-            Task { [weak self] in
-              guard let self else { return }
-              do {
-                try await removeAccessory(accessory)
-              } catch {
-                logger.warning("[ASK] Failed to remove orphaned accessory: \(error.localizedDescription)")
-              }
-            }
-            return
           case .ignored:
             pairedAccessories = session?.accessories ?? []
             return
@@ -545,12 +534,10 @@ struct AccessoryPickerState {
   enum Outcome: String {
     case selected
     case cancelledAfterSelection
-    case orphanedAfterCancellation
   }
 
   enum SelectionDisposition {
     case selected
-    case removeAccessory
     case unclaimed
     case ignored
   }
@@ -558,14 +545,13 @@ struct AccessoryPickerState {
   private enum Phase {
     case idle
     case awaitingSelection(Attempt, CheckedContinuation<UUID, Error>)
-    case callerCancelled(Attempt)
     case awaitingDismissal(Attempt, Settlement)
   }
 
   private enum Settlement {
     case selected
     case failed
-    case cleanupRequested
+    case cancelled
   }
 
   private var phase: Phase = .idle
@@ -573,7 +559,7 @@ struct AccessoryPickerState {
   var attempt: Attempt? {
     switch phase {
     case .idle: nil
-    case let .awaitingSelection(attempt, _), let .callerCancelled(attempt), let .awaitingDismissal(attempt, _): attempt
+    case let .awaitingSelection(attempt, _), let .awaitingDismissal(attempt, _): attempt
     }
   }
 
@@ -611,10 +597,6 @@ struct AccessoryPickerState {
         continuation.resume(throwing: AccessorySetupKitError.noBluetoothIdentifier)
       }
       return .selected
-    case var .callerCancelled(attempt):
-      attempt.outcome = .orphanedAfterCancellation
-      phase = .awaitingDismissal(attempt, .cleanupRequested)
-      return .removeAccessory
     case .awaitingDismissal:
       return .ignored
     }
@@ -624,20 +606,15 @@ struct AccessoryPickerState {
     guard attempt?.id == attemptID else { return }
     switch phase {
     case let .awaitingSelection(attempt, continuation):
-      phase = .callerCancelled(attempt)
+      phase = .awaitingDismissal(attempt, .cancelled)
       continuation.resume(throwing: CancellationError())
     case let .awaitingDismissal(pending, settlement):
       var attempt = pending
-      switch settlement {
-      case .selected:
+      if case .selected = settlement {
         attempt.outcome = .cancelledAfterSelection
         phase = .awaitingDismissal(attempt, .selected)
-      case .cleanupRequested:
-        break
-      case .failed:
-        phase = .callerCancelled(attempt)
       }
-    case .idle, .callerCancelled:
+    case .idle:
       break
     }
   }
@@ -648,8 +625,6 @@ struct AccessoryPickerState {
     switch phase {
     case let .awaitingSelection(_, continuation):
       phase = .awaitingSelection(attempt, continuation)
-    case .callerCancelled:
-      phase = .callerCancelled(attempt)
     case let .awaitingDismissal(_, settlement):
       phase = .awaitingDismissal(attempt, settlement)
     case .idle:
@@ -660,7 +635,7 @@ struct AccessoryPickerState {
   mutating func fail(_ error: AccessorySetupKitError, attemptID: UUID) {
     guard let attempt, attempt.id == attemptID else { return }
     switch phase {
-    case .awaitingDismissal(_, .selected), .awaitingDismissal(_, .cleanupRequested):
+    case .awaitingDismissal(_, .selected), .awaitingDismissal(_, .cancelled):
       return
     default:
       break
@@ -672,8 +647,6 @@ struct AccessoryPickerState {
     let previousPhase = phase
     if presentationRejected || !attempt.hasPresented {
       phase = .idle
-    } else if case .callerCancelled = previousPhase {
-      phase = .callerCancelled(attempt)
     } else {
       phase = .awaitingDismissal(attempt, .failed)
     }

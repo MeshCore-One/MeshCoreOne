@@ -4,17 +4,18 @@ use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::node_config::ActiveNodeConfigOp;
 use crate::radio_link::CommandOutput;
+use crate::sync_inbound::DeliveryContext;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, PrivateKeyBytes};
 use curve25519_dalek::edwards::EdwardsPoint;
-use mc1_codecs::{DeviceId, MonotonicMillis, PublicKey, RadioId};
+use mc1_codecs::{DeviceId, PublicKey, RadioId};
 use mc1_store::mc1_log;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{Command, InboundPacket, SelfInfo};
 use tracing::Level;
 use zeroize::Zeroizing;
 
-const MAX_SWITCHOVER_OFFLINE_QUEUE_DRAIN: u16 = 512;
-pub(crate) const CONTACT_WRITE_QUIET_WINDOW_MS: u64 = 5_500;
+const COMPANION_OFFLINE_QUEUE_CAPACITY: u16 = 16;
+const PRE_IMPORT_QUEUE_FLUSH_CAP: u16 = COMPANION_OFFLINE_QUEUE_CAPACITY * 2;
 
 fn derive_public_key_from_private_key(private_key: &[u8; 64]) -> PublicKey {
     let mut scalar = Zeroizing::new([0u8; 32]);
@@ -28,14 +29,11 @@ fn derive_public_key_from_private_key(private_key: &[u8; 64]) -> PublicKey {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IdentitySwitchoverStage {
-    WaitingContactQuiet {
+    FlushingSourceRadioQueueBeforeImport {
         private_key: Box<PrivateKeyBytes>,
-        deadline: MonotonicMillis,
+        flushed: u16,
     },
     Importing,
-    DrainingOfflineQueue {
-        drained: u16,
-    },
 }
 
 pub(crate) struct IdentitySwitchoverState {
@@ -45,16 +43,6 @@ pub(crate) struct IdentitySwitchoverState {
     pub(crate) target_public_key: PublicKey,
     pub(crate) stage: IdentitySwitchoverStage,
     pub(crate) new_info: Option<SelfInfo>,
-}
-
-impl IdentitySwitchoverState {
-    pub(crate) fn next_deadline(&self) -> Option<MonotonicMillis> {
-        match self.stage {
-            IdentitySwitchoverStage::WaitingContactQuiet { deadline, .. } => Some(deadline),
-            IdentitySwitchoverStage::Importing
-            | IdentitySwitchoverStage::DrainingOfflineQueue { .. } => None,
-        }
-    }
 }
 
 impl AppEngine {
@@ -117,13 +105,8 @@ impl AppEngine {
         let target_public_key = derive_public_key_from_private_key(&private_key.0);
         self.store
             .validate_identity_import_target(dev_id.0, rid.0, pk.0, target_public_key.0)?;
-        let quiet_until = self
-            .active
-            .as_ref()
-            .and_then(|a| a.contact_quiet_until())
-            .filter(|&until| until > cx.clock.monotonic);
         self.teardown_session_for_identity_import(preserve_node_config_import, cx)?;
-        if let Some(deadline) = quiet_until {
+        if target_public_key != pk {
             if let Some(active) = self.active.as_mut() {
                 active.lifecycle =
                     ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
@@ -131,14 +114,14 @@ impl AppEngine {
                         source_radio_id: rid,
                         source_public_key: pk,
                         target_public_key,
-                        stage: IdentitySwitchoverStage::WaitingContactQuiet {
+                        stage: IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
                             private_key: Box::new(private_key),
-                            deadline,
+                            flushed: 0,
                         },
                         new_info: None,
                     }));
             }
-            return Ok(());
+            return self.flush_pre_import_queue_to_source_radio(cx);
         }
         if let Some(active) = self.active.as_mut() {
             active.lifecycle = ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
@@ -151,6 +134,124 @@ impl AppEngine {
             }));
         }
         self.start_identity_key_import(rid, target_public_key, &private_key, cx)
+    }
+
+    fn flush_pre_import_queue_to_source_radio(&mut self, cx: &mut Cx) -> AppRes {
+        if let Err(err) = self.enqueue_command_into(
+            CommandTag::IdentityFlushPreImportQueue,
+            Command::GetMessage,
+            cx.clock,
+            cx.sq,
+        ) {
+            mc1_log!(
+                Level::WARN,
+                "failed to enqueue pre-import offline queue flush during identity switchover",
+                pub error = %err
+            );
+            return self.fail_identity_switchover(
+                IdentityReceiptFailure::IdentityImportFailed,
+                false,
+                cx.fx,
+            );
+        }
+        Ok(())
+    }
+
+    fn begin_importing_after_pre_import_flush(&mut self, cx: &mut Cx) -> AppRes {
+        let ready = self.active.as_mut().and_then(|active| {
+            let ConnectionLifecycle::Switchover(sw) = &mut active.lifecycle else {
+                return None;
+            };
+            let prev = std::mem::replace(&mut sw.stage, IdentitySwitchoverStage::Importing);
+            match prev {
+                IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
+                    private_key,
+                    ..
+                } => Some((sw.source_radio_id, sw.target_public_key, private_key)),
+                other => {
+                    sw.stage = other;
+                    None
+                }
+            }
+        });
+        let Some((rid, target_public_key, private_key)) = ready else {
+            return Ok(());
+        };
+        self.start_identity_key_import(rid, target_public_key, &private_key, cx)
+    }
+
+    pub(crate) fn on_identity_pre_import_flush_finished(
+        &mut self,
+        out: CmdOut,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let Some(flushed) = self.active.as_ref().and_then(|a| match &a.lifecycle {
+            ConnectionLifecycle::Switchover(sw) => match sw.stage {
+                IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
+                    flushed, ..
+                } => Some(flushed),
+                IdentitySwitchoverStage::Importing => None,
+            },
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+        match out {
+            Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {
+                self.begin_importing_after_pre_import_flush(cx)
+            }
+            Ok(CommandOutput::Packet(pkt @ InboundPacket::ContactMessageReceived(_)))
+            | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelMessageReceived(_)))
+            | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelDataReceived(_))) => {
+                if !self.active.as_ref().is_some_and(|a| a.erase_in_progress) {
+                    match pkt {
+                        InboundPacket::ContactMessageReceived(msg) => {
+                            self.handle_inbound_contact_message(msg, DeliveryContext::Live, cx)?;
+                        }
+                        InboundPacket::ChannelMessageReceived(msg) => {
+                            self.handle_inbound_channel_message(
+                                msg,
+                                DeliveryContext::Live,
+                                cx.clock,
+                                cx.fx,
+                            )?;
+                        }
+                        InboundPacket::ChannelDataReceived(d) => {
+                            self.handle_inbound_channel_datagram(
+                                d,
+                                DeliveryContext::Live,
+                                cx.clock,
+                                cx.fx,
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
+                let next_flushed = flushed.saturating_add(1);
+                if next_flushed >= PRE_IMPORT_QUEUE_FLUSH_CAP {
+                    mc1_log!(
+                        Level::WARN,
+                        "pre-import offline queue flush reached frame cap"
+                    );
+                    return self.begin_importing_after_pre_import_flush(cx);
+                }
+                if let Some(ConnectionLifecycle::Switchover(sw)) =
+                    self.active.as_mut().map(|a| &mut a.lifecycle)
+                    && let IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
+                        flushed: ref mut count,
+                        ..
+                    } = sw.stage
+                {
+                    *count = next_flushed;
+                }
+                self.flush_pre_import_queue_to_source_radio(cx)
+            }
+            Ok(_) | Err(_) => self.fail_identity_switchover(
+                IdentityReceiptFailure::IdentityImportFailed,
+                false,
+                cx.fx,
+            ),
+        }
     }
 
     fn teardown_session_for_identity_import(
@@ -210,46 +311,6 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn fire_due_identity_switchover_timers(
-        &mut self,
-        clock: EngineClock,
-        fx: &mut Fx,
-    ) -> AppRes {
-        let ready = self.active.as_mut().and_then(|active| {
-            if active.erase_in_progress {
-                return None;
-            }
-            let ConnectionLifecycle::Switchover(sw) = &mut active.lifecycle else {
-                return None;
-            };
-            match &sw.stage {
-                IdentitySwitchoverStage::WaitingContactQuiet { deadline, .. }
-                    if clock.monotonic >= *deadline => {}
-                _ => return None,
-            }
-            let prev = std::mem::replace(&mut sw.stage, IdentitySwitchoverStage::Importing);
-            match prev {
-                IdentitySwitchoverStage::WaitingContactQuiet { private_key, .. } => {
-                    Some((sw.source_radio_id, sw.target_public_key, private_key))
-                }
-                _ => None,
-            }
-        });
-        let Some((rid, target_public_key, private_key)) = ready else {
-            return Ok(());
-        };
-        if let Err(err) = self.with_sq(clock, fx, |this, cx| {
-            this.start_identity_key_import(rid, target_public_key, &private_key, cx)
-        }) {
-            mc1_log!(
-                Level::WARN,
-                "deferred identity switchover start failed",
-                pub error = %err
-            );
-        }
-        Ok(())
-    }
-
     pub(crate) fn on_identity_prepare_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
         if let Err(err) = out {
             let (failure, clear_pending) = match err {
@@ -292,7 +353,7 @@ impl AppEngine {
                 cx.fx,
             );
         };
-        let drain_needed = {
+        {
             let Some(ConnectionLifecycle::Switchover(sw)) =
                 self.active.as_mut().map(|a| &mut a.lifecycle)
             else {
@@ -305,99 +366,9 @@ impl AppEngine {
                     cx.fx,
                 );
             }
-            let changed = new_info.public_key != sw.source_public_key.0;
             sw.new_info = Some(new_info);
-            if changed {
-                sw.stage = IdentitySwitchoverStage::DrainingOfflineQueue { drained: 0 };
-            }
-            changed
-        };
-        if drain_needed {
-            if let Err(err) = self.enqueue_command_into(
-                CommandTag::IdentityDrainOfflineQueue,
-                Command::GetMessage,
-                cx.clock,
-                cx.sq,
-            ) {
-                mc1_log!(
-                    Level::WARN,
-                    "failed to enqueue offline queue drain during identity switchover",
-                    pub error = %err
-                );
-                return self.fail_identity_switchover(
-                    IdentityReceiptFailure::IdentityImportFailed,
-                    false,
-                    cx.fx,
-                );
-            }
-            return Ok(());
         }
         self.run_switchover_commit(cx)
-    }
-
-    pub(crate) fn on_identity_drain_offline_queue_finished(
-        &mut self,
-        out: CmdOut,
-        cx: &mut Cx,
-    ) -> AppRes {
-        let Some(drained) = self.active.as_ref().and_then(|a| match &a.lifecycle {
-            ConnectionLifecycle::Switchover(sw) => match sw.stage {
-                IdentitySwitchoverStage::DrainingOfflineQueue { drained } => Some(drained),
-                _ => None,
-            },
-            _ => None,
-        }) else {
-            return Ok(());
-        };
-        match out {
-            Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {
-                self.run_switchover_commit(cx)
-            }
-            Ok(CommandOutput::Packet(
-                InboundPacket::ContactMessageReceived(_)
-                | InboundPacket::ChannelMessageReceived(_)
-                | InboundPacket::ChannelDataReceived(_),
-            )) => {
-                let next_drained = drained.saturating_add(1);
-                if next_drained >= MAX_SWITCHOVER_OFFLINE_QUEUE_DRAIN {
-                    mc1_log!(
-                        Level::WARN,
-                        "switchover offline queue drain reached frame cap"
-                    );
-                    return self.run_switchover_commit(cx);
-                }
-                if let Some(ConnectionLifecycle::Switchover(sw)) =
-                    self.active.as_mut().map(|a| &mut a.lifecycle)
-                {
-                    sw.stage = IdentitySwitchoverStage::DrainingOfflineQueue {
-                        drained: next_drained,
-                    };
-                }
-                if let Err(err) = self.enqueue_command_into(
-                    CommandTag::IdentityDrainOfflineQueue,
-                    Command::GetMessage,
-                    cx.clock,
-                    cx.sq,
-                ) {
-                    mc1_log!(
-                        Level::WARN,
-                        "failed to enqueue next offline queue drain during identity switchover",
-                        pub error = %err
-                    );
-                    return self.fail_identity_switchover(
-                        IdentityReceiptFailure::IdentityImportFailed,
-                        false,
-                        cx.fx,
-                    );
-                }
-                Ok(())
-            }
-            Ok(_) | Err(_) => self.fail_identity_switchover(
-                IdentityReceiptFailure::IdentityImportFailed,
-                false,
-                cx.fx,
-            ),
-        }
     }
 
     fn run_switchover_commit(&mut self, cx: &mut Cx) -> AppRes {
@@ -459,7 +430,10 @@ impl AppEngine {
             active.radio_private_key = None;
             active.private_key_export_unsupported = false;
             active.active_trace_tags.clear();
-            active.link.reset_for_switchover(new_info);
+            let retained_ram_flood_scope = active.link.confirmed_flood_scope();
+            active
+                .link
+                .reset_for_switchover(new_info, retained_ram_flood_scope);
             active.device_id = Some(device_id);
             active.radio_id = Some(radio_id);
             active.public_key = Some(public_key);
@@ -506,10 +480,7 @@ impl AppEngine {
             self.disconnect_all_sessions_for_radio(adopted_radio_id)?;
         }
         if new_public_key != source_public_key {
-            self.drop_stale_vcontact(source_radio_id, source_public_key)?;
-            if adopted_radio_id != source_radio_id {
-                self.drop_stale_vcontact(adopted_radio_id, source_public_key)?;
-            }
+            self.drop_stale_vcontact(adopted_radio_id, source_public_key)?;
         }
         Ok(())
     }

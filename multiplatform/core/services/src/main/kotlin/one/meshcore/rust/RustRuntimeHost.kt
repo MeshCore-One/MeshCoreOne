@@ -52,6 +52,7 @@ import uniffi.mc1_app.IdentityReceiptFailure
 import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.TransportDirective
+import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiCancelToken
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiDeviceQuery
@@ -63,9 +64,9 @@ import uniffi.mc1_ffi.FfiSecretLoadResult
 import uniffi.mc1_ffi.FfiSecretStore
 import uniffi.mc1_ffi.FfiSecretWriteResult
 import uniffi.mc1_ffi.FfiSessionAction
-import uniffi.mc1_ffi.FfiStoreMutation
 import uniffi.mc1_ffi.Mc1EventObserver
 import uniffi.mc1_ffi.Mc1Runtime
+import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.generateVanityKeypair
 import uniffi.mc1_store.WatchlistFailureEntry
 import java.io.Closeable
@@ -285,8 +286,11 @@ class RustRuntimeHost private constructor(
     suspend fun fetchWatchlistFailures(radioId: ByteArray): List<WatchlistFailureEntry> =
         runBlockingIo { it.fetchWatchlistFailures(radioId) }
 
-    suspend fun applyMutation(mutation: FfiStoreMutation) =
-        runBlockingWrite { it.applyMutation(mutation, nowMonotonicMs(), nowUnixSecs()) }
+    suspend fun applyPureStoreMutation(mutation: PureStoreMutation) =
+        runBlockingWrite { it.applyPureStoreMutation(mutation) }
+
+    suspend fun applyEngineMutation(mutation: EngineStoreMutation) =
+        runBlockingWrite { it.applyEngineMutation(mutation, nowMonotonicMs(), nowUnixSecs()) }
 
     suspend fun dispatch(action: FfiSessionAction) =
         runBlockingWrite { it.dispatchSessionAction(action, currentClock()) }

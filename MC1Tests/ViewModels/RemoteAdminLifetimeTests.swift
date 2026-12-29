@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -39,7 +40,7 @@ struct RemoteAdminLifetimeTests {
     #expect(a.cli === same.cli)
     #expect(a.settings !== b.settings)
     #expect(a.cli !== b.cli)
-    registry.reset()
+    registry.resetAllOnTerminalDisconnect()
     #expect(registry.sensor(for: first).settings !== a.settings)
   }
 
@@ -224,7 +225,7 @@ struct RemoteAdminLifetimeTests {
     let apply = Task { await models.settings.helper.applyRadioSettings() }
     try await waitUntil(timeout: .seconds(1), "apply should send") { gate.started }
     let stale = models.settings
-    store.reset()
+    store.resetAllOnTerminalDisconnect()
     gate.succeed("OK")
     await apply.value
 
@@ -235,51 +236,164 @@ struct RemoteAdminLifetimeTests {
     #expect(replacement.settings.helper.name == nil)
   }
 
-  @Test
+  @Test(.timeLimit(.minutes(1)))
   func `dismissed neighbor discovery keeps its countdown and does not poll`() async throws {
-    let services = try ServiceContainer.forTesting(radioID: UUID())
-    let node = session(radioID: UUID(), publicKey: Data(repeating: 0x99, count: 32), name: "North")
-    let first = RepeaterStatusViewModel()
-    let second = RepeaterStatusViewModel()
-    let gate = PauseGate()
-    first.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      contactService: { nil },
-      dataStore: { nil },
-      deviceHashSize: { nil }
-    )
-    second.configure(
-      repeaterAdminService: { services.repeaterAdminService },
-      contactService: { nil },
-      dataStore: { nil },
-      deviceHashSize: { nil }
-    )
-    first.discoveryTickForTesting = .milliseconds(15)
-    first.pollIntervalTicksForTesting = 1
-    first.fetchAllNeighborsForTesting = { await gate.pause() }
-    second.discoveryTickForTesting = .milliseconds(15)
-    second.pollIntervalTicksForTesting = 1
-    second.fetchAllNeighborsForTesting = { await gate.pause() }
-
-    first.startDiscovery(for: node)
-    try await waitUntil(timeout: .seconds(1), "first poll should enter") {
-      first.requestNeighborsEntryCountForTesting == 1
+    func makeCLIReply(prefix: Data, text: String) -> Data {
+      var frame = Data([ResponseCode.contactMessageReceivedV3.rawValue, 12, 0, 0])
+      frame.append(prefix.prefix(ProtocolLimits.publicKeyPrefixSize))
+      frame.append(0x01)
+      frame.append(TextType.cliData.rawValue)
+      frame.append(TestMeshLink.littleEndianBytes(UInt32(1_700_000_050)))
+      frame.append(Data(text.utf8))
+      return frame
     }
-    let countdown = first.discoverySecondsRemaining
-    #expect(countdown > 0)
-    first.pauseDiscoveryPolls()
-    gate.resume()
-    try await Task.sleep(for: .milliseconds(80))
-    #expect(first.discoverySecondsRemaining > 0)
-    #expect(first.requestNeighborsEntryCountForTesting == 1)
 
-    second.startDiscovery(for: node)
-    second.pauseDiscoveryPolls()
-    try await Task.sleep(for: .milliseconds(80))
-    #expect(second.requestNeighborsEntryCountForTesting == 0)
+    func withDiscoveryHarness(
+      _ body: (ServiceContainer, TestRadioTransport, RemoteNodeSessionDTO, Data) async throws -> Void
+    ) async throws {
+      let suite = "test.remoteadmin.discovery.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
 
-    first.stopDiscovery()
-    #expect(first.discoverySecondsRemaining == 0)
+      let container = try TestRustContainer()
+      let transport = TestRadioTransport()
+      let key = Data(repeating: 0x99, count: 32)
+      await transport.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: key,
+        type: .repeater,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "North",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
+      pairing.isSessionActive = false
+      let manager = ConnectionManager(
+        modelContainer: container,
+        defaults: defaults,
+        stateMachine: MockBLEStateMachine(),
+        transport: transport,
+        pairing: pairing
+      )
+      do {
+        _ = try await manager.connect(to: UUID())
+        let services = try #require(manager.services)
+        let radioID = try #require(manager.connectedDevice?.radioID)
+        let repeaterContact = try #require(
+          try await services.dataStore.fetchContacts(radioID: radioID).first { $0.publicKey == key }
+        )
+        await transport.enqueueResponsePackets(for: .sendLogin, packets: [
+          TestMeshLink.sentFrame(tag: Data([9, 9, 9, 9]), suggestedTimeoutMs: 5000),
+          Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
+        ])
+        let node = try await services.repeaterAdminService.connectAsAdmin(
+          radioID: radioID,
+          contact: repeaterContact,
+          password: "secret",
+          rememberPassword: false
+        )
+        try await body(services, transport, node, key)
+        await transport.releaseAllGates()
+        _ = await manager.disconnect(reason: .userInitiated)
+        container.shutdown()
+      } catch {
+        await transport.releaseAllGates()
+        _ = await manager.disconnect(reason: .userInitiated)
+        container.shutdown()
+        throw error
+      }
+    }
+
+    try await withDiscoveryHarness { services, transport, node, key in
+      var now = Date(timeIntervalSince1970: 1_700_000_000)
+      let clock = TestClock()
+      let viewModel = RepeaterStatusViewModel(clock: clock, now: { now })
+      viewModel.configure(
+        repeaterAdminService: { services.repeaterAdminService },
+        contactService: { nil },
+        dataStore: { nil },
+        deviceHashSize: { nil }
+      )
+      await transport.enqueueResponsePackets(for: .sendMessage, packets: [
+        TestMeshLink.sentFrame(tag: Data([1, 2, 3, 4]), suggestedTimeoutMs: 5000),
+        Data([ResponseCode.messagesWaiting.rawValue])
+      ])
+      await transport.enqueueResponsePackets(for: .getMessage, packets: [makeCLIReply(prefix: key, text: "OK")])
+      await transport.holdReplies(for: .binaryRequest)
+
+      viewModel.startDiscovery(for: node)
+      try await waitUntil(timeout: .seconds(2), "first discovery should park on tick clock") {
+        clock.sleeperCount >= 1
+      }
+      #expect(await transport.sentCount(for: .sendMessage) == 1)
+
+      for _ in 0..<5 {
+        now = now.addingTimeInterval(1)
+        await clock.advance(by: .seconds(1))
+        try await waitUntil(timeout: .seconds(2), "first tick should re-park") {
+          clock.sleeperCount >= 1
+        }
+      }
+      try await waitUntil(timeout: .seconds(2), "first neighbor poll should send binaryRequest") {
+        await transport.sentCount(for: .binaryRequest) == 1
+      }
+      #expect(viewModel.discoverySecondsRemaining > 0)
+
+      viewModel.stopPollingOnViewDismissKeepingCountdown()
+      await transport.releaseReplies(for: .binaryRequest)
+      for _ in 0..<10 {
+        now = now.addingTimeInterval(1)
+        await clock.advance(by: .seconds(1))
+        try await waitUntil(timeout: .seconds(2), "dismissed discovery should keep ticking") {
+          clock.sleeperCount >= 1
+        }
+      }
+      #expect(viewModel.discoverySecondsRemaining > 0)
+      #expect(await transport.sentCount(for: .binaryRequest) == 1)
+
+      viewModel.stopDiscovery()
+      #expect(viewModel.discoverySecondsRemaining == 0)
+    }
+
+    try await withDiscoveryHarness { services, transport, node, key in
+      var now = Date(timeIntervalSince1970: 1_700_000_000)
+      let clock = TestClock()
+      let viewModel = RepeaterStatusViewModel(clock: clock, now: { now })
+      viewModel.configure(
+        repeaterAdminService: { services.repeaterAdminService },
+        contactService: { nil },
+        dataStore: { nil },
+        deviceHashSize: { nil }
+      )
+      await transport.enqueueResponsePackets(for: .sendMessage, packets: [
+        TestMeshLink.sentFrame(tag: Data([5, 6, 7, 8]), suggestedTimeoutMs: 5000),
+        Data([ResponseCode.messagesWaiting.rawValue])
+      ])
+      await transport.enqueueResponsePackets(for: .getMessage, packets: [makeCLIReply(prefix: key, text: "OK")])
+
+      viewModel.startDiscovery(for: node)
+      viewModel.stopPollingOnViewDismissKeepingCountdown()
+      try await waitUntil(timeout: .seconds(2), "second discovery should park on tick clock") {
+        clock.sleeperCount >= 1
+      }
+      for _ in 0..<10 {
+        now = now.addingTimeInterval(1)
+        await clock.advance(by: .seconds(1))
+        try await waitUntil(timeout: .seconds(2), "second discovery should keep ticking") {
+          clock.sleeperCount >= 1
+        }
+      }
+      #expect(viewModel.discoverySecondsRemaining > 0)
+      #expect(await transport.sentCount(for: .binaryRequest) == 0)
+
+      viewModel.stopDiscovery()
+      #expect(viewModel.discoverySecondsRemaining == 0)
+    }
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -290,7 +404,7 @@ struct RemoteAdminLifetimeTests {
 
     let clock = TestRustClock()
     let container = try TestRustContainer(clock: clock)
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     let key = Data(repeating: 0xAB, count: 32)
     await transport.setContact(MeshContact(
       id: UUID().uuidString,
@@ -318,8 +432,19 @@ struct RemoteAdminLifetimeTests {
       _ = try await manager.connect(to: UUID())
       let services = try #require(manager.services)
       let radioID = try #require(manager.connectedDevice?.radioID)
-      let node = session(radioID: radioID, publicKey: key, name: "North")
-      try await services.dataStore.saveRemoteNodeSessionDTO(node)
+      let repeaterContact = try #require(
+        try await services.dataStore.fetchContacts(radioID: radioID).first { $0.publicKey == key }
+      )
+      await transport.enqueueResponsePackets(for: .sendLogin, packets: [
+        TestMeshLink.sentFrame(tag: Data([9, 9, 9, 9]), suggestedTimeoutMs: 5000),
+        Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
+      ])
+      let node = try await services.repeaterAdminService.connectAsAdmin(
+        radioID: radioID,
+        contact: repeaterContact,
+        password: "secret",
+        rememberPassword: false
+      )
 
       let settings = RepeaterSettingsViewModel()
       let status = RepeaterStatusViewModel()
@@ -400,19 +525,5 @@ struct RemoteAdminLifetimeTests {
       container.shutdown()
       throw error
     }
-  }
-}
-
-@MainActor
-private final class PauseGate {
-  private var continuation: CheckedContinuation<Void, Never>?
-
-  func pause() async {
-    await withCheckedContinuation { continuation = $0 }
-  }
-
-  func resume() {
-    continuation?.resume()
-    continuation = nil
   }
 }

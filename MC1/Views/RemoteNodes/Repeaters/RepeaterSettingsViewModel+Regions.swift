@@ -1,12 +1,11 @@
 import MC1Services
 
 extension RepeaterSettingsViewModel {
-  /// CLI argument when default scope is unset (`region default <null>`).
   private static let firmwareNullToken = "<null>"
-  /// `RegionMap.exportTo(reply, 160)` yields at most 159 UTF-8 bytes plus a trailing NUL.
-  static let firmwareRegionDumpMaxPayloadBytes = 159
-  /// Substring on a `region default` reply. Set replies use `defaultScopeSetReplyMarker`, which also matches this.
-  private static let defaultScopeReplyMarker = "default scope is"
+  static var firmwareRegionDumpMaxPayloadBytes: Int {
+    NodeSettingsResponseParser.settingsLimits.firmwareRegionDumpMaxPayloadBytes
+  }
+
   private static let defaultScopeSetReplyMarker = "default scope is now"
 
   func fetchRegions() async {
@@ -54,79 +53,21 @@ extension RepeaterSettingsViewModel {
   }
 
   static func parseRegionTree(_ response: String) -> [RepeaterRegionEntry] {
-    // Firmware ends each region with LF; a truncated dump's last Unicode scalar is not LF.
-    // CRLF is one Swift Character, so the terminator is unicodeScalars.last, not a Character suffix.
-    guard response.utf8.count < firmwareRegionDumpMaxPayloadBytes else { return [] }
-    guard response.unicodeScalars.last == "\n" else { return [] }
-
-    var entries: [RepeaterRegionEntry] = []
-    var stack: [String] = []
-    let lines = response.split(
-      omittingEmptySubsequences: true,
-      whereSeparator: { $0 == "\n" || $0 == "\r\n" }
-    )
-
-    for line in lines {
-      let depth = line.prefix(while: { $0 == " " }).count
-      var text = String(line.dropFirst(depth))
-      guard !text.isEmpty else { return [] }
-
-      let floodAllowed: Bool
-      if text.hasSuffix(" F") {
-        floodAllowed = true
-        text = String(text.dropLast(2))
-      } else {
-        floodAllowed = false
-      }
-
-      let isHome: Bool
-      if text.hasSuffix("^") {
-        isHome = true
-        text = String(text.dropLast(1))
-      } else {
-        isHome = false
-      }
-
-      guard !text.isEmpty, !text.contains(" ") else { return [] }
-
-      guard depth <= stack.count else { return [] }
-      stack.removeSubrange(depth...)
-      stack.append(text)
-      let parentName: String? = depth == 0 ? nil : stack[depth - 1]
-
-      entries.append(RepeaterRegionEntry(
-        name: text,
-        parentName: parentName,
-        depth: depth,
-        floodAllowed: floodAllowed,
-        isHome: isHome
-      ))
+    NodeSettingsResponseParser.parseRegionTree(response).map { entry in
+      RepeaterRegionEntry(
+        name: entry.name,
+        parentName: entry.parentName,
+        depth: entry.depth,
+        floodAllowed: entry.floodAllowed,
+        isHome: entry.isHome
+      )
     }
-
-    return entries
   }
 
-  /// Unset (`<null>` or `*`) versus a named region.
-  enum ParsedDefaultScope: Equatable {
-    case cleared
-    case named(String)
-  }
+  typealias ParsedDefaultScope = NodeSettingsResponseParser.ParsedDefaultScope
 
-  /// Nil is an unparsed reply, not an unset scope.
   static func parseDefaultScopeReply(_ response: String) -> ParsedDefaultScope? {
-    let lines = response.split(separator: "\n", omittingEmptySubsequences: true)
-    guard let last = lines.last else { return nil }
-    var line = last.trimmingCharacters(in: .whitespaces)
-    if line.hasPrefix(">") {
-      line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
-    }
-    guard line.localizedCaseInsensitiveContains(defaultScopeReplyMarker) else { return nil }
-
-    let tokens = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-    guard let lastToken = tokens.last else { return nil }
-    // Firmware treats a default of `*` as unset, same as `<null>`.
-    if lastToken == firmwareNullToken || lastToken == RepeaterRegionEntry.unscopedName { return .cleared }
-    return .named(lastToken)
+    NodeSettingsResponseParser.parseDefaultScopeReply(response)
   }
 
   private func applyParsedDefaultScope(_ parsed: ParsedDefaultScope) {

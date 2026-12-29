@@ -7,7 +7,7 @@ struct ContactsContentColumn: View {
   @State private var ownedState: ContactsSidebarState
   private let suppliedState: ContactsSidebarState?
   private let blockedContactsRoute: NodesRoute?
-  private let rendererRevision: Int
+  private let containerSwapEpoch: Int
 
   @AppStorage(AppStorageKey.nodesSortOrder.rawValue) private var sortOrder: NodeSortOrder = .lastHeard
 
@@ -15,14 +15,14 @@ struct ContactsContentColumn: View {
     _ownedState = State(initialValue: ContactsSidebarState(viewModel: viewModel))
     suppliedState = nil
     blockedContactsRoute = nil
-    rendererRevision = 0
+    containerSwapEpoch = 0
   }
 
-  init(state: ContactsSidebarState, blockedContactsRoute: NodesRoute?, rendererRevision: Int) {
+  init(state: ContactsSidebarState, blockedContactsRoute: NodesRoute?, containerSwapEpoch: Int) {
     _ownedState = State(initialValue: state)
     suppliedState = state
     self.blockedContactsRoute = blockedContactsRoute
-    self.rendererRevision = rendererRevision
+    self.containerSwapEpoch = containerSwapEpoch
   }
 
   private var state: ContactsSidebarState {
@@ -54,7 +54,7 @@ struct ContactsContentColumn: View {
       selectedContact: appState.navigation.nodesSelection?.rootContact,
       sortOrder: $sortOrder,
       blockedContactsRoute: blockedContactsRoute,
-      rendererRevision: rendererRevision,
+      containerSwapEpoch: containerSwapEpoch,
       onSelect: selectContact
     )
     if suppliedState == nil {

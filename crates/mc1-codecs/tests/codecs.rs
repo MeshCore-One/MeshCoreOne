@@ -2,12 +2,13 @@
 
 use mc1_codecs::grapheme::{graphemes, is_emoji_grapheme, truncate_graphemes};
 use mc1_codecs::media::{
-    Base91Error, ChannelMessagePreflightError, MAXIMUM_CHANNEL_DATA_BYTES, MCO_IMAGE_APP_DATA_TYPE,
-    MessageTransport, channel_app_data_envelope_framed_len,
-    classify_channel_datagram_for_transport, clean_mesh_seq_name, decode_base91,
-    decode_channel_app_data_envelope, encode_base91, encode_channel_app_data_envelope,
-    is_base91_text, max_channel_text_bytes, mesh_seq_data_field, mesh_seq_raw_payload_from_text,
-    prepare_channel_message,
+    Base91Error, ChannelMessagePreflightError, MAX_COMPOSED_CHANNEL_TEXT_BYTES,
+    MAXIMUM_CHANNEL_DATA_BYTES, MCO_IMAGE_APP_DATA_TYPE, MessageTransport,
+    channel_app_data_envelope_framed_len, classify_channel_datagram_for_transport,
+    clean_mesh_seq_name, decode_base91, decode_channel_app_data_envelope, encode_base91,
+    encode_channel_app_data_envelope, is_base91_text, max_channel_text_bytes,
+    max_composed_channel_text_bytes, max_composed_channel_text_bytes_for_name, mesh_seq_data_field,
+    parse_channel_mesh_seq, prepare_channel_message,
 };
 use mc1_codecs::reactions::{
     MCO_EMOJI_TABLE, compute_mco_reaction_hash, format_reaction_summary, generate_message_hash,
@@ -16,27 +17,34 @@ use mc1_codecs::reactions::{
 };
 
 #[test]
-fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budget() {
+fn prepare_channel_message_enforces_fw11_165b_datagram_and_139b_composed_text_budget() {
     assert_eq!(max_channel_text_bytes("Alice"), 153);
     assert_eq!(max_channel_text_bytes(&"X".repeat(40)), 127);
+    assert_eq!(max_composed_channel_text_bytes(5), 132);
+    assert_eq!(max_composed_channel_text_bytes(40), 106);
+    assert_eq!(max_composed_channel_text_bytes_for_name("Alice"), 132);
+    assert_eq!(
+        max_composed_channel_text_bytes_for_name(&"X".repeat(40)),
+        106
+    );
 
-    let exact_plain = "a".repeat(153);
+    let exact_plain = "a".repeat(132);
     let ok_plain = prepare_channel_message(&exact_plain, "Alice", 10, false).unwrap();
     assert_eq!(ok_plain.canonical_text, exact_plain);
     assert!(ok_plain.force_group_text);
-    assert_eq!(ok_plain.wire_byte_count, 153);
-    assert_eq!(ok_plain.max_wire_bytes, 153);
+    assert_eq!(ok_plain.wire_byte_count, 132);
+    assert_eq!(ok_plain.max_wire_bytes, 132);
 
-    let over_plain = "a".repeat(154);
+    let over_plain = "a".repeat(133);
     assert_eq!(
         prepare_channel_message(&over_plain, "Alice", 10, false),
         Err(ChannelMessagePreflightError::MessageTooLong {
-            max: 153,
-            actual: 154,
+            max: 132,
+            actual: 133,
         })
     );
 
-    let small_im4 = format!("im4:{}", encode_base91(&[0x01; 8]));
+    let small_im4 = format!("im4:{}", encode_base91(&[0x00; 4]));
     assert_eq!(
         prepare_channel_message(&small_im4, "Alice", 10, false),
         Err(ChannelMessagePreflightError::ChannelDataUnsupported)
@@ -52,6 +60,16 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
     );
     let ok_im4_text = prepare_channel_message(&small_im4, "", 11, true).unwrap();
     assert!(ok_im4_text.force_group_text);
+
+    let damaged_im4 = format!("im4:{}", encode_base91(&[0x01; 8]));
+    assert_eq!(
+        prepare_channel_message(&damaged_im4, "Alice", 11, false),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
+    assert_eq!(
+        prepare_channel_message(&damaged_im4, "Alice", 11, true),
+        Err(ChannelMessagePreflightError::InvalidDatagramPayload)
+    );
 
     let sample_im3 = "im3:g/5WjAL`NA";
     let promoted = prepare_channel_message(sample_im3, "Alice", 11, false).unwrap();
@@ -85,7 +103,9 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
         Err(ChannelMessagePreflightError::InvalidDatagramPayload)
     );
 
-    let oversized_im4 = format!("im4:{}", encode_base91(&[0x02; 160]));
+    let mut oversized_v4_body = vec![0x00u8, 0, 0, 0, 1, 0x9C, 0x01];
+    oversized_v4_body.extend(std::iter::repeat_n(b't', 156));
+    let oversized_im4 = format!("im4:{}", encode_base91(&oversized_v4_body));
     assert!(matches!(
         prepare_channel_message(&oversized_im4, "Alice", 11, false),
         Err(ChannelMessagePreflightError::MessageTooLong {
@@ -112,7 +132,7 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
     long_song_raw.push(long_title.len() as u8);
     long_song_raw.extend_from_slice(&long_title);
     let long_sq = format!("sq1:{}", encode_base91(&long_song_raw));
-    assert!(long_sq.len() > max_channel_text_bytes("Alice"));
+    assert!(long_sq.len() > max_composed_channel_text_bytes_for_name("Alice"));
     assert_eq!(
         prepare_channel_message(&long_sq, "Alice", 10, false),
         Err(ChannelMessagePreflightError::ChannelDataUnsupported)
@@ -146,6 +166,70 @@ fn prepare_channel_message_enforces_fw11_165b_datagram_and_node_name_plain_budge
 }
 
 #[test]
+fn channel_139_byte_ceiling_prevents_172b_legacy_log_rx_data_overflow() {
+    use meshcore::{
+        AES_BLOCK_LEN, InboundPacket, LEGACY_MAX_FRAME_PAYLOAD_LEN, LOG_RX_DATA_HEADER_LEN,
+        MAC_LEN, PayloadType, ResponseCode, RouteType, RxLogPath, parse_packet,
+    };
+
+    let build_regional_1hop_grp_txt_log_rx_frame = |composed_text_bytes: usize| -> Vec<u8> {
+        let plaintext_unpadded_len = 4 + 1 + composed_text_bytes;
+        let ciphertext_len = plaintext_unpadded_len.div_ceil(AES_BLOCK_LEN) * AES_BLOCK_LEN;
+        let rf_header = (PayloadType::GroupText.as_byte() << 2) | RouteType::TcFlood.as_byte();
+        let mut frame = Vec::new();
+        frame.push(ResponseCode::LogData.as_byte());
+        frame.push(20u8);
+        frame.push((-70i8) as u8);
+        assert_eq!(frame.len(), LOG_RX_DATA_HEADER_LEN);
+        frame.push(rf_header);
+        frame.extend_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+        frame.push(1u8);
+        frame.push(0xAAu8);
+        frame.push(0x42u8);
+        frame.extend(std::iter::repeat_n(0xBBu8, MAC_LEN));
+        frame.extend(std::iter::repeat_n(0xCCu8, ciphertext_len));
+        frame
+    };
+
+    assert_eq!(MAX_COMPOSED_CHANNEL_TEXT_BYTES, 139);
+    let frame_139 = build_regional_1hop_grp_txt_log_rx_frame(139);
+    let frame_140 = build_regional_1hop_grp_txt_log_rx_frame(140);
+
+    assert_eq!(frame_139.len(), 157);
+    assert!(frame_139.len() <= LEGACY_MAX_FRAME_PAYLOAD_LEN);
+    assert_eq!(frame_140.len(), 173);
+    assert!(frame_140.len() > LEGACY_MAX_FRAME_PAYLOAD_LEN);
+
+    match parse_packet(&frame_139).expect("139B composed LOG_RX_DATA parses cleanly") {
+        InboundPacket::RxLogData(rx) => {
+            assert_eq!(rx.route_type, RouteType::TcFlood);
+            assert_eq!(rx.payload_type, PayloadType::GroupText);
+            assert!(matches!(rx.path, RxLogPath::Hops(ref p) if p.hop_count() == Some(1)));
+            assert_eq!(rx.packet_payload.len(), 1 + MAC_LEN + 9 * AES_BLOCK_LEN);
+        }
+        other => panic!("expected RxLogData, got {other:?}"),
+    }
+    match parse_packet(&frame_140).expect("140B composed LOG_RX_DATA parses on modern Tier-1") {
+        InboundPacket::RxLogData(rx) => {
+            assert_eq!(rx.packet_payload.len(), 1 + MAC_LEN + 10 * AES_BLOCK_LEN);
+        }
+        other => panic!("expected RxLogData, got {other:?}"),
+    }
+
+    let sender = "Alice";
+    let body_at_139 = "m".repeat(139 - sender.len() - 2);
+    let body_at_140 = "m".repeat(140 - sender.len() - 2);
+    assert!(prepare_channel_message(&body_at_139, sender, 14, false).is_ok());
+    assert_eq!(
+        prepare_channel_message(&body_at_140, sender, 14, false),
+        Err(ChannelMessagePreflightError::MessageTooLong {
+            max: 132,
+            actual: 133,
+        })
+    );
+}
+
+#[test]
 fn mesh_seq_v4_validates_ext_soft_drum_masks() {
     let base = decode_base91("#fKAyc7W0pXd1Em&+\"uJPY\"").unwrap();
     let byte_count =
@@ -160,14 +244,17 @@ fn mesh_seq_v4_validates_ext_soft_drum_masks() {
     valid.push(0x01);
     valid.extend(std::iter::repeat_n(0xAA, byte_count));
     let valid_sq = format!("sq1:{}", encode_base91(&valid));
-    assert_eq!(mesh_seq_raw_payload_from_text(&valid_sq), Some(valid));
+    assert_eq!(
+        parse_channel_mesh_seq(&valid_sq).map(|(_, raw)| raw),
+        Some(valid)
+    );
 
     let mut valid_empty_mask = base.clone();
     valid_empty_mask[2] |= 0x10;
     valid_empty_mask.extend_from_slice(&[4, 2, 0, 0x00]);
     let valid_empty_sq = format!("sq1:{}", encode_base91(&valid_empty_mask));
     assert_eq!(
-        mesh_seq_raw_payload_from_text(&valid_empty_sq),
+        parse_channel_mesh_seq(&valid_empty_sq).map(|(_, raw)| raw),
         Some(valid_empty_mask)
     );
 
@@ -175,7 +262,7 @@ fn mesh_seq_v4_validates_ext_soft_drum_masks() {
     truncated_header[2] |= 0x10;
     truncated_header.extend_from_slice(&[4, 1, 0]);
     assert_eq!(
-        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&truncated_header))),
+        parse_channel_mesh_seq(&format!("sq1:{}", encode_base91(&truncated_header))),
         None
     );
 
@@ -187,7 +274,7 @@ fn mesh_seq_v4_validates_ext_soft_drum_masks() {
     truncated_mask_bytes.push(0x01);
     truncated_mask_bytes.extend(std::iter::repeat_n(0xAA, byte_count - 1));
     assert_eq!(
-        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&truncated_mask_bytes))),
+        parse_channel_mesh_seq(&format!("sq1:{}", encode_base91(&truncated_mask_bytes))),
         None
     );
 
@@ -195,7 +282,7 @@ fn mesh_seq_v4_validates_ext_soft_drum_masks() {
     trailing_after_valid[2] |= 0x10;
     trailing_after_valid.extend_from_slice(&[4, 3, 0, 0x00, 1]);
     assert_eq!(
-        mesh_seq_raw_payload_from_text(&format!("sq1:{}", encode_base91(&trailing_after_valid))),
+        parse_channel_mesh_seq(&format!("sq1:{}", encode_base91(&trailing_after_valid))),
         None
     );
 }
@@ -256,16 +343,14 @@ fn base91_grapheme_emoji_and_reactions_invariants() {
     let valid_body = "#fKAyc7W0pXd1Em&+\"uJPY\"";
     let valid_raw = decode_base91(valid_body).unwrap();
     assert_eq!(
-        mesh_seq_raw_payload_from_text(&format!("\u{200B} sq1:\u{FEFF}{valid_body}\u{200D} ")),
+        parse_channel_mesh_seq(&format!("\u{200B} sq1:\u{FEFF}{valid_body}\u{200D} "))
+            .map(|(_, raw)| raw),
         Some(valid_raw.clone())
     );
-    assert_eq!(
-        mesh_seq_raw_payload_from_text(&format!("sq1: {valid_body}")),
-        None
-    );
-    assert_eq!(mesh_seq_raw_payload_from_text("sq1:A"), None);
+    assert_eq!(parse_channel_mesh_seq(&format!("sq1: {valid_body}")), None);
+    assert_eq!(parse_channel_mesh_seq("sq1:A"), None);
     let invalid_song = format!("sq1:{}", encode_base91(&[0x41, 0x01, 0x02]));
-    assert_eq!(mesh_seq_raw_payload_from_text(&invalid_song), None);
+    assert_eq!(parse_channel_mesh_seq(&invalid_song), None);
 
     let sq = format!("sq1:{valid_body}");
     let sender = "  Alice \u{200B}  ";
@@ -402,9 +487,7 @@ fn matches_derive_uuid_and_channel_dedup_vectors() {
 
 #[test]
 fn matches_log_redaction_vectors_and_idempotency() {
-    use mc1_codecs::log_redaction::{
-        LogRedaction, cli_command, cli_response, node_name, redact_text,
-    };
+    use mc1_codecs::log_redaction::{cli_command, cli_response, node_name, redact_text};
     use serde_json::Value;
 
     let raw = include_str!("../../../fixtures/logging/redaction-vectors.json");
@@ -417,11 +500,6 @@ fn matches_log_redaction_vectors_and_idempotency() {
         let input = entry["input"].as_str().unwrap();
         let expected = entry["expected"].as_str().unwrap();
         assert_eq!(cli_command(input), expected, "cli_command:{label}");
-        assert_eq!(
-            LogRedaction::cli_command(input),
-            expected,
-            "LogRedaction::cli_command:{label}"
-        );
     }
 
     let cli_responses = root["cli_response"].as_array().unwrap();
@@ -437,11 +515,6 @@ fn matches_log_redaction_vectors_and_idempotency() {
             expected,
             "cli_response:{label}"
         );
-        assert_eq!(
-            LogRedaction::cli_response(response, command, max_graphemes),
-            expected,
-            "LogRedaction::cli_response:{label}"
-        );
     }
 
     let redact_cases = root["redact_text"].as_array().unwrap();
@@ -452,11 +525,6 @@ fn matches_log_redaction_vectors_and_idempotency() {
         let expected = entry["expected"].as_str().unwrap();
         let first = redact_text(input);
         assert_eq!(first, expected, "redact_text:{label}");
-        assert_eq!(
-            LogRedaction::redact_text(input),
-            expected,
-            "LogRedaction::redact_text:{label}"
-        );
         assert_eq!(
             redact_text(&first),
             first,
@@ -471,10 +539,5 @@ fn matches_log_redaction_vectors_and_idempotency() {
         let input = entry["input"].as_str().unwrap();
         let expected = entry["expected"].as_str().unwrap();
         assert_eq!(node_name(input), expected, "node_name:{label}");
-        assert_eq!(
-            LogRedaction::node_name(input),
-            expected,
-            "LogRedaction::node_name:{label}"
-        );
     }
 }

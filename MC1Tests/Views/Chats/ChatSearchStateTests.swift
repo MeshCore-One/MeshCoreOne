@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatSearchState")
@@ -128,29 +129,22 @@ struct ChatSearchStateTests {
       timestamp: 200
     ))
 
-    let gate = AsyncGate()
-    var hookedOnce = false
-
-    let state = ChatSearchState(debounceDuration: .zero)
+    let clock = TestClock()
+    let state = ChatSearchState(debounceDuration: .milliseconds(50), clock: clock)
     state.configure(
       dataStore: { store },
       scope: .dm(radioID: radioID, contactID: contactID, title: "Alice"),
       onLoadHit: { _ in .loaded },
       onScrollToHit: { _ in }
     )
-    state.testBeforeSearchHook = {
-      if !hookedOnce {
-        hookedOnce = true
-        await gate.wait()
-      }
-    }
 
     state.activate()
     state.updateQuery("alpha")
-    await waitUntil { hookedOnce }
+    await waitUntil { clock.sleeperCount == 1 }
 
     state.updateQuery("beta")
-    await gate.open()
+    await waitUntil { clock.sleeperCount == 1 }
+    clock.advance(by: .milliseconds(50))
     await waitUntil { !state.isSearching && state.hits.map(\.id) == [betaID] }
 
     #expect(state.hits.map(\.id) == [betaID])
@@ -225,18 +219,21 @@ struct ChatSearchStateTests {
     await Task.yield()
     #expect(!state.isJumping)
 
-    let secondGate = AsyncGate()
-    var enteredSecondSearch = false
-    state.testBeforeSearchHook = {
-      enteredSecondSearch = true
-      await secondGate.wait()
-    }
-    state.updateQuery("beacon")
-    await waitUntil { enteredSecondSearch && state.isSearching }
-    state.cancelTasks()
-    #expect(!state.isSearching)
-    #expect(!state.isJumping)
-    await secondGate.open()
+    let clock = TestClock()
+    let cancelState = ChatSearchState(debounceDuration: .milliseconds(50), clock: clock)
+    cancelState.configure(
+      dataStore: { store },
+      scope: .dm(radioID: radioID, contactID: contactID, title: "Alice"),
+      onLoadHit: { _ in .loaded },
+      onScrollToHit: { _ in }
+    )
+    cancelState.activate()
+    cancelState.updateQuery("beacon")
+    await waitUntil { clock.sleeperCount == 1 && cancelState.isSearching }
+    cancelState.cancelTasks()
+    #expect(!cancelState.isSearching)
+    #expect(!cancelState.isJumping)
+    clock.advance(by: .milliseconds(50))
   }
 
   @Test
@@ -257,11 +254,11 @@ struct ChatSearchStateTests {
       ))
     }
 
-    var searchCalls = 0
     var loadCount = 0
     let stepGate = AsyncGate()
     var scrolledIDs: [UUID] = []
-    let state = ChatSearchState(debounceDuration: .zero)
+    let clock = TestClock()
+    let state = ChatSearchState(debounceDuration: .milliseconds(50), clock: clock)
     state.configure(
       dataStore: { store },
       scope: .dm(radioID: radioID, contactID: contactID, title: "Alice"),
@@ -274,16 +271,18 @@ struct ChatSearchStateTests {
       },
       onScrollToHit: { scrolledIDs.append($0) }
     )
-    state.testBeforeSearchHook = { searchCalls += 1 }
 
     state.activate()
     state.updateQuery("ping")
+    await waitUntil { clock.sleeperCount == 1 }
+    clock.advance(by: .milliseconds(50))
     await waitUntil { !state.isSearching && !state.isJumping && scrolledIDs == [ids[3]] }
-    #expect(searchCalls == 1)
+    #expect(loadCount == 1)
 
     state.updateQuery("ping")
     await Task.yield()
-    #expect(searchCalls == 1)
+    #expect(clock.sleeperCount == 0)
+    #expect(loadCount == 1)
 
     state.stepOlder()
     state.stepOlder()

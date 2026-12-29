@@ -330,27 +330,36 @@ fn first_position(text: &str, claimed: &[Range<usize>]) -> Option<Range<usize>> 
     None
 }
 
+fn scan_ascii_digits(bytes: &[u8], start: usize) -> Option<usize> {
+    if !bytes.get(start).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn skip_optional_space(bytes: &[u8], pos: usize) -> usize {
+    if bytes.get(pos) == Some(&b' ') {
+        pos + 1
+    } else {
+        pos
+    }
+}
+
 fn find_first_position_match(bytes: &[u8], cursor: usize) -> Option<PositionMatch> {
     let mut pos = cursor;
     while pos < bytes.len() {
-        let b = bytes[pos];
-        let d1_start = if b == b'+' || b == b'-' {
-            if !bytes.get(pos + 1).is_some_and(u8::is_ascii_digit) {
-                pos += 1;
-                continue;
-            }
-            pos + 1
-        } else if b.is_ascii_digit() {
-            pos
-        } else {
+        let d1_start = match bytes[pos] {
+            b'+' | b'-' => pos + 1,
+            _ => pos,
+        };
+        let Some(d1_end) = scan_ascii_digits(bytes, d1_start) else {
             pos += 1;
             continue;
         };
-
-        let mut d1_end = d1_start + 1;
-        while d1_end < bytes.len() && bytes[d1_end].is_ascii_digit() {
-            d1_end += 1;
-        }
 
         if let Some(m) = match_position_tail(bytes, pos, d1_end) {
             return Some(m);
@@ -365,48 +374,21 @@ fn match_position_tail(bytes: &[u8], start: usize, d1_end: usize) -> Option<Posi
     if bytes.get(d1_end) != Some(&b'.') {
         return None;
     }
-    let f1_start = d1_end + 1;
-    if !bytes.get(f1_start).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut f1_end = f1_start + 1;
-    while f1_end < bytes.len() && bytes[f1_end].is_ascii_digit() {
-        f1_end += 1;
-    }
-
+    let f1_end = scan_ascii_digits(bytes, d1_end + 1)?;
     if bytes.get(f1_end) != Some(&b',') {
         return None;
     }
-    let lon_start = if bytes.get(f1_end + 1) == Some(&b' ') {
-        f1_end + 2
-    } else {
-        f1_end + 1
-    };
-
+    let lon_start = skip_optional_space(bytes, f1_end + 1);
     let d2_start = if matches!(bytes.get(lon_start), Some(b'+' | b'-')) {
         lon_start + 1
     } else {
         lon_start
     };
-    if !bytes.get(d2_start).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut d2_end = d2_start + 1;
-    while d2_end < bytes.len() && bytes[d2_end].is_ascii_digit() {
-        d2_end += 1;
-    }
-
+    let d2_end = scan_ascii_digits(bytes, d2_start)?;
     if bytes.get(d2_end) != Some(&b'.') {
         return None;
     }
-    let f2_start = d2_end + 1;
-    if !bytes.get(f2_start).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut f2_end = f2_start + 1;
-    while f2_end < bytes.len() && bytes[f2_end].is_ascii_digit() {
-        f2_end += 1;
-    }
+    let f2_end = scan_ascii_digits(bytes, d2_end + 1)?;
 
     Some(PositionMatch {
         range: start..f2_end,
@@ -526,15 +508,12 @@ fn first_pax(text: &str, claimed: &[Range<usize>]) -> Option<(i64, Range<usize>)
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
+        let Some(digit_end) = scan_ascii_digits(bytes, i) else {
             i += 1;
             continue;
-        }
+        };
         let start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let digit_end = i;
+        i = digit_end;
         let nonzero = bytes
             .get(start..digit_end)?
             .iter()
@@ -544,11 +523,7 @@ fn first_pax(text: &str, claimed: &[Range<usize>]) -> Option<(i64, Range<usize>)
             continue;
         };
 
-        let pax_start = if bytes.get(digit_end) == Some(&b' ') {
-            digit_end + 1
-        } else {
-            digit_end
-        };
+        let pax_start = skip_optional_space(bytes, digit_end);
         let Some(unit) = bytes.get(pax_start..pax_start + 3) else {
             continue;
         };
@@ -661,11 +636,7 @@ fn find_first_duration_match(
                 .get(pos..pos + 3)
                 .is_some_and(|s| s.eq_ignore_ascii_case(b"eta"))
             {
-                let num_start = if bytes.get(pos + 3) == Some(&b' ') {
-                    pos + 4
-                } else {
-                    pos + 3
-                };
+                let num_start = skip_optional_space(bytes, pos + 3);
                 if let Some(m) = match_duration_from_number(unit, bytes, pos, num_start) {
                     return Some(m);
                 }
@@ -673,13 +644,11 @@ fn find_first_duration_match(
             pos += 1;
             continue;
         }
-        if b.is_ascii_digit() {
+        if let Some(digit_end) = scan_ascii_digits(bytes, pos) {
             if let Some(m) = match_duration_from_number(unit, bytes, pos, pos) {
                 return Some(m);
             }
-            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                pos += 1;
-            }
+            pos = digit_end;
             continue;
         }
         pos += 1;
@@ -693,89 +662,47 @@ fn match_duration_from_number(
     match_start: usize,
     num_start: usize,
 ) -> Option<DurationMatch> {
-    if !bytes.get(num_start).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut num_end = num_start + 1;
-    while num_end < bytes.len() && bytes[num_end].is_ascii_digit() {
-        num_end += 1;
-    }
-    let after_num = if bytes.get(num_end) == Some(&b' ') {
-        num_end + 1
-    } else {
-        num_end
-    };
+    let num_end = scan_ascii_digits(bytes, num_start)?;
+    let after_num = skip_optional_space(bytes, num_end);
 
     match unit {
         DurationUnit::Hours => {
-            if matches!(bytes.get(after_num), Some(b'H' | b'h')) {
-                Some(DurationMatch {
-                    range: match_start..after_num + 1,
-                    count_range: num_start..num_end,
-                    extra_range: None,
-                })
-            } else {
-                None
-            }
+            matches!(bytes.get(after_num), Some(b'H' | b'h')).then_some(DurationMatch {
+                range: match_start..after_num + 1,
+                count_range: num_start..num_end,
+                extra_range: None,
+            })
         }
-        DurationUnit::Minutes => {
-            if bytes
-                .get(after_num..after_num + 3)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"min"))
-            {
-                Some(DurationMatch {
-                    range: match_start..after_num + 3,
-                    count_range: num_start..num_end,
-                    extra_range: None,
-                })
-            } else {
-                None
-            }
-        }
+        DurationUnit::Minutes => bytes
+            .get(after_num..after_num + 3)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"min"))
+            .then_some(DurationMatch {
+                range: match_start..after_num + 3,
+                count_range: num_start..num_end,
+                extra_range: None,
+            }),
         DurationUnit::Days => {
-            if matches!(bytes.get(after_num), Some(b'D' | b'd')) {
-                Some(DurationMatch {
-                    range: match_start..after_num + 1,
-                    count_range: num_start..num_end,
-                    extra_range: None,
-                })
-            } else {
-                None
-            }
+            matches!(bytes.get(after_num), Some(b'D' | b'd')).then_some(DurationMatch {
+                range: match_start..after_num + 1,
+                count_range: num_start..num_end,
+                extra_range: None,
+            })
         }
         DurationUnit::HoursMinutes => {
             if !matches!(bytes.get(after_num), Some(b'H' | b'h')) {
                 return None;
             }
-            let after_h = if bytes.get(after_num + 1) == Some(&b' ') {
-                after_num + 2
-            } else {
-                after_num + 1
-            };
-            if !bytes.get(after_h).is_some_and(u8::is_ascii_digit) {
-                return None;
-            }
-            let mut extra_end = after_h + 1;
-            while extra_end < bytes.len() && bytes[extra_end].is_ascii_digit() {
-                extra_end += 1;
-            }
-            let after_extra = if bytes.get(extra_end) == Some(&b' ') {
-                extra_end + 1
-            } else {
-                extra_end
-            };
-            if bytes
+            let after_h = skip_optional_space(bytes, after_num + 1);
+            let extra_end = scan_ascii_digits(bytes, after_h)?;
+            let after_extra = skip_optional_space(bytes, extra_end);
+            bytes
                 .get(after_extra..after_extra + 3)
                 .is_some_and(|s| s.eq_ignore_ascii_case(b"min"))
-            {
-                Some(DurationMatch {
+                .then_some(DurationMatch {
                     range: match_start..after_extra + 3,
                     count_range: num_start..num_end,
                     extra_range: Some(after_h..extra_end),
                 })
-            } else {
-                None
-            }
         }
     }
 }
@@ -786,17 +713,11 @@ fn bare_duration(text: &str, claimed: &[Range<usize>]) -> Option<(i64, Range<usi
         .get(0..3)
         .is_some_and(|s| s.eq_ignore_ascii_case(b"eta"))
     {
-        if bytes.get(3) == Some(&b' ') { 4 } else { 3 }
+        skip_optional_space(bytes, 3)
     } else {
         0
     };
-    if !bytes.get(num_start).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut end = num_start + 1;
-    while end < bytes.len() && bytes[end].is_ascii_digit() {
-        end += 1;
-    }
+    let end = scan_ascii_digits(bytes, num_start)?;
 
     let range = 0..end;
     let digits = text.get(num_start..end)?;

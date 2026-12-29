@@ -30,28 +30,10 @@ impl AppEngine {
             .is_some_and(|a| a.radio_id == Some(radio_id));
         if is_active {
             self.with_sq(clock, fx, |this, cx| {
-                let had_node_config_import = this.is_node_config_import_running();
                 this.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
                 this.abort_settings_for_switchover_or_erase(false, true, cx)?;
                 this.end_sync_activity_once(cx.fx);
                 if let Some(a) = this.active.as_mut() {
-                    if matches!(
-                        &a.lifecycle,
-                        ConnectionLifecycle::Switchover(sw)
-                            if matches!(
-                                sw.stage,
-                                crate::identity::IdentitySwitchoverStage::WaitingContactQuiet { .. }
-                            )
-                    ) {
-                        a.lifecycle = ConnectionLifecycle::Syncing;
-                        if !had_node_config_import {
-                            cx.fx.push(EngineEffect::Push(
-                                crate::types::PushEvent::IdentityImportFailed(
-                                    crate::types::IdentityReceiptFailure::IdentityImportFailed,
-                                ),
-                            ));
-                        }
-                    }
                     let sync_cancels = a
                         .link
                         .cancel_matching(CommandTag::is_sync_command, cx.clock.monotonic);
@@ -59,7 +41,6 @@ impl AppEngine {
                     a.sync.work = crate::sync::ActiveSyncWork::Idle;
                     a.sync.waiting_ordinary_sync = false;
                     a.sync.resync_budget = None;
-                    a.sync.message_drain_retry = None;
                     a.sync.suppress_notifications = false;
                     let _ = a.link.set_auto_fetch(false, cx.clock.monotonic);
                 }

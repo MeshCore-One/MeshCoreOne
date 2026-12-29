@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UserNotifications
 
@@ -224,10 +225,7 @@ struct NotificationActionHandlerTests {
       UNNotificationRequest(identifier: "r2", content: roomContent, trigger: nil)
     ]
 
-    await services.notificationActionHandler.handleRoomMarkAsRead(
-      sessionID: roomID,
-      messageID: UUID()
-    )
+    await services.notificationActionHandler.handleRoomMarkAsRead(sessionID: roomID)
 
     let updated = try #require(try await store.fetchRemoteNodeSession(id: roomID))
     #expect(updated.unreadCount == 0)

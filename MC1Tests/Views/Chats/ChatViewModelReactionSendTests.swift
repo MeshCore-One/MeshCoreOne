@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatViewModel reaction sends")
@@ -8,15 +9,24 @@ import Testing
 struct ChatViewModelReactionSendTests {
   @Test
   func `reaction still sends after an earlier request times out`() async throws {
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     let clock = TestRustClock()
-    let container = try TestRustContainer(clock: clock)
+    let radioID = UUID()
+    let deviceID = UUID()
+    let seededDevice = DeviceDTO.testFixture(
+      id: deviceID,
+      radioID: radioID,
+      publicKey: radio.publicKey,
+      nodeName: "Test Radio",
+      connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+    )
+    let container = try TestRustSeed.openContainer(devices: [seededDevice], clock: clock)
     defer { container.shutdown() }
-    await radio.setChannel(index: 0, name: "test", secret: Data(repeating: 1, count: 16))
-    let (bridge, liveRadioID) = try await container.connectTestRadio(radio)
-    defer { bridge.close() }
     let store = PersistenceStore(modelContainer: container)
-    let environment = try await makeEnvironment(isChannel: true, store: store, radioID: liveRadioID)
+    let environment = try await makeEnvironment(isChannel: true, store: store, radioID: radioID)
+    await radio.setChannel(index: 0, name: "test", secret: Data(repeating: 1, count: 16))
+    let (bridge, liveRadioID) = try await container.connectTestRadio(radio, deviceID: deviceID)
+    defer { bridge.close() }
     let channel = try #require(environment.viewModel.currentChannel)
     let device = try #require(try await store.fetchDevice(radioID: liveRadioID))
     let services = ServiceContainer.forTesting(host: container.host, radioID: liveRadioID, dataStore: store)
@@ -28,8 +38,7 @@ struct ChatViewModelReactionSendTests {
       channelService: { services.channelService },
       connectionState: { .ready },
       connectedDevice: { device },
-      currentRadioID: { channel.radioID },
-      chatSendQueueService: { services.chatSendQueueService }
+      currentRadioID: { channel.radioID }
     ))
 
     do {
@@ -47,17 +56,20 @@ struct ChatViewModelReactionSendTests {
       await viewModel.sendReaction(emoji: "👀", to: environment.target)
       try await waitUntil("reaction should send on the session that survived the battery timeout") {
         let sent = await radio.sentData.contains { $0.first == CommandCode.sendChannelMessage.rawValue }
-        let pending = try? await environment.store.fetchPendingSends(radioID: channel.radioID)
-        return sent && pending?.isEmpty == true
+        let messages = await (try? environment.store.fetchMessages(radioID: channel.radioID, channelIndex: channel.index)) ?? []
+        var hasPending = false
+        for message in messages where await (try? environment.store.hasPendingSend(messageID: message.id)) == true {
+          hasPending = true
+          break
+        }
+        return sent && !hasPending
       }
       #expect(viewModel.errorMessage == nil)
       #expect(viewModel.sendErrorMessage == nil)
 
       viewModel.timeline.releaseOwnership()
-      await services.chatSendQueueService.shutdown()
       await radio.releaseAllGates()
     } catch {
-      await services.chatSendQueueService.shutdown()
       await radio.releaseAllGates()
       throw error
     }
@@ -74,7 +86,13 @@ struct ChatViewModelReactionSendTests {
 
     #expect(viewModel.errorMessage == nil)
     #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
-    #expect(try await environment.store.fetchPendingSends(radioID: environment.target.radioID).isEmpty)
+    let saved = if isChannel {
+      try await environment.store.fetchMessages(radioID: environment.target.radioID, channelIndex: 0)
+    } else {
+      try await environment.store.fetchMessages(contactID: #require(environment.target.contactID))
+    }
+    #expect(saved.count == 1)
+    #expect(try await environment.store.hasPendingSend(messageID: environment.target.id) == false)
   }
 
   @Test(arguments: [false, true])
@@ -114,9 +132,9 @@ struct ChatViewModelReactionSendTests {
       await viewModel.retryMessage(reaction)
     }
 
-    let pending = try #require(try await environment.store.fetchPendingSends(radioID: reaction.radioID).first)
-    #expect(pending.messageID == reaction.id)
-    #expect(pending.isSingleAttempt)
+    #expect(try await environment.store.hasPendingSend(messageID: reaction.id))
+    let updatedReaction = try #require(try await environment.store.fetchMessage(id: reaction.id))
+    #expect(updatedReaction.maxRetryAttempts == 0)
     #expect(viewModel.messagesByID[reaction.id] == nil)
     #expect(viewModel.items.contains { $0.id == reaction.id } == false)
     #expect(viewModel.totalFetchedCount == fetchedCount)
@@ -255,7 +273,7 @@ struct ChatViewModelReactionSendTests {
       )
     }
     try await store.saveMessage(target)
-    viewModel.bindCoordinatorForTesting(ChatCoordinator(conversationID: conversationID, dataStore: store))
+    viewModel.bindTestCoordinator(ChatCoordinator(conversationID: conversationID, dataStore: store))
     await reload(viewModel)
     return (viewModel, store, target)
   }

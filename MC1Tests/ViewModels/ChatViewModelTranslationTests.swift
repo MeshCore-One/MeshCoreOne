@@ -117,8 +117,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `second tap while inProgress resets the first and applies the second`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let first = germanMessage(timestamp: 1000)
     let second = germanMessage(timestamp: 1001)
@@ -161,8 +161,8 @@ struct ChatViewModelTranslationTests {
   func `mixed-prose sq1: message strips sequence tokens before translating`() async throws {
     let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let mixed = germanMessage(timestamp: 1000)
     let mixedWithSeq = MessageDTO(
@@ -235,8 +235,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `disabled offers skip detection and chrome until re-enabled`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.applyEnvInputs(envInputs(preferredLanguageCode: "en", translationOffersEnabled: false))
     let message = germanMessage(timestamp: 1000)
     viewModel.appendMessageIfNew(message)
@@ -295,8 +295,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `outgoing foreign-language message has no translation chrome`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let message = germanMessage(timestamp: 1000, direction: .outgoing)
     viewModel.appendMessageIfNew(message)
     await coordinator.buildItemsTask?.value
@@ -309,8 +309,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `mention-prefixed short English offers Translate against da`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.applyEnvInputs(envInputs(preferredLanguageCode: "da"))
     let message = makeMessage(
       timestamp: 1000,
@@ -328,8 +328,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `stale needs-download does not consume the newer request`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let first = germanMessage(timestamp: 1000)
     let second = germanMessage(timestamp: 1001)
     viewModel.appendMessageIfNew(first)
@@ -356,8 +356,8 @@ struct ChatViewModelTranslationTests {
   @Test
   func `decoded message with a detected language keeps nil translation and the wire displayedText`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let wire = "MECP/0/M01 \(german)"
     let message = makeMessage(timestamp: 1000, text: wire)
     viewModel.appendMessageIfNew(message)
@@ -384,8 +384,8 @@ struct ChatViewModelTranslationTests {
     ChatViewModel, ChatCoordinator, MessageDTO, CountingMessageTranslator
   ) {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let message = germanMessage(timestamp: 1000)
     viewModel.appendMessageIfNew(message)
     await coordinator.buildItemsTask?.value

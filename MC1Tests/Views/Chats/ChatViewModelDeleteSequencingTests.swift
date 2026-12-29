@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Locks the delete-sequencing invariants the LazyVStack refactor depends on: the restored
@@ -68,7 +69,7 @@ struct ChatViewModelDeleteSequencingTests {
   /// generation. This is the regression lock for the gate and the mask↔gate coupling.
   @Test func `masked stale reload produces no generation bump`() {
     let room = makeRoom(name: "Room")
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.roomSessions = [room]
     viewModel.recomputeSnapshot()
 
@@ -90,7 +91,7 @@ struct ChatViewModelDeleteSequencingTests {
   /// already-hidden snapshot, so the whole delete is a single net membership change.
   @Test func `confirming reload self heals without an extra bump`() {
     let room = makeRoom(name: "Room")
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.roomSessions = [room]
     viewModel.recomputeSnapshot()
 
@@ -111,7 +112,7 @@ struct ChatViewModelDeleteSequencingTests {
   /// one republish fires, and a redundant restore neither duplicates the row nor republishes.
   @Test func `restore readmits held row exactly once`() {
     let room = makeRoom(name: "Room")
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.roomSessions = [room]
     viewModel.recomputeSnapshot()
 
@@ -175,7 +176,7 @@ struct ChatViewModelDeleteSequencingTests {
   }
 
   @Test func `clearConversations publishes nil contact ids`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.retainingDirectContactIDs = [UUID()]
 
     viewModel.clearConversations()
@@ -204,8 +205,8 @@ struct ChatViewModelDeleteSequencingTests {
     #expect(viewModel.retainingDirectContactIDs?.contains(talker.id) == true)
   }
 
-  private func configuredViewModel(store: PersistenceStore, radioID: UUID) -> ChatViewModel {
-    let viewModel = ChatViewModel()
+  private func configuredViewModel(store: PersistenceStore, radioID: UUID) -> ConversationListViewModel {
+    let viewModel = ConversationListViewModel()
     viewModel.configureForTesting(
       dependencies: .testDefaults(
         dataStore: { store },
@@ -220,7 +221,7 @@ struct ChatViewModelDeleteSequencingTests {
   /// The direct-message delete throws `.notConnected` instead of returning silently, so the
   /// action can roll back the optimistic hide and surface an error.
   @Test func `direct delete throws when not connected`() async {
-    let viewModel = ChatViewModel() // default providers, no dataStore → not connected
+    let viewModel = ConversationListViewModel() // default providers, no dataStore → not connected
     let contact = makeContact(name: "Alice")
 
     await #expect(throws: ConversationActionError.self) {
@@ -231,7 +232,7 @@ struct ChatViewModelDeleteSequencingTests {
   // MARK: - Pending guard
 
   @Test func `is delete pending reflects both sets`() {
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     let id = UUID()
     #expect(!viewModel.isDeletePending(id))
 

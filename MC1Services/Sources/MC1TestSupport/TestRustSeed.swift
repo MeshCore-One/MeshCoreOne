@@ -1,0 +1,1552 @@
+import Foundation
+import MC1FFIBindings
+@testable import MC1Services
+
+public enum TestRustSeed {
+  public struct ConnectionMethodWire: Encodable, Sendable {
+    private struct BluetoothPayload: Encodable, Sendable {
+      let displayName: String?
+      let peripheralUUID: String
+    }
+
+    private struct WiFiPayload: Encodable, Sendable {
+      let displayName: String?
+      let host: String
+      let port: UInt16
+    }
+
+    private let bluetooth: BluetoothPayload?
+    private let wifi: WiFiPayload?
+
+    public init(_ method: ConnectionMethod) {
+      switch method {
+      case let .bluetooth(peripheralUUID, displayName):
+        bluetooth = BluetoothPayload(displayName: displayName, peripheralUUID: peripheralUUID.uuidString)
+        wifi = nil
+      case let .wifi(host, port, displayName):
+        bluetooth = nil
+        wifi = WiFiPayload(displayName: displayName, host: host, port: port)
+      }
+    }
+  }
+
+  public struct Device: Encodable, Sendable {
+    public let id: String
+    public let radio_id: String
+    public let public_key: [UInt8]
+    public let node_name: String
+    public let firmware_version: UInt8
+    public let firmware_version_string: String
+    public let manufacturer_name: String
+    public let build_date: String
+    public let max_contacts: UInt16
+    public let max_channels: UInt8
+    public let frequency: UInt32
+    public let bandwidth: UInt32
+    public let spreading_factor: UInt8
+    public let coding_rate: UInt8
+    public let tx_power: Int8
+    public let max_tx_power: Int8
+    public let latitude: Double
+    public let longitude: Double
+    public let ble_pin: UInt32
+    public let client_repeat: Bool
+    public let path_hash_mode: UInt8
+    public let default_flood_scope_name: String?
+    public let pre_repeat_frequency: UInt32?
+    public let pre_repeat_bandwidth: UInt32?
+    public let pre_repeat_spreading_factor: UInt8?
+    public let pre_repeat_coding_rate: UInt8?
+    public let manual_add_contacts: Bool
+    public let auto_add_config: UInt8
+    public let auto_add_max_hops: UInt8
+    public let multi_acks: UInt8
+    public let telemetry_mode_base: UInt8
+    public let telemetry_mode_loc: UInt8
+    public let telemetry_mode_env: UInt8
+    public let advert_location_policy: UInt8
+    public let last_connected: Double
+    public let last_contact_sync: UInt32
+    public let is_active: Bool
+    public let ocv_preset: String?
+    public let applied_radio_preset_id: String?
+    public let custom_ocv_array_string: String?
+    public let connection_methods: [ConnectionMethodWire]
+    public let known_regions: [String]
+
+    public init(
+      id: UUID = UUID(),
+      radioID: UUID,
+      publicKey: Data = Data(repeating: 0x11, count: 32),
+      nodeName: String = "TestRadio",
+      firmwareVersion: UInt8 = 11,
+      isActive: Bool = true
+    ) {
+      self.id = id.uuidString
+      radio_id = radioID.uuidString
+      public_key = Array(publicKey)
+      node_name = nodeName
+      firmware_version = firmwareVersion
+      firmware_version_string = "1.15.0"
+      manufacturer_name = "MC1Test"
+      build_date = "2026-01-01"
+      max_contacts = 100
+      max_channels = 8
+      frequency = 915_000
+      bandwidth = 250_000
+      spreading_factor = 10
+      coding_rate = 5
+      tx_power = 20
+      max_tx_power = 22
+      latitude = 0
+      longitude = 0
+      ble_pin = 123_456
+      client_repeat = false
+      path_hash_mode = 0
+      default_flood_scope_name = nil
+      pre_repeat_frequency = nil
+      pre_repeat_bandwidth = nil
+      pre_repeat_spreading_factor = nil
+      pre_repeat_coding_rate = nil
+      manual_add_contacts = false
+      auto_add_config = 0
+      auto_add_max_hops = 0
+      multi_acks = 2
+      telemetry_mode_base = 2
+      telemetry_mode_loc = 0
+      telemetry_mode_env = 0
+      advert_location_policy = 0
+      last_connected = 1_700_000_000
+      last_contact_sync = 0
+      is_active = isActive
+      ocv_preset = nil
+      applied_radio_preset_id = nil
+      custom_ocv_array_string = nil
+      connection_methods = []
+      known_regions = []
+    }
+
+    public init(from dto: DeviceDTO) {
+      id = dto.id.uuidString
+      radio_id = dto.radioID.uuidString
+      public_key = Array(dto.publicKey)
+      node_name = dto.nodeName
+      firmware_version = dto.firmwareVersion
+      firmware_version_string = dto.firmwareVersionString
+      manufacturer_name = dto.manufacturerName
+      build_date = dto.buildDate
+      max_contacts = dto.maxContacts
+      max_channels = dto.maxChannels
+      frequency = dto.frequency
+      bandwidth = dto.bandwidth
+      spreading_factor = dto.spreadingFactor
+      coding_rate = dto.codingRate
+      tx_power = dto.txPower
+      max_tx_power = dto.maxTxPower
+      latitude = dto.latitude
+      longitude = dto.longitude
+      ble_pin = dto.blePin
+      client_repeat = dto.clientRepeat
+      path_hash_mode = dto.pathHashMode
+      default_flood_scope_name = dto.defaultFloodScopeName
+      pre_repeat_frequency = dto.preRepeatFrequency
+      pre_repeat_bandwidth = dto.preRepeatBandwidth
+      pre_repeat_spreading_factor = dto.preRepeatSpreadingFactor
+      pre_repeat_coding_rate = dto.preRepeatCodingRate
+      manual_add_contacts = dto.manualAddContacts
+      auto_add_config = dto.autoAddConfig
+      auto_add_max_hops = dto.autoAddMaxHops
+      multi_acks = dto.multiAcks
+      telemetry_mode_base = dto.telemetryModeBase
+      telemetry_mode_loc = dto.telemetryModeLoc
+      telemetry_mode_env = dto.telemetryModeEnv
+      advert_location_policy = dto.advertLocationPolicy
+      last_connected = dto.lastConnected.timeIntervalSince1970
+      last_contact_sync = dto.lastContactSync
+      is_active = dto.isActive
+      ocv_preset = dto.ocvPreset
+      applied_radio_preset_id = dto.appliedRadioPresetID
+      custom_ocv_array_string = dto.customOCVArrayString
+      connection_methods = dto.connectionMethods.map(ConnectionMethodWire.init)
+      known_regions = dto.knownRegions
+    }
+  }
+
+  public struct Contact: Encodable, Sendable {
+    public let id: String
+    public let radio_id: String
+    public let text_rules_override = "inherit"
+    public let public_key: [UInt8]
+    public let name: String
+    public let type_raw_value: UInt8
+    public let flags: UInt8
+    public let out_path_length: Int64
+    public let out_path: [UInt8]
+    public let last_advert_timestamp: UInt32
+    public let latitude: Double
+    public let longitude: Double
+    public let last_modified: UInt32
+    public let last_heard_timestamp: UInt32
+    public let nickname: String?
+    public let is_blocked: Bool
+    public let is_muted: Bool
+    public let is_favorite: Bool
+    public let is_pinned: Bool
+    public let last_message_date: Double?
+    public let unread_count: Int64
+    public let unread_mention_count: Int64
+    public let ocv_preset: String?
+    public let custom_ocv_array_string: String?
+    public let is_my_node: Bool
+    public let my_node_firmware_version: String?
+    public let avatar_image_data: [UInt8]?
+
+    public init(
+      id: UUID = UUID(),
+      radioID: UUID,
+      publicKey: Data = Data(repeating: 0x22, count: 32),
+      name: String = "Alice",
+      typeRawValue: UInt8 = 1,
+      unreadCount: Int = 0,
+      unreadMentionCount: Int = 0,
+      isWatchlistMember: Bool = false
+    ) {
+      self.id = id.uuidString
+      radio_id = radioID.uuidString
+      public_key = Array(publicKey)
+      self.name = name
+      type_raw_value = typeRawValue
+      flags = 0
+      out_path_length = 0xFF
+      out_path = []
+      last_advert_timestamp = 1_700_000_000
+      latitude = 0
+      longitude = 0
+      last_modified = 1_700_000_000
+      last_heard_timestamp = 1_700_000_000
+      nickname = nil
+      is_blocked = false
+      is_muted = false
+      is_favorite = false
+      is_pinned = false
+      last_message_date = nil
+      unread_count = Int64(unreadCount)
+      unread_mention_count = Int64(unreadMentionCount)
+      ocv_preset = nil
+      custom_ocv_array_string = nil
+      is_my_node = isWatchlistMember
+      my_node_firmware_version = nil
+      avatar_image_data = nil
+    }
+
+    public init(from dto: ContactDTO) {
+      id = dto.id.uuidString
+      radio_id = dto.radioID.uuidString
+      public_key = Array(dto.publicKey)
+      name = dto.name
+      type_raw_value = dto.typeRawValue
+      flags = dto.isFavorite ? (dto.flags | 0x01) : (dto.flags & ~0x01)
+      out_path_length = Int64(dto.outPathLength)
+      out_path = Array(dto.outPath)
+      last_advert_timestamp = dto.lastAdvertTimestamp
+      latitude = dto.latitude
+      longitude = dto.longitude
+      last_modified = dto.lastModified
+      last_heard_timestamp = dto.lastHeardTimestamp ?? 0
+      nickname = dto.nickname
+      is_blocked = dto.isBlocked
+      is_muted = dto.isMuted
+      is_favorite = dto.isFavorite
+      is_pinned = dto.isPinned
+      last_message_date = dto.lastMessageDate?.timeIntervalSince1970
+      unread_count = Int64(dto.unreadCount)
+      unread_mention_count = Int64(dto.unreadMentionCount)
+      ocv_preset = dto.ocvPreset
+      custom_ocv_array_string = dto.customOCVArrayString
+      is_my_node = dto.isMyNode
+      my_node_firmware_version = dto.myNodeFirmwareVersion
+      avatar_image_data = dto.avatarImageData.map(Array.init)
+    }
+  }
+
+  public struct Channel: Encodable, Sendable {
+    public let id: String
+    public let radio_id: String
+    public let text_rules_override = "inherit"
+    public let channel_index: UInt8
+    public let name: String
+    public let secret: [UInt8]
+    public let is_enabled: Bool
+    public let last_message_date: Double?
+    public let unread_count: Int64
+    public let unread_mention_count: Int64
+    public let notification_level: Int64
+    public let legacy_is_muted: Bool? = nil
+    public let is_pinned: Bool
+    public let region_scope: String?
+    public let flood_scope_mode_raw_value: String
+
+    public init(
+      id: UUID = UUID(),
+      radioID: UUID,
+      index: UInt8,
+      name: String = "Channel",
+      secret: Data = Data(repeating: 0x33, count: 16),
+      unreadCount: Int = 0,
+      unreadMentionCount: Int = 0
+    ) {
+      self.id = id.uuidString
+      radio_id = radioID.uuidString
+      channel_index = index
+      self.name = name
+      self.secret = Array(secret)
+      is_enabled = true
+      last_message_date = nil
+      unread_count = Int64(unreadCount)
+      unread_mention_count = Int64(unreadMentionCount)
+      notification_level = 0
+      is_pinned = false
+      region_scope = nil
+      flood_scope_mode_raw_value = "inherit"
+    }
+
+    public init(from dto: ChannelDTO) {
+      let (mode, region) = ChannelFloodScopeStorage.decompose(dto.floodScope)
+      id = dto.id.uuidString
+      radio_id = dto.radioID.uuidString
+      channel_index = dto.index
+      name = dto.name
+      secret = Array(dto.secret)
+      is_enabled = dto.isEnabled
+      last_message_date = dto.lastMessageDate?.timeIntervalSince1970
+      unread_count = Int64(dto.unreadCount)
+      unread_mention_count = Int64(dto.unreadMentionCount)
+      notification_level = Int64(dto.notificationLevel.rawValue)
+      is_pinned = dto.isPinned
+      region_scope = region
+      flood_scope_mode_raw_value = mode.rawValue
+    }
+  }
+
+  public struct Message: Encodable, Sendable {
+    public let id: String
+    public let radio_id: String
+    public let contact_id: String?
+    public let channel_index: UInt8?
+    public let text: String
+    public let timestamp: UInt32
+    public let created_at: Double
+    public let sort_date: Double
+    public let direction_raw_value: Int64
+    public let status_raw_value: Int64
+    public let text_type_raw_value: Int64
+    public let ack_code: UInt32? = nil
+    public let path_length: UInt8 = 0xFF
+    public let snr: Double? = nil
+    public let rssi: Int64? = nil
+    public let path_nodes: [UInt8]? = nil
+    public let sender_key_prefix: [UInt8]? = nil
+    public let sender_node_name: String?
+    public let is_read = true
+    public let reply_to_id: String? = nil
+    public let round_trip_time: UInt32? = nil
+    public let heard_repeats: Int64
+    public let send_count: Int64 = 1
+    public let retry_attempt: Int64 = 0
+    public let max_retry_attempts: Int64 = 0
+    public let deduplication_key: String? = nil
+    public let link_preview_url: String? = nil
+    public let link_preview_title: String? = nil
+    public let link_preview_image_data: [UInt8]? = nil
+    public let link_preview_icon_data: [UInt8]? = nil
+    public let link_preview_fetched = false
+    public let contains_self_mention = false
+    public let mention_seen = false
+    public let failure_seen: Bool
+    public let timestamp_corrected = false
+    public let sender_timestamp: UInt32? = nil
+    public let reaction_summary: String?
+    public let reaction_target_message_id: String? = nil
+    public let reaction_sender_name: String? = nil
+    public let route_type_raw_value: Int64 = -1
+    public let region_scope: String? = nil
+    public let region_scope_matches: [String] = []
+
+    public init(
+      id: UUID = UUID(),
+      radioID: UUID,
+      contactID: UUID? = nil,
+      channelIndex: UInt8? = nil,
+      text: String = "hello",
+      timestamp: UInt32 = 1_700_000_100,
+      direction: MessageDirection = .outgoing,
+      status: MessageStatus = .failed,
+      textType: Int = 0,
+      senderNodeName: String? = nil,
+      failureSeen: Bool = false,
+      heardRepeats: Int = 0,
+      reactionSummary: String? = nil
+    ) {
+      self.id = id.uuidString
+      radio_id = radioID.uuidString
+      contact_id = contactID?.uuidString
+      channel_index = channelIndex
+      self.text = text
+      self.timestamp = timestamp
+      created_at = Double(timestamp)
+      sort_date = Double(timestamp)
+      direction_raw_value = Int64(direction.rawValue)
+      status_raw_value = Int64(status.rawValue)
+      text_type_raw_value = Int64(textType)
+      sender_node_name = senderNodeName
+      failure_seen = failureSeen
+      heard_repeats = Int64(heardRepeats)
+      reaction_summary = reactionSummary
+    }
+  }
+
+  public struct RemoteNodeSession: Encodable, Sendable {
+    public let id: String
+    public let radio_id: String
+    public let text_rules_override = "inherit"
+    public let public_key: [UInt8]
+    public let name: String
+    public let role_raw_value: UInt8
+    public let latitude: Double
+    public let longitude: Double
+    public let is_connected: Bool
+    public let permission_level_raw_value: UInt8
+    public let last_connected_date: Double?
+    public let last_battery_millivolts: UInt16?
+    public let last_uptime_seconds: UInt32?
+    public let last_noise_floor: Int16?
+    public let unread_count: Int64
+    public let notification_level: Int64
+    public let legacy_is_muted: Bool? = nil
+    public let is_pinned: Bool
+    public let last_rx_airtime_seconds: UInt32?
+    public let neighbor_count: Int64
+    public let last_sync_timestamp: UInt32
+    public let last_message_date: Double?
+
+    public init(
+      id: UUID = UUID(),
+      radioID: UUID,
+      publicKey: Data = Data(repeating: 0xAA, count: 32),
+      name: String = "Room",
+      role: RemoteNodeRole = .roomServer,
+      unreadCount: Int = 0
+    ) {
+      self.id = id.uuidString
+      radio_id = radioID.uuidString
+      public_key = Array(publicKey)
+      self.name = name
+      role_raw_value = role.rawValue
+      latitude = 0
+      longitude = 0
+      is_connected = false
+      permission_level_raw_value = 1
+      last_connected_date = nil
+      last_battery_millivolts = nil
+      last_uptime_seconds = nil
+      last_noise_floor = nil
+      unread_count = Int64(unreadCount)
+      notification_level = 0
+      is_pinned = false
+      last_rx_airtime_seconds = nil
+      neighbor_count = 0
+      last_sync_timestamp = 0
+      last_message_date = nil
+    }
+
+    public init(from dto: RemoteNodeSessionDTO) {
+      id = dto.id.uuidString
+      radio_id = dto.radioID.uuidString
+      public_key = Array(dto.publicKey)
+      name = dto.name
+      role_raw_value = dto.role.rawValue
+      latitude = dto.latitude
+      longitude = dto.longitude
+      is_connected = dto.isConnected
+      permission_level_raw_value = dto.permissionLevel.rawValue
+      last_connected_date = dto.lastConnectedDate?.timeIntervalSince1970
+      last_battery_millivolts = dto.lastBatteryMillivolts
+      last_uptime_seconds = dto.lastUptimeSeconds
+      last_noise_floor = dto.lastNoiseFloor
+      unread_count = Int64(dto.unreadCount)
+      notification_level = Int64(dto.notificationLevel.rawValue)
+      is_pinned = dto.isPinned
+      last_rx_airtime_seconds = dto.lastRxAirtimeSeconds
+      neighbor_count = Int64(dto.neighborCount)
+      last_sync_timestamp = dto.lastSyncTimestamp
+      last_message_date = dto.lastMessageDate?.timeIntervalSince1970
+    }
+  }
+
+  public struct RoomMessage: Encodable, Sendable {
+    public let id: String
+    public let session_id: String
+    public let author_key_prefix: [UInt8]
+    public let author_name: String? = nil
+    public let text: String
+    public let timestamp: UInt32
+    public let created_at: Double
+    public let is_from_self: Bool
+    public let deduplication_key: String
+    public let status_raw_value: Int64
+    public let ack_code: UInt32? = nil
+    public let round_trip_time: UInt32? = nil
+    public let retry_attempt: Int64 = 0
+    public let max_retry_attempts: Int64 = 0
+    public let failure_seen: Bool
+
+    public init(
+      id: UUID = UUID(),
+      sessionID: UUID,
+      authorKeyPrefix: Data = Data(repeating: 0xAA, count: 4),
+      text: String = "room message",
+      timestamp: UInt32 = 1_700_000_100,
+      isFromSelf: Bool = true,
+      status: MessageStatus = .failed,
+      failureSeen: Bool = false
+    ) {
+      self.id = id.uuidString
+      session_id = sessionID.uuidString
+      author_key_prefix = Array(authorKeyPrefix)
+      self.text = text
+      self.timestamp = timestamp
+      created_at = Double(timestamp)
+      is_from_self = isFromSelf
+      deduplication_key = "dedup-\(id.uuidString)"
+      status_raw_value = Int64(status.rawValue)
+      failure_seen = failureSeen
+    }
+  }
+
+  private static func writeSeedDatabase(
+    rootDirectory: URL,
+    devices: [Device],
+    contacts: [Contact],
+    channels: [Channel],
+    messages: [Message],
+    remoteNodeSessions: [RemoteNodeSession],
+    roomMessages: [RoomMessage]
+  ) throws {
+    let paths = try RustRuntimeHost.configureStorageDirectories(rootDirectory: rootDirectory)
+    let writer = try FfiLocalMigrationWriter.create(
+      dbDir: paths.dbDirectory.path,
+      stagingDir: paths.stagingDirectory.path,
+      nowSecs: 1_700_000_000
+    )
+    let cancel = FfiCancelToken()
+    let encoder = JSONEncoder()
+    func ingest(_ table: FfiMigrationTable, _ rows: [some Encodable]) throws {
+      guard !rows.isEmpty else { return }
+      let json = try String(decoding: encoder.encode(rows), as: UTF8.self)
+      _ = try writer.ingestJsonBatch(table: table, rowsJson: json, cancel: cancel)
+    }
+    try ingest(.devices, devices)
+    try ingest(.contacts, contacts)
+    try ingest(.channels, channels)
+    try ingest(.messages, messages)
+    try ingest(.remoteNodeSessions, remoteNodeSessions)
+    try ingest(.roomMessages, roomMessages)
+    try writer.finalize(
+      fingerprint: "test-seed-\(UUID().uuidString)",
+      cancel: cancel
+    )
+  }
+
+  static func open(
+    devices: [Device] = [],
+    contacts: [Contact] = [],
+    channels: [Channel] = [],
+    messages: [Message] = [],
+    remoteNodeSessions: [RemoteNodeSession] = [],
+    roomMessages: [RoomMessage] = []
+  ) throws -> (TestRustRuntime, RustDataStore) {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-seed-\(UUID().uuidString)", isDirectory: true)
+    try writeSeedDatabase(
+      rootDirectory: root,
+      devices: devices,
+      contacts: contacts,
+      channels: channels,
+      messages: messages,
+      remoteNodeSessions: remoteNodeSessions,
+      roomMessages: roomMessages
+    )
+    let runtime = try TestRustRuntime(rootDirectory: root)
+    return (runtime, RustDataStore(host: runtime.host))
+  }
+
+  public static func openContainer(
+    rootDirectory: URL? = nil,
+    devices: [DeviceDTO] = [],
+    contacts: [ContactDTO] = [],
+    channels: [ChannelDTO] = [],
+    remoteNodeSessions: [RemoteNodeSessionDTO] = [],
+    clock: any RustBridgeClock = SystemRustBridgeClock(),
+    keychainStore: TestKeychainStore = TestKeychainStore()
+  ) throws -> TestRustContainer {
+    let ownsDirectory = rootDirectory == nil
+    let root = rootDirectory ?? FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-seed-\(UUID().uuidString)", isDirectory: true)
+    var seedDevices = devices
+    var presentRadios = Set(devices.map(\.radioID))
+    let referencedRadios = Set(contacts.map(\.radioID))
+      .union(channels.map(\.radioID))
+      .union(remoteNodeSessions.map(\.radioID))
+    for radioID in referencedRadios where !presentRadios.contains(radioID) {
+      let raw = radioID.ffiBytes
+      seedDevices.append(DeviceDTO.testFixture(
+        id: radioID,
+        radioID: radioID,
+        publicKey: raw + raw,
+        nodeName: "TestRadio",
+        maxChannels: 16,
+        isActive: false
+      ))
+      presentRadios.insert(radioID)
+    }
+    try writeSeedDatabase(
+      rootDirectory: root,
+      devices: seedDevices.map(Device.init(from:)),
+      contacts: contacts.map(Contact.init(from:)),
+      channels: channels.map(Channel.init(from:)),
+      messages: [],
+      remoteNodeSessions: remoteNodeSessions.map(RemoteNodeSession.init(from:)),
+      roomMessages: []
+    )
+    return try TestRustContainer(
+      rootDirectory: root,
+      ownsDirectory: ownsDirectory,
+      clock: clock,
+      keychainStore: keychainStore
+    )
+  }
+}
+
+private struct SeedBackupManifest: Encodable {
+  let blockedChannelSenderCount: UInt64
+  let channelCount: UInt64
+  let contactCount: UInt64
+  let deviceCount: UInt64
+  let discoveredNodeCount: UInt64
+  let messageCount: UInt64
+  let messageRepeatCount: UInt64
+  let nodeStatusSnapshotCount: UInt64
+  let reactionCount: UInt64
+  let remoteNodeSessionCount: UInt64
+  let roomMessageCount: UInt64
+  let savedTracePathCount: UInt64
+}
+
+private struct SeedBackupDevice: Encodable {
+  let advertLocationPolicy: UInt8
+  let appliedRadioPresetID: String?
+  let autoAddConfig: UInt8
+  let autoAddMaxHops: UInt8
+  let bandwidth: UInt32
+  let blePin: UInt32
+  let buildDate: String
+  let clientRepeat: Bool
+  let codingRate: UInt8
+  let connectionMethods: [TestRustSeed.ConnectionMethodWire]
+  let customOCVArrayString: String?
+  let defaultFloodScopeName: String?
+  let firmwareVersion: UInt8
+  let firmwareVersionString: String
+  let frequency: UInt32
+  let id: String
+  let isActive: Bool
+  let knownRegions: [String]
+  let lastConnected: Double
+  let lastContactSync: UInt32
+  let latitude: Double
+  let longitude: Double
+  let manualAddContacts: Bool
+  let manufacturerName: String
+  let maxChannels: UInt8
+  let maxContacts: UInt16
+  let maxTxPower: Int8
+  let multiAcks: UInt8
+  let nodeName: String
+  let ocvPreset: String?
+  let pathHashMode: UInt8
+  let preRepeatBandwidth: UInt32?
+  let preRepeatCodingRate: UInt8?
+  let preRepeatFrequency: UInt32?
+  let preRepeatSpreadingFactor: UInt8?
+  let publicKey: Data
+  let radioID: String
+  let spreadingFactor: UInt8
+  let telemetryModeBase: UInt8
+  let telemetryModeEnv: UInt8
+  let telemetryModeLoc: UInt8
+  let txPower: Int8
+
+  init(_ dto: DeviceDTO) {
+    advertLocationPolicy = dto.advertLocationPolicy
+    appliedRadioPresetID = dto.appliedRadioPresetID
+    autoAddConfig = dto.autoAddConfig
+    autoAddMaxHops = dto.autoAddMaxHops
+    bandwidth = dto.bandwidth
+    blePin = dto.blePin
+    buildDate = dto.buildDate
+    clientRepeat = dto.clientRepeat
+    codingRate = dto.codingRate
+    connectionMethods = dto.connectionMethods.map(TestRustSeed.ConnectionMethodWire.init)
+    customOCVArrayString = dto.customOCVArrayString
+    defaultFloodScopeName = dto.defaultFloodScopeName
+    firmwareVersion = dto.firmwareVersion
+    firmwareVersionString = dto.firmwareVersionString
+    frequency = dto.frequency
+    id = dto.id.uuidString
+    isActive = dto.isActive
+    knownRegions = dto.knownRegions
+    lastConnected = dto.lastConnected.timeIntervalSince1970
+    lastContactSync = dto.lastContactSync
+    latitude = dto.latitude
+    longitude = dto.longitude
+    manualAddContacts = dto.manualAddContacts
+    manufacturerName = dto.manufacturerName
+    maxChannels = dto.maxChannels
+    maxContacts = dto.maxContacts
+    maxTxPower = dto.maxTxPower
+    multiAcks = dto.multiAcks
+    nodeName = dto.nodeName
+    ocvPreset = dto.ocvPreset
+    pathHashMode = dto.pathHashMode
+    preRepeatBandwidth = dto.preRepeatBandwidth
+    preRepeatCodingRate = dto.preRepeatCodingRate
+    preRepeatFrequency = dto.preRepeatFrequency
+    preRepeatSpreadingFactor = dto.preRepeatSpreadingFactor
+    publicKey = dto.publicKey
+    radioID = dto.radioID.uuidString
+    spreadingFactor = dto.spreadingFactor
+    telemetryModeBase = dto.telemetryModeBase
+    telemetryModeEnv = dto.telemetryModeEnv
+    telemetryModeLoc = dto.telemetryModeLoc
+    txPower = dto.txPower
+  }
+
+  static func placeholder(radioID: UUID) -> SeedBackupDevice {
+    let raw = radioID.ffiBytes
+    let publicKey = raw + raw
+    return SeedBackupDevice(DeviceDTO.testFixture(
+      id: radioID,
+      radioID: radioID,
+      publicKey: publicKey,
+      nodeName: "TestRadio",
+      maxChannels: 16,
+      isActive: false
+    ))
+  }
+}
+
+private struct SeedBackupContact: Encodable {
+  let avatarImageData: Data?
+  let customOCVArrayString: String?
+  let flags: UInt8
+  let id: String
+  let isBlocked: Bool
+  let isFavorite: Bool
+  let isMuted: Bool
+  let isMyNode: Bool
+  let isPinned: Bool
+  let lastAdvertTimestamp: UInt32
+  let lastHeardTimestamp: UInt32?
+  let lastMessageDate: Double?
+  let lastModified: UInt32
+  let latitude: Double
+  let longitude: Double
+  let myNodeFirmwareVersion: String?
+  let name: String
+  let nickname: String?
+  let ocvPreset: String?
+  let outPath: Data
+  let outPathLength: UInt8
+  let publicKey: Data
+  let radioID: String
+  let typeRawValue: UInt8
+  let unreadCount: Int64
+  let unreadMentionCount: Int64
+
+  init(_ dto: ContactDTO) {
+    avatarImageData = dto.avatarImageData
+    customOCVArrayString = dto.customOCVArrayString
+    flags = dto.isFavorite ? (dto.flags | 0x01) : (dto.flags & ~0x01)
+    id = dto.id.uuidString
+    isBlocked = dto.isBlocked
+    isFavorite = dto.isFavorite
+    isMuted = dto.isMuted
+    isMyNode = dto.isMyNode
+    isPinned = dto.isPinned
+    lastAdvertTimestamp = dto.lastAdvertTimestamp
+    lastHeardTimestamp = dto.lastHeardTimestamp
+    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
+    lastModified = dto.lastModified
+    latitude = dto.latitude
+    longitude = dto.longitude
+    myNodeFirmwareVersion = dto.myNodeFirmwareVersion
+    name = dto.name
+    nickname = dto.nickname
+    ocvPreset = dto.ocvPreset
+    outPath = dto.outPath
+    outPathLength = dto.outPathLength
+    publicKey = dto.publicKey
+    radioID = dto.radioID.uuidString
+    typeRawValue = dto.typeRawValue
+    unreadCount = Int64(dto.unreadCount)
+    unreadMentionCount = Int64(dto.unreadMentionCount)
+  }
+}
+
+private struct SeedBackupChannel: Encodable {
+  let floodScopeModeRawValue: String
+  let id: String
+  let index: UInt8
+  let isEnabled: Bool
+  let isPinned: Bool
+  let lastMessageDate: Double?
+  let name: String
+  let notificationLevel: UInt8
+  let radioID: String
+  let regionScope: String?
+  let secret: Data
+  let unreadCount: Int64
+  let unreadMentionCount: Int64
+
+  init(_ dto: ChannelDTO) {
+    let (mode, region) = ChannelFloodScopeStorage.decompose(dto.floodScope)
+    floodScopeModeRawValue = mode.rawValue
+    id = dto.id.uuidString
+    index = dto.index
+    isEnabled = dto.isEnabled
+    isPinned = dto.isPinned
+    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
+    name = dto.name
+    notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
+    radioID = dto.radioID.uuidString
+    regionScope = region
+    secret = dto.secret
+    unreadCount = Int64(dto.unreadCount)
+    unreadMentionCount = Int64(dto.unreadMentionCount)
+  }
+}
+
+private struct SeedBackupMessage: Encodable {
+  let ackCode: UInt32?
+  let channelIndex: UInt8?
+  let contactID: String?
+  let containsSelfMention: Bool
+  let createdAt: Double
+  let deduplicationKey: String?
+  let direction: Int64
+  let failureSeen: Bool
+  let heardRepeats: Int64
+  let id: String
+  let isRead: Bool
+  let linkPreviewFetched: Bool
+  let linkPreviewIconData: Data?
+  let linkPreviewImageData: Data?
+  let linkPreviewTitle: String?
+  let linkPreviewURL: String?
+  let maxRetryAttempts: Int64
+  let mentionSeen: Bool
+  let pathLength: UInt8
+  let pathNodes: Data?
+  let radioID: String
+  let reactionSenderName: String?
+  let reactionSummary: String?
+  let reactionTargetMessageID: String?
+  let regionScope: String?
+  let regionScopeMatches: [String]
+  let replyToID: String?
+  let retryAttempt: Int64
+  let roundTripTime: UInt32?
+  let routeType: UInt8?
+  let rssi: Int64?
+  let sendCount: Int64
+  let senderKeyPrefix: Data?
+  let senderNodeName: String?
+  let senderTimestamp: UInt32?
+  let snr: Double?
+  let sortDate: Double
+  let status: Int64
+  let text: String
+  let textType: UInt8
+  let timestamp: UInt32
+  let timestampCorrected: Bool
+  let transportRawValue: UInt8?
+
+  init(_ dto: MessageDTO) {
+    ackCode = dto.ackCode
+    channelIndex = dto.channelIndex
+    contactID = dto.contactID?.uuidString
+    containsSelfMention = dto.containsSelfMention
+    createdAt = dto.createdAt.timeIntervalSince1970
+    deduplicationKey = dto.deduplicationKey
+    direction = Int64(dto.direction.rawValue)
+    failureSeen = dto.failureSeen
+    heardRepeats = Int64(dto.heardRepeats)
+    id = dto.id.uuidString
+    isRead = dto.isRead
+    linkPreviewFetched = dto.linkPreviewFetched
+    linkPreviewIconData = dto.linkPreviewIconData
+    linkPreviewImageData = dto.linkPreviewImageData
+    linkPreviewTitle = dto.linkPreviewTitle
+    linkPreviewURL = dto.linkPreviewURL
+    maxRetryAttempts = Int64(dto.maxRetryAttempts)
+    mentionSeen = dto.mentionSeen
+    pathLength = dto.pathLength
+    pathNodes = dto.pathNodes
+    radioID = dto.radioID.uuidString
+    reactionSenderName = dto.reactionSenderName
+    reactionSummary = dto.reactionSummary
+    reactionTargetMessageID = dto.reactionTargetMessageID?.uuidString
+    regionScope = dto.regionScope
+    regionScopeMatches = dto.regionScopeMatches
+    replyToID = dto.replyToID?.uuidString
+    retryAttempt = Int64(dto.retryAttempt)
+    roundTripTime = dto.roundTripTime
+    routeType = dto.routeType.map { UInt8($0.rawValue) }
+    rssi = dto.rssi.map(Int64.init)
+    sendCount = Int64(dto.sendCount)
+    senderKeyPrefix = dto.senderKeyPrefix
+    senderNodeName = dto.senderNodeName
+    senderTimestamp = dto.senderTimestamp
+    snr = dto.snr
+    sortDate = dto.sortDate.timeIntervalSince1970
+    status = Int64(dto.status.rawValue)
+    text = dto.text
+    textType = dto.textType.rawValue
+    timestamp = dto.timestamp
+    timestampCorrected = dto.timestampCorrected
+    transportRawValue = dto.transportRawValue
+  }
+}
+
+private struct SeedBackupRemoteNodeSession: Encodable {
+  let id: String
+  let isConnected: Bool
+  let isPinned: Bool
+  let lastBatteryMillivolts: UInt16?
+  let lastConnectedDate: Double?
+  let lastMessageDate: Double?
+  let lastNoiseFloor: Int16?
+  let lastRxAirtimeSeconds: UInt32?
+  let lastSyncTimestamp: UInt32
+  let lastUptimeSeconds: UInt32?
+  let latitude: Double
+  let longitude: Double
+  let name: String
+  let neighborCount: Int64
+  let notificationLevel: UInt8
+  let permissionLevel: UInt8
+  let publicKey: Data
+  let radioID: String
+  let role: UInt8
+  let unreadCount: Int64
+
+  init(_ dto: RemoteNodeSessionDTO) {
+    id = dto.id.uuidString
+    isConnected = dto.isConnected
+    isPinned = dto.isPinned
+    lastBatteryMillivolts = dto.lastBatteryMillivolts
+    lastConnectedDate = dto.lastConnectedDate?.timeIntervalSince1970
+    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
+    lastNoiseFloor = dto.lastNoiseFloor
+    lastRxAirtimeSeconds = dto.lastRxAirtimeSeconds
+    lastSyncTimestamp = dto.lastSyncTimestamp
+    lastUptimeSeconds = dto.lastUptimeSeconds
+    latitude = dto.latitude
+    longitude = dto.longitude
+    name = dto.name
+    neighborCount = Int64(dto.neighborCount)
+    notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
+    permissionLevel = dto.permissionLevel.rawValue
+    publicKey = dto.publicKey
+    radioID = dto.radioID.uuidString
+    role = dto.role.rawValue
+    unreadCount = Int64(dto.unreadCount)
+  }
+}
+
+private struct SeedBackupRoomMessage: Encodable {
+  let ackCode: UInt32?
+  let authorKeyPrefix: Data
+  let authorName: String?
+  let createdAt: Double
+  let deduplicationKey: String
+  let failureSeen: Bool
+  let id: String
+  let isFromSelf: Bool
+  let maxRetryAttempts: Int64
+  let retryAttempt: Int64
+  let roundTripTime: UInt32?
+  let sessionID: String
+  let statusRawValue: Int64
+  let text: String
+  let timestamp: UInt32
+
+  init(_ dto: RoomMessageDTO) {
+    ackCode = dto.ackCode
+    authorKeyPrefix = dto.authorKeyPrefix
+    authorName = dto.authorName
+    createdAt = dto.createdAt.timeIntervalSince1970
+    deduplicationKey = dto.deduplicationKey
+    failureSeen = dto.failureSeen
+    id = dto.id.uuidString
+    isFromSelf = dto.isFromSelf
+    maxRetryAttempts = Int64(dto.maxRetryAttempts)
+    retryAttempt = Int64(dto.retryAttempt)
+    roundTripTime = dto.roundTripTime
+    sessionID = dto.sessionID.uuidString
+    statusRawValue = Int64(dto.status.rawValue)
+    text = dto.text
+    timestamp = dto.timestamp
+  }
+}
+
+private struct SeedBackupMessageRepeat: Encodable {
+  let id: String
+  let messageID: String
+  let pathLength: UInt8
+  let pathNodes: Data
+  let receivedAt: Double
+  let rssi: Int64?
+  let rxLogEntryID: String?
+  let snr: Double?
+
+  init(_ dto: MessageRepeatDTO) {
+    id = dto.id.uuidString
+    messageID = dto.messageID.uuidString
+    pathLength = UInt8(clamping: dto.pathLength)
+    pathNodes = dto.pathNodes
+    receivedAt = dto.receivedAt.timeIntervalSince1970
+    rssi = dto.rssi.map(Int64.init)
+    rxLogEntryID = dto.rxLogEntryID?.uuidString
+    snr = dto.snr
+  }
+}
+
+private struct SeedBackupReaction: Encodable {
+  let channelIndex: UInt8?
+  let contactID: String?
+  let emoji: String
+  let id: String
+  let messageHash: String
+  let messageID: String
+  let radioID: String
+  let rawText: String
+  let receivedAt: Double
+  let senderName: String
+
+  init(_ dto: ReactionDTO) {
+    channelIndex = dto.channelIndex
+    contactID = dto.contactID?.uuidString
+    emoji = dto.emoji
+    id = dto.id.uuidString
+    messageHash = dto.messageHash
+    messageID = dto.messageID.uuidString
+    radioID = dto.radioID.uuidString
+    rawText = dto.rawText
+    receivedAt = dto.receivedAt.timeIntervalSince1970
+    senderName = dto.senderName
+  }
+}
+
+private struct SeedBackupNeighborSnapshotEntry: Encodable {
+  let publicKeyPrefix: Data
+  let secondsAgo: Int64
+  let snr: Double
+
+  init(_ entry: NeighborSnapshotEntry) {
+    publicKeyPrefix = entry.publicKeyPrefix
+    secondsAgo = Int64(entry.secondsAgo)
+    snr = entry.snr
+  }
+}
+
+private struct SeedBackupTelemetrySnapshotEntry: Encodable {
+  let channel: Int64
+  let type: String
+  let value: Double
+
+  init(_ entry: TelemetrySnapshotEntry) {
+    channel = Int64(entry.channel)
+    type = entry.type
+    value = entry.value
+  }
+}
+
+private struct SeedBackupNodeStatusSnapshot: Encodable {
+  let altitude: Double?
+  let batteryMillivolts: UInt16?
+  let directDuplicates: UInt32?
+  let floodDuplicates: UInt32?
+  let id: String
+  let lastRSSI: Int16?
+  let lastSNR: Double?
+  let latitude: Double?
+  let longitude: Double?
+  let neighborSnapshots: [SeedBackupNeighborSnapshotEntry]?
+  let nodePublicKey: Data
+  let noiseFloor: Int16?
+  let packetsReceived: UInt32?
+  let packetsSent: UInt32?
+  let postPushCount: UInt16?
+  let postedCount: UInt16?
+  let receiveErrors: UInt32?
+  let receivedDirect: UInt32?
+  let receivedFlood: UInt32?
+  let rxAirtimeSeconds: UInt32?
+  let selfRadioID: String?
+  let sentDirect: UInt32?
+  let sentFlood: UInt32?
+  let telemetryEntries: [SeedBackupTelemetrySnapshotEntry]?
+  let timestamp: Double
+  let uptimeSeconds: UInt32?
+
+  init(_ dto: NodeStatusSnapshotDTO) {
+    altitude = dto.altitude
+    batteryMillivolts = dto.batteryMillivolts
+    directDuplicates = dto.directDuplicates
+    floodDuplicates = dto.floodDuplicates
+    id = dto.id.uuidString
+    lastRSSI = dto.lastRSSI
+    lastSNR = dto.lastSNR
+    latitude = dto.latitude
+    longitude = dto.longitude
+    neighborSnapshots = dto.neighborSnapshots?.map(SeedBackupNeighborSnapshotEntry.init)
+    nodePublicKey = dto.nodePublicKey
+    noiseFloor = dto.noiseFloor
+    packetsReceived = dto.packetsReceived
+    packetsSent = dto.packetsSent
+    postPushCount = dto.postPushCount
+    postedCount = dto.postedCount
+    receiveErrors = dto.receiveErrors
+    receivedDirect = dto.receivedDirect
+    receivedFlood = dto.receivedFlood
+    rxAirtimeSeconds = dto.rxAirtimeSeconds
+    selfRadioID = dto.selfRadioID?.uuidString
+    sentDirect = dto.sentDirect
+    sentFlood = dto.sentFlood
+    telemetryEntries = dto.telemetryEntries?.map(SeedBackupTelemetrySnapshotEntry.init)
+    timestamp = dto.timestamp.timeIntervalSince1970
+    uptimeSeconds = dto.uptimeSeconds
+  }
+}
+
+private struct SeedBackupDiscoveredNode: Encodable {
+  let id: String
+  let inboundHopAdvertTimestamp: UInt32?
+  let inboundHopCount: Int64?
+  let lastAdvertTimestamp: UInt32
+  let lastHeard: Double
+  let latitude: Double
+  let longitude: Double
+  let name: String
+  let outPath: Data
+  let outPathLength: UInt8
+  let publicKey: Data
+  let radioID: String
+  let typeRawValue: UInt8
+
+  init(_ dto: DiscoveredNodeDTO) {
+    id = dto.id.uuidString
+    inboundHopAdvertTimestamp = dto.inboundHopAdvertTimestamp
+    inboundHopCount = dto.inboundHopCount.map(Int64.init)
+    lastAdvertTimestamp = dto.lastAdvertTimestamp
+    lastHeard = dto.lastHeard.timeIntervalSince1970
+    latitude = dto.latitude
+    longitude = dto.longitude
+    name = dto.name
+    outPath = dto.outPath
+    outPathLength = dto.outPathLength
+    publicKey = dto.publicKey
+    radioID = dto.radioID.uuidString
+    typeRawValue = dto.typeRawValue
+  }
+}
+
+private struct SeedBackupEnvelope: Encodable {
+  let version = 2
+  let exportDate: Double
+  let appVersion = "2.0.0"
+  let appBuild = "1"
+  let manifest: SeedBackupManifest
+  let devices: [SeedBackupDevice]
+  let contacts: [SeedBackupContact]
+  let channels: [SeedBackupChannel]
+  let messages: [SeedBackupMessage]
+  let messageRepeats: [SeedBackupMessageRepeat]
+  let reactions: [SeedBackupReaction]
+  let roomMessages: [SeedBackupRoomMessage]
+  let remoteNodeSessions: [SeedBackupRemoteNodeSession]
+  let savedTracePaths: [String] = []
+  let blockedChannelSenders: [String] = []
+  let nodeStatusSnapshots: [SeedBackupNodeStatusSnapshot]
+  let discoveredNodes: [SeedBackupDiscoveredNode]
+}
+
+public extension RustDataStore {
+  private func commitSeedEnvelope(
+    devices: [SeedBackupDevice] = [],
+    contacts: [SeedBackupContact] = [],
+    channels: [SeedBackupChannel] = [],
+    messages: [SeedBackupMessage] = [],
+    messageRepeats: [SeedBackupMessageRepeat] = [],
+    reactions: [SeedBackupReaction] = [],
+    roomMessages: [SeedBackupRoomMessage] = [],
+    remoteNodeSessions: [SeedBackupRemoteNodeSession] = [],
+    nodeStatusSnapshots: [SeedBackupNodeStatusSnapshot] = [],
+    discoveredNodes: [SeedBackupDiscoveredNode] = [],
+    ensureRadioIDs: [UUID] = [],
+    nowUnix: UInt32? = nil
+  ) async throws {
+    let host = try requireHost(isWrite: true)
+    var resolvedDevices = devices
+    var includedRadioIDs = Set(devices.map(\.radioID))
+    for radioID in ensureRadioIDs where !includedRadioIDs.contains(radioID.uuidString) {
+      if try await fetchDevice(radioID: radioID) == nil {
+        resolvedDevices.append(.placeholder(radioID: radioID))
+        includedRadioIDs.insert(radioID.uuidString)
+      }
+    }
+    let resolvedNow = nowUnix ?? UInt32(max(1_700_000_100, Int64(Date().timeIntervalSince1970)))
+    let envelope = SeedBackupEnvelope(
+      exportDate: Double(resolvedNow),
+      manifest: SeedBackupManifest(
+        blockedChannelSenderCount: 0,
+        channelCount: UInt64(channels.count),
+        contactCount: UInt64(contacts.count),
+        deviceCount: UInt64(resolvedDevices.count),
+        discoveredNodeCount: UInt64(discoveredNodes.count),
+        messageCount: UInt64(messages.count),
+        messageRepeatCount: UInt64(messageRepeats.count),
+        nodeStatusSnapshotCount: UInt64(nodeStatusSnapshots.count),
+        reactionCount: UInt64(reactions.count),
+        remoteNodeSessionCount: UInt64(remoteNodeSessions.count),
+        roomMessageCount: UInt64(roomMessages.count),
+        savedTracePathCount: 0
+      ),
+      devices: resolvedDevices,
+      contacts: contacts,
+      channels: channels,
+      messages: messages,
+      messageRepeats: messageRepeats,
+      reactions: reactions,
+      roomMessages: roomMessages,
+      remoteNodeSessions: remoteNodeSessions,
+      nodeStatusSnapshots: nodeStatusSnapshots,
+      discoveredNodes: discoveredNodes
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let jsonData = try encoder.encode(envelope)
+    let compressed = try (jsonData as NSData).compressed(using: .zlib) as Data
+    let archiveURL = host.paths.stagingDirectory
+      .appendingPathComponent("test-seed-\(UUID().uuidString).mc1backup")
+    try compressed.write(to: archiveURL, options: .atomic)
+    defer { try? FileManager.default.removeItem(at: archiveURL) }
+
+    _ = try await host.runCancellableBackup { runtime, cancel in
+      let staged = try runtime.stageBackupFromPath(path: archiveURL.path, cancel: cancel)
+      return try runtime.commitStagedBackup(
+        staged: staged,
+        nowUnix: resolvedNow,
+        localUserDefaults: nil,
+        cancel: cancel
+      )
+    }
+  }
+
+  func exportBackupJSON() async throws -> Data {
+    let host = try requireHost()
+    let archiveURL = host.paths.stagingDirectory
+      .appendingPathComponent("test-export-\(UUID().uuidString).mc1backup")
+    defer { try? FileManager.default.removeItem(at: archiveURL) }
+    _ = try await host.runCancellableBackup { runtime, cancel in
+      try runtime.exportBackupToPath(
+        outputPath: archiveURL.path,
+        exportDate: Date().timeIntervalSince1970,
+        appVersion: "2.0.0",
+        appBuild: "1",
+        userDefaults: nil,
+        cancel: cancel
+      )
+    }
+    let compressed = try Data(contentsOf: archiveURL)
+    return try (compressed as NSData).decompressed(using: .zlib) as Data
+  }
+
+  func saveDevice(_ dto: DeviceDTO) async throws {
+    if let existing = try await fetchDevice(radioID: dto.radioID), existing.id == dto.id {
+      try await deleteDevice(id: existing.id)
+    }
+    try await commitSeedEnvelope(devices: [SeedBackupDevice(dto)])
+  }
+
+  func saveContact(_ dto: ContactDTO) async throws {
+    if let existing = try await fetchContact(radioID: dto.radioID, publicKey: dto.publicKey) {
+      try await deleteContact(id: existing.id)
+    }
+    let nowUnix = max(
+      UInt32(max(1_700_000_100, Int64(Date().timeIntervalSince1970))),
+      dto.lastHeardTimestamp ?? 0
+    )
+    try await commitSeedEnvelope(
+      contacts: [SeedBackupContact(dto)],
+      ensureRadioIDs: [dto.radioID],
+      nowUnix: nowUnix
+    )
+  }
+
+  @discardableResult
+  func saveContact(radioID: UUID, from frame: ContactFrame) async throws -> ContactDTO {
+    let existing = try await fetchContact(radioID: radioID, publicKey: frame.publicKey)
+    let dto = ContactDTO(
+      id: existing?.id ?? UUID(),
+      radioID: radioID,
+      publicKey: frame.publicKey,
+      name: frame.name,
+      typeRawValue: frame.type.rawValue,
+      flags: frame.flags,
+      outPathLength: frame.outPathLength,
+      outPath: frame.outPath,
+      lastAdvertTimestamp: frame.lastAdvertTimestamp,
+      latitude: frame.latitude,
+      longitude: frame.longitude,
+      lastModified: frame.lastModified,
+      lastHeardTimestamp: existing?.lastHeardTimestamp,
+      nickname: existing?.nickname,
+      isBlocked: existing?.isBlocked ?? false,
+      isMuted: existing?.isMuted ?? false,
+      isFavorite: (frame.flags & 0x01) != 0,
+      isPinned: existing?.isPinned ?? false,
+      lastMessageDate: existing?.lastMessageDate,
+      unreadCount: existing?.unreadCount ?? 0,
+      unreadMentionCount: existing?.unreadMentionCount ?? 0
+    )
+    try await saveContact(dto)
+    return dto
+  }
+
+  func saveChannel(_ dto: ChannelDTO) async throws {
+    try await commitSeedEnvelope(
+      channels: [SeedBackupChannel(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  @discardableResult
+  func saveChannel(radioID: UUID, from info: ChannelInfo) async throws -> ChannelDTO {
+    let existing = try await fetchChannel(radioID: radioID, index: info.index)
+    let dto = ChannelDTO(
+      id: existing?.id ?? UUID(),
+      radioID: radioID,
+      index: info.index,
+      name: info.name,
+      secret: info.secret,
+      isEnabled: existing?.isEnabled ?? true,
+      lastMessageDate: existing?.lastMessageDate,
+      unreadCount: existing?.unreadCount ?? 0,
+      unreadMentionCount: existing?.unreadMentionCount ?? 0,
+      notificationLevel: existing?.notificationLevel ?? .all,
+      isPinned: existing?.isPinned ?? false
+    )
+    try await saveChannel(dto)
+    return try await fetchChannel(radioID: radioID, index: info.index) ?? dto
+  }
+
+  func saveMessage(_ dto: MessageDTO) async throws {
+    if try await fetchMessage(id: dto.id) != nil {
+      try await deleteMessage(id: dto.id)
+    }
+    try await commitSeedEnvelope(
+      messages: [SeedBackupMessage(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  func updateMessageStatus(id: UUID, status: MessageStatus) async throws {
+    guard let existing = try await fetchMessage(id: id) else { return }
+    let updated = existing.copy { $0.status = status }
+    if status == .sent,
+       let targetID = existing.reactionTargetMessageID,
+       let target = try await fetchMessage(id: targetID),
+       let emoji = ReactionParser.parse(existing.text)?.emoji ?? parseDmReaction(text: existing.text)?.emoji {
+      let existingSummary = target.reactionSummary
+      let nextSummary = if let existingSummary, !existingSummary.isEmpty {
+        "\(existingSummary),\(emoji):1"
+      } else {
+        "\(emoji):1"
+      }
+      let updatedTarget = target.copy { $0.reactionSummary = nextSummary }
+      try await deleteMessage(id: target.id)
+      if try await fetchMessage(id: existing.id) != nil {
+        try await deleteMessage(id: existing.id)
+      }
+      try await commitSeedEnvelope(
+        messages: [SeedBackupMessage(updatedTarget), SeedBackupMessage(updated)],
+        ensureRadioIDs: [existing.radioID]
+      )
+      return
+    }
+    try await saveMessage(updated)
+  }
+
+  func saveMessageRepeat(_ dto: MessageRepeatDTO) async throws {
+    try await commitSeedEnvelope(messageRepeats: [SeedBackupMessageRepeat(dto)])
+  }
+
+  func saveReaction(_ dto: ReactionDTO) async throws {
+    let targetMessages = try await fetchMessage(id: dto.messageID).map { [SeedBackupMessage($0)] } ?? []
+    try await commitSeedEnvelope(
+      messages: targetMessages,
+      reactions: [SeedBackupReaction(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  func saveRemoteNodeSessionDTO(_ dto: RemoteNodeSessionDTO) async throws {
+    try await commitSeedEnvelope(
+      remoteNodeSessions: [SeedBackupRemoteNodeSession(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  func saveRoomMessage(_ dto: RoomMessageDTO) async throws {
+    let session = try await fetchRemoteNodeSession(id: dto.sessionID)
+    try await commitSeedEnvelope(
+      roomMessages: [SeedBackupRoomMessage(dto)],
+      remoteNodeSessions: session.map { [SeedBackupRemoteNodeSession($0)] } ?? [],
+      ensureRadioIDs: session.map { [$0.radioID] } ?? []
+    )
+  }
+
+  func saveNodeStatusSnapshot(_ dto: NodeStatusSnapshotDTO) async throws {
+    let radioIDs = dto.selfRadioID.map { [$0] } ?? []
+    try await commitSeedEnvelope(
+      nodeStatusSnapshots: [SeedBackupNodeStatusSnapshot(dto)],
+      ensureRadioIDs: radioIDs
+    )
+  }
+
+  @discardableResult
+  func saveNodeStatusSnapshot(
+    nodePublicKey: Data,
+    batteryMillivolts: UInt16?,
+    lastSNR: Double?,
+    lastRSSI: Int16?,
+    noiseFloor: Int16?,
+    uptimeSeconds: UInt32?,
+    rxAirtimeSeconds: UInt32?,
+    packetsSent: UInt32?,
+    packetsReceived: UInt32?,
+    receiveErrors: UInt32?
+  ) async throws -> UUID {
+    let dto = NodeStatusSnapshotDTO(
+      nodePublicKey: nodePublicKey,
+      batteryMillivolts: batteryMillivolts,
+      lastSNR: lastSNR,
+      lastRSSI: lastRSSI,
+      noiseFloor: noiseFloor,
+      uptimeSeconds: uptimeSeconds,
+      rxAirtimeSeconds: rxAirtimeSeconds,
+      packetsSent: packetsSent,
+      packetsReceived: packetsReceived,
+      receiveErrors: receiveErrors
+    )
+    try await saveNodeStatusSnapshot(dto)
+    return dto.id
+  }
+
+  func saveDiscoveredNode(_ dto: DiscoveredNodeDTO) async throws {
+    try await deleteDiscoveredNode(radioID: dto.radioID, publicKey: dto.publicKey)
+    try await commitSeedEnvelope(
+      discoveredNodes: [SeedBackupDiscoveredNode(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  @discardableResult
+  func upsertDiscoveredNode(
+    radioID: UUID,
+    from frame: ContactFrame,
+    receivedAt: Date = Date()
+  ) async throws -> (node: DiscoveredNodeDTO, isNew: Bool) {
+    let existing = try await fetchDiscoveredNodes(radioID: radioID)
+      .first { $0.publicKey == frame.publicKey }
+    let dto = DiscoveredNodeDTO(
+      id: existing?.id ?? UUID(),
+      radioID: radioID,
+      publicKey: frame.publicKey,
+      name: frame.name,
+      typeRawValue: frame.type.rawValue,
+      lastHeard: receivedAt,
+      lastAdvertTimestamp: frame.lastAdvertTimestamp,
+      latitude: frame.latitude,
+      longitude: frame.longitude,
+      outPathLength: frame.outPathLength,
+      outPath: frame.outPath,
+      inboundHopCount: existing?.inboundHopCount,
+      inboundHopAdvertTimestamp: existing?.inboundHopAdvertTimestamp
+    )
+    try await saveDiscoveredNode(dto)
+    return (node: dto, isNew: existing == nil)
+  }
+
+  @discardableResult
+  func updateWatchlistMembership(
+    contactID: UUID,
+    radioID: UUID,
+    isMember: Bool
+  ) async throws -> ContactDTO {
+    if !isMember {
+      try await removeContactFromWatchlist(radioID: radioID, contactID: contactID)
+    } else if let existing = try await fetchContact(id: contactID) {
+      let updated = ContactDTO(
+        id: existing.id,
+        radioID: existing.radioID,
+        publicKey: existing.publicKey,
+        name: existing.name,
+        typeRawValue: existing.typeRawValue,
+        flags: existing.flags,
+        outPathLength: existing.outPathLength,
+        outPath: existing.outPath,
+        lastAdvertTimestamp: existing.lastAdvertTimestamp,
+        latitude: existing.latitude,
+        longitude: existing.longitude,
+        lastModified: existing.lastModified,
+        lastHeardTimestamp: existing.lastHeardTimestamp,
+        nickname: existing.nickname,
+        isBlocked: existing.isBlocked,
+        isMuted: existing.isMuted,
+        isFavorite: existing.isFavorite,
+        isPinned: existing.isPinned,
+        lastMessageDate: existing.lastMessageDate,
+        unreadCount: existing.unreadCount,
+        unreadMentionCount: existing.unreadMentionCount,
+        ocvPreset: existing.ocvPreset,
+        customOCVArrayString: existing.customOCVArrayString,
+        avatarImageData: existing.avatarImageData,
+        isMyNode: true,
+        myNodeFirmwareVersion: existing.myNodeFirmwareVersion,
+        hasAvatar: existing.hasAvatar,
+        avatarUpdatedAt: existing.avatarUpdatedAt
+      )
+      try await commitSeedEnvelope(
+        contacts: [SeedBackupContact(updated)],
+        ensureRadioIDs: [radioID]
+      )
+    }
+    guard let updated = try await fetchContact(id: contactID) else {
+      throw PersistenceStoreError.contactNotFound
+    }
+    return updated
+  }
+}

@@ -8,19 +8,140 @@ use crate::remote_login::{LoginDriverStep, LoginExchangeDriver, LoginExchangeFai
 use crate::remote_parsers::{resolve_permission_level, validate_remote_password_length};
 use crate::secret_store::SecretStoreError;
 use crate::types::{EngineClock, EngineEffect, SecretString};
-use crate::watchlist_directory::{
-    OWNER_INFO_MIN_FIRMWARE_LEVEL, WATCHLIST_OWNER_INFO_TTL_SECS, WATCHLIST_SELF_TELEMETRY_CHANNEL,
-    WatchlistFailureKind as F, WatchlistFailureRecord, WatchlistPartialMissing as Pm,
-    WatchlistPhase as Ph, WatchlistRefreshScope, WatchlistTargetOutcome as Out,
-    select_watchlist_targets,
-};
 use mc1_codecs::{PublicKey, RadioId};
+use mc1_store::backup::dto::ContactDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::WatchlistFailureEntry;
-use mc1_store::store::rooms::{REMOTE_NODE_ROLE_REPEATER, RoomSessionPresentation};
+use mc1_store::store::rooms::{
+    REMOTE_NODE_ROLE_REPEATER, ROOM_PERMISSION_ADMIN, RoomSessionPresentation,
+};
+use mc1_store::store::watchlist::zc_vcontact_public_key;
+pub use mc1_store::store::{WatchlistFailureEntry, WatchlistFailureKind};
 use meshcore::lpp::decode_lpp;
 use meshcore::{Command, ContactType, InboundPacket};
-use std::collections::{BTreeMap, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, VecDeque};
+
+pub const OWNER_INFO_MIN_FIRMWARE_LEVEL: u8 = 2;
+pub const WATCHLIST_SELF_TELEMETRY_CHANNEL: i64 = 1;
+pub const WATCHLIST_OWNER_INFO_TTL_SECS: u32 = 7 * 24 * 60 * 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchlistRefreshScope {
+    All,
+    SkippingFailed,
+    FailedOnly,
+    Contacts(Vec<UuidBytes>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchlistPartialMissing {
+    Battery,
+    Firmware,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchlistTargetOutcome {
+    Succeeded,
+    Partial(WatchlistPartialMissing),
+    Failed(WatchlistFailureKind),
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum WatchlistPhase {
+    CheckingStatus,
+    LoggingInDirect,
+    FetchingStatus,
+    FetchingFirmware,
+    FetchingTelemetry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeaterAclPersistence {
+    PersistedAdmin,
+    VolatileSharedPassword,
+}
+
+impl RepeaterAclPersistence {
+    pub const fn for_session_permission(permission_level: u8) -> Self {
+        if permission_level == ROOM_PERMISSION_ADMIN {
+            Self::PersistedAdmin
+        } else {
+            Self::VolatileSharedPassword
+        }
+    }
+
+    pub const fn probe_existing_session_first(self) -> bool {
+        match self {
+            Self::PersistedAdmin | Self::VolatileSharedPassword => true,
+        }
+    }
+}
+
+pub fn is_watchlist_eligible(contact: &ContactDto, self_public_key: Option<&[u8]>) -> bool {
+    match ContactType::from_byte(contact.type_raw_value) {
+        ContactType::Repeater => true,
+        ContactType::Chat => self_public_key
+            .and_then(zc_vcontact_public_key)
+            .is_none_or(|vpk| contact.public_key.as_slice() != vpk.as_slice()),
+        _ => false,
+    }
+}
+
+pub fn watchlist_display_name(contact: &ContactDto) -> &str {
+    contact
+        .nickname
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&contact.name)
+}
+
+pub fn cmp_watchlist_refresh_order(lhs: &ContactDto, rhs: &ContactDto) -> Ordering {
+    let lr = lhs.type_raw_value == ContactType::Repeater.as_byte();
+    let rr = rhs.type_raw_value == ContactType::Repeater.as_byte();
+    rr.cmp(&lr)
+        .then_with(|| {
+            watchlist_display_name(lhs)
+                .to_lowercase()
+                .cmp(&watchlist_display_name(rhs).to_lowercase())
+        })
+        .then_with(|| lhs.id.cmp(&rhs.id))
+}
+
+pub fn select_watchlist_targets(
+    contacts: Vec<ContactDto>,
+    radio_id: UuidBytes,
+    self_public_key: Option<&[u8]>,
+    scope: WatchlistRefreshScope,
+    failures: &[WatchlistFailureEntry],
+) -> Vec<ContactDto> {
+    let failed_ids: BTreeSet<UuidBytes> = failures.iter().map(|f| f.contact_id).collect();
+    let mut targets: Vec<_> = contacts
+        .into_iter()
+        .filter(|c| {
+            c.radio_id == radio_id
+                && c.is_my_node
+                && is_watchlist_eligible(c, self_public_key)
+                && match &scope {
+                    WatchlistRefreshScope::All => true,
+                    WatchlistRefreshScope::SkippingFailed => !failed_ids.contains(&c.id),
+                    WatchlistRefreshScope::FailedOnly => failed_ids.contains(&c.id),
+                    WatchlistRefreshScope::Contacts(ids) => ids.contains(&c.id),
+                }
+        })
+        .collect();
+    targets.sort_by(cmp_watchlist_refresh_order);
+    targets
+}
+
+use WatchlistFailureKind as F;
+use WatchlistPartialMissing as Pm;
+use WatchlistPhase as Ph;
+use WatchlistTargetOutcome as Out;
 
 #[derive(Default)]
 pub(crate) enum WatchlistRunState {
@@ -107,23 +228,6 @@ impl WatchlistRunState {
     }
 }
 
-pub(crate) fn entries_to_failure_map(
-    entries: Vec<WatchlistFailureEntry>,
-) -> BTreeMap<UuidBytes, WatchlistFailureRecord> {
-    entries
-        .into_iter()
-        .map(|e| {
-            (
-                e.contact_id,
-                WatchlistFailureRecord {
-                    kind: e.kind,
-                    failed_at_unix: e.failed_at_unix,
-                },
-            )
-        })
-        .collect()
-}
-
 fn err_to_outcome(err: SessionError) -> Out {
     match err {
         SessionError::Preempted | SessionError::Cancelled => Out::Cancelled,
@@ -176,7 +280,7 @@ impl AppEngine {
             return Ok(());
         }
         let self_pk = self.active.as_ref().and_then(|a| a.public_key.map(|p| p.0));
-        let failures = entries_to_failure_map(self.store.reconcile_watchlist_failures(rid.0)?);
+        let failures = self.store.reconcile_watchlist_failures(rid.0)?;
         let raw = self.store.fetch_watchlist_contacts(rid.0)?;
         let selected = select_watchlist_targets(
             raw,
@@ -251,16 +355,19 @@ impl AppEngine {
             if !q.is_repeater {
                 return self.start_wl_mesh(run, Ph::FetchingTelemetry, cx);
             }
-            // Firmware persists repeater ACLs in /s_contacts across reboots and local BLE blips.
             let existing = self
                 .store
                 .fetch_remote_node_session_by_public_key(run.progress.radio_id.0, &run.pk.0)?
                 .filter(|s| s.role == REMOTE_NODE_ROLE_REPEATER && s.last_connected_date.is_some());
             if let Some(s) = existing {
+                let acl_persistence =
+                    RepeaterAclPersistence::for_session_permission(s.permission_level);
                 run.session_id = Some(s.id);
-                return self.start_wl_mesh(run, Ph::CheckingStatus, cx);
+                if acl_persistence.probe_existing_session_first() {
+                    return self.start_wl_mesh(run, Ph::CheckingStatus, cx);
+                }
             }
-            return self.start_repeater_login(run, cx);
+            return self.start_repeater_login(run, false, cx);
         }
         if let Some(a) = self.active.as_mut() {
             a.watchlist = WatchlistRunState::Idle;
@@ -298,15 +405,15 @@ impl AppEngine {
         ));
         let tag = CommandTag::WatchlistStep;
         let prio = MeshRequestPriority::Background;
-        let Ok(handle) = self.enqueue_mesh_command_into(
-            tag,
-            cmd,
-            prio,
-            ct,
-            RouteRepairPolicy::None,
-            cx.clock,
-            cx.sq,
-        ) else {
+        let repair = if matches!(phase, Ph::FetchingTelemetry) && self.remote_flood_fallback_enabled
+        {
+            RouteRepairPolicy::FallbackOnTimeout
+        } else {
+            RouteRepairPolicy::None
+        };
+        let Ok(handle) =
+            self.enqueue_mesh_command_into(tag, cmd, prio, ct, repair, cx.clock, cx.sq)
+        else {
             return self.finish_wl(run.progress, cid, on_err, cx);
         };
         let stage = match phase {
@@ -327,7 +434,12 @@ impl AppEngine {
         Ok(())
     }
 
-    fn start_repeater_login(&mut self, mut run: Box<WatchlistRun>, cx: &mut Cx) -> AppRes {
+    fn start_repeater_login(
+        &mut self,
+        mut run: Box<WatchlistRun>,
+        after_status_timeout: bool,
+        cx: &mut Cx,
+    ) -> AppRes {
         let (rid, cid, pk) = (run.progress.radio_id, run.cid, run.pk);
         if run.session_id.is_none() {
             let live = self.store.fetch_contact_without_avatar_by_id(cid)?;
@@ -363,7 +475,13 @@ impl AppEngine {
         let owner = LoginOwner::Watchlist;
         let prio = MeshRequestPriority::Background;
         let mut driver = LoginExchangeDriver::new(owner, rid, run.pk, prio, secret);
-        driver.allow_flood_fallback = false;
+        if self.remote_flood_fallback_enabled {
+            driver.use_flood_override = after_status_timeout;
+            driver.allow_flood_fallback = !after_status_timeout;
+        } else {
+            driver.use_flood_override = false;
+            driver.allow_flood_fallback = false;
+        }
         let step = self.start_login_exchange(driver, cx.clock, cx.sq);
         if matches!(&step, LoginDriverStep::InProgress(_)) {
             cx.fx.push(EngineEffect::Push(
@@ -492,12 +610,12 @@ impl AppEngine {
                     }
                 }
                 Err(SessionError::Timeout) if is_check => {
-                    return self.start_repeater_login(run, cx);
+                    return self.start_repeater_login(run, true, cx);
                 }
                 Err(SessionError::DeviceError { code })
                     if is_check && code == meshcore::ErrorCode::NotFound.as_byte() =>
                 {
-                    return self.start_repeater_login(run, cx);
+                    return self.start_repeater_login(run, false, cx);
                 }
                 res => err_to_outcome(res.err().unwrap_or(SessionError::InvalidParameter)),
             },
@@ -586,7 +704,7 @@ impl AppEngine {
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::WatchlistFailuresUpdated {
                 radio_id,
-                failures: entries_to_failure_map(entries),
+                failures: entries,
             },
         ));
     }

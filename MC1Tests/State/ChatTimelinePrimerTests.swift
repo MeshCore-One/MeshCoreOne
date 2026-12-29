@@ -1,13 +1,14 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Primer owns the sole `.prime` writer role and composes with the
 /// `ChatCoordinator.bindOwner` seam: stale post-resume writes drop, binds deny
 /// under an open interactive owner, and channel primes resolve senders through
 /// contacts.
-@Suite("ChatTimelinePrimer", .serialized, .isolatedIncomingAvatarJPEGStore)
+@Suite("ChatFirstFramePrimer", .serialized, .isolatedIncomingAvatarJPEGStore)
 @MainActor
 struct ChatTimelinePrimerTests {
   // MARK: - Fixtures
@@ -21,8 +22,8 @@ struct ChatTimelinePrimerTests {
   private func makePrimerDependencies(
     registry: ChatCoordinatorRegistry,
     dataStore: PersistenceStore
-  ) -> ChatTimelinePrimer.Dependencies {
-    ChatTimelinePrimer.Dependencies(
+  ) -> ChatFirstFramePrimer.Dependencies {
+    ChatFirstFramePrimer.Dependencies(
       registry: { registry },
       dataStore: { dataStore },
       connectedDeviceNodeName: { nil },
@@ -149,7 +150,7 @@ struct ChatTimelinePrimerTests {
     to coordinator: ChatCoordinator,
     role: ChatWriterRole = .interactive
   ) {
-    viewModel.bindCoordinatorForTesting(coordinator, role: role)
+    viewModel.bindTestCoordinator(coordinator, role: role)
   }
 
   // MARK: - Tests
@@ -171,14 +172,14 @@ struct ChatTimelinePrimerTests {
     let conversation = ChatConversationType.dm(contact)
     let coordinator = registry.coordinator(for: conversation.coordinatorID)
 
-    let primer = ChatTimelinePrimer(
+    let primer = ChatFirstFramePrimer(
       dependencies: makePrimerDependencies(registry: registry, dataStore: dataStore),
       linkPreviewCache: nil
     )
 
     // Start the prime; yield so it binds `.prime` and suspends on the store hop.
     let primeTask = Task {
-      await primer.prime(conversation, envInputs: .default)
+      await primer.prebakeFirstFrame(conversation, envInputs: .default)
     }
     await Task.yield()
 
@@ -234,11 +235,15 @@ struct ChatTimelinePrimerTests {
     )
     try await dataStore.saveMessage(message)
 
-    let primer = ChatTimelinePrimer(
+    let senderTables = await ChatFirstFramePrimer.warmIncomingAvatarJPEGCache(
+      radioID: radioID,
+      dataStore: dataStore
+    )
+    let primer = ChatFirstFramePrimer(
       dependencies: makePrimerDependencies(registry: registry, dataStore: dataStore),
       linkPreviewCache: nil
     )
-    await primer.prime(.channel(channel), envInputs: .default)
+    await primer.prebakeFirstFrame(.channel(channel), envInputs: .default, preloadedSenderTables: senderTables)
 
     let coordinator = try #require(
       registry.existingCoordinator(for: .channel(radioID: radioID, channelIndex: channel.index))
@@ -269,11 +274,11 @@ struct ChatTimelinePrimerTests {
     try await dataStore.saveMessage(message)
 
     let conversation = ChatConversationType.dm(contact)
-    let primer = ChatTimelinePrimer(
+    let primer = ChatFirstFramePrimer(
       dependencies: makePrimerDependencies(registry: registry, dataStore: dataStore),
       linkPreviewCache: nil
     )
-    await primer.prime(conversation, envInputs: .default)
+    await primer.prebakeFirstFrame(conversation, envInputs: .default)
 
     let coordinator = registry.coordinator(for: conversation.coordinatorID)
     await coordinator.buildItemsTask?.value
@@ -321,11 +326,11 @@ struct ChatTimelinePrimerTests {
     let messagesBefore = coordinator.messages
     let renderStateIDBefore = coordinator.renderStateID
 
-    let primer = ChatTimelinePrimer(
+    let primer = ChatFirstFramePrimer(
       dependencies: makePrimerDependencies(registry: registry, dataStore: dataStore),
       linkPreviewCache: nil
     )
-    await primer.prime(conversation, envInputs: .default)
+    await primer.prebakeFirstFrame(conversation, envInputs: .default)
 
     #expect(coordinator.messages == messagesBefore)
     #expect(coordinator.renderStateID == renderStateIDBefore)
@@ -346,11 +351,11 @@ struct ChatTimelinePrimerTests {
     try await dataStore.saveMessage(message)
 
     let conversation = ChatConversationType.dm(contact)
-    let primer = ChatTimelinePrimer(
+    let primer = ChatFirstFramePrimer(
       dependencies: makePrimerDependencies(registry: registry, dataStore: dataStore),
       linkPreviewCache: nil
     )
-    await primer.prime(conversation, envInputs: .default, includePreviewWarming: false)
+    await primer.prebakeFirstFrame(conversation, envInputs: .default, includePreviewWarming: false)
 
     let coordinator = try #require(registry.existingCoordinator(for: conversation.coordinatorID))
     #expect(coordinator.renderState.phase == .loaded)
@@ -384,8 +389,8 @@ struct ChatTimelinePrimerTests {
     defaults.set(true, forKey: AppStorageKey.linkPreviewsEnabled.rawValue)
     defaults.set(true, forKey: AppStorageKey.linkPreviewsAutoResolveDM.rawValue)
 
-    let primer = ChatTimelinePrimer(
-      dependencies: ChatTimelinePrimer.Dependencies(
+    let primer = ChatFirstFramePrimer(
+      dependencies: ChatFirstFramePrimer.Dependencies(
         registry: { registry },
         dataStore: { dataStore },
         connectedDeviceNodeName: { nil },
@@ -396,7 +401,7 @@ struct ChatTimelinePrimerTests {
     )
     primer.linkPreviewPreferences = LinkPreviewPreferences(defaults: defaults)
     let base = EnvInputs.default
-    await primer.prime(
+    await primer.prebakeFirstFrame(
       conversation,
       envInputs: EnvInputs(
         autoPlayGIFs: base.autoPlayGIFs,

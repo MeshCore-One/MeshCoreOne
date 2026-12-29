@@ -124,7 +124,8 @@ struct DeviceSelectionSheet: View {
 
     var connectedElsewhere: Set<UUID> = []
     for device in result.connectable {
-      if case let .bluetooth(peripheralID) = device.savedDeviceConnectTarget, await appState.connectionManager.isDeviceConnectedToOtherApp(peripheralID) {
+      if case let .bluetooth(peripheralID) = device.savedDeviceConnectTarget,
+         await appState.connectionManager.classifySystemPeripheralLink(peripheralID) == .potentiallyHeldByOtherAppHint {
         connectedElsewhere.insert(device.id)
       }
     }

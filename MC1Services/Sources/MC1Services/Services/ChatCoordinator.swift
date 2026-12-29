@@ -142,16 +142,68 @@ public final class ChatCoordinator {
   @ObservationIgnored
   var windowOperationTask: Task<Void, Never>?
 
-  /// Runs `operation` after prior window operations finish, in the caller's
-  /// task so cancellation and errors propagate.
+  @MainActor
+  private final class WindowOperationWaiter {
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var observer: Task<Void, Never>?
+    private var isCancelled = false
+
+    func install(_ continuation: CheckedContinuation<Bool, Never>, waitingOn prior: Task<Void, Never>) {
+      if isCancelled {
+        continuation.resume(returning: false)
+        return
+      }
+      self.continuation = continuation
+      observer = Task { @MainActor [weak self] in
+        await prior.value
+        self?.finish(completed: true)
+      }
+    }
+
+    func cancel() {
+      isCancelled = true
+      observer?.cancel()
+      observer = nil
+      finish(completed: false)
+    }
+
+    private func finish(completed: Bool) {
+      guard let continuation else { return }
+      self.continuation = nil
+      observer = nil
+      continuation.resume(returning: completed)
+    }
+  }
+
   public func performWindowOperation<T>(
     _ operation: @MainActor () async throws -> T
-  ) async rethrows -> T {
+  ) async throws -> T {
+    try Task.checkCancellation()
     let prior = windowOperationTask
     let (turnEnded, turn) = AsyncStream<Void>.makeStream()
-    windowOperationTask = Task { for await _ in turnEnded {} }
+    windowOperationTask = Task {
+      await prior?.value
+      for await _ in turnEnded {}
+    }
     defer { turn.finish() }
-    await prior?.value
+    if let prior {
+      let waiter = WindowOperationWaiter()
+      let completed = await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+          if Task.isCancelled {
+            continuation.resume(returning: false)
+            return
+          }
+          waiter.install(continuation, waitingOn: prior)
+        }
+      } onCancel: {
+        Task { @MainActor in
+          waiter.cancel()
+        }
+      }
+      guard completed else { throw CancellationError() }
+    }
+    try Task.checkCancellation()
     return try await operation()
   }
 
@@ -239,39 +291,4 @@ public final class ChatCoordinator {
     self.conversationID = conversationID
     self.dataStore = dataStore
   }
-
-  #if DEBUG
-    public static func makeForTesting(
-      conversationID: ChatConversationID = .dm(radioID: UUID(), contactID: UUID())
-    ) -> ChatCoordinator {
-      let rootURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("mc1-chat-coordinator-tests-\(UUID().uuidString)", isDirectory: true)
-      // swiftlint:disable:next force_try
-      let host = try! RustRuntimeHost.open(rootDirectory: rootURL)
-      let store = RustDataStore(host: host)
-      return ChatCoordinator(conversationID: conversationID, dataStore: store)
-    }
-
-    /// Test-only fixture seam: seeds the timeline without claiming ownership.
-    public func replaceAllForTesting(_ newMessages: [MessageDTO]) {
-      replaceAll(newMessages)
-    }
-
-    /// Test-only fixture seam; see `replaceAllForTesting`.
-    public func markLoadedForTesting() {
-      markLoaded()
-    }
-
-    /// When set, populate throws this after the entry spinner clear.
-    public var testPopulateFetchError: Error?
-
-    /// Awaited in populate after the window fetch so a test can cancel before commit.
-    public var testPopulateAfterFetchHook: (@MainActor () async -> Void)?
-
-    /// Awaited in `hardReset` after the window fetch so a test can cancel before `replaceAll`.
-    public var hardResetAfterFetchHook: (@MainActor () async -> Void)?
-
-    /// Fired on a later turn after a scroll waiter is stored.
-    public var scrollRenderWaitInstalledHook: (@MainActor () -> Void)?
-  #endif
 }

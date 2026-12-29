@@ -1,6 +1,7 @@
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 
@@ -27,14 +28,10 @@ struct ConnectionManagerIdentityTests {
       let publicChannel = try #require(
         try await manager.persistenceStore.fetchChannel(radioID: originalRadioID, index: 0)
       )
-      let admission = try await bleSnapshot.services.chatSendQueueService.enqueueChannelMessage(
+      let seededMessage = try await bleSnapshot.services.messageService.enqueueChannelMessage(
         text: "Partition witness",
         to: publicChannel
       )
-      guard case let .queued(seededMessage) = admission else {
-        Issue.record("Expected queued channel message admission")
-        return
-      }
 
       let wifiResult = try await harness.connectWiFi(host: "10.0.0.15", port: 5000)
       guard case let .operational(wifiSnapshot) = wifiResult else {
@@ -49,7 +46,6 @@ struct ConnectionManagerIdentityTests {
       #expect(deviceOnWiFi.radioID == originalRadioID)
       #expect(deviceOnWiFi.bluetoothPeripheralID == harness.peripheralID)
       #expect(deviceOnWiFi.lastUsedConnectionMethod == .wifi(host: "10.0.0.15", port: 5000, displayName: nil))
-      #expect(await manager.wifiDeviceID(publicKey: keyA) == harness.peripheralID)
       #expect(try await manager.persistenceStore.fetchDevices().count == 1)
       #expect(
         try await manager.persistenceStore.fetchMessages(radioID: originalRadioID, channelIndex: 0).map(\.id)
@@ -77,7 +73,7 @@ struct ConnectionManagerIdentityTests {
       }
       let radioA = try #require(manager.connectedDevice)
       let channelA = try #require(try await manager.persistenceStore.fetchChannel(radioID: radioA.radioID, index: 0))
-      _ = try await bleSnapshot.services.chatSendQueueService.enqueueChannelMessage(text: "Alpha only", to: channelA)
+      _ = try await bleSnapshot.services.messageService.enqueueChannelMessage(text: "Alpha only", to: channelA)
 
       _ = try await harness.connectWiFi(host: "10.0.0.88", port: 5000)
       let radioB = try #require(manager.connectedDevice)
@@ -272,19 +268,6 @@ struct ConnectionManagerIdentityTests {
         $0.nodeName = "WrongKey"
       })
       #expect(manager.connectedDevice == source)
-
-      let brPreset = try #require(RadioPresets.all.first(where: { $0.id == "br" }))
-      let usPreset = try #require(RadioPresets.all.first(where: { $0.id == "us-ca" }))
-      manager.updateDevice(from: Self.selfInfo(for: brPreset, source: source), appliedRadioPresetID: "br")
-      #expect(manager.connectedDevice?.appliedRadioPresetID == "br")
-
-      manager.updateDevice(from: Self.selfInfo(for: usPreset, source: source), appliedRadioPresetID: nil)
-      #expect(manager.connectedDevice?.appliedRadioPresetID == nil)
-
-      manager.updateDevice(from: Self.selfInfo(for: brPreset, source: source), appliedRadioPresetID: "br")
-      manager.updateClientRepeat(true)
-      manager.updateDevice(from: Self.selfInfo(for: usPreset, source: source), appliedRadioPresetID: nil)
-      #expect(manager.connectedDevice?.appliedRadioPresetID == "br")
 
       harness.bleResponder.setImportIdentityOutcome(.rejectError)
       do {

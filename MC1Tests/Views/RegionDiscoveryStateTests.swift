@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Observation
 import Testing
 
@@ -216,7 +217,7 @@ struct RegionDiscoveryStateTests {
     try await withFixture { fixture in
       let container = try TestRustContainer()
       defer { container.shutdown() }
-      let transport = ConnectionTestRadioTransport()
+      let transport = TestRadioTransport()
       let (bridge, radioID) = try await container.connectTestRadio(transport)
       defer { bridge.close() }
       let initialSentCount = await transport.sentData.count

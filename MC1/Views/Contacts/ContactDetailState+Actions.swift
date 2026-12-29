@@ -31,30 +31,30 @@ extension ContactDetailState {
   }
 
   func showTelemetry() {
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     activeSheet = currentContact.type == .chat ? .nodeTelemetry(currentContact) : .nodeAuth
   }
 
   func showRemoteCLI() {
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     activeSheet = .remoteCLI(currentContact)
   }
 
   func showAdminAccess() {
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     activeSheet = .adminAuth
   }
 
   func requestFavorite(_ favorite: Bool) {
     reconcileOperationContext()
-    guard hasPresentationOwnership, !isSettingFavorite, favorite != isFavorite else { return }
+    guard isStillPresentedRoute, !isSettingFavorite, favorite != isFavorite else { return }
     isSettingFavorite = true
     perform(.favorite(favorite))
   }
 
   func requestWatchlistMembership(_ isMember: Bool) {
     reconcileOperationContext()
-    guard hasPresentationOwnership, !isSettingWatchlistMembership, !isSettingFavorite else { return }
+    guard isStillPresentedRoute, !isSettingWatchlistMembership, !isSettingFavorite else { return }
     guard currentContact.supportsWatchlist, currentContact.isMyNode != isMember, !(isMember && isVContact) else { return }
     guard appState?.connectionState == .ready,
           let radioID = connectedDevice?.radioID,
@@ -75,12 +75,10 @@ extension ContactDetailState {
       if isMember {
         updated = updated.with(isFavorite: true)
       }
-      try await runWriteCommand(.watchlistMembership) {
-        if let service {
-          updated = try await service.setWatchlistMembership(
-            contactID: currentContact.id, radioID: currentContact.radioID, isMember: isMember
-          )
-        }
+      if let service {
+        updated = try await service.setWatchlistMembership(
+          contactID: currentContact.id, radioID: currentContact.radioID, isMember: isMember
+        )
       }
       guard accepts(context) else { return }
       updateContact(updated)
@@ -98,10 +96,8 @@ extension ContactDetailState {
     errorMessage = nil
     do {
       var updated = currentContact.with(isFavorite: favorite)
-      try await runWriteCommand(.favorite) {
-        if let service {
-          updated = try await service.setContactFavorite(currentContact.id, isFavorite: favorite)
-        }
+      if let service {
+        updated = try await service.setContactFavorite(currentContact.id, isFavorite: favorite)
       }
       guard accepts(context) else { return }
       updateContact(updated)
@@ -175,15 +171,13 @@ extension ContactDetailState {
     isClearingMessages = true
     errorMessage = nil
     do {
-      try await runWriteCommand(.clearMessages) {
-        if let service {
-          try await service.clearContactMessages(contactID: contactID)
-        } else if let store {
-          try await store.deleteMessagesForContact(contactID: contactID)
-          try await store.clearUnreadCount(contactID: contactID)
-          try await store.clearUnreadMentionCount(contactID: contactID)
-          appState?.refreshConversations()
-        }
+      if let service {
+        try await service.clearContactMessages(contactID: contactID)
+      } else if let store {
+        try await store.deleteMessagesForContact(contactID: contactID)
+        try await store.clearUnreadCount(contactID: contactID)
+        try await store.clearUnreadMentionCount(contactID: contactID)
+        appState?.refreshConversations()
       }
       await notifications?.removeDeliveredNotifications(forContactID: contactID)
       await notifications?.updateBadgeCount()
@@ -201,9 +195,7 @@ extension ContactDetailState {
     let context = operationContext
     isSharing = true
     do {
-      try await runWriteCommand(.share) {
-        try await contactService?.shareContact(publicKey: currentContact.publicKey)
-      }
+      try await contactService?.shareContact(publicKey: currentContact.publicKey)
       guard accepts(context) else { return }
       isSharing = false
       withAnimation { showShareSuccess = true }
@@ -226,23 +218,7 @@ extension ContactDetailState {
     let context = operationContext
     isPinging = true
     pingResult = nil
-    let result: PingResult
-    #if DEBUG
-      if let beforeCommandForTesting {
-        do {
-          try await beforeCommandForTesting(.ping)
-          result = .error(L10n.Contacts.Contacts.Detail.pingNoResponse)
-        } catch {
-          guard accepts(context) else { return }
-          errorMessage = error.userFacingMessage
-          return
-        }
-      } else {
-        result = await PingHelper.zeroHopPing(contact: currentContact, appState: appState)
-      }
-    #else
-      result = await PingHelper.zeroHopPing(contact: currentContact, appState: appState)
-    #endif
+    let result = await PingHelper.zeroHopPing(contact: currentContact, appState: appState)
     guard accepts(context) else { return }
     pingResult = result
     isPinging = false
@@ -265,22 +241,20 @@ extension ContactDetailState {
     let draft = nickname
     isSaving = true
     do {
-      try await runWriteCommand(.nickname) {
-        if let service {
-          try await service.updateContactPreferences(contactID: currentContact.id, nickname: draft)
-        } else if let store {
-          let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-          let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
-          try await store.updateContactLocalPreferences(
-            contactID: currentContact.id,
-            nickname: update,
-            isBlocked: nil,
-            isFavorite: nil,
-            clearRemoteCLI: false
-          )
-          appState?.noteContactsChanged()
-          appState?.refreshConversations()
-        }
+      if let service {
+        try await service.updateContactPreferences(contactID: currentContact.id, nickname: draft)
+      } else if let store {
+        let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let update: ContactNicknameUpdate = cleaned.isEmpty ? .clear : .set(cleaned)
+        try await store.updateContactLocalPreferences(
+          contactID: currentContact.id,
+          nickname: update,
+          isBlocked: nil,
+          isFavorite: nil,
+          clearRemoteCLI: false
+        )
+        appState?.noteContactsChanged()
+        appState?.refreshConversations()
       }
       guard accepts(context) else { return }
       await refreshContact()

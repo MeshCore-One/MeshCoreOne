@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatViewModel reaction deletion")
@@ -98,7 +99,8 @@ struct ChatViewModelReactionDeleteTests {
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
       status: .delivered,
-      senderNodeName: isChannel ? Self.senderName : nil
+      senderNodeName: isChannel ? Self.senderName : nil,
+      reactionSummary: isFailed ? nil : "\(Self.emoji):1"
     )
     try await store.saveMessage(target)
     let text = isChannel
@@ -115,7 +117,7 @@ struct ChatViewModelReactionDeleteTests {
       reactionTargetMessageID: target.id, reactionSenderName: "Test Radio"
     )
     try await store.saveMessage(child)
-    viewModel.bindCoordinatorForTesting(ChatCoordinator(conversationID: conversationID, dataStore: store))
+    viewModel.bindTestCoordinator(ChatCoordinator(conversationID: conversationID, dataStore: store))
     if let channel = viewModel.currentChannel {
       await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
     } else if let contact = viewModel.currentContact {

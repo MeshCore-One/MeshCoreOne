@@ -10,7 +10,7 @@ struct ChatsContentColumn: View {
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
 
   @State private var searchText = ""
   @State private var selectedFilter: ChatFilter = .all
@@ -108,17 +108,6 @@ struct ChatsContentColumn: View {
     }
     .onChange(of: appState.navigation.pendingRoomAuthentication) { _, _ in
       actions.consumePendingRoomAuthentication()
-    }
-    .onChange(of: appState.navigation.chatsSelectedRoute) { _, newRoute in
-      if let newRoute {
-        let matchesPendingTarget = appState.navigation.pendingScrollTarget?.matches(
-          kind: newRoute.kind,
-          conversationID: newRoute.conversationID
-        ) ?? false
-        if !matchesPendingTarget {
-          prefetch(newRoute)
-        }
-      }
     }
     .onChange(of: viewModel.snapshotGeneration) { _, _ in
       refreshOpenChat()

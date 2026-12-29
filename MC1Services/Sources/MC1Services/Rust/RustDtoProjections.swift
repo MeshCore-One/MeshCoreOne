@@ -101,8 +101,11 @@ enum RustUtf8HighlightBridge {
   }
 }
 
-private func decodeRequiredUUID(_ bytes: Data) -> UUID {
-  UUID(ffiBytes: bytes) ?? UUID()
+private func decodeRequiredUUID(_ bytes: Data) throws -> UUID {
+  guard let uuid = UUID(ffiBytes: bytes) else {
+    throw PersistenceStoreError.fetchFailed("Invalid UUID bytes in Rust FFI payload.")
+  }
+  return uuid
 }
 
 extension ConnectionMethod {
@@ -127,8 +130,8 @@ extension ConnectionMethod {
 }
 
 extension DeviceDTO {
-  init(ffi: MC1FFIBindings.DeviceDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.DeviceDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
       publicKey: ffi.publicKey,
@@ -172,24 +175,6 @@ extension DeviceDTO {
       knownRegions: ffi.knownRegions,
       appliedRadioPresetID: ffi.appliedRadioPresetId
     )
-  }
-}
-
-extension TextRulesPreference.Override {
-  init(ffi: MC1FFIBindings.TextRulesOverride) {
-    switch ffi {
-    case .inherit: self = .inherit
-    case .on: self = .on
-    case .off: self = .off
-    }
-  }
-
-  var ffiValue: MC1FFIBindings.TextRulesOverride {
-    switch self {
-    case .inherit: .inherit
-    case .on: .on
-    case .off: .off
-    }
   }
 }
 
@@ -297,8 +282,8 @@ extension TextRulesPreference.Rule.Match {
 }
 
 extension TextRulesPreference.Rule {
-  init(ffi: MC1FFIBindings.TextRule) {
-    self.init(
+  init(ffi: MC1FFIBindings.TextRule) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       phrase: ffi.phrase,
       lookIn: LookIn(ffi: ffi.lookIn),
@@ -317,7 +302,7 @@ extension TextRulesPreference.Rule {
 }
 
 extension TextRulesPreference.RuleMatch {
-  init(ffi: MC1FFIBindings.TextRuleMatch, body: String, sender: String?) {
+  init(ffi: MC1FFIBindings.TextRuleMatch, body: String, sender: String?) throws {
     let bodyHighlights = ffi.bodyHighlights.compactMap { span in
       RustUtf8HighlightBridge.utf8SpanToUtf16Range(
         in: body,
@@ -336,7 +321,7 @@ extension TextRulesPreference.RuleMatch {
     } else {
       []
     }
-    self.init(
+    try self.init(
       rule: TextRulesPreference.Rule(ffi: ffi.rule),
       bodyHighlights: bodyHighlights,
       senderHighlights: senderHighlights
@@ -363,7 +348,7 @@ extension TextRulesPreference.RuleMatch {
 }
 
 extension TextRulesPreference {
-  init(ffi: MC1FFIBindings.TextRulesPreference) {
+  init(ffi: MC1FFIBindings.TextRulesPreference) throws {
     self.init()
     for kind in Kind.allCases {
       if let ffiSelection = ffi.selections[kind.ffiValue] {
@@ -373,7 +358,7 @@ extension TextRulesPreference {
       }
     }
     for rule in ffi.rules {
-      append(Rule(ffi: rule))
+      try append(Rule(ffi: rule))
     }
   }
 
@@ -396,8 +381,7 @@ extension TextRulesPreference.Conversation {
       key: key,
       kind: TextRulesPreference.Kind(ffi: ffi.kind),
       name: ffi.name,
-      radioName: ffi.radioName,
-      override: TextRulesPreference.Override(ffi: ffi.textRulesOverride)
+      radioName: ffi.radioName
     )
   }
 }
@@ -406,7 +390,8 @@ extension RecentlyBlockedMessageDTO {
   init?(ffi: MC1FFIBindings.RecentlyBlockedMessageDto) {
     guard let ruleMatch = ffi.ruleMatch,
           let id = UUID(ffiBytes: ffi.id),
-          let radioID = UUID(ffiBytes: ffi.radioId) else {
+          let radioID = UUID(ffiBytes: ffi.radioId),
+          let match = try? TextRulesPreference.RuleMatch(ffi: ruleMatch, body: ffi.body, sender: ffi.sender) else {
       return nil
     }
     let identity = Identity(
@@ -425,7 +410,7 @@ extension RecentlyBlockedMessageDTO {
       sender: ffi.sender,
       conversationName: ffi.conversationName,
       radioName: ffi.radioName,
-      match: TextRulesPreference.RuleMatch(ffi: ruleMatch, body: ffi.body, sender: ffi.sender),
+      match: match,
       contactID: ffi.contactId.flatMap(UUID.init(ffiBytes:))
     )
   }
@@ -451,9 +436,9 @@ extension RecentlyBlockedMessageDTO {
 }
 
 extension ContactDTO {
-  init(ffi c: MC1FFIBindings.ContactDto) {
-    let id = decodeRequiredUUID(c.id)
-    var dto = ContactDTO(
+  init(ffi c: MC1FFIBindings.ContactDto) throws {
+    let id = try decodeRequiredUUID(c.id)
+    self = try ContactDTO(
       id: id,
       radioID: decodeRequiredUUID(c.radioId),
       publicKey: c.publicKey,
@@ -483,9 +468,6 @@ extension ContactDTO {
       hasAvatar: c.hasAvatar || c.avatarImageData != nil,
       avatarUpdatedAt: c.avatarUpdatedAt.map(Date.init(timeIntervalSince1970:))
     )
-    dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: c.textRulesOverride)
-    self = dto
   }
 }
 
@@ -500,9 +482,9 @@ extension ChannelFloodScope {
 }
 
 extension ChannelDTO {
-  init(ffi c: MC1FFIBindings.ChannelDto) {
-    let id = decodeRequiredUUID(c.id)
-    var dto = ChannelDTO(
+  init(ffi c: MC1FFIBindings.ChannelDto) throws {
+    let id = try decodeRequiredUUID(c.id)
+    self = try ChannelDTO(
       id: id,
       radioID: decodeRequiredUUID(c.radioId),
       index: c.index,
@@ -517,15 +499,12 @@ extension ChannelDTO {
       floodScopeModeRawValue: c.floodScopeModeRawValue,
       regionScope: c.regionScope
     )
-    dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: c.textRulesOverride)
-    self = dto
   }
 }
 
 extension MessageDTO {
-  init(ffi m: MC1FFIBindings.MessageDto) {
-    self.init(
+  init(ffi m: MC1FFIBindings.MessageDto) throws {
+    try self.init(
       id: decodeRequiredUUID(m.id),
       radioID: decodeRequiredUUID(m.radioId),
       contactID: m.contactId.flatMap(UUID.init(ffiBytes:)),
@@ -574,8 +553,8 @@ extension MessageDTO {
 }
 
 extension MessagePageCursor {
-  init(ffi: MC1FFIBindings.MessagePageCursor) {
-    self.init(
+  init(ffi: MC1FFIBindings.MessagePageCursor) throws {
+    try self.init(
       sortDate: Date(timeIntervalSince1970: ffi.sortDate),
       timestamp: ffi.timestamp,
       createdAt: Date(timeIntervalSince1970: ffi.createdAt),
@@ -594,8 +573,8 @@ extension MessagePageCursor {
 }
 
 extension MessageCursorPage {
-  init(ffi: MC1FFIBindings.MessageCursorPage) {
-    self.init(
+  init(ffi: MC1FFIBindings.MessageCursorPage) throws {
+    try self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMore: ffi.hasMore,
       boundaryCursor: ffi.boundaryCursor.map(MessagePageCursor.init(ffi:))
@@ -604,8 +583,8 @@ extension MessageCursorPage {
 }
 
 extension CenteredMessageWindow {
-  init(ffi: MC1FFIBindings.CenteredMessageWindow) {
-    self.init(
+  init(ffi: MC1FFIBindings.CenteredMessageWindow) throws {
+    try self.init(
       messages: ffi.messages.map(MessageDTO.init(ffi:)),
       hasMoreOlder: ffi.hasMoreOlder,
       hasMoreNewer: ffi.hasMoreNewer,
@@ -616,8 +595,8 @@ extension CenteredMessageWindow {
 }
 
 extension MessageRepeatDTO {
-  init(ffi: MC1FFIBindings.MessageRepeatDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.MessageRepeatDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       messageID: decodeRequiredUUID(ffi.messageId),
       receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
@@ -631,8 +610,8 @@ extension MessageRepeatDTO {
 }
 
 extension ReactionDTO {
-  init(ffi: MC1FFIBindings.ReactionDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.ReactionDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       messageID: decodeRequiredUUID(ffi.messageId),
       emoji: ffi.emoji,
@@ -648,12 +627,12 @@ extension ReactionDTO {
 }
 
 extension RemoteNodeSessionDTO {
-  init(ffi s: MC1FFIBindings.RemoteNodeSessionDto) {
-    let id = decodeRequiredUUID(s.id)
+  init(ffi s: MC1FFIBindings.RemoteNodeSessionDto) throws {
+    let id = try decodeRequiredUUID(s.id)
     let fallbackLastMessageDate: Date? = s.lastSyncTimestamp > 0
       ? Date(timeIntervalSince1970: TimeInterval(s.lastSyncTimestamp))
       : nil
-    var dto = RemoteNodeSessionDTO(
+    self = try RemoteNodeSessionDTO(
       id: id,
       radioID: decodeRequiredUUID(s.radioId),
       publicKey: s.publicKey,
@@ -675,15 +654,12 @@ extension RemoteNodeSessionDTO {
       lastSyncTimestamp: s.lastSyncTimestamp,
       lastMessageDate: s.lastMessageDate.map(Date.init(timeIntervalSince1970:)) ?? fallbackLastMessageDate
     )
-    dto.textRulesID = id
-    dto.textRulesOverride = TextRulesPreference.Override(ffi: s.textRulesOverride)
-    self = dto
   }
 }
 
 extension RoomMessageDTO {
-  init(ffi: MC1FFIBindings.RoomMessageDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.RoomMessageDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       sessionID: decodeRequiredUUID(ffi.sessionId),
       authorKeyPrefix: ffi.authorKeyPrefix,
@@ -704,8 +680,8 @@ extension RoomMessageDTO {
 }
 
 extension RxLogEntryDTO {
-  init(ffi: MC1FFIBindings.RxLogEntryDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.RxLogEntryDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
       receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
@@ -765,8 +741,8 @@ extension TelemetrySnapshotEntry {
 }
 
 extension NodeStatusSnapshotDTO {
-  init(ffi: MC1FFIBindings.NodeStatusSnapshotDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.NodeStatusSnapshotDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       timestamp: Date(timeIntervalSince1970: ffi.timestamp),
       nodePublicKey: ffi.nodePublicKey,
@@ -798,8 +774,8 @@ extension NodeStatusSnapshotDTO {
 }
 
 extension TracePathRunDTO {
-  init(ffi: MC1FFIBindings.TracePathRunDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.TracePathRunDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       date: Date(timeIntervalSince1970: ffi.date),
       success: ffi.success,
@@ -821,8 +797,8 @@ extension TracePathRunDTO {
 }
 
 extension SavedTracePathDTO {
-  init(ffi: MC1FFIBindings.SavedTracePathDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.SavedTracePathDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
       name: ffi.name,
@@ -835,8 +811,8 @@ extension SavedTracePathDTO {
 }
 
 extension BlockedChannelSenderDTO {
-  init(ffi: MC1FFIBindings.BlockedChannelSenderDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.BlockedChannelSenderDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       name: ffi.name,
       radioID: decodeRequiredUUID(ffi.radioId),
@@ -846,8 +822,8 @@ extension BlockedChannelSenderDTO {
 }
 
 extension DiscoveredNodeDTO {
-  init(ffi: MC1FFIBindings.DiscoveredNodeDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.DiscoveredNodeDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
       publicKey: ffi.publicKey,
@@ -866,8 +842,8 @@ extension DiscoveredNodeDTO {
 }
 
 extension DebugLogEntryDTO {
-  init(ffi: MC1FFIBindings.DebugLogEntryDto) {
-    self.init(
+  init(ffi: MC1FFIBindings.DebugLogEntryDto) throws {
+    try self.init(
       id: decodeRequiredUUID(ffi.id),
       timestamp: Date(timeIntervalSince1970: ffi.timestamp),
       level: DebugLogLevel(rawValue: Int(ffi.level)) ?? .info,
@@ -943,8 +919,8 @@ extension FailedSendConversationKeys {
 }
 
 extension RustNeighborBaseline {
-  init(ffi: MC1FFIBindings.FfiNeighborBaseline) {
-    self.init(
+  init(ffi: MC1FFIBindings.FfiNeighborBaseline) throws {
+    try self.init(
       previousSnapshot: ffi.previousSnapshot.map(NodeStatusSnapshotDTO.init(ffi:)),
       seenPrefixes: Set(ffi.seenPrefixes)
     )

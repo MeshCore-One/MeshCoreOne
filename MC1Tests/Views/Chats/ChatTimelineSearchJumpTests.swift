@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatTimeline search jump")
@@ -299,20 +300,14 @@ struct ChatTimelineSearchJumpTests {
     let timeline = makeBoundTimeline(dataStore: store, conversationID: conversation.coordinatorID)
     _ = await timeline.open(conversation, populateMode: .replace)
 
-    let coordinator = try #require(timeline.coordinator)
     let visibleID = ids[150]
     let cachedURL = try #require(URL(string: "https://example.com/visible"))
     timeline.bake.cachedURLs[visibleID] = cachedURL
 
-    var jumpTask: Task<TimelineJumpOutcome, Never>?
-    coordinator.testPopulateAfterFetchHook = {
-      jumpTask?.cancel()
-    }
-    jumpTask = Task { @MainActor in
-      await timeline.jumpToMessageForSearch(id: ids[10])
-    }
-    let outcome = await jumpTask?.value
-    coordinator.testPopulateAfterFetchHook = nil
+    let outcome = await Task { @MainActor in
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await timeline.jumpToMessageForSearch(id: ids[10])
+    }.value
 
     #expect(outcome == .cancelled)
     #expect(timeline.bake.cachedURLs[visibleID] == cachedURL)

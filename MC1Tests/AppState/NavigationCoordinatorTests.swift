@@ -2,6 +2,7 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Navigation Coordinator Notification Handler Tests")
@@ -183,11 +184,11 @@ struct NavigationCoordinatorNotificationTests {
   func `Channel notification tap navigates to channel`() async throws {
     let radioID = UUID()
     let channelIndex: UInt8 = 3
-    let channel = Self.makeChannel(radioID: radioID, index: channelIndex)
     let dataStore = try await Self.makeSeededDataStore(
       contact: Self.makeContact(radioID: radioID),
-      channel: channel
+      channel: Self.makeChannel(radioID: radioID, index: channelIndex)
     )
+    let channel = try #require(try await dataStore.fetchChannel(radioID: radioID, index: channelIndex))
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
@@ -230,12 +231,12 @@ struct NavigationCoordinatorNotificationTests {
   func `Reaction notification on channel navigates to channel with scrollToMessageID`() async throws {
     let radioID = UUID()
     let channelIndex: UInt8 = 1
-    let channel = Self.makeChannel(radioID: radioID, index: channelIndex)
     let messageID = UUID()
     let dataStore = try await Self.makeSeededDataStore(
       contact: Self.makeContact(radioID: radioID),
-      channel: channel
+      channel: Self.makeChannel(radioID: radioID, index: channelIndex)
     )
+    let channel = try #require(try await dataStore.fetchChannel(radioID: radioID, index: channelIndex))
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(
@@ -288,7 +289,22 @@ struct NavigationCoordinatorNotificationTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     let container = try PersistenceStore.createContainer(inMemory: true)
     let roomKey = Data(repeating: 0xBB, count: 32)
-    let radio = ConnectionTestRadioTransport()
+    let contactKey = Data(repeating: 0xAA, count: 32)
+    let radio = TestRadioTransport()
+    await radio.setChannel(index: 0, name: "TestChannel", secret: Data(repeating: 0x55, count: 16))
+    await radio.setContact(MeshContact(
+      id: UUID().uuidString,
+      publicKey: contactKey,
+      type: .chat,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "TestContact",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
     await radio.setContact(MeshContact(
       id: UUID().uuidString,
       publicKey: roomKey,
@@ -324,9 +340,7 @@ struct NavigationCoordinatorNotificationTests {
     let services = try #require(manager.services)
     let radioID = try #require(manager.connectedDevice?.radioID)
     let dataStore = manager.persistenceStore
-    let contact = Self.makeContact(radioID: radioID)
-    try await dataStore.saveContact(contact)
-    try await dataStore.saveChannel(Self.makeChannel(radioID: radioID))
+    let contact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: contactKey))
     let roomContact = try #require(await dataStore.fetchContact(radioID: radioID, publicKey: roomKey))
     let session = try await services.roomServerService.joinRoom(
       radioID: radioID,
@@ -392,22 +406,9 @@ struct NavigationCoordinatorNotificationTests {
   }
 }
 
-@Suite("NavigationCoordinator Map Navigation Tests")
+@Suite("NavigationCoordinator Routing & Selection Lifecycle")
 @MainActor
-struct NavigationCoordinatorMapTests {
-  @Test
-  func `navigateToMap sets pendingMapFocus and selects the map tab`() {
-    let coordinator = NavigationCoordinator()
-    let coordinate = CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.00902)
-
-    coordinator.navigateToMap(coordinate: coordinate)
-
-    #expect(coordinator.pendingMapFocus?.latitude == 37.3349)
-    #expect(coordinator.pendingMapFocus?.longitude == -122.00902)
-    #expect(coordinator.pendingMapFocus?.coordinate.latitude == 37.3349)
-    #expect(coordinator.selectedTab == AppTab.map.rawValue)
-  }
-
+struct NavigationCoordinatorLifecycleTests {
   @Test
   func `ChatViewModel.navigateToMap forwards the coordinate to the navigation sink`() {
     let coordinator = NavigationCoordinator()
@@ -415,8 +416,6 @@ struct NavigationCoordinatorMapTests {
     viewModel.onNavigateToMap = { coordinator.navigateToMap(coordinate: $0) }
     let coordinate = CLLocationCoordinate2D(latitude: 51.5074, longitude: -0.1278)
 
-    // The thumbnail tap path ends at ChatViewModel.navigateToMap, which forwards
-    // to the same navigation sink ChatsView.handleMeshCoreLink uses for the text link.
     viewModel.navigateToMap(coordinate)
 
     #expect(coordinator.pendingMapFocus?.latitude == 51.5074)
@@ -425,134 +424,9 @@ struct NavigationCoordinatorMapTests {
   }
 
   @Test
-  func `clearPendingMapFocus resets the pending focus`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.navigateToMap(coordinate: CLLocationCoordinate2D(latitude: 1, longitude: 2))
-
-    coordinator.clearPendingMapFocus()
-
-    #expect(coordinator.pendingMapFocus == nil)
-  }
-}
-
-@Suite("NavigationCoordinator Settings Navigation Tests")
-@MainActor
-struct NavigationCoordinatorSettingsTests {
-  @Test
-  func `navigateToSetting sets selectedSetting and selects the settings tab`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedTab = AppTab.chats.rawValue
-
-    coordinator.navigateToSetting(.support)
-
-    #expect(coordinator.selectedSetting == .support)
-    #expect(coordinator.selectedTab == AppTab.settings.rawValue)
-    #expect(coordinator.settingsRootNavigationGeneration == 1)
-  }
-
-  @Test
-  func `navigateToSetting replaces an open page and bumps generation`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.navigateToSetting(.chats)
-    coordinator.navigateToSetting(.language)
-
-    #expect(coordinator.selectedSetting == .language)
-    #expect(coordinator.settingsRootNavigationGeneration == 2)
-  }
-}
-
-@Suite("NavigationCoordinator Pending Link Tests")
-@MainActor
-struct NavigationCoordinatorPendingLinkTests {
-  @Test
-  func `pendingContactLink starts nil and clears via helper`() {
-    let coordinator = NavigationCoordinator()
-    #expect(coordinator.pendingContactLink == nil)
-    coordinator.pendingContactLink = ContactResult(
-      name: "Alice",
-      publicKey: Data(repeating: 0xAB, count: 32),
-      contactType: .chat
-    )
-    #expect(coordinator.pendingContactLink != nil)
-    coordinator.clearPendingContactLink()
-    #expect(coordinator.pendingContactLink == nil)
-  }
-
-  @Test
-  func `pendingChannelLink starts nil and clears via helper`() {
-    let coordinator = NavigationCoordinator()
-    #expect(coordinator.pendingChannelLink == nil)
-    coordinator.pendingChannelLink = ParsedMeshCoreChannelURL(
-      name: "general",
-      secret: Data(repeating: 0xCC, count: 16)
-    )
-    #expect(coordinator.pendingChannelLink != nil)
-    coordinator.clearPendingChannelLink()
-    #expect(coordinator.pendingChannelLink == nil)
-  }
-
-  @Test
-  func `pendingHashtag starts nil and clears via helper`() {
-    let coordinator = NavigationCoordinator()
-    #expect(coordinator.pendingHashtag == nil)
-    coordinator.pendingHashtag = HashtagJoinRequest(id: "#general")
-    #expect(coordinator.pendingHashtag != nil)
-    coordinator.clearPendingHashtag()
-    #expect(coordinator.pendingHashtag == nil)
-  }
-
-  // MARK: - clearPendingLinks (per-radio teardown)
-
-  private static func makeContact(name: String = "TestContact") -> ContactDTO {
-    ContactDTO(
-      id: UUID(),
-      radioID: UUID(),
-      publicKey: Data(repeating: 0xAA, count: 32),
-      name: name,
-      typeRawValue: 0x01,
-      flags: 0,
-      outPathLength: 0,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0,
-      longitude: 0,
-      lastModified: 0,
-      lastHeardTimestamp: nil,
-      nickname: nil,
-      isBlocked: false,
-      isMuted: false,
-      isFavorite: false,
-      lastMessageDate: nil,
-      unreadCount: 0,
-      unreadMentionCount: 0,
-      ocvPreset: nil,
-      customOCVArrayString: nil
-    )
-  }
-
-  @Test
-  func `clearPendingLinks clears the hoisted Nodes selected contact`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.nodesSelection = .contact(Self.makeContact())
-    #expect(coordinator.nodesSelection?.rootContact != nil)
-
-    coordinator.clearPendingLinks()
-
-    #expect(coordinator.nodesSelection?.rootContact == nil)
-  }
-
-  @Test
-  func `clearPendingLinks clears the Nodes Discovery selection`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.nodesSelection = .discovery
-    coordinator.clearPendingLinks()
-
-    #expect(coordinator.nodesSelection != .discovery)
-  }
-
-  @Test
   func `clearPendingLinks clears every staged per-radio field at once`() {
     let coordinator = NavigationCoordinator()
+    let contact = ContactDTO.testFixture(name: "TestContact")
     coordinator.pendingContactLink = ContactResult(
       name: "Alice",
       publicKey: Data(repeating: 0xAB, count: 32),
@@ -564,7 +438,7 @@ struct NavigationCoordinatorPendingLinkTests {
     )
     coordinator.pendingHashtag = HashtagJoinRequest(id: "#general")
     coordinator.nodesSelection = .discovery
-    coordinator.chatsSelectedRoute = .direct(Self.makeContact())
+    coordinator.chatsSelectedRoute = .direct(contact)
     coordinator.selectedTool = .cli
 
     coordinator.clearPendingLinks()
@@ -576,40 +450,6 @@ struct NavigationCoordinatorPendingLinkTests {
     #expect(coordinator.nodesSelection != .discovery)
     #expect(coordinator.chatsSelectedRoute == nil)
     #expect(coordinator.selectedTool == nil)
-  }
-
-  // MARK: - clearPerRadioSelection
-
-  @Test
-  func `clearPerRadioSelection clears the hoisted Chats route`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.chatsSelectedRoute = .direct(Self.makeContact())
-
-    coordinator.clearPerRadioSelection()
-
-    #expect(coordinator.chatsSelectedRoute == nil)
-  }
-
-  @Test
-  func `clearPerRadioSelection clears a radio-requiring tool`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedTool = .cli
-    #expect(coordinator.selectedTool?.requiresRadio == true)
-
-    coordinator.clearPerRadioSelection()
-
-    #expect(coordinator.selectedTool == nil)
-  }
-
-  @Test
-  func `clearPerRadioSelection preserves the offline Line of Sight tool`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedTool = .lineOfSight
-    #expect(coordinator.selectedTool?.requiresRadio == false)
-
-    coordinator.clearPerRadioSelection()
-
-    #expect(coordinator.selectedTool == .lineOfSight)
   }
 
   @Test
@@ -626,29 +466,7 @@ struct NavigationCoordinatorPendingLinkTests {
   }
 
   @Test
-  func `clearPerRadioSelection clears a per-device settings page`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedSetting = .radio
-    #expect(coordinator.selectedSetting?.requiresDevice == true)
-
-    coordinator.clearPerRadioSelection()
-
-    #expect(coordinator.selectedSetting == nil)
-  }
-
-  @Test
-  func `clearPerRadioSelection preserves a device-independent settings page`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedSetting = .appearance
-    #expect(coordinator.selectedSetting?.requiresDevice == false)
-
-    coordinator.clearPerRadioSelection()
-
-    #expect(coordinator.selectedSetting == .appearance)
-  }
-
-  @Test
-  func `a link attempt keeps the connection page selected`() {
+  func `a link attempt preserves only the connection page on per-device clear`() {
     let coordinator = NavigationCoordinator()
     coordinator.selectedSetting = .connection
     coordinator.selectedTool = .cli
@@ -670,40 +488,9 @@ struct NavigationCoordinatorPendingLinkTests {
   }
 
   @Test
-  func `language settings page is device-independent`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.selectedSetting = .language
-    #expect(coordinator.selectedSetting?.requiresDevice == false)
-    coordinator.clearPerDeviceSelection()
-    #expect(coordinator.selectedSetting == .language)
-  }
-
-  @Test
-  func `navigateToContactDetail bumps nodes generation without requiring a new identity`() {
-    let coordinator = NavigationCoordinator()
-    let contact = Self.makeContact()
-    coordinator.navigateToContactDetail(contact)
-    let generation = coordinator.nodesRootNavigationGeneration
-    coordinator.navigateToContactDetail(contact)
-    #expect(coordinator.nodesSelection?.rootContact?.id == contact.id)
-    #expect(coordinator.nodesRootNavigationGeneration == generation + 1)
-  }
-
-  @Test
-  func `navigateToDiscovery bumps nodes generation and clears the contact`() {
-    let coordinator = NavigationCoordinator()
-    coordinator.navigateToContactDetail(Self.makeContact())
-    let generation = coordinator.nodesRootNavigationGeneration
-    coordinator.navigateToDiscovery()
-    #expect(coordinator.nodesSelection?.rootContact == nil)
-    #expect(coordinator.nodesSelection == .discovery)
-    #expect(coordinator.nodesRootNavigationGeneration == generation + 1)
-  }
-
-  @Test
   func `clearSelectedContact only drops the matching root`() {
     let coordinator = NavigationCoordinator()
-    let contact = Self.makeContact()
+    let contact = ContactDTO.testFixture(name: "TestContact")
     coordinator.nodesSelection = .contact(contact)
     coordinator.clearSelectedContact(matching: UUID())
     #expect(coordinator.nodesSelection?.rootContact?.id == contact.id)

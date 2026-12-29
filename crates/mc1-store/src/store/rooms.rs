@@ -3,9 +3,8 @@ use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, blob_prefix_upper_bound, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
-    TextRulesOverride, blob_uuid, check_finite, check_opt_finite, clamp_sql_limit,
+    blob_uuid, check_finite, check_opt_finite, clamp_sql_limit,
     messages::{MESSAGE_STATUS_DELIVERED, MESSAGE_STATUS_FAILED},
-    text_rules::parse_opt_override,
 };
 use meshcore::TextType;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -35,38 +34,31 @@ macro_rules! session_select_cols {
 }
 pub(crate) const SESSION_SELECT_COLS: &str = session_select_cols!();
 
-const SESSION_BY_RADIO_ORDERED_LOCAL_SQL: &str = concat!(
+const SESSION_BY_RADIO_ORDERED_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 ORDER BY name ASC;"
+    " FROM remote_node_sessions WHERE radio_id = ?1 ORDER BY name ASC;"
 );
-const SESSION_BY_PK_LOCAL_SQL: &str = concat!(
+const SESSION_BY_PK_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;"
+    " FROM remote_node_sessions WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;"
 );
-const SESSION_BY_PREFIX_BOUNDED_LOCAL_SQL: &str = concat!(
+const SESSION_BY_PREFIX_BOUNDED_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 AND public_key >= ?2 AND public_key < ?3 ORDER BY public_key ASC;"
+    " FROM remote_node_sessions WHERE radio_id = ?1 AND public_key >= ?2 AND public_key < ?3 ORDER BY public_key ASC;"
 );
-const SESSION_BY_PREFIX_UNBOUNDED_LOCAL_SQL: &str = concat!(
+const SESSION_BY_PREFIX_UNBOUNDED_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 AND public_key >= ?2 ORDER BY public_key ASC;"
+    " FROM remote_node_sessions WHERE radio_id = ?1 AND public_key >= ?2 ORDER BY public_key ASC;"
 );
-const SESSION_BY_ID_LOCAL_SQL: &str = concat!(
+const SESSION_BY_ID_SQL: &str = concat!(
     "SELECT ",
     session_select_cols!(),
-    ", text_rules_override FROM remote_node_sessions WHERE id = ?1 LIMIT 1;"
+    " FROM remote_node_sessions WHERE id = ?1 LIMIT 1;"
 );
-
-fn map_session_with_local_row(row: &Row<'_>) -> Result<RemoteNodeSessionDto, StorageError> {
-    let mut session = map_session_row(row)?;
-    let ovr: Option<String> = row.get(19)?;
-    session.text_rules_override = parse_opt_override(ovr);
-    Ok(session)
-}
 
 macro_rules! session_params {
     ($s:expr, $role:expr, $perm:expr, $unread:expr, $notif:expr) => {
@@ -103,7 +95,7 @@ pub(crate) fn map_session_row(row: &Row<'_>) -> Result<RemoteNodeSessionDto, Sto
         unread_count: g 12, notification_level: g 13, is_pinned: g 14,
         last_rx_airtime_seconds: g 15, neighbor_count: g 16,
         last_sync_timestamp: g 17, last_message_date: g 18,
-        is_connected = false, text_rules_override = TextRulesOverride::Inherit,
+        is_connected = false,
     })
 }
 
@@ -111,12 +103,7 @@ fn fetch_session_by_id_conn(
     conn: &Connection,
     id: &UuidBytes,
 ) -> Result<Option<RemoteNodeSessionDto>, StorageError> {
-    query_opt(
-        conn,
-        SESSION_BY_ID_LOCAL_SQL,
-        [&id[..]],
-        map_session_with_local_row,
-    )
+    query_opt(conn, SESSION_BY_ID_SQL, [&id[..]], map_session_row)
 }
 
 impl SqliteStore {
@@ -134,9 +121,9 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_all(
                 conn,
-                SESSION_BY_RADIO_ORDERED_LOCAL_SQL,
+                SESSION_BY_RADIO_ORDERED_SQL,
                 [&radio_id[..]],
-                map_session_with_local_row,
+                map_session_row,
             )
         })
     }
@@ -149,9 +136,9 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_opt(
                 conn,
-                SESSION_BY_PK_LOCAL_SQL,
+                SESSION_BY_PK_SQL,
                 params![&radio_id[..], public_key],
-                map_session_with_local_row,
+                map_session_row,
             )
         })
     }
@@ -169,15 +156,15 @@ impl SqliteStore {
             let candidates = match upper {
                 Some(ref hi) => query_all(
                     conn,
-                    SESSION_BY_PREFIX_BOUNDED_LOCAL_SQL,
+                    SESSION_BY_PREFIX_BOUNDED_SQL,
                     params![&radio_id[..], prefix, hi.as_slice()],
-                    map_session_with_local_row,
+                    map_session_row,
                 )?,
                 None => query_all(
                     conn,
-                    SESSION_BY_PREFIX_UNBOUNDED_LOCAL_SQL,
+                    SESSION_BY_PREFIX_UNBOUNDED_SQL,
                     params![&radio_id[..], prefix],
-                    map_session_with_local_row,
+                    map_session_row,
                 )?,
             };
             Ok(candidates
@@ -198,7 +185,7 @@ impl SqliteStore {
             let mut out = Vec::new();
             for chunk in ids.chunks(crate::store::CHUNK_BIND_LIMIT) {
                 let sql = format!(
-                    "SELECT {}, text_rules_override FROM remote_node_sessions WHERE radio_id = ?1 AND id IN ({}) ORDER BY name ASC;",
+                    "SELECT {} FROM remote_node_sessions WHERE radio_id = ?1 AND id IN ({}) ORDER BY name ASC;",
                     SESSION_SELECT_COLS,
                     crate::db::sql_placeholders(chunk.len(), 2),
                 );
@@ -213,7 +200,7 @@ impl SqliteStore {
                     conn,
                     &sql,
                     rusqlite::params_from_iter(values),
-                    map_session_with_local_row,
+                    map_session_row,
                 )?);
             }
             out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -262,59 +249,6 @@ impl SqliteStore {
         })
     }
 
-    pub fn save_remote_node_session_dto(
-        &self,
-        dto: &RemoteNodeSessionDto,
-    ) -> Result<(), StorageError> {
-        check_finite(dto.latitude, "latitude")?;
-        check_finite(dto.longitude, "longitude")?;
-        check_opt_finite(dto.last_connected_date, "last_connected_date")?;
-        check_opt_finite(dto.last_message_date, "last_message_date")?;
-        self.with_write_tx(|tx| {
-            tx.execute(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date, text_rules_override)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,NULL)
-                 ON CONFLICT(id) DO UPDATE SET
-                     radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
-                     role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
-                     longitude=excluded.longitude,
-                     permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date,
-                     last_battery_millivolts=excluded.last_battery_millivolts,
-                     last_uptime_seconds=excluded.last_uptime_seconds,
-                     last_noise_floor=excluded.last_noise_floor,
-                     unread_count=excluded.unread_count,
-                     notification_level=excluded.notification_level,
-                     last_rx_airtime_seconds=excluded.last_rx_airtime_seconds,
-                     neighbor_count=excluded.neighbor_count,
-                     last_sync_timestamp=excluded.last_sync_timestamp,
-                     last_message_date=excluded.last_message_date;",
-                params![
-                    &dto.id[..],
-                    &dto.radio_id[..],
-                    &dto.public_key,
-                    &dto.name,
-                    dto.role,
-                    dto.latitude,
-                    dto.longitude,
-                    dto.permission_level,
-                    dto.last_connected_date,
-                    dto.last_battery_millivolts,
-                    dto.last_uptime_seconds,
-                    dto.last_noise_floor,
-                    dto.unread_count,
-                    dto.notification_level,
-                    dto.is_pinned,
-                    dto.last_rx_airtime_seconds,
-                    dto.neighbor_count,
-                    dto.last_sync_timestamp,
-                    dto.last_message_date,
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
     pub fn reuse_or_create_remote_node_session(
         &self,
         presentation: &RoomSessionPresentation,
@@ -324,8 +258,8 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let new_id = new_uuid_v4()?;
             let session_id: UuidBytes = tx.query_row(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date, text_rules_override)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,NULL,NULL,NULL,0,?9,0,NULL,0,0,NULL,NULL)
+                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,NULL,NULL,NULL,0,?9,0,NULL,0,0,NULL)
                  ON CONFLICT(radio_id, public_key) DO UPDATE SET
                      name = excluded.name,
                      role_raw_value = excluded.role_raw_value,
@@ -780,15 +714,6 @@ impl SqliteStore {
         })
     }
 
-    pub fn fetch_room_messages(
-        &self,
-        session_id: UuidBytes,
-        limit: Option<usize>,
-        offset: Option<usize>,
-    ) -> Result<Vec<RoomMessageDto>, StorageError> {
-        self.with_read(|conn| query_room_messages_paged(conn, session_id, limit, offset))
-    }
-
     pub fn fetch_room_messages_for_radio(
         &self,
         radio_id: UuidBytes,
@@ -857,17 +782,6 @@ impl SqliteStore {
         })
     }
 
-    pub fn insert_received_room_post(
-        &self,
-        post: &RoomMessageDto,
-        radio_id: UuidBytes,
-        increment_unread: bool,
-    ) -> Result<Option<RoomMessageDto>, StorageError> {
-        let out =
-            self.insert_received_room_post_with_rules(post, radio_id, increment_unread, None)?;
-        Ok(out.saved)
-    }
-
     pub fn insert_received_room_post_with_rules(
         &self,
         post: &RoomMessageDto,
@@ -880,7 +794,6 @@ impl SqliteStore {
             last_sync_timestamp: u32,
             unread_count: i64,
             name: String,
-            text_rules_override: Option<String>,
         }
 
         check_finite(post.created_at, "created_at")?;
@@ -891,13 +804,13 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let Some(meta) = query_opt(
                 tx,
-                "SELECT radio_id, last_sync_timestamp, unread_count, name, text_rules_override
+                "SELECT radio_id, last_sync_timestamp, unread_count, name
                  FROM remote_node_sessions WHERE id = ?1 LIMIT 1;",
                 [&post.session_id[..]],
                 |r| {
                     crate::db::row_dto!(r => RoomSessionMeta {
                         radio_id: u 0, last_sync_timestamp: g 1, unread_count: g 2,
-                        name: g 3, text_rules_override: g 4,
+                        name: g 3,
                     })
                 },
             )? else { return Ok(none); };
@@ -921,7 +834,6 @@ impl SqliteStore {
                             kind: crate::store::TextRulesKind::Room,
                             conversation_id: Some(post.session_id),
                             recorded_conversation_id: Some(post.session_id),
-                            text_rules_override: parse_opt_override(meta.text_rules_override),
                             sender_prefix: Some(&post.author_key_prefix),
                             sender_timestamp: post.timestamp,
                             wire_text_type: 2,

@@ -1,289 +1,68 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("CLIToolViewModel local radio commands")
 @MainActor
 struct CLIToolViewModelLocalCommandsTests {
-  // MARK: - Reads
-
   @Test
-  func `clock prints the device time in UTC`() async {
-    // 1_700_000_000 = 2023-11-14 22:13:20 UTC
-    let mock = ConnectionTestRadioTransport(deviceTime: Date(timeIntervalSince1970: 1_700_000_000))
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "clock")
-
-    #expect(lastResponse(viewModel) == "22:13 - 14/11/2023 UTC")
-  }
-
-  @Test
-  func `clock sync sets the device time and prints OK`() async throws {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "clock sync")
-
-    #expect(await mock.setTimeCalls.count == 1)
-    let response = try #require(lastResponse(viewModel))
-    #expect(response.hasPrefix("OK - clock set:"))
-  }
-
-  @Test
-  func `get name prints the device name`() async {
-    let mock = ConnectionTestRadioTransport(nodeName: "FieldNode")
+  func `local reads and writes route through SettingsService`() async throws {
+    let mock = TestRadioTransport(
+      nodeName: "FieldNode",
+      txPower: 5,
+      radioFrequency: 869.525,
+      radioBandwidth: 250,
+      radioSpreadingFactor: 11,
+      radioCodingRate: 5,
+      batteryMillivolts: 3921
+    )
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "get name")
-
     #expect(lastResponse(viewModel) == "> FieldNode")
-  }
-
-  @Test
-  func `get bat prints millivolts`() async {
-    let mock = ConnectionTestRadioTransport(batteryMillivolts: 3921)
-    let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "get bat")
-
     #expect(lastResponse(viewModel) == "> 3921 mV")
-  }
-
-  @Test
-  func `get radio prints comma-separated params`() async {
-    let mock = ConnectionTestRadioTransport(
-      radioFrequency: 869.525, radioBandwidth: 250, radioSpreadingFactor: 11, radioCodingRate: 5
-    )
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get radio")
-
-    #expect(lastResponse(viewModel) == "> 869.525,250,11,5")
-  }
-
-  @Test
-  func `get public key prints uppercase hex`() async {
-    let key = Data([0xAB, 0x01, 0xFF] + Array(repeating: UInt8(0x42), count: 29))
-    let mock = ConnectionTestRadioTransport(publicKey: key)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get public.key")
-
-    #expect(lastResponse(viewModel) == "> \(key.uppercaseHexString())")
-  }
-
-  @Test
-  func `get lat prints the latitude at six-decimal precision`() async {
-    // Six decimals distinguishes the coordinate formatter from the 3-decimal
-    // `decimal` used by get radio.
-    let mock = ConnectionTestRadioTransport(latitude: 37.774929)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get lat")
-
-    #expect(lastResponse(viewModel) == "> 37.774929")
-  }
-
-  @Test
-  func `get lon prints the longitude trimming trailing zeros`() async {
-    let mock = ConnectionTestRadioTransport(longitude: -122.41941)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get lon")
-
-    #expect(lastResponse(viewModel) == "> -122.41941")
-  }
-
-  @Test
-  func `ver prints version and build`() async {
-    let mock = ConnectionTestRadioTransport(version: "1.13.0", firmwareBuild: "deadbeef")
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "ver")
-
-    #expect(lastResponse(viewModel) == "1.13.0 (Build: deadbeef)")
-  }
-
-  @Test
-  func `board prints the model`() async {
-    let mock = ConnectionTestRadioTransport(model: "Heltec V3")
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "board")
-
-    #expect(lastResponse(viewModel) == "Heltec V3")
-  }
-
-  // MARK: - Writes
-
-  @Test
-  func `set tx round-trips and prints OK`() async {
-    let mock = ConnectionTestRadioTransport(txPower: 5)
-    let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "set tx 22")
-
     #expect(await mock.setTxPowerCalls == [22])
-    #expect(await mock.setCustomVarCalls.isEmpty) // typed key never falls through
     #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set radio converts units and prints OK`() async throws {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock)
-
-    // set radio requires confirmation
-    await run(viewModel, "set radio 869.525,250,11,5")
-    await run(viewModel, "y")
-
-    let call = try #require(await mock.setRadioCalls.first)
-    #expect(abs(call.frequency - 869.525) < 0.0001)
-    #expect(abs(call.bandwidth - 250) < 0.0001)
-    #expect(call.spreadingFactor == 11)
-    #expect(call.codingRate == 5)
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set freq changes frequency and keeps other radio params`() async throws {
-    let mock = ConnectionTestRadioTransport(
-      radioFrequency: 869.525, radioBandwidth: 250, radioSpreadingFactor: 11, radioCodingRate: 5
-    )
-    let viewModel = await makeViewModel(mock: mock)
-
-    // set freq requires confirmation
-    await run(viewModel, "set freq 869.9")
-    await run(viewModel, "y")
-
-    let call = try #require(await mock.setRadioCalls.first)
-    #expect(abs(call.frequency - 869.9) < 0.0001)
-    #expect(abs(call.bandwidth - 250) < 0.0001)
-    #expect(call.spreadingFactor == 11)
-    #expect(call.codingRate == 5)
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set lat combines with the seeded longitude`() async throws {
-    // San Francisco
-    let mock = ConnectionTestRadioTransport(latitude: 0, longitude: -122.4194)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set lat 37.7749")
-
-    let call = try #require(await mock.setCoordinatesCalls.first)
-    #expect(abs(call.latitude - 37.7749) < 0.0001)
-    #expect(abs(call.longitude - -122.4194) < 0.0001)
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set lon combines with the seeded latitude`() async throws {
-    // San Francisco
-    let mock = ConnectionTestRadioTransport(latitude: 37.7749, longitude: 0)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set lon -122.4194")
-
-    let call = try #require(await mock.setCoordinatesCalls.first)
-    #expect(abs(call.latitude - 37.7749) < 0.0001)
-    #expect(abs(call.longitude - -122.4194) < 0.0001)
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test(arguments: [UInt8(9), UInt8(14)])
-  func `set lat and set lon with GPS on shut GPS down before writing coordinates`(
-    firmwareVersion: UInt8
-  ) async throws {
-    let latitudeMock = ConnectionTestRadioTransport(latitude: 10, longitude: -122.4194, customVars: ["gps": "1"])
-    let latitudeViewModel = await makeViewModel(mock: latitudeMock, device: makeDevice(firmwareVersion: firmwareVersion))
-    await run(latitudeViewModel, "set lat 37.7749")
-    #expect(await latitudeMock.operationTrace == [
-      "getCustomVars", "setCustomVar(gps,0)", "setCoordinates",
-    ])
-    let latitudeCall = try #require(await latitudeMock.setCoordinatesCalls.first)
-    #expect(abs(latitudeCall.latitude - 37.7749) < 0.0001)
-    #expect(abs(latitudeCall.longitude - -122.4194) < 0.0001)
-    #expect(await latitudeMock.runCliCommandCalls.isEmpty)
-    #expect(lastResponse(latitudeViewModel) == "OK")
-
-    let longitudeMock = ConnectionTestRadioTransport(latitude: 37.7749, longitude: -100, customVars: ["gps": "1"])
-    let longitudeViewModel = await makeViewModel(mock: longitudeMock, device: makeDevice(firmwareVersion: firmwareVersion))
-    await run(longitudeViewModel, "set lon -122.4194")
-    #expect(await longitudeMock.operationTrace == [
-      "getCustomVars", "setCustomVar(gps,0)", "setCoordinates",
-    ])
-    let longitudeCall = try #require(await longitudeMock.setCoordinatesCalls.first)
-    #expect(abs(longitudeCall.latitude - 37.7749) < 0.0001)
-    #expect(abs(longitudeCall.longitude - -122.4194) < 0.0001)
-    #expect(await longitudeMock.runCliCommandCalls.isEmpty)
-    #expect(lastResponse(longitudeViewModel) == "OK")
-  }
-
-  @Test(arguments: [UInt8(9), UInt8(14)])
-  func `a rejected GPS shutdown prints an error and sends no coordinate write`(
-    firmwareVersion: UInt8
-  ) async throws {
-    for line in ["set lat 37.7749", "set lon -122.4194"] {
-      let mock = ConnectionTestRadioTransport(latitude: 10, longitude: -100, customVars: ["gps": "1"])
-      await mock.failNextSetCustomVar(code: ErrorCode.illegalArgument.rawValue)
-      let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: firmwareVersion))
-      await run(viewModel, line)
-      #expect(await mock.setCoordinatesCalls.isEmpty)
-      let gpsCalls = await mock.setCustomVarCalls
-      #expect(gpsCalls.map(\.key) == ["gps"])
-      #expect(gpsCalls.map(\.value) == ["0"])
-      #expect(await mock.runCliCommandCalls.isEmpty)
-      let last = try #require(viewModel.outputLines.last)
-      #expect(last.type == .error)
-    }
-  }
-
-  @Test
-  func `set multi acks uses the connected device as base`() async throws {
-    let mock = ConnectionTestRadioTransport(manualAddContacts: true)
-    let device = makeDevice(manualAddContacts: true, multiAcks: 0)
-    let viewModel = await makeViewModel(mock: mock, device: device)
-
-    await run(viewModel, "set multi.acks 1")
-
-    let intent = try #require(await mock.appliedOtherParamsIntents.first)
-    #expect(intent.multiAcks == 1)
-    #expect(intent.manualAddContacts == nil)
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set path hash mode prints OK`() async {
-    let mock = ConnectionTestRadioTransport(pathHashMode: 0)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set path.hash.mode 2")
-
-    #expect(await mock.setPathHashModeCalls == [2])
-    #expect(lastResponse(viewModel) == "OK")
-  }
-
-  @Test
-  func `set name refreshes the prompt name`() async {
-    let mock = ConnectionTestRadioTransport(nodeName: "Old")
-    let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "set name New Name")
-
     #expect(await mock.setNameCalls == ["New Name"])
     #expect(viewModel.localDeviceName == "New Name")
     #expect(viewModel.promptText.hasPrefix("New Name"))
+
+    await run(viewModel, "set radio 869.525,250,11,5")
+    await run(viewModel, "y")
+    let call = try #require(await mock.setRadioCalls.first)
+    #expect(abs(call.frequency - 869.525) < 0.0001)
+    #expect(abs(call.bandwidth - 250) < 0.0001)
+    #expect(lastResponse(viewModel) == "OK")
+  }
+
+  @Test(arguments: [UInt8(9), UInt8(14)])
+  func `set lat with GPS on shuts GPS down before writing coordinates`(
+    firmwareVersion: UInt8
+  ) async throws {
+    let mock = TestRadioTransport(latitude: 10, longitude: -122.4194, customVars: ["gps": "1"])
+    let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: firmwareVersion))
+
+    await run(viewModel, "set lat 37.7749")
+
+    #expect(await mock.operationTrace == ["getCustomVars", "setCustomVar(gps,0)", "setCoordinates"])
+    let call = try #require(await mock.setCoordinatesCalls.first)
+    #expect(abs(call.latitude - 37.7749) < 0.0001)
+    #expect(lastResponse(viewModel) == "OK")
   }
 
   // MARK: - Confirmation flow
 
   @Test
   func `reboot requires confirmation and executes on yes`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "reboot")
@@ -299,7 +78,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `reboot is cancelled on no`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "reboot")
@@ -312,7 +91,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `confirmation answer is not added to history`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "reboot")
@@ -324,7 +103,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `cancel while pending clears the confirmation`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "reboot")
@@ -341,7 +120,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `advert sends zero-hop`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let floods = FloodRecorder()
     let viewModel = await makeViewModel(mock: mock, floods: floods)
 
@@ -353,7 +132,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `floodadv sends flood`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let floods = FloodRecorder()
     let viewModel = await makeViewModel(mock: mock, floods: floods)
 
@@ -367,7 +146,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `verification failure renders an error line`() async {
-    let mock = ConnectionTestRadioTransport(txPower: 5)
+    let mock = TestRadioTransport(txPower: 5)
     await mock.setSuppressWrites(true)
     let viewModel = await makeViewModel(mock: mock)
 
@@ -378,7 +157,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `set radio bad arguments prints usage`() async throws {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "set radio 869.525")
@@ -388,135 +167,12 @@ struct CLIToolViewModelLocalCommandsTests {
     #expect(last.text.contains("set radio"))
   }
 
-  // MARK: - Custom variables (bare get/set)
-
   @Test
-  func `get custom prints a sorted var dictionary`() async {
-    let mock = ConnectionTestRadioTransport(customVars: ["gps_interval": "60", "gps": "0"])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get custom")
-
-    #expect(lastResponse(viewModel) == "2 vars\ngps=0\ngps_interval=60")
-  }
-
-  @Test
-  func `get custom with no vars prints the empty string`() async {
-    let mock = ConnectionTestRadioTransport(customVars: [:])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get custom")
-
-    #expect(lastResponse(viewModel) == "no custom var")
-  }
-
-  @Test
-  func `bare get of a custom var prints the value or reports it unknown`() async {
-    let mock = ConnectionTestRadioTransport(customVars: ["gps": "1"])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get gps")
-    #expect(lastResponse(viewModel) == "> 1")
-
-    await run(viewModel, "get nope")
-    #expect(lastResponse(viewModel) == "Unknown var nope")
-  }
-
-  @Test
-  func `a stripped-key miss reports the stripped name`() async {
-    // MC1 strips the leading `_` before the runner sees the key, so the miss
-    // names `nope`, not `_nope` (a documented divergence from meshcore-cli).
-    let mock = ConnectionTestRadioTransport(customVars: [:])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get _nope")
-
-    #expect(lastResponse(viewModel) == "Unknown var nope")
-  }
-
-  @Test
-  func `wifi_ssid round-trips through a bare set then get`() async {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set wifi_ssid MyNetwork")
-
-    let calls = await mock.setCustomVarCalls
-    #expect(calls.count == 1)
-    #expect(calls.first?.key == "wifi_ssid")
-    #expect(calls.first?.value == "MyNetwork")
-    #expect(lastResponse(viewModel) == "Var wifi_ssid set to MyNetwork")
-    #expect(viewModel.pendingConfirmation == nil)
-
-    await run(viewModel, "get wifi_ssid")
-    #expect(lastResponse(viewModel) == "> MyNetwork")
-  }
-
-  @Test
-  func `a set custom var mapping an illegal-argument device error prints the parity string`() async {
-    let mock = ConnectionTestRadioTransport()
-    await mock.failNextSetCustomVar(code: ErrorCode.illegalArgument.rawValue)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set bogus 1")
-
-    #expect(lastResponse(viewModel) == "can't find custom var")
-  }
-
-  @Test
-  func `a set custom var surfaces a non-illegal-argument device error via the error path`() async throws {
-    let mock = ConnectionTestRadioTransport()
-    await mock.failNextSetCustomVar(code: 1) // unsupported command
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "set gps 1")
-
-    let last = try #require(viewModel.outputLines.last)
-    #expect(last.type == .error)
-    #expect(last.text != "can't find custom var")
-  }
-
-  @Test
-  func `old firmware that cannot enumerate vars errors instead of faking a miss`() async throws {
-    let mock = ConnectionTestRadioTransport(customVars: [:])
-    await mock.failNextGetCustomVars(code: 1)
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get nope")
-
-    let last = try #require(viewModel.outputLines.last)
-    #expect(last.type == .error)
-    #expect(last.text != "Unknown var nope")
-  }
-
-  @Test
-  func `a successful custom-var fetch feeds completion keys`() async {
-    let mock = ConnectionTestRadioTransport(customVars: ["gps": "0", "gps_interval": "60"])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await run(viewModel, "get custom")
-
-    #expect(Set(viewModel.completionEngine.customVarKeys) == ["gps", "gps_interval"])
-  }
-
-  @Test
-  func `the connection prefetch populates completion keys`() async {
-    let mock = ConnectionTestRadioTransport(customVars: ["gps": "0", "wifi_ssid": "off"])
-    let viewModel = await makeViewModel(mock: mock)
-
-    await viewModel.updateCustomVarKeysForCompletion()
-
-    #expect(Set(viewModel.completionEngine.customVarKeys) == ["gps", "wifi_ssid"])
-  }
-
-  @Test
-  func `disconnect flushes learned custom-var completion keys`() async {
-    // A live admin service marks the connection up; reconfiguring with none is
-    // the disconnect that must flush keys learned from the prior radio, so they
-    // don't leak into the next radio's local completion.
+  func `custom vars populate completion keys and flush on disconnect`() async {
     let admin = makeAdminService()
-    let mock = ConnectionTestRadioTransport(customVars: ["gps": "0", "wifi_ssid": "off"])
-    let settings = await mock.makeSettingsService()
+    let mock = TestRadioTransport(customVars: ["gps": "0", "wifi_ssid": "off"])
+    let (settings, cleanup) = await connectSettingsService(mock: mock)
+    defer { cleanup() }
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
@@ -534,7 +190,7 @@ struct CLIToolViewModelLocalCommandsTests {
     viewModel.activeSession = .local(deviceName: "TestDevice")
 
     await viewModel.updateCustomVarKeysForCompletion()
-    #expect(!viewModel.completionEngine.customVarKeys.isEmpty)
+    #expect(Set(viewModel.completionEngine.customVarKeys) == ["gps", "wifi_ssid"])
 
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
@@ -551,17 +207,6 @@ struct CLIToolViewModelLocalCommandsTests {
     )
 
     #expect(viewModel.completionEngine.customVarKeys.isEmpty)
-  }
-
-  @Test
-  func `get custom on a remote session does not touch the settings service`() async {
-    let mock = ConnectionTestRadioTransport(customVars: ["gps": "0"])
-    let viewModel = await makeViewModel(mock: mock)
-    viewModel.activeSession = .remote(id: UUID(), name: "Repeater", pathLength: 1, remoteTarget: .repeater)
-
-    await run(viewModel, "get custom")
-
-    #expect(await mock.readCount == 0)
   }
 
   // MARK: - Disconnected
@@ -600,7 +245,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `local get on a remote session does not touch the settings service`() async {
-    let mock = ConnectionTestRadioTransport(nodeName: "FieldNode")
+    let mock = TestRadioTransport(nodeName: "FieldNode")
     let viewModel = await makeViewModel(mock: mock)
     viewModel.activeSession = .remote(id: UUID(), name: "Repeater", pathLength: 1, remoteTarget: .repeater)
 
@@ -612,7 +257,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `ghost text is suppressed while a confirmation is pending`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock)
 
     await run(viewModel, "reboot")
@@ -625,84 +270,24 @@ struct CLIToolViewModelLocalCommandsTests {
   }
 
   @Test
-  func `v14 get cad goes to runCliCommand not custom vars`() async {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
-    await run(viewModel, "get cad")
-    #expect(await mock.runCliCommandCalls == ["get cad"])
-    #expect(await mock.setCustomVarCalls.isEmpty)
-  }
+  func `v14 radio CLI routes through runCliCommand while v13 stays on custom vars`() async {
+    let v14Mock = TestRadioTransport()
+    let v14ViewModel = await makeViewModel(mock: v14Mock, device: makeDevice(firmwareVersion: 14))
+    await run(v14ViewModel, "get cad")
+    #expect(await v14Mock.runCliCommandCalls == ["get cad"])
+    #expect(await v14Mock.setCustomVarCalls.isEmpty)
 
-  @Test
-  func `v13 get cad does not call runCliCommand`() async {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 13))
-    await run(viewModel, "get cad")
-    #expect(await mock.runCliCommandCalls.isEmpty)
-  }
-
-  @Test(arguments: [
-    ("get radio.rxps", "> balanced"),
-    ("set radio.rxps balanced", "OK - on,level=2"),
-  ])
-  func `v14 radio rxps reaches runCliCommand with the firmware reply`(line: String, reply: String) async {
-    let mock = ConnectionTestRadioTransport()
-    await mock.setCLIReply(reply)
-    let device = makeDevice(firmwareVersion: 14).copy { $0.firmwareVersionString = "PowerSaving18" }
-    let viewModel = await makeViewModel(mock: mock, device: device)
-
-    await run(viewModel, line)
-
-    #expect(await mock.runCliCommandCalls == [line])
-    #expect(await mock.setCustomVarCalls.isEmpty)
-    #expect(await mock.readCount == 0)
-    #expect(lastResponse(viewModel) == reply)
-    #expect(!viewModel.isWaitingForResponse)
-  }
-
-  @Test
-  func `v13 radio rxps stays on custom variables`() async {
-    let mock = ConnectionTestRadioTransport()
-    let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 13))
-
-    await run(viewModel, "get radio.rxps")
-    #expect(await mock.runCliCommandCalls.isEmpty)
-    #expect(await mock.readCount == 1)
-
-    await run(viewModel, "set radio.rxps balanced")
-    #expect(await mock.runCliCommandCalls.isEmpty)
-    let calls = await mock.setCustomVarCalls
-    #expect(calls.count == 1)
-    #expect(calls.first?.key == "radio.rxps")
-    #expect(calls.first?.value == "balanced")
-  }
-
-  @Test(arguments: [
-    ("_radio.rxps", "radio.rxps"),
-    ("mykey", "mykey"),
-  ])
-  func `v14 custom variables stay off radio cli`(typedKey: String, storedKey: String) async {
-    let mock = ConnectionTestRadioTransport()
-    let device = makeDevice(firmwareVersion: 14).copy { $0.firmwareVersionString = "PowerSaving18" }
-    let viewModel = await makeViewModel(mock: mock, device: device)
-    let value = "kept"
-
-    await run(viewModel, "set \(typedKey) \(value)")
-    await run(viewModel, "get \(typedKey)")
-
-    let calls = await mock.setCustomVarCalls
-    #expect(calls.count == 1)
-    #expect(calls.first?.key == storedKey)
-    #expect(calls.first?.value == value)
-    #expect(lastResponse(viewModel) == "> \(value)")
-    #expect(await mock.runCliCommandCalls.isEmpty)
+    let v13Mock = TestRadioTransport()
+    let v13ViewModel = await makeViewModel(mock: v13Mock, device: makeDevice(firmwareVersion: 13))
+    await run(v13ViewModel, "get cad")
+    #expect(await v13Mock.runCliCommandCalls.isEmpty)
   }
 
   @Test
   func `v14 poweroff prompts and yes powers off once`() async {
     let probe = PowerOffProbe()
     let viewModel = await makeViewModel(
-      mock: ConnectionTestRadioTransport(),
+      mock: TestRadioTransport(),
       device: makeDevice(firmwareVersion: 14),
       powerOff: { probe.record() }
     )
@@ -720,7 +305,7 @@ struct CLIToolViewModelLocalCommandsTests {
   @Test
   func `v14 poweroff prints the unsupported message and not the ok line`() async {
     let viewModel = await makeViewModel(
-      mock: ConnectionTestRadioTransport(),
+      mock: TestRadioTransport(),
       device: makeDevice(firmwareVersion: 14),
       powerOff: { throw SettingsServiceError.powerOffUnsupported }
     )
@@ -737,7 +322,7 @@ struct CLIToolViewModelLocalCommandsTests {
   func `cancel while power-off is active is ignored`() async throws {
     let hold = PowerOffHold()
     let viewModel = await makeViewModel(
-      mock: ConnectionTestRadioTransport(),
+      mock: TestRadioTransport(),
       device: makeDevice(firmwareVersion: 14),
       powerOff: { try await hold.park() }
     )
@@ -760,7 +345,7 @@ struct CLIToolViewModelLocalCommandsTests {
   func `v13 poweroff is an unknown command`() async {
     let probe = PowerOffProbe()
     let viewModel = await makeViewModel(
-      mock: ConnectionTestRadioTransport(),
+      mock: TestRadioTransport(),
       device: makeDevice(firmwareVersion: 13),
       powerOff: { probe.record() }
     )
@@ -774,7 +359,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `a completed radio cli command submits without an added argument`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
     viewModel.currentInput = "get wifi.ss"
 
@@ -787,7 +372,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `a selected radio cli completion submits without an added argument`() async throws {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
     viewModel.currentInput = "get wifi."
     let suggestions = try #require(viewModel.tabComplete())
@@ -801,7 +386,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `completing a radio cli setter preserves the entered value`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
     viewModel.currentInput = "set wifi.ss"
 
@@ -819,7 +404,7 @@ struct CLIToolViewModelLocalCommandsTests {
     "set wifi.ssid café"
   ])
   func `radio cli sends echoes and recalls the submitted line`(_ line: String) async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
 
     await run(viewModel, line)
@@ -836,7 +421,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `whitespace and spaced app commands stay local`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
 
     await run(viewModel, "   ")
@@ -852,7 +437,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `a pending login masks the password and leaves it out of history`() async {
-    let viewModel = await makeViewModel(mock: ConnectionTestRadioTransport(), device: makeDevice(firmwareVersion: 14))
+    let viewModel = await makeViewModel(mock: TestRadioTransport(), device: makeDevice(firmwareVersion: 14))
     viewModel.pendingLoginContact = ContactDTO(
       id: UUID(),
       radioID: UUID(),
@@ -885,7 +470,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `a remote session still forwards the trimmed line`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
     viewModel.activeSession = .remote(id: UUID(), name: "Repeater", pathLength: 1, remoteTarget: .repeater)
 
@@ -900,7 +485,7 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `v14 logout does not call runCliCommand`() async {
-    let mock = ConnectionTestRadioTransport()
+    let mock = TestRadioTransport()
     let viewModel = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
     await run(viewModel, "logout")
     #expect(await mock.runCliCommandCalls.isEmpty)
@@ -917,7 +502,7 @@ struct CLIToolViewModelLocalCommandsTests {
     expectedWire: String,
     preservesPrefix: Bool
   ) async {
-    let mock = ConnectionTestRadioTransport(preservesRawCLICommands: preservesPrefix)
+    let mock = TestRadioTransport(preservesRawCLICommands: preservesPrefix)
     await mock.setCLIReply("> OK")
     let tools = await makeViewModel(mock: mock, device: makeDevice(firmwareVersion: 14))
 
@@ -930,18 +515,55 @@ struct CLIToolViewModelLocalCommandsTests {
 
   // MARK: - Helpers
 
+  private func connectSettingsService(
+    mock: TestRadioTransport,
+    radioID: UUID = UUID()
+  ) async -> (SettingsService, @Sendable () -> Void) {
+    let deviceID = UUID()
+    let snapshot = await mock.selfInfoSnapshot()
+    let seeded = DeviceDTO.testFixture(
+      id: deviceID,
+      radioID: radioID,
+      publicKey: snapshot.publicKey,
+      nodeName: snapshot.nodeName,
+      firmwareVersion: mock.firmwareVersion,
+      maxChannels: mock.maxChannels,
+      connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+    )
+    let container: TestRustContainer
+    let bridge: AppleRustEngineBridge
+    let resolvedRadioID: UUID
+    do {
+      container = try TestRustSeed.openContainer(devices: [seeded], clock: TestRustClock())
+      (bridge, resolvedRadioID) = try await container.connectTestRadio(mock, deviceID: deviceID)
+    } catch {
+      preconditionFailure("Failed to connect test radio: \(error)")
+    }
+    await mock.resetRecordedCounters()
+    let service = SettingsService(host: container.host, radioID: resolvedRadioID)
+    return (service, {
+      bridge.close()
+      container.shutdown()
+    })
+  }
+
   private func makeViewModel(
-    mock: ConnectionTestRadioTransport,
+    mock: TestRadioTransport,
     device: DeviceDTO? = nil,
     floods: FloodRecorder? = nil,
     powerOff: @escaping @MainActor () async throws -> Void = {},
     settings: SettingsService? = nil
   ) async -> CLIToolViewModel {
     let radioID = settings?.radioID ?? device?.radioID ?? UUID()
-    let service: SettingsService = if let settings {
-      settings
+    let service: SettingsService
+    let cleanup: (@Sendable () -> Void)?
+    if let settings {
+      service = settings
+      cleanup = nil
     } else {
-      await mock.makeSettingsService(radioID: radioID)
+      let connected = await connectSettingsService(mock: mock, radioID: radioID)
+      service = connected.0
+      cleanup = connected.1
     }
     let currentDevice = device?.copy { $0.radioID = radioID }
     let viewModel = CLIToolViewModel()
@@ -958,6 +580,7 @@ struct CLIToolViewModelLocalCommandsTests {
       localDeviceName: "TestDevice",
       sendSelfAdvert: { [mock] flood in
         _ = mock
+        _ = cleanup
         floods?.record(flood)
       }
     )

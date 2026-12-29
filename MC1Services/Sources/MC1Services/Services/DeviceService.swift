@@ -93,12 +93,10 @@ public actor DeviceService {
   ) async throws {
     logger.info("Updating OCV settings for device \(deviceID): preset=\(preset)")
 
-    let device: DeviceDTO
     do {
-      guard let updated = try await dataStore.updateDeviceOCVSettings(
+      guard try await dataStore.updateDeviceOCVSettings(
         id: deviceID, preset: preset, customArray: customArray
-      ) else { throw DeviceServiceError.deviceNotFound }
-      device = updated
+      ) != nil else { throw DeviceServiceError.deviceNotFound }
       logger.info("OCV settings saved successfully")
     } catch let error as DeviceServiceError {
       throw error
@@ -106,8 +104,5 @@ public actor DeviceService {
       logger.error("Failed to save OCV settings: \(error.localizedDescription)")
       throw DeviceServiceError.persistenceFailed(error.localizedDescription)
     }
-
-    // Notify callback for UI refresh
-    await onDeviceUpdated?(device)
   }
 }

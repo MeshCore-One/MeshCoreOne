@@ -13,6 +13,21 @@ const LOCALLY_PAIRED_RADIO_META_PREFIX: &str = "locally_paired_radio:";
 
 pub(crate) const RADIO_SELECT_COLS: &str = "device_id, radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, is_active, ocv_preset, applied_radio_preset_id, custom_ocv_array_string";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeviceId(UuidBytes);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RadioId(UuidBytes);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublicKey32([u8; 32]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplacedEndpointScope {
+    All,
+    BluetoothOnly,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectRadioOutcome {
     pub device: DeviceDto,
@@ -485,26 +500,122 @@ fn ensure_radio_exists_tx(conn: &Connection, radio_id: &UuidBytes) -> Result<(),
     Ok(())
 }
 
+fn radio_has_persisted_history_tx(
+    conn: &Connection,
+    radio_id: RadioId,
+) -> Result<bool, StorageError> {
+    query_exists(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM contacts WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM channels WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM remote_node_sessions WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM saved_trace_paths WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM blocked_channel_senders WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM discovered_nodes WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM rx_log_entries WHERE radio_id = ?1);",
+        [&radio_id.0[..]],
+    )
+}
+
+struct ReconciledRadioIdentity {
+    radio_id: RadioId,
+    previous_radio_id: Option<RadioId>,
+    previous_public_key: Option<PublicKey32>,
+}
+
+fn reconcile_device_id_collision_tx(
+    tx: &Transaction<'_>,
+    cur: &DeviceDto,
+    mut target: DeviceDto,
+    resolved_device_id: DeviceId,
+    self_info: &SelfInfo,
+    caps: &DeviceCapabilities,
+    now_secs: f64,
+) -> Result<ReconciledRadioIdentity, StorageError> {
+    let prev_pk = <[u8; 32]>::try_from(cur.public_key.as_slice())
+        .ok()
+        .map(PublicKey32);
+    let target_is_paired = is_paired_non_ghost_tx(tx, &target)?;
+    let cur_has_history = radio_has_persisted_history_tx(tx, RadioId(cur.radio_id))?;
+    if target_is_paired || cur_has_history {
+        if is_radio_erase_pending_tx(tx, &target.radio_id)? {
+            return Err(StorageError::RadioErasePending);
+        }
+        displace_conflicting_volatile_device_id(
+            tx,
+            resolved_device_id,
+            RadioId(target.radio_id),
+            DisplacedEndpointScope::BluetoothOnly,
+        )?;
+        if !target_is_paired {
+            copy_missing_local_presets(cur, &mut target);
+        }
+        apply_handshake_fields(&mut target, resolved_device_id.0, self_info, caps, now_secs);
+        upsert_radio_row_tx(tx, &target)?;
+        return Ok(ReconciledRadioIdentity {
+            radio_id: RadioId(target.radio_id),
+            previous_radio_id: Some(RadioId(cur.radio_id)),
+            previous_public_key: prev_pk,
+        });
+    }
+    copy_missing_local_presets(cur, &mut target);
+    apply_handshake_fields(&mut target, resolved_device_id.0, self_info, caps, now_secs);
+    adopt_ghost_tx(tx, cur, &target)?;
+    Ok(ReconciledRadioIdentity {
+        radio_id: RadioId(target.radio_id),
+        previous_radio_id: Some(RadioId(cur.radio_id)),
+        previous_public_key: prev_pk,
+    })
+}
+
+fn displace_conflicting_volatile_device_id(
+    tx: &Transaction<'_>,
+    device_id: DeviceId,
+    incoming_radio_id: RadioId,
+    endpoint_scope: DisplacedEndpointScope,
+) -> Result<(), StorageError> {
+    let Some(existing_rid) = radio_id_by_device_id(tx, &device_id.0)? else {
+        return Ok(());
+    };
+    if existing_rid == incoming_radio_id.0 {
+        return Ok(());
+    }
+    if is_radio_erase_pending_tx(tx, &existing_rid)? {
+        return Err(StorageError::RadioErasePending);
+    }
+    let displaced_id = DeviceId(new_uuid_v4()?);
+    tx.execute(
+        "UPDATE radios SET device_id = ?1, is_active = 0 WHERE radio_id = ?2;",
+        params![&displaced_id.0[..], &existing_rid[..]],
+    )?;
+    match endpoint_scope {
+        DisplacedEndpointScope::All => {
+            tx.execute(
+                "DELETE FROM radio_endpoints WHERE radio_id = ?1;",
+                [&existing_rid[..]],
+            )?;
+        }
+        DisplacedEndpointScope::BluetoothOnly => {
+            tx.execute(
+                "DELETE FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'bluetooth';",
+                [&existing_rid[..]],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn save_device_tx(tx: &Transaction<'_>, dto: &DeviceDto) -> Result<(), StorageError> {
     if is_radio_erase_pending_tx(tx, &dto.radio_id)? {
         return Err(StorageError::RadioErasePending);
     }
-    if let Some(existing_rid) = radio_id_by_device_id(tx, &dto.id)?
-        && existing_rid != dto.radio_id
-    {
-        if is_radio_erase_pending_tx(tx, &existing_rid)? {
-            return Err(StorageError::RadioErasePending);
-        }
-        let displaced_id = new_uuid_v4()?;
-        tx.execute(
-            "UPDATE radios SET device_id = ?1, is_active = 0 WHERE radio_id = ?2;",
-            params![&displaced_id[..], &existing_rid[..]],
-        )?;
-        tx.execute(
-            "DELETE FROM radio_endpoints WHERE radio_id = ?1;",
-            [&existing_rid[..]],
-        )?;
-    }
+    displace_conflicting_volatile_device_id(
+        tx,
+        DeviceId(dto.id),
+        RadioId(dto.radio_id),
+        DisplacedEndpointScope::All,
+    )?;
     upsert_radio_row_tx(tx, dto)?;
     replace_radio_endpoints_tx(tx, &dto.radio_id, &dto.connection_methods)?;
     replace_radio_regions_tx(tx, &dto.radio_id, &dto.known_regions)
@@ -625,10 +736,10 @@ impl SqliteStore {
     }
 
     pub fn delete_device(&self, id: UuidBytes) -> Result<bool, StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -640,7 +751,7 @@ impl SqliteStore {
         }
         let _ = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
         tx.commit()?;
-        pending_inbound_hops.clear_for_radio(&radio_id);
+        pre_advert_log_rx_hops.clear_for_radio(&radio_id);
         rx_log_inserts.remove(&radio_id);
         Ok(true)
     }
@@ -783,18 +894,21 @@ impl SqliteStore {
                     upsert_radio_row_tx(tx, &fresh)?;
                     (radio_id, None, None)
                 }
-                (Some(cur), Some(mut target)) if cur.radio_id != target.radio_id => {
-                    let prev_pk = <[u8; 32]>::try_from(cur.public_key.as_slice()).ok();
-                    copy_missing_local_presets(&cur, &mut target);
-                    apply_handshake_fields(
-                        &mut target,
-                        resolved_device_id,
+                (Some(cur), Some(target)) if cur.radio_id != target.radio_id => {
+                    let reconciled = reconcile_device_id_collision_tx(
+                        tx,
+                        &cur,
+                        target,
+                        DeviceId(resolved_device_id),
                         self_info,
                         caps,
                         now_secs,
-                    );
-                    adopt_ghost_tx(tx, &cur, &target)?;
-                    (target.radio_id, Some(cur.radio_id), prev_pk)
+                    )?;
+                    (
+                        reconciled.radio_id.0,
+                        reconciled.previous_radio_id.map(|r| r.0),
+                        reconciled.previous_public_key.map(|k| k.0),
+                    )
                 }
                 (Some(mut row), _) | (None, Some(mut row)) => {
                     if is_radio_erase_pending_tx(tx, &row.radio_id)? {
@@ -1250,10 +1364,10 @@ impl SqliteStore {
         device: &DeviceDto,
         is_factory_reset: bool,
     ) -> Result<PendingRadioEraseDto, StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1294,7 +1408,7 @@ impl SqliteStore {
             tx.commit()?;
             target
         };
-        pending_inbound_hops.clear_for_radio(&device.radio_id);
+        pre_advert_log_rx_hops.clear_for_radio(&device.radio_id);
         Ok(target)
     }
 
@@ -1307,10 +1421,10 @@ impl SqliteStore {
     }
 
     pub fn complete_radio_erase(&self, radio_id: UuidBytes) -> Result<Vec<Vec<u8>>, StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             rx_log_inserts,
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1323,7 +1437,7 @@ impl SqliteStore {
             [&radio_id[..]],
         )?;
         tx.commit()?;
-        pending_inbound_hops.clear_for_radio(&radio_id);
+        pre_advert_log_rx_hops.clear_for_radio(&radio_id);
         rx_log_inserts.remove(&radio_id);
         Ok(orphaned_session_keys)
     }

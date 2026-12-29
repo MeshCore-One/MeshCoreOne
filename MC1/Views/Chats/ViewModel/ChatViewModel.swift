@@ -21,22 +21,8 @@ final class ChatViewModel {
 
   let logger = Logger(subsystem: "com.mc1", category: "ChatViewModel")
 
-  /// Observed source of truth the list diffs against. Stays observed because that
-  /// observation drives the diff; assigned only by `recomputeSnapshot()`.
-  var conversationSnapshot: ConversationSnapshot = .empty
-
-  /// Cheap Equatable surrogate for `onChange(of:)`; bumped only in `recomputeSnapshot()`.
-  var snapshotGeneration: Int = 0
-
-  /// Non-observed fetch buffer feeding `recomputeSnapshot()`; `internal` so tests can seed it.
-  @ObservationIgnored var conversations: [ContactDTO] = []
-
   /// All contacts for mention autocomplete (includes contacts without messages)
   var allContacts: [ContactDTO] = []
-
-  /// Contact ids committed with `conversations`. Nil when contacts were not
-  /// fetched, so a messageless direct stays open until a successful fetch.
-  var retainingDirectContactIDs: Set<UUID>?
 
   /// `loweredName -> nickname` for channel sender matching, rebuilt whenever
   /// `allContacts` changes so per-message resolution stays O(1).
@@ -61,35 +47,9 @@ final class ChatViewModel {
   /// O(1) lookup for contact names
   var contactNameSet: Set<String> = []
 
-  /// Current channels with messages. Non-observed fetch buffer feeding `recomputeSnapshot()`.
-  @ObservationIgnored var channels: [ChannelDTO] = []
-
-  /// Current room sessions. Non-observed fetch buffer feeding `recomputeSnapshot()`.
-  @ObservationIgnored var roomSessions: [RemoteNodeSessionDTO] = []
-
-  /// Ids hidden optimistically on delete until a DB-confirming reload drops them.
-  /// `reconcilePendingRemovals()` self-heals this once the fetch confirms the row is gone.
-  @ObservationIgnored var pendingRemovalIDs: Set<UUID> = []
-
-  /// Rows showing a delete spinner during a radio-backed delete (channel clear, room leave).
-  /// Observed presentation state read by the rows; never filters the snapshot. Distinct from
-  /// `pendingRemovalIDs`, the optimistic-hide mask.
-  var deletingIDs: Set<UUID> = []
-
-  /// Cancel-and-replace token for the serialized reload funnel. No view reads it.
-  @ObservationIgnored var reloadTask: Task<Void, Never>?
-
   /// View-owned drop animation. Weak so a disappeared conversation cannot
   /// start a flight after its overlay is gone.
   @ObservationIgnored weak var incomingAvatarFlight: IncomingAvatarFlight?
-
-  #if DEBUG
-    /// Test-only fault injection fired immediately before the failed-send keys
-    /// fetch so tests can exercise the keep-last-known catch path.
-    @ObservationIgnored var failedSendRefreshFaultInjection: (@MainActor () throws -> Void)?
-
-    @ObservationIgnored var conversationMutationPostSaveHook: (@MainActor () -> Void)?
-  #endif
 
   // MARK: - Conversation Cache Storage
 
@@ -178,11 +138,6 @@ final class ChatViewModel {
   /// Loading state
   var isLoading = false
 
-  /// True once a list-level conversation fetch has completed. Gates the
-  /// list-level empty-state placeholder. The per-conversation timeline
-  /// has its own gate on `ChatRenderState.LoadPhase`.
-  var hasLoadedOnce = false
-
   /// Error message if any
   var errorMessage: String?
 
@@ -221,20 +176,6 @@ final class ChatViewModel {
   /// conversation at a time (`currentChannel` xor `currentContact`), so this
   /// flag covers both DM and channel retry paths — they can never overlap.
   @ObservationIgnored var retryInFlight = false
-
-  /// Last message previews cache
-  var lastMessageCache: [UUID: MessageDTO] = [:]
-
-  /// Cached MeshSeq list-row preview labels (including `nil` misses) keyed by message id and raw text.
-  @ObservationIgnored var meshSeqPreviewCache: [UUID: (text: String, preview: String?)] = [:]
-
-  /// Conversation ids (contact, channel, or room session) with at least one
-  /// unseen outgoing `.failed` send. Observed so list rows invalidate like previews.
-  var failedSendConversationIDs: Set<UUID> = []
-
-  /// Bumped at the start of each failed-send indicator refresh so a slower
-  /// first fetch cannot publish after a newer overlapping refresh.
-  @ObservationIgnored var failedSendRefreshGeneration = 0
 
   /// Scope preferences (master + per-conversation-type auto-resolve) read by
   /// the image fetch sites so inline images honor the same DM/channel gate the
@@ -307,7 +248,6 @@ final class ChatViewModel {
     var connectionState: @MainActor () -> DeviceConnectionState
     var connectedDevice: @MainActor () -> DeviceDTO?
     var currentRadioID: @MainActor () -> UUID?
-    var chatSendQueueService: @MainActor () -> ChatSendQueueService?
     var inlineImageDimensionsStore: @MainActor () -> InlineImageDimensionsStore?
     var prefetchDataStore: @MainActor () -> DataStore?
   }
@@ -350,7 +290,6 @@ final class ChatViewModel {
   @ObservationIgnored var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
   @ObservationIgnored var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   @ObservationIgnored var currentRadioIDProvider: @MainActor () -> UUID? = { nil }
-  @ObservationIgnored var chatSendQueueServiceProvider: @MainActor () -> ChatSendQueueService? = { nil }
 
   var inlineImageDimensionsStore: InlineImageDimensionsStore? {
     bake.inlineImageDimensionsStore
@@ -373,13 +312,13 @@ final class ChatViewModel {
   /// Long-running subscription to `InlineImageDimensionsStore.resolutionUpdates()`.
   /// On each emitted URL, every message whose body contains that URL is
   /// rebuilt so the bubble picks up the now-known `cachedAspect`. Speculative
-  /// primes use `ChatTimelinePrimer` and never subscribe; this path is for the
+  /// primes use `ChatFirstFramePrimer` and never subscribe; this path is for the
   /// interactive conversation only.
   @ObservationIgnored var dimensionResolutionTask: Task<Void, Never>?
 
   /// Long-running subscription to `MapSnapshotStore.shared.resolutionStream`.
   /// Started once (the store is a process-lifetime singleton). Interactive only;
-  /// `ChatTimelinePrimer` does not subscribe.
+  /// `ChatFirstFramePrimer` does not subscribe.
   @ObservationIgnored var snapshotResolutionTask: Task<Void, Never>?
 
   // MARK: - Initialization
@@ -426,7 +365,6 @@ final class ChatViewModel {
     connectionStateProvider = dependencies.connectionState
     connectedDeviceProvider = dependencies.connectedDevice
     currentRadioIDProvider = dependencies.currentRadioID
-    chatSendQueueServiceProvider = dependencies.chatSendQueueService
     timeline.bindInlineImageDimensionsStore(dependencies.inlineImageDimensionsStore)
     prefetchDataStoreProvider = dependencies.prefetchDataStore
     self.onNavigateToMap = onNavigateToMap
@@ -471,24 +409,6 @@ final class ChatViewModel {
       postApply: { [weak self] in self?.decodeLegacyPreviewImages() }
     )
   }
-
-  #if DEBUG
-    /// Test seam mirroring `bindCoordinator` for suites that construct a
-    /// coordinator directly instead of resolving one through a registry.
-    @discardableResult
-    func bindCoordinatorForTesting(
-      _ coordinator: ChatCoordinator,
-      role: ChatWriterRole = .interactive
-    ) -> Bool {
-      timeline.bind(
-        coordinator,
-        dataStore: { [weak self] in self?.dataStore },
-        senderTables: { [weak self] in self?.currentSenderTables() ?? .empty },
-        postApply: { [weak self] in self?.decodeLegacyPreviewImages() },
-        roleOverride: role
-      )
-    }
-  #endif
 
   /// Build the receive-time prefetcher and start (or restart) the
   /// dimension-resolution subscription. Called from `configure(...)` when a
@@ -543,15 +463,34 @@ final class ChatViewModel {
   }
 
   static func copyForEnqueueFailure(_ error: Error) -> String {
-    if case ChatSendQueueServiceError.notConnected = error {
+    if case MessageServiceError.notConnected = error {
       return L10n.Chats.Chats.Alert.UnableToSend.message
     }
     return L10n.Chats.Chats.Error.sendQueuePersistFailed
   }
-}
 
-// MARK: - Environment Key
-
-extension EnvironmentValues {
-  @Entry var chatViewModel: ChatViewModel?
+  func refreshReadStateBadge(dataStore: DataStore, radioID: UUID) async {
+    let capturedService = notificationService
+    let shouldPublish: @MainActor () -> Bool = { [weak self] in
+      guard let self else { return false }
+      return currentRadioIDProvider() == radioID
+        && self.dataStore === dataStore && notificationService === capturedService
+    }
+    guard !Task.isCancelled, shouldPublish() else { return }
+    if let capturedService {
+      await capturedService.updateBadgeCount(shouldPublish: shouldPublish)
+      return
+    }
+    do {
+      let counts = try await dataStore.getTotalUnreadCounts(radioID: radioID)
+      guard !Task.isCancelled, shouldPublish() else { return }
+      await NotificationService.updateAppIconBadge(
+        unreadCounts: counts,
+        notificationDefaults: notificationDefaults,
+        systemOperations: notificationSystemOperations
+      )
+    } catch {
+      logger.warning("Failed to refresh unread badge: \(error)")
+    }
+  }
 }

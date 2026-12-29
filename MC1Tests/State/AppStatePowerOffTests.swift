@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import os
 import Testing
 
@@ -45,6 +46,7 @@ struct AppStatePowerOffTests {
   func `a replacement connection survives a power off that was already waiting`() async throws {
     let harness = try await makeHarness()
     defer { harness.cleanup() }
+    let originalServices = try #require(harness.appState.connectionManager.services)
 
     await harness.radio.holdSubmissions(for: .runCliCommand)
     let task = Task { try await harness.appState.powerOffRadio() }
@@ -52,65 +54,17 @@ struct AppStatePowerOffTests {
       await harness.radio.submissionIsHeld(for: .runCliCommand)
     }
 
-    let replacementDevice = DeviceDTO.testFixture(firmwareVersion: 14)
-    let replacementServices = ServiceContainer(
-      host: harness.container.host,
-      dataStore: harness.appState.connectionManager.persistenceStore,
-      radioID: replacementDevice.radioID
-    )
-    harness.appState.connectionManager.setTestState(
-      connectionState: .ready,
-      services: replacementServices,
-      connectedDevice: replacementDevice,
-      connectionIntent: .wantsConnection()
-    )
+    let replacementID = UUID()
     await harness.radio.setSendError(MeshTransportError.notConnected, for: .runCliCommand)
     await harness.radio.releaseSubmissions(for: .runCliCommand)
+    _ = try await harness.appState.connectViaBluetooth(peripheralID: replacementID)
 
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(harness.appState.connectionManager.services === replacementServices)
+    let replacementServices = try #require(harness.appState.connectionManager.services)
+    #expect(replacementServices !== originalServices)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(harness.appState.connectionState == .ready)
-    #expect(harness.appState.connectionManager.connectedDevice?.id == replacementDevice.id)
-  }
-
-  @Test
-  func `replacement during activity teardown leaves the new connection's session state`() async throws {
-    let clock = TestRustClock()
-    let harness = try await makeHarness(clock: clock)
-    defer { harness.cleanup() }
-
-    let probe = CleanupProbe()
-    harness.appState.powerOffEndActivityOverride = {
-      probe.endActivityStarted = true
-      await probe.gate.wait()
-    }
-    let task = Task {
-      do {
-        try await harness.appState.powerOffRadio()
-        probe.outcome = .success(())
-      } catch {
-        probe.outcome = .failure(error)
-      }
-    }
-
-    try await waitUntil("power-off should reach activity teardown") {
-      advancePowerOffClockIfParked(clock)
-      return probe.endActivityStarted
-    }
-    let replacement = installReplacementConnection(on: harness.appState, host: harness.container.host)
-    defer {
-      replacement.eventTask.cancel()
-      Task { await replacement.services.tearDown() }
-    }
-    await probe.gate.open()
-    await task.value
-
-    #expect(isPowerOffSuperseded(probe.outcome))
-    #expect(replacement.eventTask.isCancelled == false)
-    #expect(harness.appState.settingsEventsTask != nil)
-    #expect(harness.appState.remoteAdminWorkspaces.repeater(for: replacement.node).settings === replacement.settings)
-    #expect(harness.appState.connectionManager.services === replacement.services)
+    #expect(harness.appState.connectionManager.connectedDevice?.id == replacementID)
   }
 
   @Test
@@ -124,7 +78,6 @@ struct AppStatePowerOffTests {
     let node = makeRemoteSession()
     let settings = harness.appState.remoteAdminWorkspaces.repeater(for: node).settings
     harness.appState.settingsEventsTask = eventTask
-    harness.appState.powerOffEndActivityOverride = {}
 
     try await advancingPowerOffWindow(clock) { try await harness.appState.powerOffRadio() }
 
@@ -137,7 +90,7 @@ struct AppStatePowerOffTests {
   private struct Harness {
     let container: TestRustContainer
     let appState: AppState
-    let radio: ConnectionTestRadioTransport
+    let radio: TestRadioTransport
     let suite: String
 
     @MainActor
@@ -161,7 +114,7 @@ struct AppStatePowerOffTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defaults.removePersistentDomain(forName: suite)
     let container = try PersistenceStore.createContainer(inMemory: true, clock: clock)
-    let radio = ConnectionTestRadioTransport(firmwareVersion: 14)
+    let radio = TestRadioTransport(firmwareVersion: 14)
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
@@ -182,49 +135,6 @@ struct AppStatePowerOffTests {
   }
 }
 
-@MainActor
-private final class CleanupProbe {
-  var endActivityStarted = false
-  var outcome: Result<Void, Error>?
-  let gate = Gate()
-}
-
-private struct ReplacementConnection {
-  let services: ServiceContainer
-  let eventTask: Task<Void, Never>
-  let node: RemoteNodeSessionDTO
-  let settings: RepeaterSettingsViewModel
-}
-
-@MainActor
-private func installReplacementConnection(
-  on appState: AppState,
-  host: RustRuntimeHost
-) -> ReplacementConnection {
-  let device = DeviceDTO.testFixture(firmwareVersion: 14)
-  let services = ServiceContainer(
-    host: host,
-    dataStore: appState.connectionManager.persistenceStore,
-    radioID: device.radioID
-  )
-  let eventTask = makeOpenEventTask()
-  let node = makeRemoteSession(radioID: device.radioID)
-  let settings = appState.remoteAdminWorkspaces.repeater(for: node).settings
-  appState.settingsEventsTask = eventTask
-  appState.connectionManager.setTestState(
-    connectionState: .ready,
-    services: services,
-    connectedDevice: device,
-    connectionIntent: .wantsConnection()
-  )
-  return ReplacementConnection(
-    services: services,
-    eventTask: eventTask,
-    node: node,
-    settings: settings
-  )
-}
-
 private func makeRemoteSession(radioID: UUID = UUID()) -> RemoteNodeSessionDTO {
   RemoteNodeSessionDTO(
     radioID: radioID,
@@ -239,27 +149,6 @@ private func makeOpenEventTask() -> Task<Void, Never> {
     while !Task.isCancelled {
       try? await Task.sleep(for: .seconds(60))
     }
-  }
-}
-
-private func isPowerOffSuperseded(_ result: Result<Void, Error>?) -> Bool {
-  guard case let .failure(error) = result else { return false }
-  return error is CancellationError
-}
-
-private actor Gate {
-  private var waiter: CheckedContinuation<Void, Never>?
-  private var isOpen = false
-
-  func wait() async {
-    if isOpen { return }
-    await withCheckedContinuation { waiter = $0 }
-  }
-
-  func open() {
-    isOpen = true
-    waiter?.resume()
-    waiter = nil
   }
 }
 

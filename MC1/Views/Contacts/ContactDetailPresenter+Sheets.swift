@@ -4,7 +4,7 @@ import SwiftUI
 extension ContactDetailPresenter {
   @ViewBuilder
   var roomJoinSheet: some View {
-    if let state, state.hasPresentationOwnership, let role = RemoteNodeRole(contactType: state.currentContact.type) {
+    if let state, state.isStillPresentedRoute, let role = RemoteNodeRole(contactType: state.currentContact.type) {
       let context = state.operationContext
       NodeAuthenticationSheet(contact: state.currentContact, role: role) { session in
         guard state.accepts(context) else { return }
@@ -16,7 +16,7 @@ extension ContactDetailPresenter {
 
   @ViewBuilder
   func activeSheet(_ active: ContactDetailState.ActiveSheet) -> some View {
-    if let state, state.hasPresentationOwnership {
+    if let state, state.isStillPresentedRoute {
       switch active {
       case .nodeAuth:
         if let role = RemoteNodeRole(contactType: state.currentContact.type) {
@@ -58,7 +58,7 @@ extension ContactDetailPresenter {
             .toolbar {
               ToolbarItem(placement: .confirmationAction) {
                 Button(L10n.RemoteNodes.RemoteNodes.done) {
-                  guard state.hasPresentationOwnership else { return }
+                  guard state.isStillPresentedRoute else { return }
                   state.activeSheet = nil
                 }
               }
@@ -77,7 +77,7 @@ extension ContactDetailPresenter {
           .toolbar {
             ToolbarItem(placement: .confirmationAction) {
               Button(L10n.RemoteNodes.RemoteNodes.done) {
-                guard state.hasPresentationOwnership else { return }
+                guard state.isStillPresentedRoute else { return }
                 state.activeSheet = nil
               }
             }

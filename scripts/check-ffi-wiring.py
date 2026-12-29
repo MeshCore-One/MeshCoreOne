@@ -13,7 +13,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST_PATH = Path("scripts/ffi-wiring-allowlist.json")
 META_OUT_DIR = Path("target/ffi-wiring-meta")
-DEFAULT_SWIFT_ROOTS = (Path("MC1"), Path("MC1Services/Sources"))
+DEFAULT_SWIFT_ROOTS = (
+    Path("MC1"),
+    Path("MC1Widgets"),
+    Path("MC1Services/Sources/MC1Services"),
+    Path("MC1Services/Sources/MC1LegacyMigration"),
+)
 EXHAUSTIVE_ROUTERS = (
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/RustHostServices.kt",
     "multiplatform/core/services/src/main/kotlin/one/meshcore/rust/bridge/RustEngineBridge.kt",
@@ -29,8 +34,28 @@ RUNTIME_SCOPE_RE = re.compile(
 )
 _COMMENT_OR_STR_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
 _IMPORT_LINE_RE = re.compile(r"(?m)^\s*import\s+[^\n]*$")
-_SWIFT_SKIP_DIRS = {".build", "build", "GeneratedSources", "Generated", ".derivedData", "DerivedData", "target"}
+_SWIFT_SKIP_DIRS = {
+    ".build",
+    "build",
+    "GeneratedSources",
+    "Generated",
+    ".derivedData",
+    "DerivedData",
+    "target",
+    "MC1TestSupport",
+}
 _SWIFT_FFI_REF_RE = re.compile(r"\b(?:MC1FFIBindings|MC1FFI)\b")
+RUST_FFI_SRC_DIR = Path("crates/mc1-ffi/src")
+SWIFT_RUST_BRIDGE_DIR = Path("MC1Services/Sources/MC1Services/Rust")
+TEMPORARY_UNDERSCORE_PARAM_ALLOWLIST: set[tuple[str, str]] = set()
+MUTATION_ENUMS = ("PureStoreMutation", "EngineStoreMutation")
+TEMPORARY_EMPTY_CATCH_ALLOWLIST: set[tuple[str, str]] = set()
+_RUST_COMMENT_OR_STR_RE = re.compile(
+    r'r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/'
+)
+_UNIFFI_EXPORT_RE = re.compile(r"#\[uniffi::export(?:\([^)]*\))?\]")
+_RUST_FN_HEADER_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
+_SWIFT_EMPTY_CATCH_RE = re.compile(r"\bcatch(?:\s+(?:let\s+)?_)?\s*\{\s*\}")
 
 
 def strip_imports(src: str) -> str:
@@ -218,12 +243,17 @@ def parse_uniffi_surface(
 
     walk_events("PushEvent")
     walk_events("TransportDirective")
-    mutations = [v for v, _ in ffi_enums.get("FfiStoreMutation", [])]
+    mutation_pairs = [
+        (ename, v)
+        for ename in MUTATION_ENUMS
+        for v, _ in ffi_enums.get(ename, [])
+    ]
+    mutations = [v for _, v in mutation_pairs]
     commands = [
         f"{ename}.{vname}"
         for ename in sorted(all_enums)
         if ename not in event_enums
-        and ename != "FfiStoreMutation"
+        and ename not in MUTATION_ENUMS
         and not ename.endswith("Exception")
         for vname, _ in all_enums[ename]
     ]
@@ -252,8 +282,8 @@ def parse_uniffi_surface(
     return {
         "objects": objects, "callbacks": callbacks, "constructors": constructors,
         "top_funcs": top_funcs, "event_leaves": event_leaves, "event_enums": event_enums,
-        "mutations": mutations, "commands": commands, "enum_methods": enum_methods,
-        "enum_return_fns": enum_return_fns, "enum_fields": enum_fields,
+        "mutations": mutations, "mutation_pairs": mutation_pairs, "commands": commands,
+        "enum_methods": enum_methods, "enum_return_fns": enum_return_fns, "enum_fields": enum_fields,
     }
 
 
@@ -540,10 +570,13 @@ def inspect_wiring(
     )
 
     kt_enum_aliases: dict[str, list[tuple[str, str]]] = {}
+    kt_func_aliases: dict[str, list[tuple[str, str]]] = {}
     for _, raw in prod:
         body = strip_imports(raw)
         for am in re.finditer(r"^\s*import\s+uniffi\.\w+\.([A-Z]\w*)\s+as\s+([A-Z]\w*)\b", raw, re.M):
             kt_enum_aliases.setdefault(am.group(1), []).append((am.group(2), body))
+        for am in re.finditer(r"^\s*import\s+uniffi\.mc1_ffi\.([a-z]\w*)\s+as\s+(\w+)\b", raw, re.M):
+            kt_func_aliases.setdefault(am.group(1), []).append((am.group(2), body))
 
     def _kt_command_wired(cmd: str) -> bool:
         if re.search(rf"\b{re.escape(cmd)}\b", all_text):
@@ -556,7 +589,11 @@ def inspect_wiring(
 
     kt_commands = {c for c in surf["commands"] if _kt_command_wired(c)}  # type: ignore[union-attr]
     kt_events = {e for e in surf["event_leaves"] if re.search(rf"\b{re.escape(e)}\b", event_text)}  # type: ignore[union-attr]
-    kt_mutations = {m for m in surf["mutations"] if re.search(rf"\bFfiStoreMutation\.{re.escape(m)}\b", all_text)}  # type: ignore[union-attr]
+    kt_mutations = {
+        m
+        for ename, m in surf["mutation_pairs"]  # type: ignore[union-attr]
+        if re.search(rf"\b{re.escape(ename)}\.{re.escape(m)}\b", all_text)
+    }
     kt_methods: set[str] = set()
 
     for owner, ctor in surf["constructors"]:  # type: ignore[union-attr]
@@ -579,10 +616,14 @@ def inspect_wiring(
                 kt_methods.add(f"{trait}.{snake}")
 
     for camel, snake in surf["top_funcs"]:  # type: ignore[union-attr]
-        imp_re = re.compile(rf"import\s+uniffi\.mc1_ffi\.(?:{re.escape(camel)}\b|\*)")
+        imp_re = re.compile(rf"import\s+uniffi\.mc1_ffi\.(?:{re.escape(camel)}\b(?!\s+as\b)|\*)")
         qual_re = re.compile(rf"\buniffi\.mc1_ffi\.{re.escape(camel)}\s*\(")
         call_re = re.compile(rf"\b{re.escape(camel)}\s*\(|::{re.escape(camel)}\b")
-        if any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files):
+        aliased = any(
+            re.search(rf"\b{re.escape(alias)}\s*\(|::{re.escape(alias)}\b", body)
+            for alias, body in kt_func_aliases.get(camel, ())
+        )
+        if aliased or any((imp_re.search(raw) and call_re.search(body)) or qual_re.search(body) for _, raw, body in ffi_files):
             kt_methods.add(f"top_level.{snake}")
 
     allow_file = repo_root / ALLOWLIST_PATH
@@ -638,9 +679,10 @@ def inspect_wiring(
             if _swift_variant_wired(*e.split(".", 1), swift_event_no_imports, swift_event_all, is_event=True)
         }
         sw_mutations = {
-            m for m in surf["mutations"]  # type: ignore[union-attr]
+            m
+            for ename, m in surf["mutation_pairs"]  # type: ignore[union-attr]
             if _swift_command_wired(
-                "FfiStoreMutation",
+                ename,
                 m,
                 swift_no_imports,
                 swift_all_text,
@@ -692,7 +734,161 @@ def inspect_wiring(
             "unwired_methods": [m for m in all_methods if m not in sw_methods],
         }
 
+    errors += check_uniffi_export_underscore_params(repo_root)
+    errors += check_swift_rust_bridge_empty_catches(repo_root)
     return unwired, errors
+
+
+def _strip_rust_comments_and_strings(src: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        text = m.group(0)
+        lines = "\n" * text.count("\n")
+        return f'""{lines}' if text.startswith(('"', "r")) else lines
+
+    return _RUST_COMMENT_OR_STR_RE.sub(_repl, src)
+
+
+def _find_matching_delim(src: str, open_idx: int, open_ch: str, close_ch: str) -> int | None:
+    depth = 0
+    for idx in range(open_idx, len(src)):
+        ch = src[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return None
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _extract_leading_underscore_params(fn_name: str, params_src: str) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    for raw_param in _split_top_level_commas(params_src):
+        param = raw_param.strip()
+        if not param or ":" not in param:
+            continue
+        name_part = param.split(":", 1)[0].strip()
+        name_part = re.sub(r"^(?:#\[[^\]]*\]\s*)+", "", name_part).strip()
+        name_part = re.sub(r"^mut\s+", "", name_part).strip()
+        if re.match(r"^_[a-z][A-Za-z0-9_]*$", name_part):
+            hits.append((fn_name, name_part))
+    return hits
+
+
+def check_uniffi_export_underscore_params(repo_root: Path) -> list[str]:
+    ffi_src = repo_root / RUST_FFI_SRC_DIR
+    if not ffi_src.is_dir():
+        return []
+    seen_allowlisted: set[tuple[str, str]] = set()
+    errs: list[str] = []
+    for rs in sorted(ffi_src.rglob("*.rs")):
+        rel = rs.relative_to(repo_root).as_posix()
+        src = _strip_rust_comments_and_strings(rs.read_text(encoding="utf-8", errors="ignore"))
+        for em in _UNIFFI_EXPORT_RE.finditer(src):
+            pos = em.end()
+            while True:
+                ws = re.match(r"\s+", src[pos:])
+                if ws:
+                    pos += ws.end()
+                if src[pos : pos + 2] == "#[":
+                    end_attr = _find_matching_delim(src, pos + 1, "[", "]")
+                    if end_attr is None:
+                        break
+                    pos = end_attr + 1
+                    continue
+                break
+            fn_m = _RUST_FN_HEADER_RE.match(src, pos)
+            if fn_m:
+                end_paren = _find_matching_delim(src, fn_m.end() - 1, "(", ")")
+                if end_paren is not None:
+                    line = src[: fn_m.start()].count("\n") + 1
+                    for fn_name, param_name in _extract_leading_underscore_params(
+                        fn_m.group(1), src[fn_m.end() : end_paren]
+                    ):
+                        key = (fn_name, param_name)
+                        if key in TEMPORARY_UNDERSCORE_PARAM_ALLOWLIST:
+                            seen_allowlisted.add(key)
+                        else:
+                            errs.append(
+                                f"[rust] {rel}:{line}: #[uniffi::export] fn `{fn_name}` has ignored leading-underscore parameter `{param_name}`"
+                            )
+                continue
+            block_m = re.match(r"(?:pub(?:\([^)]*\))?\s+)?(?:impl|trait)\b[^{]*\{", src[pos:])
+            if block_m:
+                open_brace = pos + block_m.end() - 1
+                close_brace = _find_matching_delim(src, open_brace, "{", "}")
+                if close_brace is None:
+                    continue
+                is_trait = re.match(r"(?:pub(?:\([^)]*\))?\s+)?trait\b", src[pos:]) is not None
+                block_body = src[open_brace + 1 : close_brace]
+                scan_re = (
+                    _RUST_FN_HEADER_RE
+                    if is_trait
+                    else re.compile(r"\bpub\s+(?:async\s+)?fn\s+(\w+)\s*\(")
+                )
+                for m in scan_re.finditer(block_body):
+                    abs_open = open_brace + 1 + m.end() - 1
+                    end_paren = _find_matching_delim(src, abs_open, "(", ")")
+                    if end_paren is None:
+                        continue
+                    line = src[: open_brace + 1 + m.start()].count("\n") + 1
+                    for fn_name, param_name in _extract_leading_underscore_params(
+                        m.group(1), src[abs_open + 1 : end_paren]
+                    ):
+                        key = (fn_name, param_name)
+                        if key in TEMPORARY_UNDERSCORE_PARAM_ALLOWLIST:
+                            seen_allowlisted.add(key)
+                        else:
+                            errs.append(
+                                f"[rust] {rel}:{line}: #[uniffi::export] fn `{fn_name}` has ignored leading-underscore parameter `{param_name}`"
+                            )
+    for key in sorted(TEMPORARY_UNDERSCORE_PARAM_ALLOWLIST - seen_allowlisted):
+        errs.append(
+            f"[rust] stale TEMPORARY_UNDERSCORE_PARAM_ALLOWLIST entry: {key[0]}({key[1]}) no longer exists — remove it"
+        )
+    return errs
+
+
+def check_swift_rust_bridge_empty_catches(repo_root: Path) -> list[str]:
+    bridge_dir = repo_root / SWIFT_RUST_BRIDGE_DIR
+    if not bridge_dir.is_dir():
+        return []
+    seen_allowlisted: set[tuple[str, str]] = set()
+    errs: list[str] = []
+    for sw in sorted(bridge_dir.rglob("*.swift")):
+        rel = sw.relative_to(repo_root).as_posix()
+        src = strip_comments(sw.read_text(encoding="utf-8", errors="ignore"))
+        for m in _SWIFT_EMPTY_CATCH_RE.finditer(src):
+            line = src[: m.start()].count("\n") + 1
+            snippet = " ".join(m.group(0).split())
+            key = (rel, snippet)
+            if key in TEMPORARY_EMPTY_CATCH_ALLOWLIST:
+                seen_allowlisted.add(key)
+            else:
+                errs.append(
+                    f"[swift] {rel}:{line}: empty `{snippet}` swallows errors silently under {SWIFT_RUST_BRIDGE_DIR.as_posix()}/"
+                )
+    for key in sorted(TEMPORARY_EMPTY_CATCH_ALLOWLIST - seen_allowlisted):
+        errs.append(
+            f"[swift] stale TEMPORARY_EMPTY_CATCH_ALLOWLIST entry: {key[0]} ({key[1]}) no longer exists — remove it"
+        )
+    return errs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -704,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="+",
         type=Path,
         default=list(DEFAULT_SWIFT_ROOTS),
-        help="Swift source root directories or files to scan alongside Kotlin (defaults to MC1/ and MC1Services/Sources/).",
+        help="Swift source root directories or files to scan alongside Kotlin (defaults to MC1/, MC1Widgets/, MC1Services/Sources/MC1Services/, and MC1Services/Sources/MC1LegacyMigration/).",
     )
     parser.add_argument("--dump-unwired", action="store_true", help="Print unwired FFI symbols as JSON.")
     args = parser.parse_args(argv)

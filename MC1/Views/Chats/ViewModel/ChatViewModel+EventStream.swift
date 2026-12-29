@@ -82,9 +82,10 @@ extension ChatViewModel {
       return
     }
 
-    let isReaction = message.isOutgoing && (message.contactID != nil
-      ? ReactionParser.parseDM(message.text) != nil
-      : ReactionParser.parse(message.text) != nil)
+    let isReaction = message.isOutgoing && ReactionParser.isReactionText(
+      message.text,
+      isDM: message.contactID != nil
+    )
     if isReaction {
       let isCurrentConversation = currentContact.map {
         message.radioID == $0.radioID && message.contactID == $0.id

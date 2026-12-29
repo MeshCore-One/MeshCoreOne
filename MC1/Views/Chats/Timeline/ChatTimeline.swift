@@ -68,20 +68,6 @@ final class ChatTimeline {
 
   private(set) var openAnchorState = ChatOpenAnchorState(unreadCount: 0)
 
-  #if DEBUG
-    /// When set, `open` returns populate's failure contract without a process-global hook.
-    var testPopulateError: Error?
-
-    /// When set, `loadOlder` throws this after the fetch.
-    var loadOlderTestError: Error?
-
-    /// When set, `loadNewer` throws this after the fetch.
-    var loadNewerTestError: Error?
-
-    /// When set, populate throws this after the entry spinner clear.
-    var testPopulateFetchError: Error?
-  #endif
-
   /// Process-lifetime store when a radio has been paired. Nil until first pair.
   @ObservationIgnored
   var dataStoreProvider: @MainActor () -> DataStore? = { nil }

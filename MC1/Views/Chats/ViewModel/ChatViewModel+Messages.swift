@@ -165,7 +165,7 @@ extension ChatViewModel {
   func sendMessage(text: String) async -> Bool {
     guard !text.isEmpty else { return true }
     guard let contact = currentContact,
-          let queue = chatSendQueueServiceProvider() else {
+          let messageService else {
       return false
     }
 
@@ -173,16 +173,13 @@ extension ChatViewModel {
     let wasDetached = timeline.renderState.hasNewerMessages
 
     do {
-      let admission = try await queue.enqueueDirectMessage(text: text, to: contact) { message in
+      _ = try await messageService.enqueueDirectMessage(text: text, to: contact) { message in
         self.appendMessageIfNew(message)
         self.schedulePrefetchForMessage(message, isChannelMessage: false)
         self.syncCoordinator?.notifyConversationsChanged()
       }
       await reattachLiveTailIfDetached(wasDetached: wasDetached)
-      if case let .enqueueFailed(message, error) = admission {
-        await presentLocalEnqueueFailure(messageID: message.id, error: error)
-      }
-    } catch ChatSendQueueServiceError.notConnected {
+    } catch MessageServiceError.notConnected {
       return false
     } catch {
       errorMessage = error.userFacingMessage

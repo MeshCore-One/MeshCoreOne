@@ -2,6 +2,7 @@ import AppIntents
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// `StatusQueryIntent` is the read-only, cached-only voice glance: it answers from
@@ -67,97 +68,98 @@ struct StatusQueryIntentTests {
     )
   }
 
-  private func seedConnected(
-    _ appState: AppState,
-    state: DeviceConnectionState,
-    name: String,
-    battery: BatteryInfo?
-  ) {
-    appState.connectionManager.setTestState(
-      connectionState: state,
-      connectedDevice: Self.makeDevice(name: name),
-      currentTransportType: .bluetooth
-    )
-    appState.batteryMonitor.deviceBattery = battery
-  }
-
   // MARK: - Connected rungs
 
-  @Test(arguments: [DeviceConnectionState.ready, .syncing, .connected])
-  func `connected with battery speaks name and percent`(_ state: DeviceConnectionState) throws {
-    let appState = AppState()
+  @Test
+  func `connected with battery speaks name and percent`() async throws {
+    let harness = try await ConnectedAppTestHarness(nodeName: "Base Camp")
+    defer { Task { await harness.close() } }
     let battery = BatteryInfo(level: Self.seededLevel)
-    seedConnected(appState, state: state, name: "Base Camp", battery: battery)
 
-    let percent = try battery.percentage(using: #require(appState.connectedDevice?.activeOCVArray))
-    let spoken = StatusQueryIntent.dialogText(for: appState)
+    await harness.radio.holdReplies(for: .getContacts)
+    let connectTask = Task { try await harness.connect() }
+    try await waitUntil("connection should enter syncing") {
+      harness.manager.connectionState == .syncing && harness.manager.connectedDevice != nil
+    }
+    harness.appState.batteryMonitor.deviceBattery = battery
+    let syncingPercent = try battery.percentage(using: #require(harness.appState.connectedDevice?.activeOCVArray))
+    let syncingSpoken = StatusQueryIntent.dialogText(for: harness.appState)
+    #expect(syncingSpoken == L10n.Tools.Intent.Status.Dialog.connectedWithBattery("Base Camp", syncingPercent))
+    #expect(!syncingSpoken.contains(String(Self.seededLevel)))
 
-    #expect(spoken == L10n.Tools.Intent.Status.Dialog.connectedWithBattery("Base Camp", percent))
-    // Raw millivolts must never be spoken as the percentage.
-    #expect(!spoken.contains(String(Self.seededLevel)))
+    await harness.radio.releaseReplies(for: .getContacts)
+    _ = try await connectTask.value
+    harness.appState.batteryMonitor.deviceBattery = battery
+    let readyPercent = try battery.percentage(using: #require(harness.appState.connectedDevice?.activeOCVArray))
+    let readySpoken = StatusQueryIntent.dialogText(for: harness.appState)
+    #expect(readySpoken == L10n.Tools.Intent.Status.Dialog.connectedWithBattery("Base Camp", readyPercent))
+    #expect(!readySpoken.contains(String(Self.seededLevel)))
   }
 
-  @Test func `absent battery reports no reading not zero percent`() {
-    let appState = AppState()
-    // 0mV = no battery hardware (mains-powered); `isBatteryPresent` is false.
-    seedConnected(appState, state: .ready, name: "Mains Node", battery: BatteryInfo(level: 0))
+  @Test func `absent battery reports no reading not zero percent`() async throws {
+    let harness = try await ConnectedAppTestHarness(nodeName: "Mains Node")
+    defer { Task { await harness.close() } }
+    _ = try await harness.connect()
+    harness.appState.batteryMonitor.deviceBattery = BatteryInfo(level: 0)
 
-    let spoken = StatusQueryIntent.dialogText(for: appState)
+    let spoken = StatusQueryIntent.dialogText(for: harness.appState)
     #expect(spoken == L10n.Tools.Intent.Status.Dialog.connectedNoBattery("Mains Node"))
     #expect(!spoken.contains("0%"))
   }
 
-  @Test func `missing battery reading reports no reading`() {
-    let appState = AppState()
-    seedConnected(appState, state: .ready, name: "No Poll Yet", battery: nil)
+  @Test func `missing battery reading reports no reading`() async throws {
+    let harness = try await ConnectedAppTestHarness(nodeName: "No Poll Yet")
+    defer { Task { await harness.close() } }
+    _ = try await harness.connect()
+    harness.appState.batteryMonitor.deviceBattery = nil
 
     #expect(
-      StatusQueryIntent.dialogText(for: appState)
+      StatusQueryIntent.dialogText(for: harness.appState)
         == L10n.Tools.Intent.Status.Dialog.connectedNoBattery("No Poll Yet")
     )
   }
 
   // MARK: - Connecting and disconnected rungs (offline name, no throw)
 
-  @Test func `connecting speaks connecting`() async {
-    let appState = AppState()
-    let deviceID = UUID()
-    appState.connectionManager.persistConnection(
-      deviceID: deviceID, radioID: Self.radioID, deviceName: "Field Radio"
+  @Test func `connecting speaks connecting`() async throws {
+    let harness = try await ConnectedAppTestHarness(nodeName: "Field Radio")
+    defer { Task { await harness.close() } }
+    harness.manager.persistConnection(
+      deviceID: harness.deviceID, radioID: Self.radioID, deviceName: "Field Radio"
     )
-    appState.connectionManager.setTestState(connectionState: .connecting, connectedDevice: .some(nil))
+    await harness.radio.holdReplies(for: .appStart)
+    let connectTask = Task { try? await harness.connect() }
+    try await waitUntil("connection should enter connecting") {
+      harness.manager.connectionState == .connecting
+    }
 
     #expect(
-      StatusQueryIntent.dialogText(for: appState)
+      StatusQueryIntent.dialogText(for: harness.appState)
         == L10n.Tools.Intent.Status.Dialog.connecting("Field Radio")
     )
-    await appState.connectionManager.clearPersistedConnection(for: deviceID)
+    await harness.radio.releaseAllGates()
+    _ = await connectTask.value
   }
 
-  @Test func `disconnected with known radio speaks offline name`() async {
-    let appState = AppState()
-    let deviceID = UUID()
-    appState.connectionManager.persistConnection(
-      deviceID: deviceID, radioID: Self.radioID, deviceName: "Last Radio"
+  @Test func `disconnected with known radio speaks offline name`() async throws {
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
+    harness.manager.persistConnection(
+      deviceID: harness.deviceID, radioID: Self.radioID, deviceName: "Last Radio"
     )
-    appState.connectionManager.setTestState(connectionState: .disconnected, connectedDevice: .some(nil))
 
     #expect(
-      StatusQueryIntent.dialogText(for: appState)
+      StatusQueryIntent.dialogText(for: harness.appState)
         == L10n.Tools.Intent.Status.Dialog.disconnectedNamed("Last Radio")
     )
-    await appState.connectionManager.clearPersistedConnection(for: deviceID)
   }
 
-  @Test func `never connected reports no radio`() async {
-    let appState = AppState()
-    if let deviceID = appState.connectionManager.lastConnectedDeviceID {
-      await appState.connectionManager.clearPersistedConnection(for: deviceID)
-    }
-    appState.connectionManager.setTestState(connectionState: .disconnected, connectedDevice: .some(nil))
+  @Test func `never connected reports no radio`() async throws {
+    let harness = try await ConnectedAppTestHarness()
+    defer { Task { await harness.close() } }
 
     #expect(
-      StatusQueryIntent.dialogText(for: appState)
+      StatusQueryIntent.dialogText(for: harness.appState)
         == L10n.Tools.Intent.Status.Dialog.disconnectedUnknown
     )
   }

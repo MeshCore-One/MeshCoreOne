@@ -1,14 +1,13 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Conversation unread mutations", .timeLimit(.minutes(1)))
 @MainActor
 struct ConversationUnreadMutationTests {
   enum Kind: Sendable { case direct, channel, room }
-  enum OwnerChange: CaseIterable { case coordinator, radio, store }
-  enum MetadataFailure: Error, Equatable { case rejected }
 
   struct LevelChange: Sendable {
     let kind: Kind
@@ -55,52 +54,5 @@ struct ConversationUnreadMutationTests {
     #expect(fixture.viewModel.liveConversation(id: fixture.conversation.id)?.notificationLevel == change.to)
     #expect(fixture.recorder.publications == initial + [change.expected])
     #expect(fixture.recorder.badges == [change.expected])
-  }
-
-  @Test(arguments: [false, true], OwnerChange.allCases)
-  func `post-save events follow the current radio and store owner`(deleting: Bool, change: OwnerChange) async throws {
-    let fixture = try await Fixture(kind: .direct)
-    defer { fixture.shutdown() }
-    var postSaveConversationsVersion = fixture.appState.conversationsVersion
-    let replacementContainer = try PersistenceStore.createContainer(inMemory: true)
-    defer { replacementContainer.shutdown() }
-    let replacementStore = PersistenceStore(modelContainer: replacementContainer)
-    fixture.viewModel.conversationMutationPostSaveHook = {
-      postSaveConversationsVersion = fixture.appState.conversationsVersion
-      switch change {
-      case .coordinator: fixture.replaceServices()
-      case .radio: fixture.replaceRadio()
-      case .store: fixture.replaceStore(with: replacementStore)
-      }
-    }
-
-    if deleting {
-      try await fixture.viewModel.deleteDirectConversation(for: fixture.contact)
-    } else {
-      await fixture.viewModel.setNotificationLevel(fixture.conversation, level: .muted)
-    }
-    await fixture.finishEvents()
-
-    #expect(await fixture.total() == 0)
-    #expect(fixture.recorder.publications == (change == .coordinator ? [3, 0] : [3]))
-    #expect(
-      fixture.appState.conversationsVersion
-        == (change == .coordinator ? postSaveConversationsVersion + 1 : postSaveConversationsVersion)
-    )
-  }
-
-  @Test(arguments: [Kind.channel, .room])
-  func `sheet cancellation after a committed setting still publishes`(kind: Kind) async throws {
-    let fixture = try await Fixture(kind: kind)
-    defer { fixture.shutdown() }
-    var operation: Task<Void, Never>?
-    fixture.viewModel.conversationMutationPostSaveHook = { operation?.cancel() }
-    operation = Task { await fixture.viewModel.setNotificationLevel(fixture.conversation, level: .muted) }
-    await operation?.value
-    await fixture.finishEvents()
-
-    #expect(operation?.isCancelled == true)
-    #expect(await fixture.total() == 0)
-    #expect(fixture.recorder.publications == [3, 0])
   }
 }

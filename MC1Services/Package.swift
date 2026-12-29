@@ -7,7 +7,8 @@ let package = Package(
   platforms: [.iOS(.v18), .macOS(.v15)],
   products: [
     .library(name: "MC1Services", targets: ["MC1Services"]),
-    .library(name: "MC1LegacyMigration", targets: ["MC1LegacyMigration"])
+    .library(name: "MC1LegacyMigration", targets: ["MC1LegacyMigration"]),
+    .library(name: "MC1TestSupport", targets: ["MC1TestSupport"])
   ],
   targets: [
     .binaryTarget(
@@ -31,12 +32,20 @@ let package = Package(
         .process("MECP/Languages")
       ]
     ),
+    .target(
+      name: "MC1TestSupport",
+      dependencies: [
+        "MC1Services",
+        "MC1FFIBindings"
+      ]
+    ),
     .testTarget(
       name: "MC1ServicesTests",
       dependencies: [
         "MC1Services",
         "MC1FFIBindings",
-        "MC1LegacyMigration"
+        "MC1LegacyMigration",
+        "MC1TestSupport"
       ],
       resources: [
         .process("MECP")

@@ -29,26 +29,6 @@ public enum SyncDataEvent: Sendable {
   )
 }
 
-// MARK: - Advertisement Types
-
-public enum AdvertisementError: Error, Sendable {
-  case notConnected
-  case sendFailed
-  case invalidResponse
-  case sessionError(MeshCoreError)
-}
-
-extension AdvertisementError: LocalizedError {
-  public var errorDescription: String? {
-    switch self {
-    case .notConnected: "Not connected to device."
-    case .sendFailed: "Failed to send advertisement."
-    case .invalidResponse: "Invalid response from device."
-    case let .sessionError(e): e.localizedDescription
-    }
-  }
-}
-
 // MARK: - Backup Types
 
 public struct ExportResult: Sendable {
@@ -58,28 +38,6 @@ public struct ExportResult: Sendable {
   public init(data: Data, manifest: BackupManifest) {
     self.data = data
     self.manifest = manifest
-  }
-}
-
-// MARK: - Binary Protocol Errors
-
-public enum BinaryProtocolError: Error, Sendable {
-  case notConnected
-  case sendFailed
-  case timeout
-  case invalidResponse
-  case sessionError(MeshCoreError)
-}
-
-extension BinaryProtocolError: LocalizedError {
-  public var errorDescription: String? {
-    switch self {
-    case .notConnected: "Not connected to device."
-    case .sendFailed: "Failed to send request."
-    case .timeout: "Request timed out."
-    case .invalidResponse: "Invalid response from device."
-    case let .sessionError(e): e.localizedDescription
-    }
   }
 }
 
@@ -93,8 +51,6 @@ public enum ChannelServiceError: Error, Sendable {
   case saveFailed(String)
   case sendFailed(String)
   case sessionError(MeshCoreError)
-  case syncAlreadyInProgress
-  case circuitBreakerOpen(consecutiveFailures: Int)
 }
 
 extension ChannelServiceError: LocalizedError {
@@ -107,24 +63,6 @@ extension ChannelServiceError: LocalizedError {
     case let .saveFailed(msg): "Failed to save channel: \(msg)"
     case let .sendFailed(msg): "Send failed: \(msg)"
     case let .sessionError(e): e.localizedDescription
-    case .syncAlreadyInProgress: "Channel sync is already in progress."
-    case let .circuitBreakerOpen(n): "Channel sync suspended after \(n) consecutive failures."
-    }
-  }
-}
-
-// MARK: - Chat Send Queue Types
-
-public enum ChatSendQueueServiceError: Error, Sendable, LocalizedError {
-  case persistFailed(underlying: Error)
-  case notConnected
-
-  public var errorDescription: String? {
-    switch self {
-    case let .persistFailed(underlying):
-      "Failed to queue message for sending: \(underlying.localizedDescription)"
-    case .notConnected:
-      "Not connected to device."
     }
   }
 }
@@ -164,25 +102,6 @@ public enum ContactServiceError: Error, Sendable, LocalizedError {
       error.localizedDescription
     }
   }
-}
-
-public struct ContactSyncResult: Sendable {
-  public let contactsReceived: Int
-  public let lastSyncTimestamp: UInt32
-  public let isIncremental: Bool
-
-  public init(contactsReceived: Int, lastSyncTimestamp: UInt32, isIncremental: Bool) {
-    self.contactsReceived = contactsReceived
-    self.lastSyncTimestamp = lastSyncTimestamp
-    self.isIncremental = isIncremental
-  }
-}
-
-enum MeshTextType: UInt8 {
-  case plain = 0x00
-  case cliData = 0x01
-  case signedPlain = 0x02
-  case cliCommand = 0x03
 }
 
 // MARK: - Node Config Types
@@ -276,28 +195,4 @@ public enum NeighborSortOrder: UInt8, Sendable {
   case oldestFirst = 1
   case strongestFirst = 2
   case weakestFirst = 3
-}
-
-// MARK: - Room Server Errors
-
-public enum RoomServerError: Error, Sendable {
-  case notConnected
-  case sessionNotFound
-  case sendFailed(String)
-  case permissionDenied
-  case invalidResponse
-  case sessionError(MeshCoreError)
-}
-
-extension RoomServerError: LocalizedError {
-  public var errorDescription: String? {
-    switch self {
-    case .notConnected: "Not connected to device."
-    case .sessionNotFound: "Room session not found."
-    case let .sendFailed(msg): "Send failed: \(msg)"
-    case .permissionDenied: "Permission denied."
-    case .invalidResponse: "Invalid response from device."
-    case let .sessionError(e): e.localizedDescription
-    }
-  }
 }

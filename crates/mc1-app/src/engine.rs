@@ -48,6 +48,60 @@ pub(crate) enum ConnectionLifecycle {
     PostSwitchoverImport,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct CompanionRtcMirror {
+    rtc_floor: u32,
+    updated_mono: Option<MonotonicMillis>,
+    last_unique: u32,
+}
+
+impl CompanionRtcMirror {
+    pub(crate) fn projected_rtc(&self, now: MonotonicMillis, ceil: bool) -> u32 {
+        let Some(updated) = self.updated_mono else {
+            return self.rtc_floor;
+        };
+        let delta = now.0.saturating_sub(updated.0);
+        let elapsed_secs = (if ceil {
+            delta.saturating_add(999)
+        } else {
+            delta
+        } / 1_000)
+            .min(u64::from(u32::MAX)) as u32;
+        self.rtc_floor.saturating_add(elapsed_secs)
+    }
+
+    pub(crate) fn absorb_updates(
+        &mut self,
+        observed: Option<u32>,
+        unique_observed: Option<u32>,
+        unique_bumps: u32,
+        clock: EngineClock,
+    ) {
+        if let Some(secs) = observed {
+            let projected = self.projected_rtc(clock.monotonic, false);
+            self.rtc_floor = projected.max(secs);
+            self.updated_mono = Some(clock.monotonic);
+        }
+        if let Some(tag_secs) = unique_observed {
+            self.last_unique = self.last_unique.max(tag_secs);
+        }
+        for _ in 0..unique_bumps {
+            let t = self.projected_rtc(clock.monotonic, true).max(clock.unix.0);
+            if t <= self.last_unique {
+                self.last_unique = self.last_unique.saturating_add(1);
+            } else {
+                self.last_unique = t;
+            }
+        }
+    }
+
+    pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
+        self.projected_rtc(clock.monotonic, false)
+            .max(self.last_unique)
+            .max(clock.unix.0)
+    }
+}
+
 pub struct ActiveConnection {
     pub(crate) generation: LinkGeneration,
     pub(crate) lifecycle: ConnectionLifecycle,
@@ -64,12 +118,9 @@ pub struct ActiveConnection {
     pub(crate) client_repeat: bool,
     pub(crate) erase_in_progress: bool,
     pub(crate) awaiting_factory_reset: Option<(UuidBytes, CommandHandle)>,
-    pub(crate) last_contact_write_mono: Option<MonotonicMillis>,
     pub(crate) wifi_reboot_pending: bool,
     pub(crate) manufacturer_name: String,
-    pub(crate) companion_rtc_floor: u32,
-    pub(crate) companion_rtc_updated_mono: Option<MonotonicMillis>,
-    pub(crate) companion_last_unique: u32,
+    pub(crate) companion_rtc: CompanionRtcMirror,
     pub(crate) link: RadioLink<CommandTag>,
     pub(crate) radio_private_key: Option<ExpandedPrivateKey>,
     pub(crate) private_key_export_unsupported: bool,
@@ -108,12 +159,9 @@ impl ActiveConnection {
             client_repeat: false,
             erase_in_progress: false,
             awaiting_factory_reset: None,
-            last_contact_write_mono: None,
             wifi_reboot_pending: false,
             manufacturer_name: String::new(),
-            companion_rtc_floor: 0,
-            companion_rtc_updated_mono: None,
-            companion_last_unique: 0,
+            companion_rtc: CompanionRtcMirror::default(),
             link,
             radio_private_key: None,
             private_key_export_unsupported: false,
@@ -148,6 +196,14 @@ impl ActiveConnection {
         self.device_id
     }
 
+    pub fn transport_id(&self) -> DeviceId {
+        self.transport_id
+    }
+
+    pub fn connection_method(&self) -> Option<&ConnectionMethodDto> {
+        self.connection_method.as_ref()
+    }
+
     pub fn radio_id(&self) -> Option<RadioId> {
         self.radio_id
     }
@@ -171,62 +227,25 @@ impl ActiveConnection {
         )
     }
 
-    pub(crate) fn note_contact_write(&mut self, now: MonotonicMillis) {
-        self.last_contact_write_mono = Some(match self.last_contact_write_mono {
-            Some(prev) if prev > now => prev,
-            _ => now,
-        });
-    }
-
-    pub(crate) fn contact_quiet_until(&self) -> Option<MonotonicMillis> {
-        self.last_contact_write_mono.map(|last| {
-            MonotonicMillis(
-                last.0
-                    .saturating_add(crate::identity::CONTACT_WRITE_QUIET_WINDOW_MS),
-            )
-        })
-    }
-
-    pub(crate) fn projected_companion_rtc(&self, now: MonotonicMillis, ceil: bool) -> u32 {
-        let Some(updated) = self.companion_rtc_updated_mono else {
-            return self.companion_rtc_floor;
-        };
-        let delta = now.0.saturating_sub(updated.0);
-        let elapsed_secs = (if ceil {
-            delta.saturating_add(999)
-        } else {
-            delta
-        } / 1_000)
-            .min(u64::from(u32::MAX)) as u32;
-        self.companion_rtc_floor.saturating_add(elapsed_secs)
+    pub(crate) fn is_flushing_pre_import_queue(&self) -> bool {
+        matches!(
+            &self.lifecycle,
+            ConnectionLifecycle::Switchover(sw)
+                if matches!(
+                    sw.stage,
+                    crate::identity::IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport { .. }
+                )
+        )
     }
 
     pub(crate) fn absorb_link_rtc_updates(&mut self, clock: EngineClock) {
         let (observed, unique_observed, unique_bumps) = self.link.take_rtc_updates();
-        if let Some(secs) = observed {
-            let projected = self.projected_companion_rtc(clock.monotonic, false);
-            self.companion_rtc_floor = projected.max(secs);
-            self.companion_rtc_updated_mono = Some(clock.monotonic);
-        }
-        if let Some(tag_secs) = unique_observed {
-            self.companion_last_unique = self.companion_last_unique.max(tag_secs);
-        }
-        for _ in 0..unique_bumps {
-            let t = self
-                .projected_companion_rtc(clock.monotonic, true)
-                .max(clock.unix.0);
-            if t <= self.companion_last_unique {
-                self.companion_last_unique = self.companion_last_unique.saturating_add(1);
-            } else {
-                self.companion_last_unique = t;
-            }
-        }
+        self.companion_rtc
+            .absorb_updates(observed, unique_observed, unique_bumps, clock);
     }
 
     pub(crate) fn effective_room_wire_now(&self, clock: EngineClock) -> u32 {
-        self.projected_companion_rtc(clock.monotonic, false)
-            .max(self.companion_last_unique)
-            .max(clock.unix.0)
+        self.companion_rtc.effective_room_wire_now(clock)
     }
 }
 
@@ -419,10 +438,21 @@ impl AppEngine {
             return self.cancel_node_config_op(clock, fx);
         }
         if let Some((handle, op)) = a.settings.local_ops.remove(&op_id) {
+            if let Some(t) = a.settings.pending_traces.remove(&op_id)
+                && !a.settings.pending_traces.values().any(|o| o.tag == t.tag)
+            {
+                a.active_trace_tags.retain(|&x| x != t.tag);
+            }
             return self.cancel_handle_and_drain(Some(handle), clock, fx, |_, cx| {
                 op.emit_error(op_id, OpError::Cancelled, cx.fx);
                 Ok(())
             });
+        }
+        if let Some(t) = a.settings.pending_traces.remove(&op_id) {
+            if !a.settings.pending_traces.values().any(|o| o.tag == t.tag) {
+                a.active_trace_tags.retain(|&x| x != t.tag);
+            }
+            crate::settings::emit_trace_done(fx, op_id, Err(OpError::Cancelled));
         }
         Ok(())
     }
@@ -449,13 +479,8 @@ impl AppEngine {
             );
             let can_run_delta =
                 matches!(a.lifecycle, ConnectionLifecycle::Ready) && a.sync.is_idle();
-            let switchover_deadline = match &a.lifecycle {
-                ConnectionLifecycle::Switchover(sw) if !a.erase_in_progress => sw.next_deadline(),
-                _ => None,
-            };
             [
                 a.link.next_deadline(),
-                switchover_deadline,
                 a.sync.next_deadline(synced_or_ready),
                 a.live_discovery
                     .next_deadline(self.is_in_foreground, can_run_delta),
@@ -484,6 +509,17 @@ impl AppEngine {
             I::SimpleRadioCommand { op_id, op } => {
                 self.handle_simple_radio_command(op_id, op, clock, fx)?
             }
+            I::ExecuteTrace {
+                op_id,
+                radio_id,
+                tag,
+                auth_code,
+                flags,
+                path,
+                mode,
+            } => self.handle_execute_trace(
+                op_id, radio_id, tag, auth_code, flags, path, mode, clock, fx,
+            )?,
             I::TransportConnected {
                 transport_id,
                 connection_method,
@@ -565,9 +601,6 @@ impl AppEngine {
             }
             I::TriggerFullSync { force_full_sync } => {
                 self.handle_trigger_full_sync(force_full_sync, clock, fx)?
-            }
-            I::TriggerAdvertContactSync { full_refetch } => {
-                self.handle_trigger_advert_contact_sync(full_refetch, clock, fx)?
             }
             I::SetActiveConversation {
                 contact_id,
@@ -894,7 +927,7 @@ impl AppEngine {
                 op_id,
                 config,
                 sections,
-            } => self.handle_preview_node_config_import(op_id, *config, sections, clock, fx)?,
+            } => self.handle_preview_node_config_import(op_id, *config, sections, fx)?,
             I::ImportNodeConfig {
                 op_id,
                 config,
@@ -952,7 +985,6 @@ impl AppEngine {
             self.drain_link_effects(link_effects, clock, fx)?;
         }
 
-        self.fire_due_identity_switchover_timers(clock, fx)?;
         self.fire_due_sync_timers(clock, fx)?;
         self.fire_due_live_discovery_timers(clock, fx)?;
         self.fire_due_send_queue_timers(clock, fx)?;
@@ -990,23 +1022,38 @@ impl AppEngine {
         fail_pending_acks: bool,
         fx: &mut Fx,
     ) -> AppRes {
-        // Inspect live link dispatch state before on_transport_disconnected clears active_local.
-        self.teardown_settings_on_disconnect(fx);
-        let factory_reset_dispatched = self.active.as_ref().is_some_and(|a| {
-            a.awaiting_factory_reset
-                .is_some_and(|(_, handle)| a.link.is_handle_dispatched(handle))
-        });
-        if disconnect_link && let Some(active) = self.active.as_mut() {
-            let generation = active.generation;
-            for write_id in active.link.on_transport_disconnected() {
-                fx.push(EngineEffect::Transport(
-                    crate::types::TransportDirective::CancelWrite {
-                        generation,
-                        write_id,
-                    },
-                ));
-            }
-        }
+        let (settings_op_dispatched, factory_reset_dispatched) =
+            if let Some(active) = self.active.as_mut() {
+                let settings_handle = active.settings.active.as_ref().map(|op| op.handle);
+                let factory_handle = active.awaiting_factory_reset.map(|(_, h)| h);
+                if disconnect_link {
+                    let generation = active.generation;
+                    let (dispatched, cancels) =
+                        active.link.on_transport_disconnected_observing(|link| {
+                            (
+                                settings_handle.is_some_and(|h| link.is_handle_dispatched(h)),
+                                factory_handle.is_some_and(|h| link.is_handle_dispatched(h)),
+                            )
+                        });
+                    for write_id in cancels {
+                        fx.push(EngineEffect::Transport(
+                            crate::types::TransportDirective::CancelWrite {
+                                generation,
+                                write_id,
+                            },
+                        ));
+                    }
+                    dispatched
+                } else {
+                    (
+                        settings_handle.is_some_and(|h| active.link.is_handle_dispatched(h)),
+                        factory_handle.is_some_and(|h| active.link.is_handle_dispatched(h)),
+                    )
+                }
+            } else {
+                (false, false)
+            };
+        self.teardown_settings_on_disconnect(settings_op_dispatched, fx);
         let (disconnected_radio_id, failed_retry_room_messages) =
             self.teardown_remote_ops(OpError::NotConnected, None, fx)?;
         self.end_sync_activity_once(fx);

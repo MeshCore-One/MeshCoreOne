@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - CLIToolViewModel Tests
@@ -198,7 +199,7 @@ struct CLIToolViewModelTests {
 
   @Test
   func `Resumed cancelled command does not clear a newer command's busy flag`() async throws {
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     let container = try TestRustContainer()
     defer { container.shutdown() }
     let (bridge, radioID) = try await container.connectTestRadio(radio)
@@ -472,20 +473,28 @@ struct CLIToolViewModelTests {
   func `Sensor contacts are listed by nodes and accepted by login`() async throws {
     let container = try TestRustContainer()
     defer { container.shutdown() }
-    let radio = ConnectionTestRadioTransport()
+    let sensorKey = Data(repeating: 0x77, count: ProtocolLimits.publicKeySize)
+    let radio = TestRadioTransport()
+    await radio.setContact(MeshContact(
+      id: sensorKey.hexString,
+      publicKey: sensorKey,
+      type: .sensor,
+      flags: [],
+      outPathLength: 0,
+      outPath: Data(),
+      advertisedName: "WeatherSensor",
+      lastAdvertisement: Date(timeIntervalSince1970: 0),
+      latitude: 0,
+      longitude: 0,
+      lastModified: Date(timeIntervalSince1970: 0)
+    ))
     let (bridge, radioID) = try await container.connectTestRadio(radio)
     defer { bridge.close() }
     let store = PersistenceStore(modelContainer: container)
     let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
     defer { Task { await services.tearDown() } }
 
-    let sensor = ContactDTO.testFixture(
-      radioID: radioID,
-      publicKey: Data(repeating: 0x77, count: ProtocolLimits.publicKeySize),
-      name: "WeatherSensor",
-      typeRawValue: ContactType.sensor.rawValue
-    )
-    try await store.saveContact(sensor)
+    let sensor = try #require(try await store.fetchContact(radioID: radioID, publicKey: sensorKey))
 
     let viewModel = CLIToolViewModel()
     viewModel.configure(
@@ -519,9 +528,7 @@ struct CLIToolViewModelTests {
     expectSent: Bool
   ) async throws {
     let clock = TestRustClock()
-    let container = try TestRustContainer(clock: clock)
-    defer { container.shutdown() }
-    let radio = ConnectionTestRadioTransport()
+    let radio = TestRadioTransport()
     let peerKey = Data(repeating: 0x5A, count: ProtocolLimits.publicKeySize)
     await radio.setContact(MeshContact(
       id: UUID().uuidString,
@@ -536,22 +543,37 @@ struct CLIToolViewModelTests {
       longitude: 0,
       lastModified: Date(timeIntervalSince1970: 0)
     ))
-    let (bridge, radioID) = try await container.connectTestRadio(radio)
-    defer { bridge.close() }
+    let deviceID = UUID()
+    let seededRadioID = UUID()
+    let snapshot = await radio.selfInfoSnapshot()
+    let seededDevice = DeviceDTO.testFixture(
+      id: deviceID,
+      radioID: seededRadioID,
+      publicKey: snapshot.publicKey,
+      nodeName: snapshot.nodeName,
+      firmwareVersion: radio.firmwareVersion,
+      maxChannels: radio.maxChannels,
+      connectionMethods: [.bluetooth(peripheralUUID: deviceID, displayName: nil)]
+    )
+    let container = try TestRustSeed.openContainer(devices: [seededDevice], clock: clock)
+    defer { container.shutdown() }
     let store = PersistenceStore(modelContainer: container)
-    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
-    defer { Task { await services.tearDown() } }
-
     let role: RemoteNodeRole = contactType == .sensor ? .sensor : .repeater
-    let session = RemoteNodeSessionDTO(
-      radioID: radioID,
+    let seededSession = RemoteNodeSessionDTO(
+      radioID: seededRadioID,
       publicKey: peerKey,
       name: "Peer",
       role: role,
       isConnected: true,
       permissionLevel: .admin
     )
-    try await store.saveRemoteNodeSessionDTO(session)
+    try await store.saveRemoteNodeSessionDTO(seededSession)
+
+    let (bridge, radioID) = try await container.connectTestRadio(radio, deviceID: deviceID)
+    defer { bridge.close() }
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
+    let session = try #require(try await store.fetchRemoteNodeSession(radioID: radioID, publicKey: peerKey))
 
     let viewModel = CLIToolViewModel()
     viewModel.configure(

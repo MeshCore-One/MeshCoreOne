@@ -1,0 +1,184 @@
+use crate::common::raw::{
+    ack_writes, clock, complete_handshake, drive_empty_sync, ed25519_public_key_from_expanded,
+    is_remote_session_connected, make_clamped_key64, no_more_messages_frame, ok_frame, open_engine,
+    rx, seed_connected_remote_session, seed_device, seed_pubkey, seed_uuid, seed_vcontact,
+    self_info_frame,
+};
+use mc1_app::{
+    AppEngine, ConnectionPhase, EngineConnectionState, EngineEffect, EngineInput,
+    IdentityReceiptFailure, PrivateKeyBytes,
+};
+use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
+use mc1_store::backup::dto::ConnectionMethodDto;
+
+fn drive_switchover(
+    e: &mut AppEngine,
+    g: LinkGeneration,
+    prv: [u8; 64],
+    reply_pk: [u8; 32],
+    name: &str,
+    ms: u64,
+    u: u32,
+) -> Vec<EngineEffect> {
+    let mut all = Vec::new();
+    let e1 = e
+        .step(
+            EngineInput::ImportIdentityKey {
+                private_key: PrivateKeyBytes(prv),
+            },
+            clock(ms, u),
+        )
+        .unwrap();
+    let _ = ack_writes(e, &e1, clock(ms, u));
+    all.extend(e1.clone());
+
+    if e1.iter().any(|x| {
+        matches!(
+            x,
+            EngineEffect::Transport(mc1_app::TransportDirective::SendFrame { bytes, .. })
+                if bytes.first() == Some(&0x0A)
+        )
+    }) {
+        let flushed = rx(e, g, no_more_messages_frame(), clock(ms + 25, u));
+        let _ = ack_writes(e, &flushed, clock(ms + 25, u));
+        all.extend(flushed);
+    }
+
+    let e2 = rx(e, g, ok_frame(), clock(ms + 50, u));
+    let _ = ack_writes(e, &e2, clock(ms + 50, u));
+    all.extend(e2);
+
+    let seed = rx(
+        e,
+        g,
+        self_info_frame(reply_pk, name),
+        clock(ms + 100, u + 1),
+    );
+    all.extend(seed.clone());
+    if e.active()
+        .is_some_and(|a| a.phase() == ConnectionPhase::Syncing)
+    {
+        all.extend(drive_empty_sync(e, g, &seed, clock(ms + 130, u + 1)));
+    }
+    all
+}
+
+#[test]
+fn parity_identity_reconciliation_and_preserved_transport_switchover() {
+    let (_d, store, mut e) = open_engine();
+    let dev = DeviceId(seed_uuid(1));
+    let pk1 = seed_pubkey(0x11);
+    let key2 = make_clamped_key64(0x22);
+    let pk2 = ed25519_public_key_from_expanded(&key2);
+    let key3 = make_clamped_key64(0x33);
+    let pk3 = ed25519_public_key_from_expanded(&key3);
+    let key4 = make_clamped_key64(0x44);
+
+    let (g_dev, g_rid) = (seed_uuid(3), seed_uuid(4));
+    let method = Some(ConnectionMethodDto::Bluetooth {
+        display_name: Some("Radio-1".into()),
+        peripheral_uuid: dev.0,
+    });
+    let (g, _, _) = complete_handshake(&mut e, dev, pk1, "Radio-1", 14, method, clock(0, 0));
+    let rid0 = e.active().unwrap().radio_id().unwrap();
+    let st = store.fetch_device_by_id(dev.0).unwrap().unwrap();
+    assert!(st.is_active && st.public_key == pk1);
+
+    store
+        .save_device(&seed_device(g_dev, g_rid, pk2, "Ghost-2", false))
+        .unwrap();
+    let (vk_old, vk_ghost) = (
+        seed_vcontact(&store, rid0, pk1),
+        seed_vcontact(&store, RadioId(g_rid), pk1),
+    );
+    assert_eq!(vk_old, vk_ghost);
+    let (src_s, g_s) = (seed_uuid(310), seed_uuid(311));
+    seed_connected_remote_session(&store, &mut e, src_s, rid0, seed_pubkey(0x71));
+    seed_connected_remote_session(&store, &mut e, g_s, RadioId(g_rid), seed_pubkey(0x72));
+
+    let guard_info = meshcore::SelfInfo {
+        advertisement_type: meshcore::ContactType::Chat,
+        tx_power: 20,
+        max_tx_power: 22,
+        public_key: pk2,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        other_params: meshcore::OtherParamsConfig::default(),
+        radio_frequency_khz: 915_000,
+        radio_bandwidth_hz: 250_000,
+        radio_spreading_factor: 11,
+        radio_coding_rate: 5,
+        name: "Radio-1".to_owned(),
+    };
+    assert!(
+        store
+            .import_connection_identity(dev.0, rid0.0, seed_pubkey(0x99), &guard_info, None, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.fetch_devices().unwrap().len(), 2);
+
+    let ready_ev = |pk| {
+        EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
+            EngineConnectionState::Ready {
+                generation: g,
+                device_id: dev,
+                radio_id: RadioId(g_rid),
+                public_key: PublicKey(pk),
+            },
+        ))
+    };
+    let has_close = |v: &[EngineEffect]| {
+        v.iter().any(|x| {
+            matches!(
+                x,
+                EngineEffect::Transport(mc1_app::TransportDirective::TransportClose { .. })
+            )
+        })
+    };
+
+    let rot2 = drive_switchover(&mut e, g, key2, pk2, "Radio-1-Rotated", 100, 1);
+    assert!(!has_close(&rot2) && rot2.contains(&ready_ev(pk2)));
+    assert_eq!(store.fetch_devices().unwrap().len(), 1);
+    assert_eq!(e.active().unwrap().public_key().unwrap().0, pk2);
+    assert!(store.fetch_device_by_id(dev.0).unwrap().unwrap().public_key == pk2);
+    assert!(!is_remote_session_connected(&e, src_s));
+    assert!(!is_remote_session_connected(&e, g_s));
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_public_key(rid0.0, &vk_old)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .fetch_contact_without_avatar_by_public_key(g_rid, &vk_ghost)
+            .unwrap()
+            .is_none()
+    );
+
+    let vk2 = seed_vcontact(&store, RadioId(g_rid), pk2);
+    let same = drive_switchover(&mut e, g, key2, pk2, "Radio-1-SameKey", 350, 3);
+    assert!(
+        !has_close(&same)
+            && same.contains(&ready_ev(pk2))
+            && store
+                .fetch_contact_without_avatar_by_public_key(g_rid, &vk2)
+                .unwrap()
+                .is_some()
+    );
+
+    let rot3 = drive_switchover(&mut e, g, key3, pk3, "Radio-1-Final", 600, 6);
+    assert!(!has_close(&rot3) && rot3.contains(&ready_ev(pk3)));
+    assert_eq!(store.fetch_devices().unwrap().len(), 1);
+    assert_eq!(e.active().unwrap().public_key().unwrap().0, pk3);
+
+    let bad = drive_switchover(&mut e, g, key4, seed_pubkey(0x55), "Radio-Mismatch", 900, 9);
+    assert!(
+        bad.contains(&EngineEffect::Push(
+            mc1_app::PushEvent::IdentityImportFailed(IdentityReceiptFailure::IdentityImportFailed)
+        )) && has_close(&bad)
+            && e.active().is_none()
+            && store.fetch_device_by_id(dev.0).unwrap().unwrap().public_key == pk3
+    );
+}

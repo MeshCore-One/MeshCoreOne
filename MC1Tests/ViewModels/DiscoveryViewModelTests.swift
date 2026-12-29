@@ -2,6 +2,7 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Test Helpers
@@ -321,8 +322,8 @@ struct DiscoveryViewModelTests {
     )
     #expect(viewModel.visibleNodes.count == 2)
 
-    // deleteDiscoveredNode must call applyFilter itself — no second updateVisibleNodes.
-    await viewModel.deleteDiscoveredNode(dropNode)
+    let storedDrop = try #require(viewModel.discoveredNodes.first { $0.name == "Drop" })
+    await viewModel.deleteDiscoveredNode(storedDrop)
 
     #expect(viewModel.discoveredNodes.map(\.name) == ["Keep"])
     #expect(viewModel.visibleNodes.map(\.name) == ["Keep"])
@@ -396,10 +397,11 @@ struct DiscoveryViewModelTests {
     let viewModel = DiscoveryViewModel()
     viewModel.configure(dataStore: { store }, radioID: { radioID })
     await viewModel.loadDiscoveredNodes()
+    let storedNode = try #require(viewModel.discoveredNodes.first)
 
     viewModel.setDeferringPublication(true)
     await viewModel.loadDiscoveredNodes(publishImmediately: false)
-    await viewModel.deleteDiscoveredNode(node)
+    await viewModel.deleteDiscoveredNode(storedNode)
     viewModel.setDeferringPublication(false)
 
     #expect(viewModel.discoveredNodes.isEmpty)

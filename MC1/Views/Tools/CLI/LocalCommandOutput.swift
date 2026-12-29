@@ -60,8 +60,6 @@ enum LocalCommandOutput {
     UInt32((mhz * 1000).rounded())
   }
 
-  /// Hz value from kHz for `setRadioParamsVerified(bandwidthKHz:)` (the parameter
-  /// is Hz despite its name).
   static func bandwidthHz(_ khz: Double) -> UInt32 {
     UInt32((khz * 1000).rounded())
   }

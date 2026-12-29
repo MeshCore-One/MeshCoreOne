@@ -64,11 +64,6 @@ extension SendMessageIntent {
     L10n.Tools.Intent.Send.confirm(recipientName(for: recipient))
   }
 
-  /// Rewraps a reused-service error into a localized `IntentError` so Siri
-  /// never speaks a raw `MessageServiceError`/`ChannelServiceError`/
-  /// `ChatSendQueueServiceError`. A failure to persist or enqueue a connected
-  /// send maps to `.sendFailed`, never `.notConnected`, so the spoken line
-  /// doesn't blame the connection for a local write that failed.
   static func mapToIntentError(_ error: Error) -> IntentError {
     switch error {
     case let intentError as IntentError:
@@ -88,14 +83,8 @@ extension SendMessageIntent {
       case .notConnected: .notConnected
       case .channelNotFound, .invalidChannelIndex: .invalidRecipient
       case let .sessionError(underlying): .sessionError(underlying)
-      case .secretHashingFailed, .saveFailed, .sendFailed,
-           .syncAlreadyInProgress, .circuitBreakerOpen:
+      case .secretHashingFailed, .saveFailed, .sendFailed:
         .sendFailed
-      }
-    case let queueError as ChatSendQueueServiceError:
-      switch queueError {
-      case .notConnected: .notConnected
-      case .persistFailed: .sendFailed
       }
     default:
       .sendFailed

@@ -92,16 +92,19 @@ struct TextRuleChatsView: View {
   }
 
   private func updateSelection(
-    _ update: (TextRulesPreference.Selection) -> TextRulesPreference.Selection
+    _ update: @Sendable @escaping (TextRulesPreference.Selection) -> TextRulesPreference.Selection
   ) {
-    do {
-      try appState.updateTextRules { preference in
-        let selection = preference.selection(for: kind)
-        guard selection.isOn else { return }
-        preference.setSelection(update(selection), for: kind)
+    let kind = kind
+    Task {
+      do {
+        try await appState.updateTextRules { preference in
+          let selection = preference.selection(for: kind)
+          guard selection.isOn else { return }
+          preference.setSelection(update(selection), for: kind)
+        }
+      } catch {
+        errorMessage = L10n.Settings.TextRules.saveFailed
       }
-    } catch {
-      errorMessage = L10n.Settings.TextRules.saveFailed
     }
   }
 }

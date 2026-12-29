@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// The App Intents entity ids are persisted by the framework inside user-saved
@@ -260,16 +261,15 @@ struct EntityQueryScopingTests {
     formatCompositeID(radioID: radioID, kind: .channel, keyHex: channelSecretDigestHex(radioID: radioID, secret: secret))
   }
 
-  @Test func `channel resolve fails safe on duplicate digest`() async throws {
-    let store = try makeStore()
+  @Test func `channel resolve fails safe on duplicate digest`() {
     let secret = Data(repeating: 0x09, count: 16)
-    // Two distinct rows sharing a secret collide to one digest id; the resolver
-    // must refuse both rather than mis-route a send to an arbitrary one.
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 0, name: "Dup0", secret: secret))
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 1, name: "Dup1", secret: secret))
+    let channels = [
+      makeChannel(radioID: Self.radioA, index: 0, name: "Dup0", secret: secret),
+      makeChannel(radioID: Self.radioA, index: 1, name: "Dup1", secret: secret)
+    ]
 
     let id = channelID(radioID: Self.radioA, secret: secret)
-    let resolved = try await resolveUniqueChannels(matching: [id], in: store.fetchChannels(radioID: Self.radioA))
+    let resolved = resolveUniqueChannels(matching: [id], in: channels)
 
     #expect(resolved.isEmpty)
   }
@@ -299,20 +299,18 @@ struct EntityQueryScopingTests {
 
   // MARK: - Merged resolution keeps the channel fail-safe
 
-  @Test func `merged resolve excludes duplicate digest channel`() async throws {
-    // The same duplicate-digest fail-safe must survive inside the merged
-    // contact+channel resolution, not just the channel helper, so a future
-    // collapse-to-one-filter refactor of the query fails loudly here.
-    let store = try makeStore()
+  @Test func `merged resolve excludes duplicate digest channel`() {
     let secret = Data(repeating: 0x07, count: 16)
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 0, name: "Dup0", secret: secret))
-    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 1, name: "Dup1", secret: secret))
+    let channels = [
+      makeChannel(radioID: Self.radioA, index: 0, name: "Dup0", secret: secret),
+      makeChannel(radioID: Self.radioA, index: 1, name: "Dup1", secret: secret)
+    ]
 
     let id = channelID(radioID: Self.radioA, secret: secret)
-    let resolved = try await resolveMessageTargets(
+    let resolved = resolveMessageTargets(
       matching: [id],
       contacts: [],
-      channels: store.fetchChannels(radioID: Self.radioA)
+      channels: channels
     )
 
     #expect(resolved.isEmpty)

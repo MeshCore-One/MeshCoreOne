@@ -3,6 +3,7 @@ import Foundation
 import MapKit
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("MapViewModel Discovered Pins")
@@ -82,6 +83,17 @@ struct MapViewModelDiscoveredTests {
     )
   }
 
+  private static func seedDiscovered(
+    in dataStore: PersistenceStore,
+    radioID: UUID,
+    from frame: ContactFrame
+  ) async throws -> DiscoveredNodeDTO {
+    _ = try await dataStore.upsertDiscoveredNode(radioID: radioID, from: frame)
+    return try #require(try await dataStore.fetchDiscoveredNodes(radioID: radioID).first {
+      $0.publicKey == frame.publicKey
+    })
+  }
+
   private static func makeViewModel(
     dataStore: PersistenceStore,
     radioID: UUID
@@ -117,10 +129,11 @@ struct MapViewModelDiscoveredTests {
     let dataStore = PersistenceStore(modelContainer: container)
     let contact = Self.makeLocatedContact(radioID: radioID)
     try await dataStore.saveContact(contact)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -246,10 +259,11 @@ struct MapViewModelDiscoveredTests {
     let dataStore = PersistenceStore(modelContainer: container)
     let contact = Self.makeLocatedContact(radioID: radioID)
     try await dataStore.saveContact(contact)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -389,10 +403,11 @@ struct MapViewModelDiscoveredTests {
     let dataStore = PersistenceStore(modelContainer: container)
     let contact = Self.makeLocatedContact(radioID: radioID)
     try await dataStore.saveContact(contact)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -419,10 +434,11 @@ struct MapViewModelDiscoveredTests {
     )
     try await dataStore.saveContact(chat)
     try await dataStore.saveContact(repeater)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame(type: .chat)
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -598,10 +614,11 @@ struct MapViewModelDiscoveredTests {
     )
     try await dataStore.saveContact(favorite)
     try await dataStore.saveContact(other)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -620,10 +637,11 @@ struct MapViewModelDiscoveredTests {
     let dataStore = PersistenceStore(modelContainer: container)
     let contact = Self.makeLocatedContact(radioID: radioID, isFavorite: true)
     try await dataStore.saveContact(contact)
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     let base = MapFilterState(showDiscovered: true, showChat: true, showRepeater: false, showRoom: true)
@@ -708,10 +726,11 @@ struct MapViewModelDiscoveredTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
     try await dataStore.saveContact(Self.makeLocatedContact(radioID: radioID))
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: false))
@@ -730,21 +749,23 @@ struct MapViewModelDiscoveredTests {
     let radioID = UUID()
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
-    let chatDiscovered = try await dataStore.upsertDiscoveredNode(
+    let chatDiscovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame(
         publicKey: Data(repeating: 0xB1, count: 32),
         type: .chat
       )
-    ).node
-    let repeaterDiscovered = try await dataStore.upsertDiscoveredNode(
+    )
+    let repeaterDiscovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame(
         publicKey: Data(repeating: 0xB2, count: 32),
         latitude: Self.farDiscoveredLatitude,
         type: .repeater
       )
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
@@ -766,10 +787,11 @@ struct MapViewModelDiscoveredTests {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
     try await dataStore.saveContact(Self.makeLocatedContact(radioID: radioID))
-    let discovered = try await dataStore.upsertDiscoveredNode(
+    let discovered = try await Self.seedDiscovered(
+      in: dataStore,
       radioID: radioID,
       from: Self.makeDiscoveredFrame()
-    ).node
+    )
 
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: false))

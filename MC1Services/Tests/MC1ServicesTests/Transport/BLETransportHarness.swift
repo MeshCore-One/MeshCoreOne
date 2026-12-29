@@ -1,6 +1,7 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import ObjectiveC
 import os
 
@@ -26,8 +27,6 @@ final class BLETransportHarness: @unchecked Sendable {
     var systemConnected = false
     var writeHandler: (@Sendable (Data) -> Void)?
     var power: CBManagerState = .poweredOn
-    var isReadyToWrite = false
-    var maxWriteWithoutResponseLength = 512
     var peripheralDelegate: (any CBPeripheralDelegate)?
     var connects = 0
     var cancellations = 0
@@ -58,12 +57,12 @@ final class BLETransportHarness: @unchecked Sendable {
 
   private static let registry = OSAllocatedUnfairLock(initialState: Registry())
 
-  init(deviceID: UUID = UUID(), supportsWriteWithoutResponse: Bool = false) {
+  init(deviceID: UUID = UUID()) {
     self.deviceID = deviceID
     central = instantiateObjCObject(Central.self)
     peripheral = instantiateObjCObject(Peripheral.self)
     tx = CBMutableCharacteristic(
-      type: CBUUID(string: BLEServiceUUID.txCharacteristic), properties: supportsWriteWithoutResponse ? [.write, .writeWithoutResponse] : [.write],
+      type: CBUUID(string: BLEServiceUUID.txCharacteristic), properties: [.write],
       value: nil, permissions: [.writeable]
     )
     rx = NotifyingCharacteristic(
@@ -98,11 +97,6 @@ final class BLETransportHarness: @unchecked Sendable {
     set { state.withLock { $0.power = newValue } }
   }
 
-  var isReadyToWrite: Bool {
-    get { state.withLock { $0.isReadyToWrite } }
-    set { state.withLock { $0.isReadyToWrite = newValue } }
-  }
-
   var writePayloads: [Data] {
     state.withLock { $0.writes }
   }
@@ -129,11 +123,6 @@ final class BLETransportHarness: @unchecked Sendable {
 
   var automaticAcknowledgementCount: Int {
     state.withLock { $0.automaticAcknowledgements }
-  }
-
-  var maxWriteWithoutResponseLength: Int {
-    get { state.withLock { $0.maxWriteWithoutResponseLength } }
-    set { state.withLock { $0.maxWriteWithoutResponseLength = newValue } }
   }
 
   func enableAutomaticCallbacks(_ bridge: BLEDelegateHandler, onWrite: @escaping @Sendable (Data) -> [Data]) {
@@ -260,15 +249,6 @@ final class BLETransportHarness: @unchecked Sendable {
 
     override var state: CBPeripheralState {
       BLETransportHarness.harness(for: self)?.peripheralState ?? .disconnected
-    }
-
-    override var canSendWriteWithoutResponse: Bool {
-      BLETransportHarness.harness(for: self)?.isReadyToWrite ?? false
-    }
-
-    override func maximumWriteValueLength(for type: CBCharacteristicWriteType) -> Int {
-      guard type == .withoutResponse else { return super.maximumWriteValueLength(for: type) }
-      return BLETransportHarness.harness(for: self)?.maxWriteWithoutResponseLength ?? 512
     }
 
     override var services: [CBService]? {

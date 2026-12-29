@@ -28,12 +28,6 @@ final class TelemetrySettingsState {
   private var connectedDeviceProvider: @MainActor () -> DeviceDTO? = { nil }
   private var connectionStateProvider: @MainActor () -> DeviceConnectionState = { .disconnected }
 
-  #if DEBUG
-    @ObservationIgnored var writeModeForTesting: (@MainActor (TelemetryCategory, UInt8) async throws -> Void)?
-    @ObservationIgnored var fetchContactsForTesting: (@MainActor (UUID) async throws -> [ContactDTO])?
-    @ObservationIgnored var setPermissionsForTesting: (@MainActor (UUID, ContactFlags) async throws -> ContactDTO)?
-  #endif
-
   var settingsService: SettingsService? {
     settingsServiceProvider()
   }
@@ -217,7 +211,7 @@ final class TelemetrySettingsState {
         retryAlert.reset()
       }
 
-      await runRepairIfNeeded(
+      await repairTelemetryBaseGrants(
         generation: generation,
         capturedRadioID: capturedRadioID,
         preWriteModes: preWriteModes,
@@ -226,67 +220,39 @@ final class TelemetrySettingsState {
     }
   }
 
-  private func runRepairIfNeeded(
+  private func repairTelemetryBaseGrants(
     generation: Int,
     capturedRadioID: UUID,
     preWriteModes: TelemetryModes,
     targetModes: TelemetryModes
   ) async {
-    guard targetModes.audience(for: .base) == .contacts else {
-      if isActive, activeGeneration == generation {
-        isSaving = false
-      }
-      return
-    }
-
-    var observedTargetModes = false
-    func canContinueRepair() -> Bool {
-      guard isActive,
-            activeGeneration == generation,
-            connectionState == .ready,
-            let liveDevice = connectedDevice,
-            liveDevice.radioID == capturedRadioID else {
-        return false
-      }
-      let currentModes = liveDevice.telemetryModes
-      if currentModes == targetModes {
-        observedTargetModes = true
-        return true
-      }
-      return !observedTargetModes && currentModes == preWriteModes
-    }
-
-    guard canContinueRepair() else {
-      if isActive, activeGeneration == generation {
-        isSaving = false
-      }
-      return
-    }
-
     do {
-      let chatContacts = try await fetchChatContacts(radioID: capturedRadioID)
-      let candidates = chatContacts
-        .filter { TelemetryShareEdit.needsBaseGrant(flags: $0.flags, modes: targetModes) }
-        .sorted { $0.id.uuidString < $1.id.uuidString }
-
-      for contact in candidates {
-        guard canContinueRepair() else {
-          if isActive, activeGeneration == generation {
-            isSaving = false
+      try await SettingsService.repairTelemetryBaseGrants(
+        preWriteModes: preWriteModes,
+        targetModes: targetModes,
+        currentModes: {
+          guard self.isActive,
+                self.activeGeneration == generation,
+                self.connectionState == .ready,
+                let liveDevice = self.connectedDevice,
+                liveDevice.radioID == capturedRadioID else {
+            return nil
           }
-          return
+          return liveDevice.telemetryModes
+        },
+        fetchChatContacts: { try await self.fetchChatContacts(radioID: capturedRadioID) },
+        setPermissions: { try await self.setPermissions(contactID: $0, telemetryBits: $1) },
+        onUpdated: { updated in
+          if self.isActive, self.activeGeneration == generation,
+             let index = self.contacts.firstIndex(where: { $0.id == updated.id }) {
+            self.contacts[index] = updated
+          }
         }
-        let bits = ContactFlags(rawValue: contact.flags | ContactFlags.telemetryBase.rawValue)
-          .intersection(.telemetryAll)
-        let updated = try await setPermissions(contactID: contact.id, telemetryBits: bits)
-        if isActive, activeGeneration == generation, let index = contacts.firstIndex(where: { $0.id == updated.id }) {
-          contacts[index] = updated
-        }
-      }
-
+      )
       if isActive, activeGeneration == generation {
         isSaving = false
-        if let refreshed = try? await fetchChatContacts(radioID: capturedRadioID),
+        if targetModes.audience(for: .base) == .contacts,
+           let refreshed = try? await fetchChatContacts(radioID: capturedRadioID),
            isActive, activeGeneration == generation {
           contacts = refreshed
         }
@@ -300,12 +266,6 @@ final class TelemetrySettingsState {
   }
 
   private func writeMode(category: TelemetryCategory, value: UInt8) async throws {
-    #if DEBUG
-      if let writeModeForTesting {
-        try await writeModeForTesting(category, value)
-        return
-      }
-    #endif
     guard let settingsService else {
       throw ConnectionError.notConnected
     }
@@ -317,21 +277,11 @@ final class TelemetrySettingsState {
   }
 
   private func fetchChatContacts(radioID: UUID) async throws -> [ContactDTO] {
-    #if DEBUG
-      if let fetchContactsForTesting {
-        return try await fetchContactsForTesting(radioID).filter { $0.type == .chat }
-      }
-    #endif
     guard let contactService else { return [] }
     return try await contactService.getContacts(radioID: radioID).filter { $0.type == .chat }
   }
 
   private func setPermissions(contactID: UUID, telemetryBits: ContactFlags) async throws -> ContactDTO {
-    #if DEBUG
-      if let setPermissionsForTesting {
-        return try await setPermissionsForTesting(contactID, telemetryBits)
-      }
-    #endif
     guard let contactService else {
       throw ConnectionError.notConnected
     }

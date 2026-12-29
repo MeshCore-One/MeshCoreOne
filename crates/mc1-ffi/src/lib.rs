@@ -16,7 +16,11 @@ use crate::custom_types::PublicKey32;
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
-use mc1_app::{NoReplyCommandKind, RadioPresetCatalog, RadioRegion, SensorSettingsPage};
+use mc1_app::{
+    NoReplyCommandKind, ParsedDefaultScope, RadioPresetCatalog, RadioRegion,
+    RemoteBehaviorValidation, RemoteIdentityValidation, RemoteNodeSettingsLimits,
+    RepeaterRegionEntry, SensorSettingsPage, WiFiCredentialsError,
+};
 use mc1_codecs::{
     dedup, log_redaction, mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
 };
@@ -398,6 +402,48 @@ pub fn parse_sensor_settings_page(
 #[uniffi::export]
 pub fn validate_sensor_setting_reply(response: String) -> Result<(), FfiError> {
     Ok(mc1_app::validate_sensor_setting_reply(&response)?)
+}
+
+#[uniffi::export]
+pub fn parse_region_tree(response: String) -> Vec<RepeaterRegionEntry> {
+    mc1_app::parse_region_tree(&response)
+}
+
+#[uniffi::export]
+pub fn parse_default_scope_reply(response: String) -> Option<ParsedDefaultScope> {
+    mc1_app::parse_default_scope_reply(&response)
+}
+
+#[uniffi::export]
+pub fn remote_node_settings_limits() -> RemoteNodeSettingsLimits {
+    mc1_app::remote_node_settings_limits()
+}
+
+#[uniffi::export]
+pub fn validate_remote_behavior_fields(
+    advert_interval_minutes: Option<i32>,
+    flood_interval_hours: Option<i32>,
+    flood_max_hops: Option<i32>,
+) -> RemoteBehaviorValidation {
+    mc1_app::validate_remote_behavior_fields(
+        advert_interval_minutes,
+        flood_interval_hours,
+        flood_max_hops,
+    )
+}
+
+#[uniffi::export]
+pub fn validate_remote_identity_fields(
+    name: Option<String>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+) -> RemoteIdentityValidation {
+    mc1_app::validate_remote_identity_fields(name.as_deref(), latitude, longitude)
+}
+
+#[uniffi::export]
+pub fn validate_wifi_credentials(ssid: String, password: String) -> Option<WiFiCredentialsError> {
+    mc1_app::validate_wifi_credentials_detail(&ssid, &password)
 }
 
 #[uniffi::export]

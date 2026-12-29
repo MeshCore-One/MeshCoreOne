@@ -221,11 +221,6 @@ private suspend fun <T> loadNeighborPage(load: suspend () -> T): T = try {
     remoteNodeFailure(error)
 }
 
-sealed interface ParsedDefaultScope {
-    data object Cleared : ParsedDefaultScope
-    data class Named(val name: String) : ParsedDefaultScope
-}
-
 data class SensorSetting(val key: String, val value: String) {
     fun command(newValue: String): String {
         if (!isToken(key) || !isToken(newValue)) throw RemoteNodeError.InvalidSensorSetting

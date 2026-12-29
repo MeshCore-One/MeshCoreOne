@@ -14,9 +14,8 @@ struct LiveMapViewModelCameraTests {
     radio: @escaping @MainActor () -> CLLocationCoordinate2D?,
     contacts: [ContactDTO]
   ) -> LiveMapViewModel {
-    let viewModel = LiveMapViewModel()
+    let viewModel = LiveMapViewModel(indexNodeLoader: { _ in (contacts, []) })
     viewModel.configure(rxLogService: { nil }, dataStore: { nil }, radioID: { [radioID] in radioID }, radioLocation: radio)
-    viewModel.fetchIndexNodesForTesting = { _ in (contacts, []) }
     return viewModel
   }
 

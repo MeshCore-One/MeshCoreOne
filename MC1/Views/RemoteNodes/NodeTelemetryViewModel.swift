@@ -49,10 +49,9 @@ final class NodeTelemetryViewModel {
       setError: { self.helper.telemetrySectionError = $0 },
       timeoutMessage: L10n.RemoteNodes.RemoteNodes.Status.telemetryTimedOut,
       operation: { [binaryProtocolService, publicKey] in
-        // Map session timeout so the section shows telemetry-specific copy.
         do {
           return try await binaryProtocolService.requestTelemetry(from: publicKey, priority: .interactive)
-        } catch BinaryProtocolError.sessionError(MeshCoreError.timeout) {
+        } catch MeshCoreError.timeout {
           throw RemoteNodeError.timeout
         }
       },

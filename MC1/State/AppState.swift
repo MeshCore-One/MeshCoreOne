@@ -214,8 +214,7 @@ final class AppState {
 
   /// Re-primes warm chat coordinators when messages arrive for closed
   /// conversations, so a reopen renders the fresh tail on the first frame.
-  /// Built lazily by `ensureChatPrewarmRefresher()`.
-  @ObservationIgnored var chatPrewarmRefresher: ChatPrewarmRefresher?
+  @ObservationIgnored var closedChatTailSync: ClosedChatTailSync?
 
   /// Latest view-environment values seen by `chatEnvInputs`, reused when a
   /// background coordinator refresh must bake items with no view in hand.
@@ -247,8 +246,8 @@ final class AppState {
   private(set) var textRulesPreference: TextRulesPreference?
   private(set) var isTextRulesLoading = true
 
-  func updateTextRules(_ update: (inout TextRulesPreference) -> Void) throws {
-    try connectionManager.persistenceStore.updateTextRules(update)
+  func updateTextRules(_ update: @Sendable @escaping (inout TextRulesPreference) -> Void) async throws {
+    try await connectionManager.persistenceStore.updateTextRules(update)
   }
 
   func retryTextRulesLoad() async {
@@ -351,7 +350,7 @@ final class AppState {
     quickRepliesStore.refreshFromUserDefaults()
     // Restore is refused while connected, so this cannot race a live session.
     // Empties entries; the registry stays so later opens mint fresh coordinators.
-    chatPrewarmRefresher?.cancelAll()
+    closedChatTailSync?.cancelAll()
     chatCoordinatorRegistry?.clear()
     avatarStore.removeAll()
     bumpServicesVersion()
@@ -420,12 +419,10 @@ final class AppState {
   var rxLogEventsTask: Task<Void, Never>?
   @ObservationIgnored var rxLogEventsSubscriptionGeneration: UUID?
   @ObservationIgnored private var reportedScenePhase: ScenePhase?
+  @ObservationIgnored private let applicationStateProvider: @MainActor () -> UIApplication.State
 
   var effectiveScenePhase: ScenePhase {
-    #if DEBUG
-      if let scenePhaseOverride { return scenePhaseOverride }
-    #endif
-    let appPhase: ScenePhase = switch UIApplication.shared.applicationState {
+    let appPhase: ScenePhase = switch applicationStateProvider() {
     case .background: .background
     case .inactive: .inactive
     case .active: .active
@@ -447,15 +444,6 @@ final class AppState {
       flushDeferredViewRefreshes()
     }
   }
-
-  #if DEBUG
-    /// Optional test-only hooks for deterministic lifecycle ordering tests.
-    var scenePhaseOverride: ScenePhase?
-    var bleEnterBackgroundOverride: (@MainActor () async -> Void)?
-    var bleBecomeActiveOverride: (@MainActor () async -> Void)?
-    /// Parks power-off cleanup at the Live Activity await. Nil uses the real activity end.
-    var powerOffEndActivityOverride: (@MainActor () async -> Void)?
-  #endif
 
   // MARK: - Onboarding State
 
@@ -560,11 +548,13 @@ final class AppState {
     defaults: UserDefaults = .standard,
     injectedConnectionManager: ConnectionManager? = nil,
     injectedConnectionUI: ConnectionUIState? = nil,
-    conversationUnreadOperations: ConversationUnreadOperations = .live
+    conversationUnreadOperations: ConversationUnreadOperations = .live,
+    applicationStateProvider: @escaping @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
   ) {
     self.defaults = defaults
     self.conversationUnreadOperations = conversationUnreadOperations
     self.isPlaceholder = isPlaceholder
+    self.applicationStateProvider = applicationStateProvider
     locationService = LocationService(isInert: isPlaceholder)
     offlineMapService = OfflineMapService(isInert: isPlaceholder, defaults: defaults)
     onboarding = OnboardingState(defaults: defaults)
@@ -648,7 +638,7 @@ final class AppState {
     connectionManager.onLastConnectedDeviceCleared = { [weak self] in
       guard let self else { return }
       navigation.clearWatchlistRoot()
-      chatPrewarmRefresher?.cancelAll()
+      closedChatTailSync?.cancelAll()
       chatCoordinatorRegistry?.clear()
       refreshConversations()
       bumpServicesVersion()
@@ -822,7 +812,7 @@ final class AppState {
     hasActivatedForBluetoothRestoration = false
     removeProtectedDataObservers()
     watchlistRefreshCoordinator.shutdown()
-    chatPrewarmRefresher?.cancelAll()
+    closedChatTailSync?.cancelAll()
     cancelFreshPairingOperation()
     cancelStaleNodeCleanup()
     flushChatDrafts()
@@ -921,7 +911,7 @@ final class AppState {
     advertisementEventsTask?.cancel()
     advertisementEventsTask = nil
     cancelRxLogLiveActivitySubscription()
-    chatPrewarmRefresher?.cancelAll()
+    closedChatTailSync?.cancelAll()
     messageEventDispatcher.cancelAll()
     if clearNavigationLinks {
       navigation.clearPendingLinks()
@@ -947,7 +937,7 @@ final class AppState {
     draftStore.clearChannelDrafts(radioID: radioID, indices: indices)
     for channelIndex in indices {
       let id = ChatConversationID.channel(radioID: radioID, channelIndex: channelIndex)
-      chatPrewarmRefresher?.cancel(for: id)
+      closedChatTailSync?.cancel(for: id)
       chatCoordinatorRegistry?.remove(for: id)
       channelSlotGenerations[id, default: 0] += 1
     }
@@ -970,7 +960,7 @@ final class AppState {
     cliToolViewModel?.reset()
     tracePathViewModel?.reset()
     nodeDiscoveryViewModel?.reset()
-    remoteAdminWorkspaces.reset()
+    remoteAdminWorkspaces.resetAllOnTerminalDisconnect()
   }
 
   /// Reuses the installed connection; a loss receipt owns disconnect cleanup.
@@ -1047,7 +1037,7 @@ final class AppState {
     }
     lastWiredDevice = (snapshot.device.id, snapshot.device.radioID)
     let radioID = snapshot.device.radioID
-    await remoteAdminWorkspaces.rebind(
+    await remoteAdminWorkspaces.rebindLiveModelsAfterInPlaceReconnect(
       radioID: radioID,
       repeaterAdminService: { [weak self] in
         guard let self, context.isCurrent(self.connectionManager) else { return nil }
@@ -1260,17 +1250,6 @@ final class AppState {
       navigation.pendingDeviceMenuTipDonation = true
     }
   }
-
-  #if DEBUG
-    /// Test helper: Overrides BLE lifecycle operations for deterministic ordering tests.
-    func setBLELifecycleOverridesForTesting(
-      enterBackground: (@MainActor () async -> Void)? = nil,
-      becomeActive: (@MainActor () async -> Void)? = nil
-    ) {
-      bleEnterBackgroundOverride = enterBackground
-      bleBecomeActiveOverride = becomeActive
-    }
-  #endif
 }
 
 // MARK: - Preview Support

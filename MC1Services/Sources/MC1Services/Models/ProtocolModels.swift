@@ -115,69 +115,6 @@ public struct BatteryInfo: Sendable, Equatable {
   }
 }
 
-public struct MeshContact: Sendable, Identifiable, Equatable {
-  public let id: String
-  public let publicKey: Data
-  public let type: ContactType
-  public let typeRawValue: UInt8
-  public let flags: ContactFlags
-  public let outPathLength: UInt8
-  public let outPath: Data
-  public let advertisedName: String
-  public let lastAdvertisement: Date
-  public let latitude: Double
-  public let longitude: Double
-  public let lastModified: Date
-
-  public var publicKeyPrefix: String {
-    publicKey.prefix(ProtocolLimits.publicKeyPrefixSize).hexString
-  }
-
-  public var isFloodPath: Bool {
-    outPathLength == ProtocolLimits.floodPathSentinel
-  }
-
-  public var pathHashSize: Int {
-    decodePathLen(outPathLength)?.hashSize ?? 1
-  }
-
-  public var pathHopCount: Int {
-    decodePathLen(outPathLength)?.hopCount ?? 0
-  }
-
-  public var pathByteLength: Int {
-    decodePathLen(outPathLength)?.byteLength ?? 0
-  }
-
-  public init(
-    id: String,
-    publicKey: Data,
-    type: ContactType,
-    typeRawValue: UInt8? = nil,
-    flags: ContactFlags,
-    outPathLength: UInt8,
-    outPath: Data,
-    advertisedName: String,
-    lastAdvertisement: Date,
-    latitude: Double,
-    longitude: Double,
-    lastModified: Date
-  ) {
-    self.id = id
-    self.publicKey = publicKey
-    self.type = type
-    self.typeRawValue = typeRawValue ?? type.rawValue
-    self.flags = flags
-    self.outPathLength = outPathLength
-    self.outPath = outPath
-    self.advertisedName = advertisedName
-    self.lastAdvertisement = lastAdvertisement
-    self.latitude = latitude
-    self.longitude = longitude
-    self.lastModified = lastModified
-  }
-}
-
 public struct OwnerInfoResponse: Sendable, Equatable {
   public let firmwareVersion: String
   public let nodeName: String
@@ -284,16 +221,6 @@ public struct AutoAddConfig: Sendable, Equatable {
   }
 }
 
-public struct FrequencyRange: Sendable, Equatable {
-  public let lowerKHz: UInt32
-  public let upperKHz: UInt32
-
-  public init(lowerKHz: UInt32, upperKHz: UInt32) {
-    self.lowerKHz = lowerKHz
-    self.upperKHz = upperKHz
-  }
-}
-
 public struct DiscoverResponse: Sendable, Equatable {
   public let nodeType: UInt8
   public let snrIn: Double
@@ -336,6 +263,16 @@ public struct TraceInfo: Sendable, Equatable {
     self.pathLength = pathLength
     self.path = path
   }
+}
+
+public enum TraceExecutionMode: Sendable, Equatable {
+  case pathTrace
+  case zeroHopPing
+}
+
+public enum TraceExecutionResult: Sendable, Equatable {
+  case traceData(trace: TraceInfo, roundTripMs: Int)
+  case snrObserved(tag: UInt32, localSnr: Double, remoteSnr: Double?, roundTripMs: Int)
 }
 
 public struct TraceNode: Sendable, Equatable {
@@ -421,34 +358,6 @@ public struct MessageSentInfo: Sendable, Equatable {
     self.route = route
     self.expectedAck = expectedAck
     self.suggestedTimeoutMs = suggestedTimeoutMs
-  }
-}
-
-public struct ContactMessage: Sendable, Equatable {
-  public let senderPublicKeyPrefix: Data
-  public let pathLength: UInt8
-  public let textType: UInt8
-  public let senderTimestamp: Date
-  public let signature: Data?
-  public let text: String
-  public let snr: Double?
-
-  public init(
-    senderPublicKeyPrefix: Data,
-    pathLength: UInt8,
-    textType: UInt8,
-    senderTimestamp: Date,
-    signature: Data?,
-    text: String,
-    snr: Double?
-  ) {
-    self.senderPublicKeyPrefix = senderPublicKeyPrefix
-    self.pathLength = pathLength
-    self.textType = textType
-    self.senderTimestamp = senderTimestamp
-    self.signature = signature
-    self.text = text
-    self.snr = snr
   }
 }
 

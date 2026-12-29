@@ -7,6 +7,8 @@ import uniffi.mc1_ffi.parseCliResponse
 import uniffi.meshcore.CliResponse
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import uniffi.mc1_app.ParsedDefaultScope as FfiParsedDefaultScope
+import uniffi.mc1_ffi.parseDefaultScopeReply as ffiParseDefaultScopeReply
 
 sealed interface RegionOpResult {
     data object Applied : RegionOpResult
@@ -185,10 +187,10 @@ class RepeaterSettingsController(
         isLoadingDefaultScope = true
         try {
             val reply = sendRawCommand("region default", RepeaterCliTransport.REGION_FETCH_TIMEOUT)
-            parseDefaultScopeReply(reply)?.let { parsed ->
+            ffiParseDefaultScopeReply(reply)?.let { parsed ->
                 defaultScopeName = when (parsed) {
-                    ParsedDefaultScope.Cleared -> null
-                    is ParsedDefaultScope.Named -> parsed.name
+                    FfiParsedDefaultScope.Cleared -> null
+                    is FfiParsedDefaultScope.Named -> parsed.name
                 }
                 defaultScopeLoaded = true
             }
@@ -353,24 +355,7 @@ internal class RepeaterCliTransport(private val sendCommand: suspend (command: S
 
 private fun repeatCommand(enabled: Boolean): String = if (enabled) "set repeat on" else "set repeat off"
 
-private const val DEFAULT_SCOPE_REPLY_MARKER: String = "default scope is"
 private const val DEFAULT_SCOPE_SET_REPLY_MARKER: String = "default scope is now"
-
-private fun parseDefaultScopeReply(response: String): ParsedDefaultScope? {
-    val last = response.split('\n').map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: return null
-    var line = last
-    if (line.startsWith(">")) line = line.drop(1).trim()
-    return scopeFromReplyLine(line)
-}
-
-private fun scopeFromReplyLine(line: String): ParsedDefaultScope? {
-    if (!line.contains(DEFAULT_SCOPE_REPLY_MARKER, ignoreCase = true)) return null
-    val lastToken = line.split(' ').lastOrNull { it.isNotEmpty() } ?: return null
-    return when (lastToken) {
-        FIRMWARE_NULL_TOKEN, WILDCARD_REGION_NAME -> ParsedDefaultScope.Cleared
-        else -> ParsedDefaultScope.Named(lastToken)
-    }
-}
 
 private fun insertAddedRegion(
     regions: List<RepeaterRegionEntry>,

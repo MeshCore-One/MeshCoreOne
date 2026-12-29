@@ -4,7 +4,7 @@ import SwiftUI
 struct RoomConversationRow: View {
   @Environment(\.appState) private var appState
   let session: RemoteNodeSessionDTO
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   var referenceDate: Date?
 
   var body: some View {

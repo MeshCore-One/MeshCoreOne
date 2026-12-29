@@ -3,9 +3,9 @@ import MC1Services
 
 extension ChatViewModel {
   func enqueueChannel(_ envelope: ChannelMessageEnvelope) async throws {
-    guard let queue = chatSendQueueServiceProvider() else {
-      throw ChatSendQueueServiceError.notConnected
+    guard let messageService else {
+      throw MessageServiceError.notConnected
     }
-    try await queue.enqueueChannel(envelope)
+    try await messageService.enqueueChannel(envelope)
   }
 }

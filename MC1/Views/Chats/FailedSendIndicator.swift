@@ -30,7 +30,7 @@ struct FailedSendIndicator: View {
 
 /// Fixture list for canvas / simulator preview of the failed-send row badge.
 private struct FailedSendIndicatorPreviewList: View {
-  @State private var viewModel: ChatViewModel
+  @State private var viewModel: ConversationListViewModel
   private let alice: ContactDTO
   private let bob: ContactDTO
   private let channel: ChannelDTO
@@ -105,7 +105,7 @@ private struct FailedSendIndicatorPreviewList: View {
       unreadCount: 1,
       lastMessageDate: now.addingTimeInterval(-3600)
     )
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.failedSendConversationIDs = [alice.id, channel.id, room.id]
     viewModel.lastMessageCache = [
       alice.id: Self.previewMessage(

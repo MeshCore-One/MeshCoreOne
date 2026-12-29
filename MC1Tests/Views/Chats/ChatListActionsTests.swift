@@ -1,5 +1,6 @@
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import SwiftUI
 import Testing
 
@@ -34,7 +35,7 @@ struct ChatListActionsPendingNavigationTests {
     }
     let session = makeRoomSession()
     try await appState.connectionManager.persistenceStore.saveRemoteNodeSessionDTO(session)
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(
       dataStore: { appState.connectionManager.persistenceStore },
       currentRadioID: { session.radioID }
@@ -70,7 +71,7 @@ struct ChatListActionsPendingNavigationTests {
     roomToAuthenticate: Binding<RemoteNodeSessionDTO?> = .constant(nil)
   ) -> ChatListActions {
     ChatListActions(
-      viewModel: ChatViewModel(),
+      viewModel: ConversationListViewModel(),
       appState: appState,
       roomToDelete: .constant(nil),
       showRoomDeleteAlert: .constant(false),

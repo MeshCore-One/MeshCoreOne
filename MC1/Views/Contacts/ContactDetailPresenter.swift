@@ -56,10 +56,10 @@ struct ContactDetailPresenter: ViewModifier {
         )
       }
       .sheet(isPresented: pathBinding(\.showingPathEditor, fallback: false), onDismiss: {
-        guard let state, state.hasPresentationOwnership else { return }
+        guard let state, state.isStillPresentedRoute else { return }
         state.pathViewModel.insertionIntent = nil
       }) {
-        if let state, state.hasPresentationOwnership {
+        if let state, state.isStillPresentedRoute {
           PathEditingSheet(viewModel: state.pathViewModel, contact: state.currentContact)
         }
       }
@@ -81,7 +81,7 @@ struct ContactDetailPresenter: ViewModifier {
         activeSheet(active)
       }
       .sheet(isPresented: binding(\.showQRShareSheet, fallback: false)) {
-        if let state, state.hasPresentationOwnership {
+        if let state, state.isStillPresentedRoute {
           ContactQRShareSheet(
             contactName: state.currentContact.name,
             publicKey: state.currentContact.publicKey,
@@ -92,18 +92,18 @@ struct ContactDetailPresenter: ViewModifier {
         }
       }
       .sheet(isPresented: binding(\.showFullMap, fallback: false)) {
-        if let state, state.hasPresentationOwnership { ContactFullMapView(contact: state.currentContact) }
+        if let state, state.isStillPresentedRoute { ContactFullMapView(contact: state.currentContact) }
       }
   }
 
   private func binding<Value>(_ keyPath: ReferenceWritableKeyPath<ContactDetailState, Value>, fallback: Value) -> Binding<Value> {
     Binding(
       get: {
-        guard let state, state.hasPresentationOwnership else { return fallback }
+        guard let state, state.isStillPresentedRoute else { return fallback }
         return state[keyPath: keyPath]
       },
       set: { value in
-        guard let state, state.hasPresentationOwnership else { return }
+        guard let state, state.isStillPresentedRoute else { return }
         state[keyPath: keyPath] = value
       }
     )
@@ -115,11 +115,11 @@ struct ContactDetailPresenter: ViewModifier {
   ) -> Binding<Value> {
     Binding(
       get: {
-        guard let state, state.hasPresentationOwnership else { return fallback }
+        guard let state, state.isStillPresentedRoute else { return fallback }
         return state.pathViewModel[keyPath: keyPath]
       },
       set: { value in
-        guard let state, state.hasPresentationOwnership else { return }
+        guard let state, state.isStillPresentedRoute else { return }
         state.pathViewModel[keyPath: keyPath] = value
       }
     )
@@ -128,12 +128,12 @@ struct ContactDetailPresenter: ViewModifier {
   private var pathErrorPresented: Binding<Bool> {
     Binding(
       get: {
-        state?.hasPresentationOwnership == true
+        state?.isStillPresentedRoute == true
           && state?.pathViewModel.showingPathEditor == false
           && state?.pathViewModel.errorMessage != nil
       },
       set: { presented in
-        guard !presented, let state, state.hasPresentationOwnership else { return }
+        guard !presented, let state, state.isStillPresentedRoute else { return }
         state.pathViewModel.errorMessage = nil
       }
     )

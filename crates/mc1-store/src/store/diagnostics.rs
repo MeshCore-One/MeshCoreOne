@@ -12,7 +12,7 @@ use crate::store::{
     reactions::is_incoming_channel_datagram,
 };
 use mc1_codecs::grapheme::truncate_graphemes;
-use meshcore::{PayloadType, RouteType, calculate_packet_hash, encode_hex_lower as hex_lower};
+use meshcore::{PayloadType, RouteType};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +102,9 @@ pub(crate) const RX_LOG_FETCH_WINDOW_SQL: &str = rx_log_sql!(
 );
 pub(crate) const RX_LOG_FETCH_DECRYPT_STATUS_SQL: &str =
     rx_log_sql!("WHERE radio_id = ?1 AND decrypt_status = ?2 ORDER BY received_at ASC;");
+pub(crate) const RX_LOG_FETCH_UNDECODED_DECRYPT_STATUS_SQL: &str = rx_log_sql!(
+    "WHERE radio_id = ?1 AND decrypt_status = ?2 AND decoded_text IS NULL AND datagram_data IS NULL ORDER BY received_at ASC;"
+);
 pub(crate) const RX_LOG_FETCH_TRANSPORT_CODE_SQL: &str = rx_log_sql!(
     "WHERE radio_id = ?1 AND route_type IN (0, 1) AND transport_code IS NOT NULL ORDER BY received_at DESC LIMIT ?2;"
 );
@@ -122,14 +125,6 @@ pub struct RxLogRegionUpdate {
     pub id: UuidBytes,
     pub region_scope: Option<String>,
     pub region_scope_matches: Vec<String>,
-}
-
-pub fn compute_packet_hash(payload_type_bits: u8, path_len: u8, packet_payload: &[u8]) -> String {
-    hex_lower(&calculate_packet_hash(
-        payload_type_bits,
-        path_len,
-        packet_payload,
-    ))
 }
 
 fn map_rx_log_row(row: &Row<'_>) -> Result<RxLogEntryDto, StorageError> {
@@ -170,7 +165,7 @@ impl SqliteStore {
     pub fn save_rx_log_entry(&self, entry: RxLogEntryDto) -> Result<(), StorageError> {
         check_finite(entry.received_at, "received_at")?;
         check_opt_finite(entry.snr, "snr")?;
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
             rx_log_inserts,
@@ -241,19 +236,8 @@ impl SqliteStore {
         })
     }
 
-    pub fn count_rx_log_entries(&self, radio_id: UuidBytes) -> Result<usize, StorageError> {
-        self.with_read(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM rx_log_entries WHERE radio_id = ?1;",
-                [&radio_id[..]],
-                |r| r.get(0),
-            )?;
-            Ok(count.max(0) as usize)
-        })
-    }
-
     pub fn clear_rx_log_entries(&self, radio_id: UuidBytes) -> Result<(), StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let tx = writer
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -346,6 +330,20 @@ impl SqliteStore {
             query_rx_rows(
                 conn,
                 RX_LOG_FETCH_DECRYPT_STATUS_SQL,
+                params![&radio_id[..], status],
+            )
+        })
+    }
+
+    pub fn fetch_undecoded_entries_by_decrypt_status(
+        &self,
+        radio_id: UuidBytes,
+        status: i64,
+    ) -> Result<Vec<RxLogEntryDto>, StorageError> {
+        self.with_read(|conn| {
+            query_rx_rows(
+                conn,
+                RX_LOG_FETCH_UNDECODED_DECRYPT_STATUS_SQL,
                 params![&radio_id[..], status],
             )
         })

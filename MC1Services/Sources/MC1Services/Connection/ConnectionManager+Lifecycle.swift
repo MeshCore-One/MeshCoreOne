@@ -101,7 +101,7 @@ public extension ConnectionManager {
   }
 
   private func performActivate() async {
-    persistenceStore.loadTextRules()
+    await persistenceStore.loadTextRules()
     if let host = rustHost {
       await pushRuntimePreferences(to: host, force: true)
     }
@@ -152,7 +152,7 @@ public extension ConnectionManager {
       if let lastDeviceID = lastConnectedDeviceID,
          lastDeviceID == MockDataProvider.simulatorDeviceID {
         logger.info("Simulator: auto-reconnecting to mock device")
-        connectionIntent = .wantsConnection()
+        connectionIntent = .wantsConnection
         do {
           try await simulatorConnect()
         } catch {
@@ -184,7 +184,7 @@ public extension ConnectionManager {
       // Auto-reconnect to last device if available
       if let lastDeviceID = lastConnectedDeviceID {
         logger.info("Attempting auto-reconnect to last device: \(lastDeviceID)")
-        connectionIntent = .wantsConnection()
+        connectionIntent = .wantsConnection
         let device = try? await persistenceStore.fetchDevice(id: lastDeviceID)
         guard desiredRequest?.id == activationRequestID else { return }
         await reconnectLastUsedTransport(device: device, lastDeviceID: lastDeviceID)

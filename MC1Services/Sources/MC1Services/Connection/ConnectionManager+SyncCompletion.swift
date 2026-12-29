@@ -57,6 +57,20 @@ extension ConnectionManager {
 
   @MainActor
   final class PendingEstablishment {
+    enum HandshakeOutcome {
+      case resolved(UUID)
+      case disconnected
+      case streamEnded
+      case awaiting
+    }
+
+    enum PostPublishOutcome {
+      case disconnected
+      case streamEnded
+      case settled(didObserveReady: Bool, didObserveSyncExhausted: Bool)
+      case awaiting
+    }
+
     let rustGeneration: UInt64
     var resolvedRadioID: UUID?
     var didObserveReady = false
@@ -66,6 +80,25 @@ extension ConnectionManager {
     var lastSyncSummary: (radioID: UUID, summary: SyncResult)?
     var didStreamEnd = false
     private let signalWaiter = GenerationSignalWaiter()
+
+    var handshakeOutcome: HandshakeOutcome {
+      if let resolvedRadioID { return .resolved(resolvedRadioID) }
+      if didObserveDisconnected { return .disconnected }
+      if didStreamEnd { return .streamEnded }
+      return .awaiting
+    }
+
+    var postPublishOutcome: PostPublishOutcome {
+      if didObserveDisconnected { return .disconnected }
+      if didObserveReady || didObserveSyncExhausted || syncDeferredInBackground {
+        return .settled(
+          didObserveReady: didObserveReady,
+          didObserveSyncExhausted: didObserveSyncExhausted
+        )
+      }
+      if didStreamEnd { return .streamEnded }
+      return .awaiting
+    }
 
     init(rustGeneration: UInt64) {
       self.rustGeneration = rustGeneration
@@ -210,10 +243,11 @@ extension ConnectionManager {
 
     case let .radioEraseDeferred(rawRadioID):
       guard let radioID = UUID(ffiBytes: rawRadioID),
-            radioEraseTasks[radioID] == nil else { return }
+            radioEraseTasks[radioID] == nil,
+            radioEraseTargets[radioID] == nil else { return }
       let pending = await (try? persistenceStore.fetchPendingRadioErases())?
         .first(where: { $0.radioID == radioID })
-      guard radioEraseTasks[radioID] == nil else { return }
+      guard radioEraseTasks[radioID] == nil, radioEraseTargets[radioID] == nil else { return }
       if let pending {
         radioCleanup[radioID] = .init(target: pending, state: .failed)
       }
@@ -400,8 +434,7 @@ extension ConnectionManager {
     let barrier = beginOwnedRetirement(
       previousRequest: desiredRequest,
       phase: .disconnected,
-      closePhysical: true,
-      retainMembership: true
+      closePhysical: true
     )
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }
@@ -479,10 +512,6 @@ extension ConnectionManager {
     guard let newDevice = resolvedDevice,
           installedLink === current,
           owns(current) else { return }
-
-    if newDevice.radioID != current.device.radioID, membershipBatch?.radioID != newDevice.radioID {
-      membershipBatch = nil
-    }
 
     let newServices: ServiceContainer
     do {

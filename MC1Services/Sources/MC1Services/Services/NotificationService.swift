@@ -105,19 +105,6 @@ public final class NotificationService {
   /// Pending badge update task (for debouncing rapid updates)
   private var pendingBadgeUpdate: Task<Void, Never>?
 
-  /// Stored draft messages for contacts (keyed by contactID string).
-  /// Used when quick reply fails due to disconnection.
-  ///
-  /// - Important: Drafts are stored in-memory ONLY and will be LOST if:
-  ///   - The app is force quit by the user
-  ///   - The app is terminated by iOS due to memory pressure
-  ///   - The device is restarted
-  ///
-  /// Drafts persist until consumed via `consumeDraft(for:)` or until the app
-  /// terminates. If disk persistence is needed in the future, consider SwiftData
-  /// storage with appropriate cleanup policies.
-  @MainActor private var pendingDrafts: [String: String] = [:]
-
   // MARK: - Initialization
 
   public convenience init() {
@@ -236,20 +223,14 @@ public final class NotificationService {
     ]
     content.threadIdentifier = contactID.uuidString
 
-    // Use current badge count (will be updated after posting)
-    if preferences.badgeEnabled {
-      content.badge = NSNumber(value: badgeCount + 1)
-    }
-
     let request = UNNotificationRequest(
       identifier: messageID.uuidString,
       content: content,
       trigger: nil
     )
 
-    // Post notification immediately - don't block on badge calculation
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
@@ -288,20 +269,14 @@ public final class NotificationService {
     ]
     content.threadIdentifier = "channel-\(radioID.uuidString)-\(channelIndex)"
 
-    // Use current badge count (will be updated after posting)
-    if preferences.badgeEnabled {
-      content.badge = NSNumber(value: badgeCount + 1)
-    }
-
     let request = UNNotificationRequest(
       identifier: messageID.uuidString,
       content: content,
       trigger: nil
     )
 
-    // Post notification immediately
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
@@ -338,10 +313,6 @@ public final class NotificationService {
     ]
     content.threadIdentifier = "room-\(sessionID.uuidString)"
 
-    if preferences.badgeEnabled {
-      content.badge = NSNumber(value: badgeCount + 1)
-    }
-
     let request = UNNotificationRequest(
       identifier: messageID.uuidString,
       content: content,
@@ -350,7 +321,7 @@ public final class NotificationService {
 
     guard scope?.isCurrent != false else { return }
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
@@ -401,7 +372,7 @@ public final class NotificationService {
     )
 
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
@@ -472,7 +443,7 @@ public final class NotificationService {
     )
 
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
@@ -521,14 +492,6 @@ public final class NotificationService {
     }
   }
 
-  #if DEBUG
-    public func setAuthorizedForTesting(_ authorized: Bool) {
-      isAuthorized = authorized
-      authorizationStatus = authorized ? .authorized : .denied
-    }
-  #endif
-
-  /// Posts a notification that a quick reply failed to send.
   public func postQuickReplyFailedNotification(
     contactName: String,
     contactID: UUID
@@ -540,13 +503,12 @@ public final class NotificationService {
       stringProvider: stringProvider
     )
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
   }
 
-  /// Posts a notification that a channel quick reply failed to send.
   public func postChannelQuickReplyFailedNotification(
     channelName: String,
     radioID: UUID,
@@ -560,37 +522,10 @@ public final class NotificationService {
       stringProvider: stringProvider
     )
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       logger.warning("Failed to post notification: \(error.localizedDescription)")
     }
-  }
-
-  // MARK: - Draft Message Storage
-
-  /// Saves a draft message for a contact when quick reply fails.
-  ///
-  /// - Important: Draft is stored in-memory only and will be lost if app is force quit.
-  ///
-  /// - Parameters:
-  ///   - contactID: The UUID of the contact
-  ///   - text: The draft message text to save
-  @MainActor public func saveDraft(for contactID: UUID, text: String) {
-    pendingDrafts[contactID.uuidString] = text
-  }
-
-  /// Retrieves and removes a draft message for a contact.
-  ///
-  /// The draft is removed from storage after retrieval (consumed).
-  /// Returns `nil` if no draft exists for the contact.
-  ///
-  /// - Parameter contactID: The UUID of the contact
-  /// - Returns: The draft text if one exists, otherwise `nil`
-  @MainActor public func consumeDraft(for contactID: UUID) -> String? {
-    let key = contactID.uuidString
-    guard let draft = pendingDrafts[key] else { return nil }
-    pendingDrafts.removeValue(forKey: key)
-    return draft
   }
 
   // MARK: - Badge Management Methods

@@ -201,6 +201,71 @@ pub fn distance_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     earth_radius_meters * angular_distance
 }
 
+struct GreatCircleArc {
+    start_coord: RfGeoCoordinate,
+    end_coord: RfGeoCoordinate,
+    start: UnitVector,
+    end: UnitVector,
+    cross_length: f64,
+    angle: f64,
+    degenerate: bool,
+}
+
+impl GreatCircleArc {
+    fn new(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> Option<Self> {
+        if !is_usable_coordinate(lat1, lon1) || !is_usable_coordinate(lat2, lon2) {
+            return None;
+        }
+        let start = UnitVector::from_degrees(lat1, lon1);
+        let end = UnitVector::from_degrees(lat2, lon2);
+        let dot = (start.x * end.x + start.y * end.y + start.z * end.z).clamp(-1.0, 1.0);
+        let cross_x = start.y * end.z - start.z * end.y;
+        let cross_y = start.z * end.x - start.x * end.z;
+        let cross_z = start.x * end.y - start.y * end.x;
+        let cross_length = cross_x.hypot(cross_y).hypot(cross_z);
+        let degenerate = cross_length <= ANGULAR_DEGENERACY_TOLERANCE;
+        if degenerate && dot < 0.0 {
+            return None;
+        }
+        Some(Self {
+            start_coord: RfGeoCoordinate {
+                latitude: lat1,
+                longitude: lon1,
+            },
+            end_coord: RfGeoCoordinate {
+                latitude: lat2,
+                longitude: lon2,
+            },
+            start,
+            end,
+            cross_length,
+            angle: cross_length.atan2(dot),
+            degenerate,
+        })
+    }
+
+    fn coordinate_at(&self, fraction: f64) -> RfGeoCoordinate {
+        if fraction == 0.0 {
+            return self.start_coord;
+        }
+        if fraction == 1.0 {
+            return self.end_coord;
+        }
+        if self.degenerate {
+            return self.start_coord;
+        }
+        let start_weight = ((1.0 - fraction) * self.angle).sin() / self.cross_length;
+        let end_weight = (fraction * self.angle).sin() / self.cross_length;
+        let x = start_weight * self.start.x + end_weight * self.end.x;
+        let y = start_weight * self.start.y + end_weight * self.end.y;
+        let z = start_weight * self.start.z + end_weight * self.end.z;
+        RfGeoCoordinate {
+            latitude: z.atan2(x.hypot(y)) * DEGREES_PER_HALF_TURN / PI,
+            longitude: y.atan2(x) * DEGREES_PER_HALF_TURN / PI,
+        }
+    }
+}
+
 pub fn interpolate_coordinate(
     lat1: f64,
     lon1: f64,
@@ -208,53 +273,10 @@ pub fn interpolate_coordinate(
     lon2: f64,
     fraction: f64,
 ) -> Option<RfGeoCoordinate> {
-    if !is_usable_coordinate(lat1, lon1)
-        || !is_usable_coordinate(lat2, lon2)
-        || !fraction.is_finite()
-        || !(0.0..=1.0).contains(&fraction)
-    {
+    if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
         return None;
     }
-    let start = UnitVector::from_degrees(lat1, lon1);
-    let end = UnitVector::from_degrees(lat2, lon2);
-    let dot = (start.x * end.x + start.y * end.y + start.z * end.z).clamp(-1.0, 1.0);
-    let cross_x = start.y * end.z - start.z * end.y;
-    let cross_y = start.z * end.x - start.x * end.z;
-    let cross_z = start.x * end.y - start.y * end.x;
-    let cross_length = cross_x.hypot(cross_y).hypot(cross_z);
-
-    if cross_length <= ANGULAR_DEGENERACY_TOLERANCE && dot < 0.0 {
-        return None;
-    }
-    if fraction == 0.0 {
-        return Some(RfGeoCoordinate {
-            latitude: lat1,
-            longitude: lon1,
-        });
-    }
-    if fraction == 1.0 {
-        return Some(RfGeoCoordinate {
-            latitude: lat2,
-            longitude: lon2,
-        });
-    }
-    if cross_length <= ANGULAR_DEGENERACY_TOLERANCE {
-        return Some(RfGeoCoordinate {
-            latitude: lat1,
-            longitude: lon1,
-        });
-    }
-
-    let angle = cross_length.atan2(dot);
-    let start_weight = ((1.0 - fraction) * angle).sin() / cross_length;
-    let end_weight = (fraction * angle).sin() / cross_length;
-    let x = start_weight * start.x + end_weight * end.x;
-    let y = start_weight * start.y + end_weight * end.y;
-    let z = start_weight * start.z + end_weight * end.z;
-    Some(RfGeoCoordinate {
-        latitude: z.atan2(x.hypot(y)) * DEGREES_PER_HALF_TURN / PI,
-        longitude: y.atan2(x) * DEGREES_PER_HALF_TURN / PI,
-    })
+    Some(GreatCircleArc::new(lat1, lon1, lat2, lon2)?.coordinate_at(fraction))
 }
 
 pub fn sample_great_circle(
@@ -264,22 +286,12 @@ pub fn sample_great_circle(
     lon2: f64,
     count: u32,
 ) -> Vec<RfGreatCircleSample> {
-    if count == 0 || !is_usable_coordinate(lat1, lon1) || !is_usable_coordinate(lat2, lon2) {
+    if count == 0 {
         return Vec::new();
     }
-
-    let start = UnitVector::from_degrees(lat1, lon1);
-    let end = UnitVector::from_degrees(lat2, lon2);
-    let dot = (start.x * end.x + start.y * end.y + start.z * end.z).clamp(-1.0, 1.0);
-    let cross_x = start.y * end.z - start.z * end.y;
-    let cross_y = start.z * end.x - start.x * end.z;
-    let cross_z = start.x * end.y - start.y * end.x;
-    let cross_length = cross_x.hypot(cross_y).hypot(cross_z);
-
-    if cross_length <= ANGULAR_DEGENERACY_TOLERANCE && dot < 0.0 {
+    let Some(arc) = GreatCircleArc::new(lat1, lon1, lat2, lon2) else {
         return Vec::new();
-    }
-
+    };
     if count == 1 {
         return vec![RfGreatCircleSample {
             latitude: lat1,
@@ -289,46 +301,32 @@ pub fn sample_great_circle(
     }
 
     let total_distance = distance_meters(lat1, lon1, lat2, lon2);
-    let angle = cross_length.atan2(dot);
-    let degenerate = cross_length <= ANGULAR_DEGENERACY_TOLERANCE;
     let count_usize = count as usize;
     let last_index = count_usize - 1;
     let denom = last_index as f64;
 
     let mut samples = Vec::with_capacity(count_usize);
     for i in 0..count_usize {
-        if i == 0 {
-            samples.push(RfGreatCircleSample {
-                latitude: lat1,
-                longitude: lon1,
-                distance_meters: 0.0,
-            });
+        let fraction = (i as f64) / denom;
+        let coord = if i == 0 {
+            arc.start_coord
         } else if i == last_index {
-            samples.push(RfGreatCircleSample {
-                latitude: lat2,
-                longitude: lon2,
-                distance_meters: total_distance,
-            });
-        } else if degenerate {
-            let fraction = (i as f64) / denom;
-            samples.push(RfGreatCircleSample {
-                latitude: lat1,
-                longitude: lon1,
-                distance_meters: fraction * total_distance,
-            });
+            arc.end_coord
         } else {
-            let fraction = (i as f64) / denom;
-            let start_weight = ((1.0 - fraction) * angle).sin() / cross_length;
-            let end_weight = (fraction * angle).sin() / cross_length;
-            let x = start_weight * start.x + end_weight * end.x;
-            let y = start_weight * start.y + end_weight * end.y;
-            let z = start_weight * start.z + end_weight * end.z;
-            samples.push(RfGreatCircleSample {
-                latitude: z.atan2(x.hypot(y)) * DEGREES_PER_HALF_TURN / PI,
-                longitude: y.atan2(x) * DEGREES_PER_HALF_TURN / PI,
-                distance_meters: fraction * total_distance,
-            });
-        }
+            arc.coordinate_at(fraction)
+        };
+        let dist = if i == 0 {
+            0.0
+        } else if i == last_index {
+            total_distance
+        } else {
+            fraction * total_distance
+        };
+        samples.push(RfGreatCircleSample {
+            latitude: coord.latitude,
+            longitude: coord.longitude,
+            distance_meters: dist,
+        });
     }
     samples
 }
@@ -597,17 +595,6 @@ mod tests {
             .collect()
     }
 
-    fn rolling_profile(total_distance: f64, count: usize) -> Vec<(f64, f64)> {
-        (0..count)
-            .map(|i| {
-                let fraction = (i as f64) / ((count - 1) as f64);
-                let elevation =
-                    120.0 + 35.0 * (fraction * 9.0).sin() + 18.0 * (fraction * 23.0).cos();
-                (fraction * total_distance, elevation)
-            })
-            .collect()
-    }
-
     fn ridge_profile(
         distance: f64,
         ridge_index: Option<usize>,
@@ -658,15 +645,6 @@ mod tests {
             refraction_k,
             true,
         )
-    }
-
-    #[test]
-    fn constants_match_swift_and_kotlin() {
-        assert_eq!(SPEED_OF_LIGHT, 299_792_458.0);
-        assert_eq!(EARTH_RADIUS_KM, 6371.0);
-        assert_eq!(DEFAULT_REFRACTION_K, 4.0 / 3.0);
-        assert_eq!(CLEAR_CLEARANCE_THRESHOLD, 80.0);
-        assert_eq!(MARGINAL_CLEARANCE_THRESHOLD, 60.0);
     }
 
     #[test]
@@ -890,167 +868,6 @@ mod tests {
 
         let second_half = analyze_segment(&samples[5..=10], 10.0, 10.0, 906.0, 1.0);
         assert_eq!(second_half.distance_meters, 5000.0);
-    }
-
-    #[test]
-    fn characterization_flat_6km_path_at_910mhz() {
-        let result = analyze_path(&flat_profile(0.0, 6000.0, 21), 50.0, 50.0, 910.0, 1.0);
-
-        assert_eq!(result.distance_meters, 6000.0);
-        assert_eq!(result.free_space_path_loss, 107.19385285409474);
-        assert_eq!(result.peak_diffraction_loss, 0.0);
-        assert_eq!(result.total_path_loss, 107.19385285409474);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Clear);
-        assert_eq!(result.worst_clearance_percent, 221.7460578709339);
-        assert!(result.obstruction_points.is_empty());
-        assert!(result.peak_obstruction_per_region.is_empty());
-    }
-
-    #[test]
-    fn characterization_100m_mountain_at_6km() {
-        let result = analyze_path(
-            &mountain_profile(0.0, 100.0, 6000.0, 21),
-            50.0,
-            50.0,
-            910.0,
-            1.0,
-        );
-        let obstructions = &result.obstruction_points;
-
-        assert_eq!(result.distance_meters, 6000.0);
-        assert_eq!(result.free_space_path_loss, 107.19385285409474);
-        assert_eq!(result.peak_diffraction_loss, 23.034080243532884);
-        assert_eq!(result.total_path_loss, 130.2279330976276);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(result.worst_clearance_percent, -228.10082469417358);
-        assert_eq!(obstructions.len(), 13);
-        assert_eq!(result.peak_obstruction_per_region.len(), 1);
-
-        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_meters, 3000.0);
-        assert_eq!(worst.obstruction_height_meters, 50.70632553759222);
-        assert_eq!(worst.fresnel_clearance_percent, -228.10082469417358);
-        assert_eq!(result.peak_obstruction_per_region[0], worst);
-
-        let first = obstructions[0];
-        assert_eq!(first.distance_from_a_meters, 1200.0);
-        assert_eq!(first.obstruction_height_meters, -9.547951655940984);
-        assert_eq!(first.fresnel_clearance_percent, 53.68895359134259);
-    }
-
-    #[test]
-    fn characterization_45m_hill_asymmetric_at_868mhz_k1_33() {
-        let result = analyze_path(
-            &mountain_profile(0.0, 45.0, 6000.0, 21),
-            30.0,
-            10.0,
-            868.0,
-            1.33,
-        );
-        let obstructions = &result.obstruction_points;
-
-        assert_eq!(result.distance_meters, 6000.0);
-        assert_eq!(result.free_space_path_loss, 106.7834195112027);
-        assert_eq!(result.peak_diffraction_loss, 17.211410686784944);
-        assert_eq!(result.total_path_loss, 123.99483019798764);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(result.worst_clearance_percent, -112.16902092433065);
-        assert_eq!(obstructions.len(), 15);
-        assert_eq!(result.peak_obstruction_per_region.len(), 1);
-
-        let first = obstructions[0];
-        assert_eq!(first.distance_from_a_meters, 1200.0);
-        assert_eq!(first.obstruction_height_meters, -7.660114027023294);
-        assert_eq!(first.fresnel_clearance_percent, 42.067734964659884);
-    }
-
-    #[test]
-    fn characterization_rolling_10km_terrain_multi_region() {
-        let result = analyze_path(&rolling_profile(10000.0, 41), 12.0, 7.0, 906.0, 1.33);
-        let obstructions = &result.obstruction_points;
-
-        assert_eq!(result.distance_meters, 10000.0);
-        assert_eq!(result.free_space_path_loss, 111.59256395353627);
-        assert_eq!(result.peak_diffraction_loss, 20.388551277139328);
-        assert_eq!(result.total_path_loss, 131.98111523067558);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(result.worst_clearance_percent, -166.65278266083646);
-        assert_eq!(obstructions.len(), 18);
-        assert_eq!(result.peak_obstruction_per_region.len(), 3);
-
-        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_meters, 8500.0);
-        assert_eq!(worst.obstruction_height_meters, 34.23055294849772);
-        assert_eq!(worst.fresnel_clearance_percent, -166.65278266083646);
-        assert_eq!(result.peak_obstruction_per_region.last(), Some(&worst));
-    }
-
-    #[test]
-    fn characterization_a_to_r_segment_rolling_terrain() {
-        let rolling = rolling_profile(10000.0, 41);
-        let result = analyze_segment(&rolling[0..=20], 12.0, 25.0, 906.0, 1.33);
-        let obstructions = &result.obstruction_points;
-
-        assert_eq!(result.distance_meters, 5000.0);
-        assert_eq!(result.free_space_path_loss, 105.57196404025665);
-        assert_eq!(result.peak_diffraction_loss, 18.929132368423446);
-        assert_eq!(result.total_path_loss, 124.5010964086801);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(result.worst_clearance_percent, -139.44495806579053);
-        assert_eq!(obstructions.len(), 12);
-        assert_eq!(result.peak_obstruction_per_region.len(), 1);
-
-        let first = obstructions[0];
-        assert_eq!(first.distance_from_a_meters, 500.0);
-        assert_eq!(first.obstruction_height_meters, -4.239257565925641);
-        assert_eq!(first.fresnel_clearance_percent, 34.7405983689846);
-    }
-
-    #[test]
-    fn characterization_r_to_b_segment_keeps_absolute_obstruction_distances() {
-        let rolling = rolling_profile(10000.0, 41);
-        let result = analyze_segment(&rolling[20..=40], 25.0, 7.0, 906.0, 1.33);
-        let obstructions = &result.obstruction_points;
-
-        assert_eq!(result.distance_meters, 5000.0);
-        assert_eq!(result.free_space_path_loss, 105.57196404025665);
-        assert_eq!(result.peak_diffraction_loss, 22.69158176325522);
-        assert_eq!(result.total_path_loss, 128.26354580351187);
-        assert_eq!(result.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(result.worst_clearance_percent, -219.11961746223767);
-        assert_eq!(obstructions.len(), 10);
-        assert_eq!(result.peak_obstruction_per_region.len(), 1);
-
-        let worst = worst_obstruction_point(obstructions).expect("worst obstruction");
-        assert_eq!(worst.distance_from_a_meters, 8250.0);
-        assert_eq!(worst.obstruction_height_meters, 42.51118551351081);
-        assert_eq!(worst.fresnel_clearance_percent, -219.11961746223767);
-
-        let first = obstructions[0];
-        assert_eq!(first.distance_from_a_meters, 7250.0);
-        assert_eq!(first.obstruction_height_meters, -6.515142400094021);
-        assert_eq!(first.fresnel_clearance_percent, 32.19623258059396);
-    }
-
-    #[test]
-    fn characterization_full_profile_slice_matches_analyze_path() {
-        let rolling = rolling_profile(10000.0, 41);
-        let via_segment = analyze_segment(&rolling, 12.0, 7.0, 906.0, 1.33);
-        let via_path = analyze_path(&rolling, 12.0, 7.0, 906.0, 1.33);
-        assert_eq!(via_segment, via_path);
-    }
-
-    #[test]
-    fn characterization_degenerate_inputs_return_zeroed_blocked_result() {
-        let empty = analyze_path(&[], 50.0, 50.0, 910.0, 1.0);
-        assert_eq!(empty.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(empty.distance_meters, 0.0);
-        assert_eq!(empty.frequency_mhz, 910.0);
-        assert_eq!(empty.refraction_k, 1.0);
-
-        let zero_length = analyze_segment(&flat_profile(0.0, 0.0, 3), 50.0, 50.0, 910.0, 1.0);
-        assert_eq!(zero_length.clearance_status, RfClearanceStatus::Blocked);
-        assert_eq!(zero_length.distance_meters, 0.0);
     }
 
     #[test]

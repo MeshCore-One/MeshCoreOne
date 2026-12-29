@@ -87,9 +87,11 @@ final class NoiseFloorViewModel {
 
   private let maxReadings = 200
   private let pollingInterval: Duration = .seconds(1.5)
-  #if DEBUG
-    private(set) var radioStatsReadCountForTesting = 0
-  #endif
+  private let clock: any Clock<Duration>
+
+  init(clock: (any Clock<Duration>)? = nil) {
+    self.clock = clock ?? ContinuousClock()
+  }
 
   private var servicesProvider: @MainActor () -> ServiceContainer? = { nil }
   private var services: ServiceContainer? {
@@ -139,7 +141,7 @@ final class NoiseFloorViewModel {
     while !Task.isCancelled {
       await fetchReading()
       do {
-        try await Task.sleep(for: pollingInterval)
+        try await clock.sleep(for: pollingInterval)
       } catch {
         break
       }
@@ -153,9 +155,6 @@ final class NoiseFloorViewModel {
     }
 
     do {
-      #if DEBUG
-        radioStatsReadCountForTesting += 1
-      #endif
       let stats = try await services.getStatsRadio()
       guard !Task.isCancelled else { return }
       let reading = NoiseFloorReading(

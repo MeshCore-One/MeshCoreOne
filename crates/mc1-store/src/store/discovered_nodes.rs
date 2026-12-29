@@ -7,25 +7,25 @@ use meshcore::MeshContact;
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-pub const MAX_PENDING_INBOUND_HOPS: usize = 1_000;
+pub const MAX_PRE_ADVERT_LOG_RX_HOPS: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PendingInboundHop {
+pub(crate) struct PreAdvertLogRxHop {
     pub(crate) hop_count: i64,
     pub(crate) advert_timestamp: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingHop {
+struct PreAdvertLogRxEntry {
     seq: u64,
     radio_id: UuidBytes,
     public_key: Vec<u8>,
-    hop: PendingInboundHop,
+    hop: PreAdvertLogRxHop,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct PendingInboundHops {
-    entries: VecDeque<PendingHop>,
+pub(crate) struct PreAdvertLogRxHops {
+    entries: VecDeque<PreAdvertLogRxEntry>,
     next_seq: u64,
 }
 
@@ -48,8 +48,8 @@ pub(crate) fn adopt_inbound_hop(
     None
 }
 
-impl PendingInboundHops {
-    pub(crate) fn get(&self, radio_id: UuidBytes, public_key: &[u8]) -> Option<PendingInboundHop> {
+impl PreAdvertLogRxHops {
+    pub(crate) fn get(&self, radio_id: UuidBytes, public_key: &[u8]) -> Option<PreAdvertLogRxHop> {
         self.entries
             .iter()
             .find(|e| e.radio_id == radio_id && e.public_key.as_slice() == public_key)
@@ -74,23 +74,23 @@ impl PendingInboundHops {
                 hop_count,
                 advert_timestamp,
             ) {
-                existing.hop = PendingInboundHop {
+                existing.hop = PreAdvertLogRxHop {
                     hop_count: adopted_hops,
                     advert_timestamp: adopted_ts,
                 };
             }
             return;
         }
-        while self.entries.len() >= MAX_PENDING_INBOUND_HOPS {
+        while self.entries.len() >= MAX_PRE_ADVERT_LOG_RX_HOPS {
             self.entries.pop_front();
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        self.entries.push_back(PendingHop {
+        self.entries.push_back(PreAdvertLogRxEntry {
             seq,
             radio_id,
             public_key,
-            hop: PendingInboundHop {
+            hop: PreAdvertLogRxHop {
                 hop_count,
                 advert_timestamp,
             },
@@ -146,7 +146,7 @@ pub(crate) fn insert_discovered_node_tx(
     radio_id: &UuidBytes,
     frame: &MeshContact,
     received_at: f64,
-    pending_hop: Option<PendingInboundHop>,
+    pending_hop: Option<PreAdvertLogRxHop>,
 ) -> Result<DiscoveredNodeDto, StorageError> {
     check_finite(received_at, "received_at")?;
     let dto = DiscoveredNodeDto {
@@ -183,18 +183,6 @@ pub(crate) fn enforce_discovered_node_cap_tx(
 }
 
 impl SqliteStore {
-    pub fn upsert_discovered_node(
-        &self,
-        radio_id: UuidBytes,
-        frame: &MeshContact,
-        received_at: f64,
-    ) -> Result<(DiscoveredNodeDto, bool), StorageError> {
-        let mut results = self.batch_upsert_discovered_nodes(radio_id, &[(frame, received_at)])?;
-        results
-            .pop()
-            .ok_or(StorageError::InvalidData("empty upsert"))
-    }
-
     pub fn batch_upsert_discovered_nodes(
         &self,
         radio_id: UuidBytes,
@@ -203,10 +191,10 @@ impl SqliteStore {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
 
@@ -239,7 +227,7 @@ impl SqliteStore {
         for &(frame, received_at) in entries {
             check_finite(received_at, "received_at")?;
             let pk_vec = frame.public_key.to_vec();
-            let pending = pending_inbound_hops.get(radio_id, &pk_vec);
+            let pending = pre_advert_log_rx_hops.get(radio_id, &pk_vec);
             if pending.is_some() {
                 drained_pks.push(pk_vec.clone());
             }
@@ -283,7 +271,7 @@ impl SqliteStore {
         }
         tx.commit()?;
         for pk in drained_pks {
-            pending_inbound_hops.remove(&radio_id, &pk);
+            pre_advert_log_rx_hops.remove(&radio_id, &pk);
         }
         Ok(results)
     }
@@ -295,10 +283,10 @@ impl SqliteStore {
         hop_count: i64,
         advert_timestamp: Option<u32>,
     ) -> Result<(), StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -323,7 +311,7 @@ impl SqliteStore {
             return Ok(());
         }
         drop(tx);
-        pending_inbound_hops.buffer(radio_id, public_key.to_vec(), hop_count, advert_timestamp);
+        pre_advert_log_rx_hops.buffer(radio_id, public_key.to_vec(), hop_count, advert_timestamp);
         Ok(())
     }
 
@@ -337,40 +325,15 @@ impl SqliteStore {
         self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_discovered_node_row))
     }
 
-    pub fn delete_discovered_node(&self, id: UuidBytes) -> Result<(), StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
-        let WriterState {
-            conn,
-            pending_inbound_hops,
-            ..
-        } = &mut *writer;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let meta: Option<(UuidBytes, Vec<u8>)> = tx
-            .query_row(
-                "SELECT radio_id, public_key FROM discovered_nodes WHERE id = ?1 LIMIT 1;",
-                [&id[..]],
-                |r| Ok((blob_uuid(r, 0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if meta.is_some() {
-            tx.execute("DELETE FROM discovered_nodes WHERE id = ?1;", [&id[..]])?;
-        }
-        tx.commit()?;
-        if let Some((rid, pk)) = meta {
-            pending_inbound_hops.remove(&rid, &pk);
-        }
-        Ok(())
-    }
-
     pub fn delete_discovered_node_by_public_key(
         &self,
         radio_id: UuidBytes,
         public_key: &[u8],
     ) -> Result<bool, StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -380,16 +343,16 @@ impl SqliteStore {
         )?;
         tx.commit()?;
         if changed > 0 {
-            pending_inbound_hops.remove(&radio_id, public_key);
+            pre_advert_log_rx_hops.remove(&radio_id, public_key);
         }
         Ok(changed > 0)
     }
 
     pub fn clear_discovered_nodes(&self, radio_id: UuidBytes) -> Result<(), StorageError> {
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -398,7 +361,7 @@ impl SqliteStore {
             [&radio_id[..]],
         )?;
         tx.commit()?;
-        pending_inbound_hops.clear_for_radio(&radio_id);
+        pre_advert_log_rx_hops.clear_for_radio(&radio_id);
         Ok(())
     }
 }
@@ -408,8 +371,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_inbound_hops_evicts_oldest_insertion_order_and_removes_conditionally() {
-        let mut buf = PendingInboundHops::default();
+    fn pre_advert_log_rx_hops_evicts_oldest_insertion_order_and_removes_conditionally() {
+        let mut buf = PreAdvertLogRxHops::default();
         let rid = [0x11; 16];
 
         let oldest_high_pk = vec![0xFF; 32];
@@ -417,18 +380,18 @@ mod tests {
         buf.buffer(rid, oldest_high_pk.clone(), 4, Some(10));
         buf.buffer(rid, newer_low_pk.clone(), 3, Some(11));
 
-        for i in 2..MAX_PENDING_INBOUND_HOPS {
+        for i in 2..MAX_PRE_ADVERT_LOG_RX_HOPS {
             let mut pk = vec![0x50; 32];
             pk[0..4].copy_from_slice(&(i as u32).to_be_bytes());
             buf.buffer(rid, pk, 2, Some(20 + i as u32));
         }
-        assert_eq!(buf.entries.len(), MAX_PENDING_INBOUND_HOPS);
+        assert_eq!(buf.entries.len(), MAX_PRE_ADVERT_LOG_RX_HOPS);
         assert!(buf.get(rid, &oldest_high_pk).is_some());
 
         let overflow_pk = vec![0x77; 32];
         buf.buffer(rid, overflow_pk.clone(), 1, Some(9_999));
 
-        assert_eq!(buf.entries.len(), MAX_PENDING_INBOUND_HOPS);
+        assert_eq!(buf.entries.len(), MAX_PRE_ADVERT_LOG_RX_HOPS);
         assert!(
             buf.get(rid, &oldest_high_pk).is_none(),
             "oldest entry must be evicted even when its public key is lexicographically largest"
@@ -442,17 +405,17 @@ mod tests {
         buf.buffer(rid, newer_low_pk.clone(), 1, Some(50));
         assert_eq!(
             buf.get(rid, &newer_low_pk),
-            Some(PendingInboundHop {
+            Some(PreAdvertLogRxHop {
                 hop_count: 1,
                 advert_timestamp: Some(50),
             })
         );
         buf.remove(&rid, &newer_low_pk);
         assert!(buf.get(rid, &newer_low_pk).is_none());
-        assert_eq!(buf.entries.len(), MAX_PENDING_INBOUND_HOPS - 1);
+        assert_eq!(buf.entries.len(), MAX_PRE_ADVERT_LOG_RX_HOPS - 1);
 
         buf.buffer(rid, newer_low_pk.clone(), 2, Some(60));
-        assert_eq!(buf.entries.len(), MAX_PENDING_INBOUND_HOPS);
+        assert_eq!(buf.entries.len(), MAX_PRE_ADVERT_LOG_RX_HOPS);
         assert!(buf.entries.back().unwrap().seq > buf.entries.front().unwrap().seq);
         let extra_pk = vec![0x88; 32];
         buf.buffer(rid, extra_pk.clone(), 1, Some(10_000));

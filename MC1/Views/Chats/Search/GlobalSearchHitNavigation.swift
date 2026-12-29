@@ -3,7 +3,7 @@ import MC1Services
 
 @MainActor
 enum GlobalSearchHitNavigation {
-  static func cachedConversation(for hit: GlobalMessageSearchHit, in viewModel: ChatViewModel) -> Conversation? {
+  static func cachedConversation(for hit: GlobalMessageSearchHit, in viewModel: ConversationListViewModel) -> Conversation? {
     for conversation in viewModel.allConversations {
       switch (hit.conversationKind, conversation) {
       case let (.direct, .direct(contact)) where contact.id == hit.conversationID:

@@ -16,10 +16,10 @@ struct MessageBubbleViewTests {
   @Test
   func `DM bubble path: viewModel resolves the message for its stored item`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let message = makeMessage(text: "hello dm")
-    coordinator.replaceAllForTesting([message])
+    coordinator.seedMessages([message])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -35,15 +35,15 @@ struct MessageBubbleViewTests {
   @Test
   func `Retry/failed bubble: envelope and footer capture retry state`() async throws {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let message = makeMessage(
       text: "retry me",
       status: .failed,
       retryAttempt: 2,
       maxRetryAttempts: 3
     )
-    coordinator.replaceAllForTesting([message])
+    coordinator.seedMessages([message])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 

@@ -4,7 +4,7 @@ import Foundation
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of DiscoveredNode for cross-actor transfers
-public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, Codable, RepeaterResolvable {
+public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, RepeaterResolvable {
   public let id: UUID
   /// Mutable so backup import can remap a foreign radio's nodes onto the local radioID.
   public var radioID: UUID

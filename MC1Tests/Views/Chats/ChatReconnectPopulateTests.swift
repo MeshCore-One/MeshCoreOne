@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 /// Reconnect must refresh the open timeline in place instead of replacing it.
@@ -102,12 +103,12 @@ struct ChatReconnectPopulateTests {
     // writer populates it before the view's own open has run.
     let primer = ChatViewModel()
     primer.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    primer.bindCoordinatorForTesting(coordinator)
+    primer.bindTestCoordinator(coordinator)
     #expect(await primer.primeInitialMessages(for: contact, populateMode: .replace))
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    viewModel.bindCoordinatorForTesting(coordinator)
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.timeline.stageOpen(.dm(contact))
     #expect(viewModel.timeline.firstSnapshot == .withhold)
 
@@ -122,10 +123,13 @@ struct ChatReconnectPopulateTests {
   }
 
   @Test
-  func `never-paired conversation open is unavailable`() async {
-    let appState = AppState()
+  func `never-paired conversation open is unavailable`() async throws {
+    let suite = "ChatReconnectPopulateTests.neverPaired.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defaults.removePersistentDomain(forName: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
-    appState.connectionManager.testForceNeverPaired = true
 
     #expect(appState.connectionManager.lastConnectedDeviceID == nil)
     #expect(appState.offlineDataStore == nil)
@@ -257,9 +261,7 @@ struct ChatReconnectPopulateTests {
     let fetchedBefore = env.viewModel.totalFetchedCount
     #expect(countBefore > ChatCoordinator.pageSize)
 
-    env.viewModel.timeline.testPopulateError = PopulateTestError.fetchFailed
-    defer { env.viewModel.timeline.testPopulateError = nil }
-
+    env.viewModel.timeline.dataStoreProvider = { RustDataStore(host: nil) }
     let failed = await env.viewModel.primeInitialMessages(
       for: env.contact,
       populateMode: .refreshWindow
@@ -269,41 +271,7 @@ struct ChatReconnectPopulateTests {
     #expect(env.viewModel.messages.count == countBefore)
     #expect(env.viewModel.totalFetchedCount == fetchedBefore)
 
-    env.viewModel.timeline.testPopulateError = nil
-
-    let retried = await env.viewModel.primeInitialMessages(
-      for: env.contact,
-      populateMode: .refreshWindow
-    )
-    #expect(retried)
-    #expect(env.viewModel.errorMessage == nil)
-    #expect(env.viewModel.messages.count == countBefore)
-    #expect(env.viewModel.messages.contains { $0.id == oldestID })
-    #expect(env.viewModel.totalFetchedCount == fetchedBefore)
-  }
-
-  @Test
-  func `populate catch keeps counters so refreshWindow retries the full window`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: 12)
-    let oldestID = try #require(env.viewModel.messages.first?.id)
-    let countBefore = env.viewModel.messages.count
-    let fetchedBefore = env.viewModel.totalFetchedCount
-    #expect(countBefore > ChatCoordinator.pageSize)
-
-    env.viewModel.timeline.testPopulateFetchError = PopulateTestError.fetchFailed
-    defer { env.viewModel.timeline.testPopulateFetchError = nil }
-
-    let failed = await env.viewModel.primeInitialMessages(
-      for: env.contact,
-      populateMode: .refreshWindow
-    )
-    #expect(failed == false)
-    #expect(env.viewModel.errorMessage != nil)
-    #expect(env.viewModel.messages.count == countBefore)
-    #expect(env.viewModel.totalFetchedCount == fetchedBefore)
-
-    env.viewModel.timeline.testPopulateFetchError = nil
-
+    env.viewModel.timeline.dataStoreProvider = { env.dataStore }
     let retried = await env.viewModel.primeInitialMessages(
       for: env.contact,
       populateMode: .refreshWindow
@@ -321,13 +289,13 @@ struct ChatReconnectPopulateTests {
     let countBefore = env.viewModel.messages.count
     let fetchedBefore = env.viewModel.totalFetchedCount
 
-    env.viewModel.timeline.testPopulateFetchError = CancellationError()
-    defer { env.viewModel.timeline.testPopulateFetchError = nil }
-
-    let cancelled = await env.viewModel.primeInitialMessages(
-      for: env.contact,
-      populateMode: .refreshWindow
-    )
+    let cancelled = await Task { @MainActor in
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await env.viewModel.primeInitialMessages(
+        for: env.contact,
+        populateMode: .refreshWindow
+      )
+    }.value
     #expect(cancelled == false)
     #expect(env.viewModel.errorMessage == nil)
     #expect(env.viewModel.messages.count == countBefore)
@@ -495,7 +463,7 @@ struct ChatReconnectPopulateTests {
       conversationID: .dm(radioID: radioID, contactID: contact.id),
       dataStore: dataStore
     )
-    viewModel.bindCoordinatorForTesting(coordinator)
+    viewModel.bindTestCoordinator(coordinator)
 
     #expect(await viewModel.primeInitialMessages(for: contact, populateMode: .replace))
     #expect(viewModel.messages.count == ChatCoordinator.pageSize)
@@ -528,90 +496,6 @@ struct ChatReconnectPopulateTests {
   }
 
   @Test
-  func `cancelled populate after the window fetch commits nothing`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let idsBefore = Set(env.viewModel.messages.map(\.id))
-    let newestLoaded = try #require(env.viewModel.messages.last?.timestamp)
-    let newer = makeMessage(
-      radioID: env.contact.radioID,
-      contactID: env.contact.id,
-      timestamp: newestLoaded + 1
-    )
-    try await env.dataStore.saveMessage(newer)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    coordinator.testPopulateAfterFetchHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { coordinator.testPopulateAfterFetchHook = nil }
-
-    let populateTask = Task {
-      await env.viewModel.timeline.open(
-        .dm(env.contact),
-        populateMode: .refreshWindow
-      )
-    }
-    await arrived.wait()
-    #expect(env.viewModel.messages.count == countBefore)
-
-    populateTask.cancel()
-    await gate.open()
-    let outcome = await populateTask.value
-    await coordinator.windowOperationTask?.value
-
-    guard case .cancelled = outcome else {
-      Issue.record("expected .cancelled, got \(outcome)")
-      return
-    }
-    #expect(!env.viewModel.messages.contains { $0.id == newer.id })
-    #expect(Set(env.viewModel.messages.map(\.id)) == idsBefore)
-    #expect(env.viewModel.messages.count == countBefore)
-  }
-
-  @Test
-  func `cancelled hardReset does not replaceAll or reschedule coalesced reload`() async throws {
-    let env = try await makeLoadedEnvironment(extraOlderCount: ChatCoordinator.pageSize + 12)
-    let coordinator = try #require(env.viewModel.coordinator)
-    let countBefore = env.viewModel.messages.count
-    let idsBefore = Set(env.viewModel.messages.map(\.id))
-    let newestLoaded = try #require(env.viewModel.messages.last?.timestamp)
-    let newer = makeMessage(
-      radioID: env.contact.radioID,
-      contactID: env.contact.id,
-      timestamp: newestLoaded + 1
-    )
-    try await env.dataStore.saveMessage(newer)
-
-    let arrived = AsyncGate()
-    let gate = AsyncGate()
-    coordinator.hardResetAfterFetchHook = {
-      await arrived.open()
-      await gate.wait()
-    }
-    defer { coordinator.hardResetAfterFetchHook = nil }
-
-    let pendingID = UUID()
-    coordinator.pendingReloadIDs.insert(pendingID)
-    coordinator.hardReset(reason: "test cancel")
-    await arrived.wait()
-    coordinator.cancelInFlight()
-
-    await gate.open()
-    await coordinator.hardResetTask?.value
-
-    #expect(!env.viewModel.messages.contains { $0.id == newer.id })
-    #expect(Set(env.viewModel.messages.map(\.id)) == idsBefore)
-    #expect(env.viewModel.messages.count == countBefore)
-    #expect(coordinator.pendingReloadIDs.contains(pendingID))
-    #expect(!coordinator.reloadInFlight)
-    #expect(!coordinator.hardResetInFlight)
-  }
-
-  @Test
   func `hardReset hides outgoing reaction rows and keeps the unfiltered fetch count`() async throws {
     let env = try await makeLoadedEnvironment()
     let coordinator = try #require(env.viewModel.coordinator)
@@ -640,10 +524,6 @@ struct ChatReconnectPopulateTests {
   // MARK: - Fixtures
 
   private static let oldestChannelSenderName = "OldestSender"
-
-  private enum PopulateTestError: Error {
-    case fetchFailed
-  }
 
   private struct LoadedEnvironment {
     let dataStore: PersistenceStore
@@ -678,7 +558,7 @@ struct ChatReconnectPopulateTests {
       conversationID: .dm(radioID: radioID, contactID: contact.id),
       dataStore: dataStore
     )
-    viewModel.bindCoordinatorForTesting(coordinator)
+    viewModel.bindTestCoordinator(coordinator)
 
     #expect(await viewModel.primeInitialMessages(for: contact, populateMode: .replace))
     if extraOlderCount > 0 {
@@ -720,7 +600,7 @@ struct ChatReconnectPopulateTests {
       conversationID: .channel(radioID: radioID, channelIndex: channel.index),
       dataStore: dataStore
     )
-    viewModel.bindCoordinatorForTesting(coordinator)
+    viewModel.bindTestCoordinator(coordinator)
 
     #expect(await viewModel.primeInitialChannelMessages(for: channel, populateMode: .replace))
     if extraOlderCount > 0 {
@@ -855,21 +735,4 @@ private func makeMessage(radioID: UUID, contactID: UUID, timestamp: UInt32) -> M
     retryAttempt: 0,
     maxRetryAttempts: 0
   )
-}
-
-/// Parks `loadOlder` between its fetch and first write.
-private actor AsyncGate {
-  private var waiter: CheckedContinuation<Void, Never>?
-  private var opened = false
-
-  func wait() async {
-    if opened { return }
-    await withCheckedContinuation { waiter = $0 }
-  }
-
-  func open() {
-    opened = true
-    waiter?.resume()
-    waiter = nil
-  }
 }

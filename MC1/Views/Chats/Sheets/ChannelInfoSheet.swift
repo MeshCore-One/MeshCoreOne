@@ -8,7 +8,6 @@ private let logger = Logger(subsystem: "com.mc1", category: "ChannelInfoSheet")
 struct ChannelInfoSheet: View {
   @Environment(\.appState) private var appState
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.chatViewModel) private var viewModel
   @Environment(\.appTheme) private var theme
 
   private enum ChannelAction {
@@ -68,7 +67,7 @@ struct ChannelInfoSheet: View {
         .onChange(of: notificationLevel) { _, newValue in
           notificationTask?.cancel()
           notificationTask = Task {
-            await viewModel?.setNotificationLevel(.channel(channel), level: newValue)
+            await saveNotificationLevel(newValue)
           }
         }
         .onChange(of: isPinned) { oldValue, newValue in
@@ -200,15 +199,27 @@ struct ChannelInfoSheet: View {
 
   // MARK: - Private Methods
 
+  private func saveNotificationLevel(_ level: NotificationLevel) async {
+    guard appState.connectionState == .ready, let dataStore = appState.offlineDataStore else { return }
+    do {
+      try await dataStore.setChannelNotificationLevel(channel.id, level: level)
+      appState.refreshConversations()
+      await appState.services?.notificationService.updateBadgeCount()
+    } catch {
+      logger.error("Failed to set channel notification level: \(error)")
+    }
+  }
+
   private func savePin(_ newValue: Bool, revertingTo previous: Bool, generation: Int) async {
-    guard let viewModel else {
+    guard let dataStore = appState.offlineDataStore else {
       revertPin(to: previous, message: L10n.Chats.Chats.Error.pinSaveFailed, generation: generation)
       return
     }
     do {
-      try await viewModel.setPinned(.channel(channel), isPinned: newValue)
+      try await dataStore.setChannelPinned(channel.id, isPinned: newValue)
       guard generation == pinGeneration else { return }
       pinErrorMessage = nil
+      appState.refreshConversations()
     } catch {
       revertPin(to: previous, message: error.userFacingMessage, generation: generation)
     }

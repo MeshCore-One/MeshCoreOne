@@ -8,7 +8,8 @@ use mc1_app::{
     OtherParamsIntent, PairingOutcome, PrivateKeyBytes, RadioCommandOutput as Ro,
     RadioWiFiCredentials, RadioWiFiStatus, RegionDiscoveryOutcome, RemoteAdminOutput as Ao,
     RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, SecretString, SettingsCommand as Sc,
-    SettingsOutput as So, SimpleRadioOp as Sr, WatchlistRefreshScope, WriteId, WriteOutcome,
+    SettingsOutput as So, SimpleRadioOp as Sr, TraceExecutionMode, TraceExecutionOutput,
+    WatchlistRefreshScope, WriteId, WriteOutcome,
 };
 use mc1_codecs::{DeviceId, LinkGeneration, PublicKey, RadioId};
 use mc1_store::store::TextRulesPreference;
@@ -908,6 +909,38 @@ impl Mc1Runtime {
                 },
             },
             out_cli,
+        )
+        .await
+    }
+
+    #[uniffi::method(default(auth_code = 0, cancel = None))]
+    pub async fn execute_trace(
+        &self,
+        radio_id: UuidBytes,
+        tag: u32,
+        flags: u8,
+        path: Vec<u8>,
+        mode: TraceExecutionMode,
+        clock: EngineClock,
+        auth_code: u32,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<TraceExecutionOutput, FfiError> {
+        self.run_op(
+            clock,
+            cancel,
+            |op_id| Ei::ExecuteTrace {
+                op_id,
+                radio_id: RadioId(radio_id),
+                tag,
+                auth_code,
+                flags,
+                path,
+                mode,
+            },
+            |e| match e {
+                Ef::TraceCompleted { result, .. } => Ok(result?),
+                _ => Err(bad_resp()),
+            },
         )
         .await
     }

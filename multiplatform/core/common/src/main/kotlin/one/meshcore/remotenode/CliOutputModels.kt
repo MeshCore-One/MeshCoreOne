@@ -20,6 +20,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToLong
+import uniffi.mc1_ffi.parseRegionTree as ffiParseRegionTree
 
 enum class CLIOutputType {
     COMMAND,
@@ -434,30 +435,14 @@ object RegionNameValidator {
     fun inlineError(name: String, existingRegions: List<String>): ValidationError? =
         validate(name, existingRegions)?.takeUnless { it is ValidationError.Empty }
 
-    fun parseRegionTree(response: String): List<RepeaterRegionEntry> {
-        if (!isCompleteRegionDump(response)) return emptyList()
-        val lines = response.replace("\r\n", "\n").split('\n').filter { it.isNotEmpty() }
-        val entries = ArrayList<RepeaterRegionEntry>(lines.size)
-        val stack = ArrayList<String>()
-        for (line in lines) {
-            val parsed = parseRegionLine(line)
-            if (parsed == null || parsed.depth > stack.size) return emptyList()
-            while (stack.size > parsed.depth) {
-                stack.removeAt(stack.lastIndex)
-            }
-            stack.add(parsed.name)
-            val parentName = if (parsed.depth == 0) null else stack[parsed.depth - 1]
-            entries.add(
-                RepeaterRegionEntry(
-                    name = parsed.name,
-                    parentName = parentName,
-                    depth = parsed.depth,
-                    floodAllowed = parsed.floodAllowed,
-                    isHome = parsed.isHome,
-                ),
-            )
-        }
-        return entries
+    fun parseRegionTree(response: String): List<RepeaterRegionEntry> = ffiParseRegionTree(response).map { entry ->
+        RepeaterRegionEntry(
+            name = entry.name,
+            parentName = entry.parentName,
+            depth = entry.depth.toInt(),
+            floodAllowed = entry.floodAllowed,
+            isHome = entry.isHome,
+        )
     }
 
     private fun isRegionNameChar(char: Char): Boolean {
@@ -465,33 +450,5 @@ object RegionNameValidator {
         return char.isLetter() || char.isDigit() || char == '-'
     }
 
-    private fun isCompleteRegionDump(response: String): Boolean =
-        response.encodeToByteArray().size < FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES &&
-            response.lastOrNull() == '\n'
-
-    private fun parseRegionLine(line: String): ParsedRegionLine? {
-        val depth = line.takeWhile { it == ' ' }.length
-        return strippedRegionLine(line.drop(depth), depth)
-    }
-
-    private fun strippedRegionLine(raw: String, depth: Int): ParsedRegionLine? {
-        if (raw.isEmpty()) return null
-        val floodAllowed = raw.endsWith(" F")
-        val afterFlood = if (floodAllowed) raw.dropLast(FLOOD_MARKER_LENGTH) else raw
-        val isHome = afterFlood.endsWith(HOME_MARKER)
-        val name = if (isHome) afterFlood.dropLast(HOME_MARKER.length) else afterFlood
-        if (name.isEmpty() || ' ' in name) return null
-        return ParsedRegionLine(
-            name = name,
-            depth = depth,
-            floodAllowed = floodAllowed,
-            isHome = isHome,
-        )
-    }
-
-    private class ParsedRegionLine(val name: String, val depth: Int, val floodAllowed: Boolean, val isHome: Boolean)
-
     private const val ASCII_LIMIT = 128
-    private const val FLOOD_MARKER_LENGTH = 2
-    private const val HOME_MARKER = "^"
 }

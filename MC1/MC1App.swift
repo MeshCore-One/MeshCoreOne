@@ -157,7 +157,7 @@ private final class AppBootstrapController {
         await DebugLogBuffer.shared?.flush()
         guard let host else { return }
         do {
-          _ = try await host.prepareForBackground()
+          _ = try await host.drainReadersAndCheckpointBeforeSuspend()
         } catch {
           logger.error("Background WAL drain failed: \(String(describing: error))")
         }
@@ -269,7 +269,7 @@ private final class AppBootstrapController {
     switch machine.state {
     case .ready:
       break
-    case .awaitingProtectedData:
+    case .awaitingFirstUnlockForStorage:
       if machine.hasStartedInitialBootstrap, !machine.isDeferredUnlockBootstrapInFlight {
         intentBridge.markUnavailable()
       } else {
@@ -581,7 +581,7 @@ struct MC1App: App {
     case .unitTestHost:
       Color.clear
 
-    case .awaitingProtectedData:
+    case .awaitingFirstUnlockForStorage:
       ProgressView()
         .onAppear {
           if scenePhase == .active || UIApplication.shared.applicationState == .active {
@@ -700,8 +700,7 @@ struct MC1App: App {
       do {
         _ = try await appState.connectionManager.connectViaWiFi(
           host: target.host,
-          port: target.port,
-          forceFullSync: true
+          port: target.port
         )
       } catch {
         logger.error("WiFi launch connect failed for \(target.host):\(target.port): \(error.localizedDescription)")

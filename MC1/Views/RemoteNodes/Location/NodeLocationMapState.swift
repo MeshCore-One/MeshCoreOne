@@ -22,8 +22,8 @@ final class NodeLocationMapState {
 
   @ObservationIgnored let viewportHandoff = MapViewportHandoff()
   @ObservationIgnored private var rendererID: UUID?
-  @ObservationIgnored private(set) var rendererRevision = 0
-  @ObservationIgnored private var mountedRenderers: [UUID] = []
+  @ObservationIgnored private(set) var containerSwapEpoch = 0
+  @ObservationIgnored private var overlappingViewInstances: [UUID] = []
   @ObservationIgnored private var hasEnded = false
 
   var viewport: MapViewportSnapshot? {
@@ -56,28 +56,28 @@ final class NodeLocationMapState {
     return reports.first { $0.value.id == selectedReportID }?.key
   }
 
-  func prepareRenderer(revision: Int) {
-    guard !hasEnded, rendererRevision != revision else { return }
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    guard !hasEnded, containerSwapEpoch != epoch else { return }
+    containerSwapEpoch = epoch
     invalidateRenderer()
   }
 
-  func prepareRenderer(_ id: UUID, revision: Int = 0) {
-    guard !hasEnded, rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
-    mountedRenderers.append(id)
+  func registerActiveViewInstance(_ id: UUID, epoch: Int = 0) {
+    guard !hasEnded, containerSwapEpoch == epoch else { return }
+    overlappingViewInstances.removeAll { $0 == id }
+    overlappingViewInstances.append(id)
     rendererID = id
   }
 
   func invalidateRenderer() {
-    mountedRenderers = []
+    overlappingViewInstances = []
     rendererID = nil
   }
 
   func invalidateRenderer(_ id: UUID, revision: Int = 0) {
-    guard rendererRevision == revision else { return }
-    mountedRenderers.removeAll { $0 == id }
-    if rendererID == id { rendererID = mountedRenderers.last }
+    guard containerSwapEpoch == revision else { return }
+    overlappingViewInstances.removeAll { $0 == id }
+    if rendererID == id { rendererID = overlappingViewInstances.last }
   }
 
   func rendererIsCurrent(_ id: UUID) -> Bool {

@@ -4,10 +4,7 @@ use crate::link_dispatch::CommandTag;
 use crate::radio_link::CommandOutput;
 use crate::sync::SyncRunStage;
 use crate::sync_inbound::DeliveryContext;
-use crate::types::{
-    EngineEffect, MESSAGE_DRAIN_MAX_RETRIES, RESYNC_RETRY_INTERVAL_MS, SyncPhaseStatus,
-};
-use mc1_codecs::MonotonicMillis;
+use crate::types::{EngineEffect, SyncPhaseStatus};
 use mc1_store::mc1_log;
 use meshcore::{Command, InboundPacket, ParsedRxLogData, PayloadType, read_u32_le_at};
 use tracing::Level;
@@ -78,11 +75,8 @@ impl AppEngine {
         }
         match out {
             Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.sync.message_drain_retry = None;
-                    if let Some(run) = a.sync.active_run_mut() {
-                        run.messages_status = SyncPhaseStatus::Clean;
-                    }
+                if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+                    run.messages_status = SyncPhaseStatus::Clean;
                 }
                 return self.finish_message_polling(true, cx);
             }
@@ -116,91 +110,10 @@ impl AppEngine {
     }
 
     fn fail_message_polling(&mut self, cx: &mut Cx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            if let Some(run) = a.sync.active_run_mut() {
-                run.messages_status = SyncPhaseStatus::Failed;
-            }
-            a.sync.message_drain_retry = Some((
-                MonotonicMillis(
-                    cx.clock
-                        .monotonic
-                        .0
-                        .saturating_add(RESYNC_RETRY_INTERVAL_MS),
-                ),
-                0,
-            ));
+        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+            run.messages_status = SyncPhaseStatus::Failed;
         }
         self.finish_message_polling(true, cx)
-    }
-
-    pub(crate) fn fire_message_drain_retry(&mut self, cx: &mut Cx) -> AppRes {
-        let Some(attempt) = self.active.as_mut().and_then(|a| {
-            let (dl, attempt) = a.sync.message_drain_retry?;
-            (cx.clock.monotonic >= dl).then(|| {
-                a.sync.message_drain_retry = None;
-                attempt
-            })
-        }) else {
-            return Ok(());
-        };
-        if self.is_active_erase_in_progress() {
-            return Ok(());
-        }
-        let next_attempt = attempt.saturating_add(1);
-        if let Err(err) = self.enqueue_command_into(
-            CommandTag::SyncRetryDrainMessage {
-                attempt: next_attempt,
-            },
-            Command::GetMessage,
-            cx.clock,
-            cx.sq,
-        ) {
-            mc1_log!(Level::WARN, "failed to enqueue offline drain retry", pub error = %err);
-            self.schedule_next_message_drain_retry(next_attempt, cx.clock.monotonic);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn on_sync_retry_drain_message_finished(
-        &mut self,
-        attempt: u8,
-        out: CmdOut,
-        cx: &mut Cx,
-    ) -> AppRes {
-        if self.is_active_erase_in_progress() {
-            return Ok(());
-        }
-        match out {
-            Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {}
-            Ok(CommandOutput::Packet(
-                InboundPacket::ContactMessageReceived(_)
-                | InboundPacket::ChannelMessageReceived(_)
-                | InboundPacket::ChannelDataReceived(_),
-            )) => {
-                if let Err(err) = self.enqueue_command_into(
-                    CommandTag::SyncRetryDrainMessage { attempt: 0 },
-                    Command::GetMessage,
-                    cx.clock,
-                    cx.sq,
-                ) {
-                    mc1_log!(Level::WARN, "failed to enqueue next offline drain retry", pub error = %err);
-                    self.schedule_next_message_drain_retry(0, cx.clock.monotonic);
-                }
-            }
-            Ok(_) | Err(_) => self.schedule_next_message_drain_retry(attempt, cx.clock.monotonic),
-        }
-        Ok(())
-    }
-
-    fn schedule_next_message_drain_retry(&mut self, attempts_used: u8, now: MonotonicMillis) {
-        if attempts_used < MESSAGE_DRAIN_MAX_RETRIES
-            && let Some(a) = self.active.as_mut()
-        {
-            a.sync.message_drain_retry = Some((
-                MonotonicMillis(now.0.saturating_add(RESYNC_RETRY_INTERVAL_MS)),
-                attempts_used,
-            ));
-        }
     }
 
     fn finish_message_polling(&mut self, enable_auto_fetch: bool, cx: &mut Cx) -> AppRes {
@@ -209,9 +122,6 @@ impl AppEngine {
             if enable_auto_fetch {
                 let eff = a.link.set_auto_fetch(true, cx.clock.monotonic);
                 cx.sq.extend(eff);
-            }
-            if let Some(run) = a.sync.active_run_mut() {
-                run.stage = SyncRunStage::StartingAutoFetch;
             }
         }
         self.complete_active_sync(cx)
@@ -280,9 +190,13 @@ impl AppEngine {
                             radio_id,
                         },
                     ));
+                    self.complete_pending_trace_snr(
+                        radio_id, tag, local_snr, remote_snr, cx.clock, cx.fx,
+                    );
                 }
             }
             InboundPacket::TraceData(t) => {
+                self.complete_pending_trace_data(t, cx.clock, cx.fx);
                 if let Some(a) = self.active.as_mut() {
                     a.active_trace_tags.retain(|&tag| tag != t.tag);
                 }

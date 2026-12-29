@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 import UIKit
 
@@ -384,8 +385,8 @@ struct ChatTimelineTests {
     #expect(!coordinator.renderState.items.isEmpty)
 
     // One message becomes unread while the chat is closed.
-    let unreadContact = makeContact(radioID: radioID, id: contactID, publicKey: readContact.publicKey, unreadCount: 1)
-    try await dataStore.saveContact(unreadContact)
+    try await dataStore.setContactReadState(contactID, isRead: false)
+    let unreadContact = try #require(try await dataStore.fetchContact(id: contactID))
 
     // Second session over the same warm coordinator: items are already on
     // screen, but the anchor must wait for this session's divider.
@@ -683,7 +684,6 @@ struct ChatTimelineTests {
         connectionState: { .disconnected },
         connectedDevice: { nil },
         currentRadioID: { nil },
-        chatSendQueueService: { nil },
         inlineImageDimensionsStore: { nil },
         prefetchDataStore: { nil }
       ),

@@ -17,15 +17,20 @@ use mc1_store::store::messages::{
     MESSAGE_DIRECTION_OUTGOING,
 };
 use meshcore::{
-    ChannelSecret, ExpandedPrivateKey, ParsedRxLogData, PayloadType, RouteType, Secret, TextType,
-    X25519PublicKey, calc_transport_code, channel_hash_bytes, decode_path_len, decrypt_channel,
-    decrypt_channel_plaintext, decrypt_dm_with_shared, derive_scope_key, ed25519_public_to_x25519,
-    encode_hex_lower, read_u16_le_at, verify_advert_signature, x25519_diffie_hellman,
+    AES_BLOCK_LEN, ChannelSecret, ExpandedPrivateKey, MAC_LEN, ParsedRxLogData, PayloadType,
+    RouteType, Secret, TextType, X25519PublicKey, calc_transport_code, channel_hash_bytes,
+    decode_path_len, decrypt_channel, decrypt_channel_plaintext, decrypt_dm_with_shared,
+    derive_scope_key, ed25519_public_to_x25519, encode_hex_lower, read_u16_le_at,
+    verify_advert_signature, x25519_diffie_hellman,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-const MIN_CHANNEL_RX_PAYLOAD_LEN: usize = 19;
-const MIN_DM_RX_PAYLOAD_LEN: usize = 20;
+const CHANNEL_HASH_LEN: usize = 1;
+const DM_ADDR_PREFIX_LEN: usize = 2;
+const MIN_CHANNEL_RX_PAYLOAD_LEN: usize = CHANNEL_HASH_LEN + MAC_LEN + AES_BLOCK_LEN;
+const MIN_DM_RX_PAYLOAD_LEN: usize = DM_ADDR_PREFIX_LEN + MAC_LEN + AES_BLOCK_LEN;
+const _: () = assert!(MIN_CHANNEL_RX_PAYLOAD_LEN == 19);
+const _: () = assert!(MIN_DM_RX_PAYLOAD_LEN == 20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodedChannelPayload {
@@ -386,6 +391,102 @@ fn try_decrypt_channel_with_secret(
     }
 }
 
+enum MessageRegionTarget {
+    Datagram {
+        dedup_key: String,
+        received_at: f64,
+        region_scope: Option<String>,
+        region_scope_matches: Vec<String>,
+    },
+    Channel(ChannelMessageRegionUpdate),
+    Direct(DmMessageRegionUpdate),
+}
+
+fn recompute_entry_region_update(
+    entry: &RxLogEntryDto,
+    added: &[(String, [u8; 16])],
+    removed: &BTreeSet<String>,
+) -> Option<(RxLogRegionUpdate, Option<MessageRegionTarget>)> {
+    let route_type = u8::try_from(entry.route_type)
+        .ok()
+        .and_then(RouteType::from_byte)
+        .filter(|r| r.is_flood())?;
+    let payload_type_bits = u8::try_from(entry.payload_type).ok()?;
+    let expected_code0 = entry
+        .transport_code
+        .as_deref()
+        .and_then(|tc| read_u16_le_at(tc, 0))
+        .filter(|&c| c != 0)?;
+
+    let mut region_scope_matches: Vec<String> = entry
+        .region_scope_matches
+        .iter()
+        .filter(|name| !removed.contains(*name))
+        .cloned()
+        .collect();
+    if !added.is_empty() {
+        region_scope_matches.extend(match_regions(
+            added,
+            expected_code0,
+            payload_type_bits,
+            &entry.packet_payload,
+        ));
+        region_scope_matches.sort_unstable();
+        region_scope_matches.dedup();
+    }
+    let region_scope = (region_scope_matches.len() == 1).then(|| region_scope_matches[0].clone());
+    if entry.region_scope == region_scope && entry.region_scope_matches == region_scope_matches {
+        return None;
+    }
+    let rx_update = RxLogRegionUpdate {
+        id: entry.id,
+        region_scope: region_scope.clone(),
+        region_scope_matches: region_scope_matches.clone(),
+    };
+    if route_type != RouteType::TcFlood {
+        return Some((rx_update, None));
+    }
+    let target = if entry.sender_timestamp.is_none()
+        && entry.payload_type == i64::from(PayloadType::GroupData.as_byte())
+        && let Some(Ok(channel_index)) = entry.channel_index.map(u8::try_from)
+        && let (Some(dt), Some(data)) = (entry.datagram_data_type, entry.datagram_data.as_deref())
+        && let Some(dedup_key) = channel_datagram_dedup_key(channel_index, dt, data)
+    {
+        Some(MessageRegionTarget::Datagram {
+            dedup_key,
+            received_at: entry.received_at,
+            region_scope,
+            region_scope_matches,
+        })
+    } else if let Some(sender_ts) = entry
+        .sender_timestamp
+        .and_then(|raw| u32::try_from(raw).ok())
+    {
+        if let Some(channel_index) = entry.channel_index.and_then(|raw| u8::try_from(raw).ok()) {
+            Some(MessageRegionTarget::Channel(ChannelMessageRegionUpdate {
+                channel_index,
+                sender_timestamp: sender_ts,
+                region_scope,
+                region_scope_matches,
+            }))
+        } else if entry.payload_type == i64::from(PayloadType::TextMessage.as_byte())
+            && let Some(&sender_prefix_byte) = entry.packet_payload.get(1)
+        {
+            Some(MessageRegionTarget::Direct(DmMessageRegionUpdate {
+                sender_prefix_byte,
+                sender_timestamp: sender_ts,
+                region_scope,
+                region_scope_matches,
+            }))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some((rx_update, target))
+}
+
 impl AppEngine {
     pub(crate) fn seed_rx_log_caches(&mut self, radio_id: RadioId) -> AppRes {
         let slots = self.store.fetch_persisted_channel_slots(radio_id.0)?;
@@ -422,13 +523,9 @@ impl AppEngine {
             .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_NO_MATCHING_KEY)?;
         entries.extend(
             self.store
-                .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
+                .fetch_undecoded_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
                 .into_iter()
-                .filter(|e| match channel_payload_type(e.payload_type) {
-                    Some(PayloadType::GroupText) => e.decoded_text.is_none(),
-                    Some(PayloadType::GroupData) => e.datagram_data.is_none(),
-                    _ => false,
-                }),
+                .filter(|e| channel_payload_type(e.payload_type).is_some()),
         );
         if entries.is_empty() {
             return Ok(());
@@ -506,12 +603,9 @@ impl AppEngine {
             .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_DM_NO_MATCHING_KEY)?;
         entries.extend(
             self.store
-                .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
+                .fetch_undecoded_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
                 .into_iter()
-                .filter(|e| {
-                    e.payload_type == i64::from(PayloadType::TextMessage.as_byte())
-                        && e.decoded_text.is_none()
-                }),
+                .filter(|e| e.payload_type == i64::from(PayloadType::TextMessage.as_byte())),
         );
         let updates: Vec<_> = self
             .active
@@ -580,97 +674,29 @@ impl AppEngine {
         );
 
         for entry in &entries {
-            let Ok(route_byte) = u8::try_from(entry.route_type) else {
-                continue;
-            };
-            let Some(route_type) = RouteType::from_byte(route_byte) else {
-                continue;
-            };
-            if !route_type.is_flood() {
-                continue;
-            }
-            let Ok(payload_type_bits) = u8::try_from(entry.payload_type) else {
-                continue;
-            };
-            let Some(expected_code0) = entry
-                .transport_code
-                .as_deref()
-                .and_then(|tc| read_u16_le_at(tc, 0))
-                .filter(|&c| c != 0)
+            let Some((rx_update, target)) = recompute_entry_region_update(entry, &added, &removed)
             else {
                 continue;
             };
-            let mut region_scope_matches: Vec<String> = entry
-                .region_scope_matches
-                .iter()
-                .filter(|name| !removed.contains(*name))
-                .cloned()
-                .collect();
-            if !added.is_empty() {
-                region_scope_matches.extend(match_regions(
-                    &added,
-                    expected_code0,
-                    payload_type_bits,
-                    &entry.packet_payload,
-                ));
-                region_scope_matches.sort_unstable();
-                region_scope_matches.dedup();
-            }
-            let region_scope =
-                (region_scope_matches.len() == 1).then(|| region_scope_matches[0].clone());
-            if entry.region_scope == region_scope
-                && entry.region_scope_matches == region_scope_matches
-            {
-                continue;
-            }
-            rx_updates.push(RxLogRegionUpdate {
-                id: entry.id,
-                region_scope: region_scope.clone(),
-                region_scope_matches: region_scope_matches.clone(),
-            });
-            if route_type != RouteType::TcFlood {
-                continue;
-            }
-            if entry.sender_timestamp.is_none()
-                && entry.payload_type == i64::from(PayloadType::GroupData.as_byte())
-                && let Some(Ok(channel_index)) = entry.channel_index.map(u8::try_from)
-                && let (Some(dt), Some(data)) =
-                    (entry.datagram_data_type, entry.datagram_data.as_deref())
-                && let Some(dedup_key) = channel_datagram_dedup_key(channel_index, dt, data)
-            {
-                let should_replace = datagram_updates
-                    .get(&dedup_key)
-                    .is_none_or(|(prev_at, _, _)| entry.received_at < *prev_at);
-                if should_replace {
-                    datagram_updates.insert(
-                        dedup_key,
-                        (entry.received_at, region_scope, region_scope_matches),
-                    );
+            rx_updates.push(rx_update);
+            match target {
+                Some(MessageRegionTarget::Datagram {
+                    dedup_key,
+                    received_at,
+                    region_scope,
+                    region_scope_matches,
+                }) => {
+                    let should_replace = datagram_updates
+                        .get(&dedup_key)
+                        .is_none_or(|(prev_at, _, _)| received_at < *prev_at);
+                    if should_replace {
+                        datagram_updates
+                            .insert(dedup_key, (received_at, region_scope, region_scope_matches));
+                    }
                 }
-                continue;
-            }
-            if let Some(raw_ts) = entry.sender_timestamp
-                && let Ok(sender_ts) = u32::try_from(raw_ts)
-            {
-                if let Some(raw_ch) = entry.channel_index
-                    && let Ok(channel_index) = u8::try_from(raw_ch)
-                {
-                    channel_updates.push(ChannelMessageRegionUpdate {
-                        channel_index,
-                        sender_timestamp: sender_ts,
-                        region_scope,
-                        region_scope_matches,
-                    });
-                } else if entry.payload_type == i64::from(PayloadType::TextMessage.as_byte())
-                    && let Some(&sender_prefix_byte) = entry.packet_payload.get(1)
-                {
-                    dm_updates.push(DmMessageRegionUpdate {
-                        sender_prefix_byte,
-                        sender_timestamp: sender_ts,
-                        region_scope,
-                        region_scope_matches,
-                    });
-                }
+                Some(MessageRegionTarget::Channel(u)) => channel_updates.push(u),
+                Some(MessageRegionTarget::Direct(u)) => dm_updates.push(u),
+                None => {}
             }
         }
 

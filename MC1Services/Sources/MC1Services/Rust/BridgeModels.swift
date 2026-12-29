@@ -355,6 +355,31 @@ extension MC1Services.TraceInfo {
   }
 }
 
+extension MC1Services.TraceExecutionMode {
+  var ffiValue: MC1FFIBindings.TraceExecutionMode {
+    switch self {
+    case .pathTrace: .pathTrace
+    case .zeroHopPing: .zeroHopPing
+    }
+  }
+}
+
+extension MC1Services.TraceExecutionResult {
+  init(ffi: MC1FFIBindings.TraceExecutionOutput) {
+    switch ffi {
+    case let .traceData(trace, roundTripMs):
+      self = .traceData(trace: MC1Services.TraceInfo(ffi: trace), roundTripMs: Int(roundTripMs))
+    case let .snrObserved(tag, localSnr, remoteSnr, roundTripMs):
+      self = .snrObserved(
+        tag: tag,
+        localSnr: localSnr,
+        remoteSnr: remoteSnr,
+        roundTripMs: Int(roundTripMs)
+      )
+    }
+  }
+}
+
 extension MC1Services.OtherParamsIntent {
   var ffiValue: MC1FFIBindings.OtherParamsIntent {
     MC1FFIBindings.OtherParamsIntent(
@@ -836,54 +861,6 @@ enum RustErrorBridge {
       return SettingsServiceError.powerOffUnsupported
     default:
       return SettingsServiceError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
-    }
-  }
-
-  static func mapAdvertisementError(_ error: any Error) -> any Error {
-    if isCancellation(error) { return CancellationError() }
-    if error is AdvertisementError { return error }
-    if let meshError = error as? MeshCoreError { return AdvertisementError.sessionError(meshError) }
-    guard let ffiError = unwrapFfiError(error) else { return AdvertisementError.sendFailed }
-    switch ffiError {
-    case .NotConnected, .Closed, .Op(error: .notConnected):
-      return AdvertisementError.notConnected
-    case .Op(error: .invalidResponse), .Op(error: .parseError):
-      return AdvertisementError.invalidResponse
-    case .Op(error: .writeFailed), .Op(error: .writeRejected):
-      return AdvertisementError.sendFailed
-    default:
-      return AdvertisementError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
-    }
-  }
-
-  static func mapBinaryProtocolError(_ error: any Error) -> any Error {
-    if isCancellation(error) { return CancellationError() }
-    if error is BinaryProtocolError { return error }
-    if let meshError = error as? MeshCoreError {
-      if case .notConnected = meshError { return BinaryProtocolError.notConnected }
-      return BinaryProtocolError.sessionError(meshError)
-    }
-    guard let ffiError = unwrapFfiError(error) else {
-      if case RemoteNodeError.notConnected = error { return BinaryProtocolError.notConnected }
-      if case RemoteNodeError.timeout = error { return BinaryProtocolError.sessionError(.timeout) }
-      if case RemoteNodeError.invalidResponse = error { return BinaryProtocolError.invalidResponse }
-      if case let RemoteNodeError.sessionError(meshError) = error {
-        if case .notConnected = meshError { return BinaryProtocolError.notConnected }
-        return BinaryProtocolError.sessionError(meshError)
-      }
-      return BinaryProtocolError.sendFailed
-    }
-    switch ffiError {
-    case .NotConnected, .Closed, .Op(error: .notConnected):
-      return BinaryProtocolError.notConnected
-    case .Op(error: .timeout):
-      return BinaryProtocolError.sessionError(.timeout)
-    case .Op(error: .invalidResponse), .Op(error: .parseError):
-      return BinaryProtocolError.invalidResponse
-    case .Op(error: .writeFailed), .Op(error: .writeRejected):
-      return BinaryProtocolError.sendFailed
-    default:
-      return BinaryProtocolError.sessionError(mapNonCancelledFfiToMeshCoreError(ffiError))
     }
   }
 

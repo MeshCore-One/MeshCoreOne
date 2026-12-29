@@ -29,18 +29,14 @@ extension AppState {
       connectionState: { self.connectionState },
       connectedDevice: { self.connectionSnapshot(for: radioID)?.device },
       currentRadioID: { self.currentRadioID },
-      chatSendQueueService: { self.connectionSnapshot(for: radioID)?.services.chatSendQueueService },
       inlineImageDimensionsStore: { self.connectionSnapshot(for: radioID)?.services.inlineImageDimensionsStore },
       prefetchDataStore: { self.connectionSnapshot(for: radioID)?.services.dataStore }
     )
   }
 
-  /// Builds the dependency bundle a `ChatTimelinePrimer` needs. Sourced from
-  /// the same `AppState` properties as `makeChatViewModelDependencies` so the
-  /// two cannot drift on wiring for the overlapping providers.
   @MainActor
-  func makeChatTimelinePrimerDependencies() -> ChatTimelinePrimer.Dependencies {
-    ChatTimelinePrimer.Dependencies(
+  func makeChatFirstFramePrimerDependencies() -> ChatFirstFramePrimer.Dependencies {
+    ChatFirstFramePrimer.Dependencies(
       registry: { self.ensureChatCoordinatorRegistry() },
       dataStore: { self.offlineDataStore },
       connectedDeviceNodeName: { self.connectedDevice?.nodeName },
@@ -122,8 +118,9 @@ extension AppState {
   func primeConversation(
     _ conversation: ChatConversationType,
     envInputs: EnvInputs,
-    includePreviewWarming: Bool
-  ) async -> ChatTimelinePrimer? {
+    includePreviewWarming: Bool,
+    preloadedSenderTables: ChatSenderTables? = nil
+  ) async -> ChatFirstFramePrimer? {
     guard let registry = ensureChatCoordinatorRegistry() else { return nil }
 
     // Already open: the live view owns this timeline; a speculative warm
@@ -138,16 +135,21 @@ extension AppState {
 
     // A `.prime` bind is revoked if the user opens this chat mid-prime;
     // remaining writes then no-op.
-    let primer = ChatTimelinePrimer(
-      dependencies: makeChatTimelinePrimerDependencies(),
+    let primer = ChatFirstFramePrimer(
+      dependencies: makeChatFirstFramePrimerDependencies(),
       linkPreviewCache: backgroundLinkPreviewCache
     )
-    await primer.prime(conversation, envInputs: envInputs, includePreviewWarming: includePreviewWarming)
+    await primer.prebakeFirstFrame(
+      conversation,
+      envInputs: envInputs,
+      includePreviewWarming: includePreviewWarming,
+      preloadedSenderTables: preloadedSenderTables
+    )
     return primer
   }
 
   /// Whether the conversation is currently on screen, per the notification
-  /// service's active-slot bookkeeping (the same signal `ChatPrewarmRefresher`
+  /// service's active-slot bookkeeping (the same signal `ClosedChatTailSync`
   /// consults before an arrival-time refresh).
   @MainActor
   private func isConversationOpen(_ conversation: ChatConversationType) -> Bool {
@@ -161,18 +163,14 @@ extension AppState {
     }
   }
 
-  /// Lazily builds the refresher that re-primes warm coordinators when
-  /// messages arrive for closed conversations (see `ChatPrewarmRefresher`).
-  /// Every hook resolves through `self` weakly at call time, so the refresher
-  /// stays valid across reconnects.
-  func ensureChatPrewarmRefresher() -> ChatPrewarmRefresher {
-    if let chatPrewarmRefresher { return chatPrewarmRefresher }
-    let refresher = ChatPrewarmRefresher(hooks: ChatPrewarmRefresher.Hooks(
+  func ensureClosedChatTailSync() -> ClosedChatTailSync {
+    if let closedChatTailSync { return closedChatTailSync }
+    let refresher = ClosedChatTailSync(hooks: ClosedChatTailSync.Hooks(
       registry: { [weak self] in
         self?.ensureChatCoordinatorRegistry()
       },
       dependencies: { [weak self] in
-        self?.makeChatTimelinePrimerDependencies()
+        self?.makeChatFirstFramePrimerDependencies()
       },
       envInputs: { [weak self] conversation in
         guard let self, let snapshot = lastChatEnvSnapshot else { return nil }
@@ -209,7 +207,7 @@ extension AppState {
         self?.backgroundLinkPreviewCache
       }
     ))
-    chatPrewarmRefresher = refresher
+    closedChatTailSync = refresher
     return refresher
   }
 }

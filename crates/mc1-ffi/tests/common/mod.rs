@@ -12,7 +12,7 @@ use mc1_ffi::error::FfiError;
 use mc1_ffi::events::*;
 #[cfg(feature = "apple-swiftdata-migration")]
 use mc1_ffi::migration::{FfiLocalMigrationWriter, FfiMigrationTable};
-use mc1_ffi::mutations::FfiStoreMutation;
+use mc1_ffi::mutations::PureStoreMutation;
 use mc1_ffi::observer::{FfiEventBatch, Mc1EventObserver};
 use mc1_ffi::ops::*;
 use mc1_ffi::queries::*;
@@ -356,8 +356,8 @@ impl TestEnv {
             rt,
         }
     }
-    pub fn mutate(&self, m: FfiStoreMutation, mono: u64, unix: u32) {
-        self.rt.apply_mutation(m, mono, unix).expect("mutate");
+    pub fn mutate_pure(&self, m: PureStoreMutation) {
+        self.rt.apply_pure_store_mutation(m).expect("mutate_pure");
     }
     pub fn locked(&self, res: Result<(), FfiError>) {
         assert!(matches!(res, Err(FfiError::DeviceLocked)));
@@ -462,7 +462,7 @@ impl TestEnv {
         };
         let cgen = self
             .rt
-            .transport_connected(tid, Some(method), None, false, mono, UNIX)
+            .transport_connected(tid, Some(method), None, mono, UNIX)
             .expect("connect");
         let (mut ready, mut synced, mut clocked) = (None, false, false);
         while !(ready.is_some() && synced && clocked) {

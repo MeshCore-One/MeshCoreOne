@@ -141,7 +141,6 @@ class RustEngineBridge(
         transportId: Uuid,
         connectionMethod: ConnectionMethod,
         utcOffsetSecs: Int? = null,
-        forceFullSync: Boolean = false,
     ): ULong {
         detachActiveLink(notifyEngine = true)
         val holder = ActiveLink(link)
@@ -166,7 +165,7 @@ class RustEngineBridge(
         var attached = false
         try {
             link.connect()
-            val gen = connectTransportGeneration(holder, transportId, connectionMethod, utcOffsetSecs, forceFullSync)
+            val gen = connectTransportGeneration(holder, transportId, connectionMethod, utcOffsetSecs)
             cancelledWrites.removeIf { it.first < gen }
             attached = true
             return gen
@@ -189,7 +188,6 @@ class RustEngineBridge(
         transportId: Uuid,
         connectionMethod: ConnectionMethod,
         utcOffsetSecs: Int?,
-        forceFullSync: Boolean,
     ): ULong = host.runBlockingWrite { rt ->
         if (activeLink.get() !== holder || closed.get() || holder.state.get() != ActiveLink.STATE_ATTACHING) {
             throw attachAbortedException(holder, "before transportConnected")
@@ -198,7 +196,6 @@ class RustEngineBridge(
             transportId.toFfiBytes(),
             connectionMethod.toFfiConnectionMethod(),
             utcOffsetSecs,
-            forceFullSync,
             clock.monotonicMs(),
             clock.unixSeconds(),
         )

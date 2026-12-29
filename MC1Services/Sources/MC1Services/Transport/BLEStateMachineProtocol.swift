@@ -44,9 +44,6 @@ public protocol BLEStateMachineProtocol: Actor {
   /// Sets a handler for Bluetooth state changes
   func setBluetoothStateChangeHandler(_ handler: @escaping @Sendable (CBManagerState) -> Void)
 
-  /// Sets the delay between write operations for pacing.
-  func setWritePacingDelay(_ delay: TimeInterval)
-
   /// Sets a handler called when a device is discovered during scanning.
   func setDeviceDiscoveredHandler(_ handler: @escaping @Sendable (UUID, String?, Int) -> Void)
 
@@ -63,11 +60,11 @@ public protocol BLEStateMachineProtocol: Actor {
   /// Notifies the state machine that the app entered background.
   /// Cancels foreground-only timeouts (auto-reconnect discovery) while
   /// preserving the RSSI keepalive for background connection maintenance.
-  func appDidEnterBackground()
+  func appDidEnterBackground() async
 
   /// Notifies the state machine that the app became active.
   /// Defensively restarts RSSI keepalive if connected, and re-arms
   /// auto-reconnect discovery timeout with generation fencing if in
   /// the auto-reconnecting phase.
-  func appDidBecomeActive()
+  func appDidBecomeActive() async
 }

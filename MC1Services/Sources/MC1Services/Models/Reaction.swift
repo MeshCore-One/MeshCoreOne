@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Sendable DTO
 
-public struct ReactionDTO: Sendable, Equatable, Hashable, Identifiable, Codable {
+public struct ReactionDTO: Sendable, Equatable, Hashable, Identifiable {
   public let id: UUID
   public var messageID: UUID
   public let emoji: String

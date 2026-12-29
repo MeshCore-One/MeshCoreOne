@@ -1,13 +1,14 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("ChatViewModel failed-send indicators")
 @MainActor
 struct ChatViewModelFailedSendTests {
-  private func makeViewModel() -> ChatViewModel {
-    ChatViewModel()
+  private func makeViewModel() -> ConversationListViewModel {
+    ConversationListViewModel()
   }
 
   private func makeContact(
@@ -190,12 +191,13 @@ struct ChatViewModelFailedSendTests {
     let channel = makeChannel(radioID: radioID, index: 2)
     let session = makeRoom(radioID: radioID)
     try await store.saveChannel(channel)
+    let savedChannel = try #require(try await store.fetchChannel(radioID: radioID, index: channel.index))
     try await store.saveRemoteNodeSessionDTO(session)
     try await store.saveMessage(
       makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
     )
     try await store.saveMessage(
-      makeMessage(radioID: radioID, channelIndex: channel.index, status: .failed)
+      makeMessage(radioID: radioID, channelIndex: savedChannel.index, status: .failed)
     )
     try await store.saveRoomMessage(
       RoomMessageDTO(
@@ -216,13 +218,13 @@ struct ChatViewModelFailedSendTests {
       )
     )
     viewModel.conversations = [contact]
-    viewModel.channels = [channel]
+    viewModel.channels = [savedChannel]
     viewModel.roomSessions = [session]
 
     await viewModel.refreshFailedSendIndicators()
 
     #expect(viewModel.conversationHasFailedSend(contact.id))
-    #expect(viewModel.conversationHasFailedSend(channel.id))
+    #expect(viewModel.conversationHasFailedSend(savedChannel.id))
     #expect(viewModel.conversationHasFailedSend(session.id))
   }
 
@@ -363,7 +365,7 @@ struct ChatViewModelFailedSendTests {
     )
     viewModel.conversations = [contact]
     viewModel.applyFailedSendKeys(FailedSendConversationKeys(contactIDs: [contact.id]))
-    viewModel.failedSendRefreshFaultInjection = { throw TestStoreError() }
+    container.shutdown()
 
     await viewModel.refreshFailedSendIndicators()
 
@@ -381,6 +383,14 @@ struct ChatViewModelFailedSendTests {
       makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
     )
 
+    let chatViewModel = ChatViewModel()
+    chatViewModel.configureForTesting(
+      dependencies: .testDefaults(
+        dataStore: { store },
+        currentRadioID: { radioID }
+      )
+    )
+    chatViewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     let viewModel = makeViewModel()
     viewModel.configureForTesting(
       dependencies: .testDefaults(
@@ -388,14 +398,13 @@ struct ChatViewModelFailedSendTests {
         currentRadioID: { radioID }
       )
     )
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
     viewModel.conversations = [contact]
 
-    _ = await viewModel.primeInitialMessages(for: contact, populateMode: .replace)
+    _ = await chatViewModel.primeInitialMessages(for: contact, populateMode: .replace)
     await viewModel.refreshFailedSendIndicators()
     #expect(viewModel.conversationHasFailedSend(contact.id))
 
-    await viewModel.loadMessages(for: contact, populateMode: .replace)
+    await chatViewModel.loadMessages(for: contact, populateMode: .replace)
     await viewModel.refreshFailedSendIndicators()
     #expect(!viewModel.conversationHasFailedSend(contact.id))
   }
@@ -411,6 +420,14 @@ struct ChatViewModelFailedSendTests {
       makeMessage(radioID: radioID, channelIndex: channel.index, status: .failed)
     )
 
+    let chatViewModel = ChatViewModel()
+    chatViewModel.configureForTesting(
+      dependencies: .testDefaults(
+        dataStore: { store },
+        currentRadioID: { radioID }
+      )
+    )
+    chatViewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     let viewModel = makeViewModel()
     viewModel.configureForTesting(
       dependencies: .testDefaults(
@@ -418,10 +435,9 @@ struct ChatViewModelFailedSendTests {
         currentRadioID: { radioID }
       )
     )
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
     viewModel.channels = [channel]
 
-    await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
+    await chatViewModel.loadChannelMessages(for: channel, populateMode: .replace)
     await viewModel.refreshFailedSendIndicators()
     #expect(!viewModel.conversationHasFailedSend(channel.id))
   }
@@ -436,6 +452,14 @@ struct ChatViewModelFailedSendTests {
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
+    let chatViewModel = ChatViewModel()
+    chatViewModel.configureForTesting(
+      dependencies: .testDefaults(
+        dataStore: { store },
+        currentRadioID: { radioID }
+      )
+    )
+    chatViewModel.currentContact = contact
     let viewModel = makeViewModel()
     viewModel.configureForTesting(
       dependencies: .testDefaults(
@@ -444,11 +468,10 @@ struct ChatViewModelFailedSendTests {
       )
     )
     viewModel.conversations = [contact]
-    viewModel.currentContact = contact
     await viewModel.refreshFailedSendIndicators()
     #expect(viewModel.conversationHasFailedSend(contact.id))
 
-    await viewModel.handle(.messageFailed(messageID: message.id))
+    await chatViewModel.handle(.messageFailed(messageID: message.id))
     await viewModel.refreshFailedSendIndicators()
     #expect(!viewModel.conversationHasFailedSend(contact.id))
   }
@@ -464,6 +487,14 @@ struct ChatViewModelFailedSendTests {
     try await store.saveContact(otherContact)
     try await store.saveMessage(message)
 
+    let chatViewModel = ChatViewModel()
+    chatViewModel.configureForTesting(
+      dependencies: .testDefaults(
+        dataStore: { store },
+        currentRadioID: { radioID }
+      )
+    )
+    chatViewModel.currentContact = openContact
     let viewModel = makeViewModel()
     viewModel.configureForTesting(
       dependencies: .testDefaults(
@@ -472,11 +503,10 @@ struct ChatViewModelFailedSendTests {
       )
     )
     viewModel.conversations = [openContact, otherContact]
-    viewModel.currentContact = openContact
     await viewModel.refreshFailedSendIndicators()
     #expect(viewModel.conversationHasFailedSend(otherContact.id))
 
-    await viewModel.handle(.messageFailed(messageID: message.id))
+    await chatViewModel.handle(.messageFailed(messageID: message.id))
     await viewModel.refreshFailedSendIndicators()
     #expect(viewModel.conversationHasFailedSend(otherContact.id))
   }
@@ -491,23 +521,22 @@ struct ChatViewModelFailedSendTests {
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
-    let viewModel = makeViewModel()
-    viewModel.configureForTesting(
+    let chatViewModel = ChatViewModel()
+    chatViewModel.configureForTesting(
       dependencies: .testDefaults(
         dataStore: { store },
         currentRadioID: { radioID }
       )
     )
-    viewModel.conversations = [contact]
-    viewModel.currentContact = contact
+    chatViewModel.currentContact = contact
 
-    await viewModel.recordLocalEnqueueFailure(
+    await chatViewModel.recordLocalEnqueueFailure(
       messageID: message.id,
-      error: ChatSendQueueServiceError.notConnected,
+      error: MessageServiceError.notConnected,
       preserveSentStatus: true
     )
 
-    #expect(viewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
+    #expect(chatViewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
     let stored = try await store.fetchMessage(id: message.id)
     #expect(stored?.status == .sent)
   }

@@ -3,7 +3,7 @@ import MC1LegacyMigration
 
 enum AppBootstrapState: Equatable, Sendable {
   case unitTestHost
-  case awaitingProtectedData
+  case awaitingFirstUnlockForStorage
   case needsMigration(LegacyMigrationPaths)
   case migrationFailed(paths: LegacyMigrationPaths, message: String)
   case storageInaccessible
@@ -20,8 +20,8 @@ enum AppBootstrapAction: Equatable, Sendable {
 }
 
 struct AppBootstrapStateMachine: Equatable, Sendable {
-  private(set) var state: AppBootstrapState = .awaitingProtectedData
-  private(set) var pendingBluetoothRestoration = false
+  private(set) var state: AppBootstrapState = .awaitingFirstUnlockForStorage
+  private(set) var deferredBLERestorationUntilStorageReady = false
   private(set) var resumeOnNextActive = false
   private(set) var hasEnteredActiveScene = false
   private(set) var isSceneActive = false
@@ -32,7 +32,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
 
   mutating func configureForUnitTestHost() -> [AppBootstrapAction] {
     state = .unitTestHost
-    pendingBluetoothRestoration = false
+    deferredBLERestorationUntilStorageReady = false
     resumeOnNextActive = false
     isDeferredUnlockBootstrapInFlight = false
     hasAttemptedUnlockedProbe = false
@@ -88,21 +88,21 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
       }
       if clearDeferredFlag { isDeferredUnlockBootstrapInFlight = false }
       state = .needsMigration(paths)
-      pendingBluetoothRestoration = false
+      deferredBLERestorationUntilStorageReady = false
       return [.removeProtectedDataObserver]
 
     case .protectedDataInaccessible:
       if clearDeferredFlag { isDeferredUnlockBootstrapInFlight = false }
       if isProtectedDataAvailable {
         if hasAttemptedUnlockedProbe {
-          pendingBluetoothRestoration = false
+          deferredBLERestorationUntilStorageReady = false
           resumeOnNextActive = false
           state = .storageInaccessible
           return [.removeProtectedDataObserver]
         }
         hasAttemptedUnlockedProbe = true
       }
-      state = .awaitingProtectedData
+      state = .awaitingFirstUnlockForStorage
       return [.installProtectedDataObserver]
     }
   }
@@ -114,8 +114,8 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     resumeOnNextActive = false
     state = .ready
     var actions: [AppBootstrapAction] = [.removeProtectedDataObserver]
-    if pendingBluetoothRestoration {
-      pendingBluetoothRestoration = false
+    if deferredBLERestorationUntilStorageReady {
+      deferredBLERestorationUntilStorageReady = false
       actions.append(.runBluetoothRestoration)
     }
     return actions
@@ -124,13 +124,13 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
   mutating func runtimeOpenFailedWhileLocked() -> [AppBootstrapAction] {
     guard state != .unitTestHost else { return [] }
     isDeferredUnlockBootstrapInFlight = false
-    state = .awaitingProtectedData
+    state = .awaitingFirstUnlockForStorage
     return [.installProtectedDataObserver]
   }
 
   mutating func protectedDataDidBecomeAvailable() -> [AppBootstrapAction] {
     guard hasStartedInitialBootstrap,
-          state == .awaitingProtectedData,
+          state == .awaitingFirstUnlockForStorage,
           !isDeferredUnlockBootstrapInFlight else { return [] }
     isDeferredUnlockBootstrapInFlight = true
     return [.removeProtectedDataObserver, .runDeferredUnlockBootstrap]
@@ -140,11 +140,11 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
     switch state {
     case .ready:
       return [.runBluetoothRestoration]
-    case .awaitingProtectedData:
-      pendingBluetoothRestoration = true
+    case .awaitingFirstUnlockForStorage:
+      deferredBLERestorationUntilStorageReady = true
       return []
     case .needsMigration, .migrationFailed, .storageInaccessible, .unitTestHost:
-      pendingBluetoothRestoration = false
+      deferredBLERestorationUntilStorageReady = false
       return []
     }
   }
@@ -156,7 +156,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
   ) -> [AppBootstrapAction] {
     guard state != .unitTestHost else { return [] }
     resumeOnNextActive = !isSceneActive
-    pendingBluetoothRestoration = false
+    deferredBLERestorationUntilStorageReady = false
     state = .migrationFailed(paths: paths, message: message)
     return [.removeProtectedDataObserver]
   }
@@ -164,7 +164,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
   mutating func migrationFailed(paths: LegacyMigrationPaths, message: String) -> [AppBootstrapAction] {
     guard state != .unitTestHost else { return [] }
     resumeOnNextActive = false
-    pendingBluetoothRestoration = false
+    deferredBLERestorationUntilStorageReady = false
     state = .migrationFailed(paths: paths, message: message)
     return [.removeProtectedDataObserver]
   }
@@ -190,7 +190,7 @@ struct AppBootstrapStateMachine: Equatable, Sendable {
       return []
     }
     if hasStartedInitialBootstrap,
-       state == .awaitingProtectedData,
+       state == .awaitingFirstUnlockForStorage,
        isProtectedDataAvailable,
        !isDeferredUnlockBootstrapInFlight {
       isDeferredUnlockBootstrapInFlight = true

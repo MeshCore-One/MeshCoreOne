@@ -263,7 +263,6 @@ struct BatchExecutionTests {
     viewModel.batchEnabled = true
     viewModel.isRunning = true
     viewModel.currentTraceIndex = 2
-    viewModel.setPendingTraceForTesting(12345)
 
     viewModel.cancelBatchTrace()
 

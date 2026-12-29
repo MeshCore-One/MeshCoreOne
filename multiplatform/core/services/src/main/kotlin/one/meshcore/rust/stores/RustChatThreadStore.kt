@@ -50,6 +50,8 @@ import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.observeDistinct
 import one.meshcore.rustffi.toFfiBytes
 import one.meshcore.rustffi.toMc1Uuid
+import uniffi.mc1_ffi.DirectOrChannelTarget
+import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiChannelQuery
 import uniffi.mc1_ffi.FfiContactListFilter
 import uniffi.mc1_ffi.FfiContactQuery
@@ -58,7 +60,7 @@ import uniffi.mc1_ffi.FfiConversationMutationKey
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiGlobalSearchScope
 import uniffi.mc1_ffi.FfiRemoteSessionQuery
-import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_store.ChannelDto as RustChannelRow
 import uniffi.mc1_store.ChannelFloodScope as RustChannelFloodScope
 import uniffi.mc1_store.ContactDto as RustContactRow
@@ -91,6 +93,12 @@ internal fun ChatConversationID.toFfiMutationKey(): FfiConversationMutationKey =
         FfiConversationMutationKey.Channel(radioID.toFfiBytes(), k.channelIndex.toUByte())
 }
 
+internal fun ChatConversationID.toDirectOrChannelTarget(): DirectOrChannelTarget = when (val k = conversation) {
+    is ChatConversationID.ConversationKey.Dm -> DirectOrChannelTarget.Direct(k.contactID.toFfiBytes())
+    is ChatConversationID.ConversationKey.Channel ->
+        DirectOrChannelTarget.Channel(radioID.toFfiBytes(), k.channelIndex.toUByte())
+}
+
 fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto = ContactDto(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
@@ -119,7 +127,6 @@ fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto =
     isMyNode = isMyNode,
     myNodeFirmwareVersion = myNodeFirmwareVersion,
     textRulesId = id.toMc1Uuid(),
-    textRulesOverride = textRulesOverride.toDomainOverride(),
     avatarCacheKey = avatarImageData?.takeIf { it.isNotEmpty() }?.let(::avatarMemoryCacheKey)
         ?: if (hasAvatar) rustAvatarCacheKey(publicKey, avatarUpdatedAt) else null,
 )
@@ -139,7 +146,6 @@ fun RustChannelRow.toDomainDto(): ChannelDto = ChannelDto(
     regionScope = regionScope,
     lastMessageDate = lastMessageDate,
     textRulesId = id.toMc1Uuid(),
-    textRulesOverride = textRulesOverride.toDomainOverride(),
 )
 
 fun RustMessageRow.toDomainDto(): MessageDto = MessageDto(
@@ -239,10 +245,14 @@ class RustChatThreadStore(private val radioIDProvider: () -> Uuid, private val h
 
     private suspend fun offsetPage(target: FfiConversationKey, limit: Int, offset: Int): List<MessageDto> {
         if (limit <= 0) return emptyList()
-        val page = hostProvider.io {
-            it.fetchMessagePage(target, limit.toUInt(), offset.coerceAtLeast(0).toUInt())
+        val safeOffset = offset.coerceAtLeast(0)
+        val window = hostProvider.io {
+            it.fetchMessageWindow(target, null, (safeOffset + limit).toUInt())
         }
-        return page.messages.map { it.toDomainDto() }
+        if (safeOffset == 0) return window.messages.map { it.toDomainDto() }
+        val end = (window.messages.size - safeOffset).coerceAtLeast(0)
+        val start = (end - limit).coerceAtLeast(0)
+        return window.messages.subList(start, end).map { it.toDomainDto() }
     }
 
     private suspend fun cursorPage(
@@ -343,17 +353,18 @@ class RustChatThreadStore(private val radioIDProvider: () -> Uuid, private val h
         }
     }
 
-    override suspend fun deleteMessage(id: Uuid) = hostProvider.mutate(FfiStoreMutation.DeleteMessage(id.toFfiBytes()))
+    override suspend fun deleteMessage(id: Uuid) =
+        hostProvider.engineMutate(EngineStoreMutation.DeleteMessage(id.toFfiBytes()))
     override suspend fun hasPendingSend(messageID: Uuid): Boolean =
         hostProvider.io { it.hasPendingSend(messageID.toFfiBytes()) }
 
     override suspend fun markMentionSeen(id: Uuid) =
-        hostProvider.mutate(FfiStoreMutation.MarkMentionSeen(id.toFfiBytes()))
+        hostProvider.pureMutate(PureStoreMutation.MarkMentionSeen(id.toFfiBytes()))
     override suspend fun markConversationMentionsSeen(conversation: ChatConversationID): List<Uuid> =
-        hostProvider.awaitHost().runBlockingWrite { it.markMentionsSeen(conversation.toFfiMutationKey()) }
+        hostProvider.awaitHost().runBlockingWrite { it.markMentionsSeen(conversation.toDirectOrChannelTarget()) }
             .map { it.toMc1Uuid() }
     override suspend fun markFailedSendsSeen(conversation: ChatConversationID) =
-        hostProvider.mutate(FfiStoreMutation.MarkFailedSendsSeen(conversation.toFfiMutationKey()))
+        hostProvider.pureMutate(PureStoreMutation.MarkFailedSendsSeen(conversation.toFfiMutationKey()))
 
     override suspend fun fetchUnreadCount(conversation: ChatConversationID): Int? = hostProvider.io { rt ->
         val radioBytes = conversation.radioID.toFfiBytes()
@@ -370,8 +381,11 @@ class RustChatThreadStore(private val radioIDProvider: () -> Uuid, private val h
     override suspend fun clearUnread(conversation: ChatConversationID) {
         val host = hostProvider.awaitHost()
         when (val key = conversation.conversation) {
-            is ChatConversationID.ConversationKey.Dm -> host.applyMutation(
-                FfiStoreMutation.ClearConversationUnread(RustSearchConversationKind.DIRECT, key.contactID.toFfiBytes()),
+            is ChatConversationID.ConversationKey.Dm -> host.applyPureStoreMutation(
+                PureStoreMutation.ClearConversationUnread(
+                    RustSearchConversationKind.DIRECT,
+                    key.contactID.toFfiBytes(),
+                ),
             )
             is ChatConversationID.ConversationKey.Channel -> {
                 val ch = host.runBlockingIo {
@@ -379,15 +393,15 @@ class RustChatThreadStore(private val radioIDProvider: () -> Uuid, private val h
                         FfiChannelQuery.ByIndex(conversation.radioID.toFfiBytes(), key.channelIndex.toUByte()),
                     )
                 } ?: return
-                host.applyMutation(
-                    FfiStoreMutation.ClearConversationUnread(RustSearchConversationKind.CHANNEL, ch.id),
+                host.applyPureStoreMutation(
+                    PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.CHANNEL, ch.id),
                 )
             }
         }
     }
 
     override suspend fun markMessageAsRead(id: Uuid) =
-        hostProvider.mutate(FfiStoreMutation.MarkMessageAsRead(id.toFfiBytes()))
+        hostProvider.pureMutate(PureStoreMutation.MarkMessageAsRead(id.toFfiBytes()))
 
     override suspend fun searchDirectMessages(radioID: Uuid, contactID: Uuid, query: ChatSearchQuery, limit: Int) =
         hostProvider.searchConversation(dmConversationKey(radioID, contactID), query, limit)
@@ -458,15 +472,15 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
     override suspend fun updateContactAvatar(contactID: Uuid, imageData: ByteArray?): ContactDto? {
         val host = hostProvider.awaitHost()
         val bytes = imageData?.takeIf { it.isNotEmpty() }
-        host.applyMutation(
-            FfiStoreMutation.UpdateContactAvatar(contactID.toFfiBytes(), bytes, host.nowUnixSecs().toDouble()),
+        host.applyPureStoreMutation(
+            PureStoreMutation.UpdateContactAvatar(contactID.toFfiBytes(), bytes, host.nowUnixSecs().toDouble()),
         )
         return fetchContact(contactID)
     }
 
     override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean = try {
-        hostProvider.mutate(
-            FfiStoreMutation.UpdateContactLocalFields(
+        hostProvider.engineMutate(
+            EngineStoreMutation.UpdateContactLocalFields(
                 id.toFfiBytes(),
                 patch.updateNickname,
                 if (patch.updateNickname) patch.nickname?.trim()?.ifEmpty { null } else null,
@@ -485,18 +499,19 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
         false
     }
 
-    override suspend fun deleteContact(id: Uuid) = hostProvider.mutate(FfiStoreMutation.DeleteContact(id.toFfiBytes()))
+    override suspend fun deleteContact(id: Uuid) =
+        hostProvider.engineMutate(EngineStoreMutation.DeleteContact(id.toFfiBytes()))
     override suspend fun deleteMessagesForContact(contactID: Uuid) = hostProvider.deleteDirectConversation(contactID)
-    override suspend fun clearUnreadCount(contactID: Uuid) = hostProvider.mutate(
-        FfiStoreMutation.ClearConversationUnread(RustSearchConversationKind.DIRECT, contactID.toFfiBytes()),
+    override suspend fun clearUnreadCount(contactID: Uuid) = hostProvider.pureMutate(
+        PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.DIRECT, contactID.toFfiBytes()),
     )
     override suspend fun clearUnreadMentionCount(contactID: Uuid) =
-        hostProvider.mutate(FfiStoreMutation.ClearContactUnreadMentions(contactID.toFfiBytes()))
+        hostProvider.pureMutate(PureStoreMutation.ClearContactUnreadMentions(contactID.toFfiBytes()))
 
     override suspend fun removeFromWatchlist(contactID: Uuid, radioID: Uuid): ContactDto {
         try {
-            hostProvider.mutate(
-                FfiStoreMutation.RemoveContactFromWatchlist(radioID.toFfiBytes(), contactID.toFfiBytes()),
+            hostProvider.engineMutate(
+                EngineStoreMutation.RemoveContactFromWatchlist(radioID.toFfiBytes(), contactID.toFfiBytes()),
             )
         } catch (error: FfiException.NotFound) {
             throw ContactStoreError.ContactNotFound().apply { initCause(error) }
@@ -515,7 +530,7 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
 }
 
 private suspend fun RustRuntimeHostProvider.deleteDirectConversation(contactID: Uuid) =
-    mutate(FfiStoreMutation.DeleteConversationMessages(FfiConversationMutationKey.Direct(contactID.toFfiBytes())))
+    engineMutate(EngineStoreMutation.DeleteConversationMessages(DirectOrChannelTarget.Direct(contactID.toFfiBytes())))
 
 @Suppress("TooManyFunctions")
 class RustConversationListStore(private val hostProvider: RustRuntimeHostProvider) :
@@ -554,17 +569,17 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         it.fetchChannel(FfiChannelQuery.ByIndex(radioID.toFfiBytes(), index.toUByte()))?.toDomainDto()
     }
 
-    override suspend fun deleteMessagesForChannel(radioID: Uuid, channelIndex: Int) = hostProvider.mutate(
-        FfiStoreMutation.DeleteConversationMessages(
-            FfiConversationMutationKey.Channel(radioID.toFfiBytes(), channelIndex.toUByte()),
+    override suspend fun deleteMessagesForChannel(radioID: Uuid, channelIndex: Int) = hostProvider.engineMutate(
+        EngineStoreMutation.DeleteConversationMessages(
+            DirectOrChannelTarget.Channel(radioID.toFfiBytes(), channelIndex.toUByte()),
         ),
     )
 
     override suspend fun updateChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) =
         setChannelFloodScope(channelID, scope)
 
-    override suspend fun clearChannelUnreadCount(channelID: Uuid) = hostProvider.mutate(
-        FfiStoreMutation.ClearConversationUnread(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes()),
+    override suspend fun clearChannelUnreadCount(channelID: Uuid) = hostProvider.pureMutate(
+        PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes()),
     )
 
     override suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
@@ -651,7 +666,7 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         hostProvider.io { it.fetchChannel(FfiChannelQuery.ById(id.toFfiBytes()))?.toDomainDto() }
 
     override suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) =
-        hostProvider.mutate(FfiStoreMutation.SetChannelFloodScope(channelID.toFfiBytes(), scope.toFfiScope()))
+        hostProvider.pureMutate(PureStoreMutation.SetChannelFloodScope(channelID.toFfiBytes(), scope.toFfiScope()))
 
     override suspend fun fetchLastChannelMessages(
         channels: List<ChannelPreviewKey>,
@@ -676,28 +691,30 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         return channels.associate { it.id to byId[it.id].orEmpty() }
     }
 
-    override suspend fun setContactMuted(contactID: Uuid, isMuted: Boolean) = hostProvider.mutate(
-        FfiStoreMutation.UpdateContactLocalFields(
+    override suspend fun setContactMuted(contactID: Uuid, isMuted: Boolean) = hostProvider.engineMutate(
+        EngineStoreMutation.UpdateContactLocalFields(
             contactID.toFfiBytes(), false, null, null, null, false, null, isMuted, false, null, null,
         ),
     )
 
     override suspend fun setChannelNotificationLevel(channelID: Uuid, level: NotificationLevel) =
-        hostProvider.mutate(FfiStoreMutation.SetChannelNotificationLevel(channelID.toFfiBytes(), level.raw.toUByte()))
+        hostProvider.pureMutate(
+            PureStoreMutation.SetChannelNotificationLevel(channelID.toFfiBytes(), level.raw.toUByte()),
+        )
 
     override suspend fun setSessionNotificationLevel(sessionID: Uuid, level: NotificationLevel) =
-        hostProvider.mutate(FfiStoreMutation.SetRoomNotificationLevel(sessionID.toFfiBytes(), level.raw.toUByte()))
+        hostProvider.pureMutate(PureStoreMutation.SetRoomNotificationLevel(sessionID.toFfiBytes(), level.raw.toUByte()))
 
-    override suspend fun setContactPinned(contactID: Uuid, isPinned: Boolean) = hostProvider.mutate(
-        FfiStoreMutation.SetConversationPinned(RustSearchConversationKind.DIRECT, contactID.toFfiBytes(), isPinned),
+    override suspend fun setContactPinned(contactID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
+        PureStoreMutation.SetConversationPinned(RustSearchConversationKind.DIRECT, contactID.toFfiBytes(), isPinned),
     )
 
-    override suspend fun setChannelPinned(channelID: Uuid, isPinned: Boolean) = hostProvider.mutate(
-        FfiStoreMutation.SetConversationPinned(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes(), isPinned),
+    override suspend fun setChannelPinned(channelID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
+        PureStoreMutation.SetConversationPinned(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes(), isPinned),
     )
 
-    override suspend fun setSessionPinned(sessionID: Uuid, isPinned: Boolean) = hostProvider.mutate(
-        FfiStoreMutation.SetConversationPinned(RustSearchConversationKind.ROOM, sessionID.toFfiBytes(), isPinned),
+    override suspend fun setSessionPinned(sessionID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
+        PureStoreMutation.SetConversationPinned(RustSearchConversationKind.ROOM, sessionID.toFfiBytes(), isPinned),
     )
 
     override suspend fun clearDirectConversation(contactID: Uuid) = hostProvider.deleteDirectConversation(contactID)
@@ -711,6 +728,6 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
             is Conversation.Channel -> RustSearchConversationKind.CHANNEL
             is Conversation.Room -> RustSearchConversationKind.ROOM
         }
-        hostProvider.mutate(FfiStoreMutation.SetConversationReadState(kind, conversation.id.toFfiBytes(), isRead))
+        hostProvider.pureMutate(PureStoreMutation.SetConversationReadState(kind, conversation.id.toFfiBytes(), isRead))
     }
 }

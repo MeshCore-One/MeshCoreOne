@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Connection link switch")
@@ -301,12 +302,19 @@ struct ConnectionLinkSwitchTests {
     ) { harness in
       let target: TransportType = source == .bluetooth ? .wifi : .bluetooth
       await harness.appState.beginLinkSwitch(to: target, snapshotWiFiHost: "10.9.9.9")
-      var replaced = try #require(try await harness.manager.persistenceStore.fetchDevice(id: harness.device.id))
-      replaced.connectionMethods = [
-        .bluetooth(peripheralUUID: UUID(), displayName: nil),
-        .wifi(host: "other.example", port: 9, displayName: nil)
-      ]
-      try await harness.manager.persistenceStore.saveDevice(replaced)
+      let store = harness.manager.persistenceStore
+      _ = try await store.removeBluetoothMethod(peripheralID: peripheralID)
+      let host = try store.requireHost(isWrite: true)
+      try await host.runWrite { runtime in
+        try runtime.applyPureStoreMutation(
+          mutation: .updateDeviceWifiEndpoint(
+            deviceId: harness.device.id.ffiBytes,
+            host: "other.example",
+            port: 9,
+            displayName: nil
+          )
+        )
+      }
 
       try harness.expectRecoveryRow(source, peripheralID: peripheralID, port: port)
       await harness.appState.beginLinkSwitch(to: source, snapshotWiFiHost: "10.8.8.8")
@@ -330,9 +338,18 @@ struct ConnectionLinkSwitchTests {
       await harness.wifi.holdConnect()
       let task = harness.startSwitch(to: .wifi)
       try await waitUntil("WiFi physical connect held") { await harness.wifi.connectIsHeld }
-      var replaced = try #require(try await harness.manager.persistenceStore.fetchDevice(id: harness.device.id))
-      replaced.connectionMethods = [.wifi(host: "other.example", port: 9, displayName: nil)]
-      try await harness.manager.persistenceStore.saveDevice(replaced)
+      let store = harness.manager.persistenceStore
+      let host = try store.requireHost(isWrite: true)
+      try await host.runWrite { runtime in
+        try runtime.applyPureStoreMutation(
+          mutation: .updateDeviceWifiEndpoint(
+            deviceId: harness.device.id.ffiBytes,
+            host: "other.example",
+            port: 9,
+            displayName: nil
+          )
+        )
+      }
       await harness.appState.beginLinkSwitch(to: .wifi, snapshotWiFiHost: "10.9.9.9")
 
       #expect(harness.appState.connectionLinkSwitch?.wifi == ConnectionLinkWiFiDial(host: "radio.local", port: 4242))

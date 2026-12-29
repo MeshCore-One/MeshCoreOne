@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("CLI session selection", .timeLimit(.minutes(1)))
@@ -72,32 +73,13 @@ struct CLISessionSelectionTests {
 
   @Test
   func `re-logging in updates the existing session slot without duplicating it`() async throws {
-    let transport = ConnectionTestRadioTransport()
-    let container = try TestRustContainer()
-    defer { container.shutdown() }
-    let (bridge, radioID) = try await container.connectTestRadio(transport)
-    defer { bridge.close() }
-    let store = PersistenceStore(modelContainer: container)
-    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
-    defer { Task { await services.tearDown() } }
-
+    let transport = TestRadioTransport()
     let alphaKey = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
     var bravoKey = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
     if bravoKey == alphaKey {
       bravoKey[0] &+= 1
     }
 
-    let alpha = makeRepeaterContact(radioID: radioID, publicKey: alphaKey, name: "Alpha", outPathLength: 1)
-    let bravo = makeRepeaterContact(radioID: radioID, publicKey: bravoKey, name: "Bravo", outPathLength: 2)
-    let alphaRenamed = makeRepeaterContact(
-      id: alpha.id,
-      radioID: radioID,
-      publicKey: alphaKey,
-      name: "Alpha Renamed",
-      outPathLength: 3
-    )
-    try await store.saveContact(alpha)
-    try await store.saveContact(bravo)
     await transport.setContact(MeshContact(
       id: alphaKey.hexString, publicKey: alphaKey, type: .repeater, flags: [],
       outPathLength: 1, outPath: Data([0x10]), advertisedName: "Alpha",
@@ -108,6 +90,24 @@ struct CLISessionSelectionTests {
       outPathLength: 2, outPath: Data([0x10, 0x10]), advertisedName: "Bravo",
       lastAdvertisement: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0, lastModified: Date(timeIntervalSince1970: 0)
     ))
+
+    let container = try TestRustContainer()
+    defer { container.shutdown() }
+    let (bridge, radioID) = try await container.connectTestRadio(transport)
+    defer { bridge.close() }
+    let store = PersistenceStore(modelContainer: container)
+    let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
+    defer { Task { await services.tearDown() } }
+
+    let alpha = try #require(try await store.fetchContact(radioID: radioID, publicKey: alphaKey))
+    let bravo = try #require(try await store.fetchContact(radioID: radioID, publicKey: bravoKey))
+    let alphaRenamed = makeRepeaterContact(
+      id: alpha.id,
+      radioID: radioID,
+      publicKey: alphaKey,
+      name: "Alpha Renamed",
+      outPathLength: 3
+    )
     defer {
       Task {
         try? await services.remoteNodeService.deletePassword(forContact: alpha)

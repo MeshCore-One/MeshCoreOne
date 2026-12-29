@@ -14,7 +14,7 @@ final class ContactsSidebarState {
   var showAddContact = false
   var showLocationDeniedAlert = false
   var showOfflineRefreshAlert = false
-  private(set) var rendererRevision = 0
+  private(set) var containerSwapEpoch = 0
 
   private struct LoadID: Equatable {
     let radioID: UUID?
@@ -23,7 +23,7 @@ final class ContactsSidebarState {
   }
 
   @ObservationIgnored private var loadID: LoadID?
-  @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
   @ObservationIgnored private var syncTask: Task<Void, Never>?
   @ObservationIgnored private var hasConfigured = false
   @ObservationIgnored private var hasAppliedInitialFavorites = false
@@ -130,27 +130,27 @@ final class ContactsSidebarState {
     }
   }
 
-  func prepareRenderer(revision: Int) {
-    rendererRevision = revision
+  func beginContainerSwap(epoch: Int) {
+    containerSwapEpoch = epoch
   }
 
-  func updateSearchFocus(_ focused: Bool, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func updateSearchFocus(_ focused: Bool, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     isSearchFocused = focused
   }
 
-  func updateSearchText(_ text: String, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func updateSearchText(_ text: String, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     searchText = text
   }
 
-  func updateScrollPosition(_ id: UUID?, rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision, let id else { return }
+  func updateScrollPosition(_ id: UUID?, containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch, let id else { return }
     scrollPositionID = id
   }
 
-  func clearScrollPosition(rendererRevision: Int) {
-    guard !isEnded, self.rendererRevision == rendererRevision else { return }
+  func clearScrollPosition(containerSwapEpoch: Int) {
+    guard !isEnded, self.containerSwapEpoch == containerSwapEpoch else { return }
     scrollPositionID = nil
   }
 
@@ -159,12 +159,6 @@ final class ContactsSidebarState {
     loadTask?.cancel()
     syncTask?.cancel()
   }
-
-  #if DEBUG
-    func waitForLoadForTesting() async {
-      await loadTask?.value
-    }
-  #endif
 
   private func actions(appState: AppState, expectedRadioID: UUID?) -> ContactListActions {
     ContactListActions(

@@ -93,7 +93,7 @@ struct ChatViewModelReloadSerializationTests {
 
   @Test func `deleted row does not reappear on stale reload`() {
     let room = makeRoom(name: "Room")
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.roomSessions = [room]
     viewModel.recomputeSnapshot()
 
@@ -128,7 +128,7 @@ struct ChatViewModelReloadSerializationTests {
     let repeaterContact = makeContact(radioID: radioID, name: "Repeater", type: .repeater)
     let blockedContact = makeContact(radioID: radioID, name: "Blocked", isBlocked: true)
 
-    let viewModel = ChatViewModel()
+    let viewModel = ConversationListViewModel()
     viewModel.conversations = [pinOlder, plain, repeaterContact, blockedContact, pinNewer]
     viewModel.channels = [makeChannel(radioID: radioID, name: "")] // empty-name, secretless → excluded
     viewModel.recomputeSnapshot()

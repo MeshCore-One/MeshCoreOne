@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Committed channel slot cleanup", .serialized)
@@ -22,6 +23,7 @@ struct CommittedChannelSlotCleanupTests {
     let app = harness.app
     let manager = app.connectionManager
     let store = manager.persistenceStore
+    let other = try await harness.prepareReplacement()
     await harness.radio.setChannel(index: 0, name: "Prior", secret: harness.priorSecret)
     _ = try await manager.connect(to: harness.deviceID)
     let old = try #require(manager.currentConnection)
@@ -36,7 +38,6 @@ struct CommittedChannelSlotCleanupTests {
     let coordinator = registry.coordinator(for: id)
     app.navigation.navigateToChannel(with: channel, scrollToMessageID: UUID())
 
-    let other = try await harness.prepareReplacement()
     let otherID = ChatConversationID.channel(radioID: other.radioID, channelIndex: 0)
     let otherChannel = try #require(try await store.fetchChannel(radioID: other.radioID, index: 0))
     let otherEditor = app.chatDraftEditor(for: otherID)
@@ -103,8 +104,8 @@ struct CommittedChannelSlotCleanupTests {
     let container: TestRustContainer
     let app: AppState
     let defaults: UserDefaults
-    let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
-    let otherRadio = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize))
+    let radio = TestRadioTransport(publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize))
+    let otherRadio = TestRadioTransport(publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize))
     let deviceID = UUID()
     let otherScrollTarget = UUID()
     let priorSecret = Data(repeating: 0x11, count: ProtocolLimits.channelSecretSize)

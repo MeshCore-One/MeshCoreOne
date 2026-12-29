@@ -6,7 +6,6 @@ extension ConnectionManager {
     previousRequest: ConnectionRequest?,
     phase: DeviceConnectionState,
     closePhysical: Bool,
-    retainMembership: Bool,
     closeUnboundPhysical: Bool = false
   ) -> ConnectionRetirement {
     let predecessor = retirementTask
@@ -30,26 +29,16 @@ extension ConnectionManager {
     let closeUnboundBLE = closePhysical && oldLink == nil && candidate == nil
       && (closeUnboundPhysical || previousRequest?.handedOff == true)
       && connectionTeardownCount == 0
-    let wasSimulator = oldLink?.target == .simulator
     oldLink?.resource.revoke()
     candidate?.revoke()
     previousRequest?.revokeAttempt()
     let workers = retiringWorkers
     retiringWorkers.removeAll()
-    if !retainMembership {
-      membershipBatch = nil
-    } else if let oldLink {
-      let retained = membershipBatch?.radioID == oldLink.device.radioID ? membershipBatch?.sessionIDs ?? [] : []
-      membershipBatch = MembershipBatch(id: UUID(), radioID: oldLink.device.radioID, sessionIDs: retained)
-    }
     detachPublication(phase: phase)
     beginConnectionTeardown()
     let worker = Task { @MainActor in
       defer { self.endConnectionTeardown() }
       await predecessor?.value
-      if wasSimulator {
-        await self.simulatorMode.disconnect()
-      }
       if let oldLink {
         await oldLink.resource.retire(closePhysical: closePhysical)
         await oldLink.services.tearDown()
@@ -91,8 +80,7 @@ extension ConnectionManager {
       let barrier = beginOwnedRetirement(
         previousRequest: request,
         phase: .connecting,
-        closePhysical: closePhysical,
-        retainMembership: true
+        closePhysical: closePhysical
       )
       await barrier.value
       return

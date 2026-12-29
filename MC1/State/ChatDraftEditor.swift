@@ -64,12 +64,6 @@ final class ChatDraftEditor {
     isRetired = true
   }
 
-  #if DEBUG
-    var saveTaskForTesting: Task<Void, Never>? {
-      saveTask
-    }
-  #endif
-
   private func scheduleSave() {
     saveTask?.cancel()
     saveTask = Task { [weak self, clock] in

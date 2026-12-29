@@ -5,33 +5,6 @@ use crate::codec::uuid_v4::UuidBytes;
 use mc1_codecs::grapheme::graphemes;
 use mc1_codecs::media::{is_mco_image_text, prose_excluding_sequences};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum TextRulesOverride {
-    #[default]
-    Inherit,
-    On,
-    Off,
-}
-
-impl TextRulesOverride {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Inherit => "inherit",
-            Self::On => "on",
-            Self::Off => "off",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "on" => Self::On,
-            "off" => Self::Off,
-            _ => Self::Inherit,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TextRulesKind {
@@ -202,20 +175,11 @@ impl TextRulesPreference {
             .unwrap_or(&TextRulesSelection::Off)
     }
 
-    pub fn effective(
-        &self,
-        kind: TextRulesKind,
-        key: Option<TextRulesKey>,
-        override_mode: TextRulesOverride,
-    ) -> bool {
-        match override_mode {
-            TextRulesOverride::On => true,
-            TextRulesOverride::Off => false,
-            TextRulesOverride::Inherit => match self.selection(kind) {
-                TextRulesSelection::Off => false,
-                TextRulesSelection::All => true,
-                TextRulesSelection::Fixed(keys) => key.is_some_and(|k| keys.contains(&k)),
-            },
+    pub fn effective(&self, kind: TextRulesKind, key: Option<TextRulesKey>) -> bool {
+        match self.selection(kind) {
+            TextRulesSelection::Off => false,
+            TextRulesSelection::All => true,
+            TextRulesSelection::Fixed(keys) => key.is_some_and(|k| keys.contains(&k)),
         }
     }
 

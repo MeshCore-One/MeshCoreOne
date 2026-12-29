@@ -363,7 +363,7 @@ private fun registerSeededDeviceIdentity(
         .filterIsInstance<ConnectionMethod.Bluetooth>()
         .firstOrNull()
         ?.let { ConnectionMethodDto.Bluetooth(it.displayName, it.peripheralUuid.toFfiBytes()) }
-    runtime.transportConnected(dev.id.toFfiBytes(), btMethod, null, false, mono, unix)
+    runtime.transportConnected(dev.id.toFfiBytes(), btMethod, null, mono, unix)
 
     var readyGen: ULong? = null
     while (readyGen == null) {

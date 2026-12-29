@@ -28,83 +28,13 @@ public extension ConnectionManager {
 
   func retryRadioErase(_ target: PendingRadioEraseDTO) {
     guard radioEraseTasks[target.radioID] == nil else { return }
-    let matchingLink = installedLink?.device.radioID == target.radioID ? installedLink : nil
-    let eraseTarget = ActiveRadioEraseTarget(
-      radioID: target.radioID,
-      deviceID: target.deviceID,
-      pairingID: target.pairingID,
-      wifiMethod: matchingLink?.device.wifiConnectionMethod ?? matchingLink?.target.method,
-      generation: matchingLink?.generation
-    )
-    beginRadioEraseTask(target: eraseTarget) { [self] in
-      guard let host = rustHost else { return .superseded }
-      let pending = try await persistenceStore.fetchPendingRadioErases()
-      guard let currentTarget = pending.first(where: { $0.radioID == target.radioID }) else {
-        return .superseded
-      }
-      var resolvedWiFiMethod = eraseTarget.wifiMethod
-      if resolvedWiFiMethod == nil,
-         let storedDevice = try? await persistenceStore.fetchDevice(radioID: currentTarget.radioID) {
-        resolvedWiFiMethod = storedDevice.wifiConnectionMethod
-      }
-      let currentLink = installedLink?.device.radioID == currentTarget.radioID ? installedLink : nil
-      let updatedTarget = ActiveRadioEraseTarget(
-        radioID: currentTarget.radioID,
-        deviceID: currentTarget.deviceID,
-        pairingID: currentTarget.pairingID,
-        wifiMethod: resolvedWiFiMethod ?? currentLink?.target.method,
-        generation: eraseTarget.generation ?? currentLink?.generation
-      )
-      radioEraseTargets[currentTarget.radioID] = updatedTarget
-      let context = ConnectionRemovalContext(
-        deviceID: currentTarget.deviceID,
-        identity: .init(
-          deviceID: currentTarget.deviceID,
-          radioID: currentTarget.radioID,
-          wifiMethod: updatedTarget.wifiMethod
-        ),
-        requestID: desiredRequest?.id,
-        generation: updatedTarget.generation
-      )
-      radioCleanup[currentTarget.radioID] = .init(target: currentTarget, state: .running)
-      pairingRemovalOutcomes[currentTarget.radioID] = nil
-      pairingRemovalErrors[currentTarget.radioID] = nil
-
-      let disposition = await performEnginePairingRemoval(
-        radioID: currentTarget.radioID,
-        pairingID: currentTarget.pairingID,
-        isRetry: true
-      )
-      let ffiOutcome: PairingOutcome = switch disposition {
-      case .removed: .removed
-      case .cancelled: .cancelled
-      case .failed: .failed
-      }
-      do {
-        try await host.dispatch(
-          .reportPairingRemoved(
-            radioId: currentTarget.radioID.ffiBytes,
-            outcome: ffiOutcome
-          )
-        )
-      } catch {
-        throw RustErrorBridge.mapSettingsError(error)
-      }
-      return try await finalizeRadioEraseDisposition(
-        disposition: disposition,
-        radioID: currentTarget.radioID,
-        deviceID: currentTarget.deviceID,
-        pairingID: currentTarget.pairingID,
-        isFactoryReset: currentTarget.isFactoryReset == true,
-        context: context
-      )
+    Task { @MainActor [weak self] in
+      await self?.resumePendingRadioErases(pairingReady: true)
     }
   }
 }
 
 extension ConnectionManager {
-  private static let factoryResetRebootGraceMilliseconds = 500
-
   private enum RadioEraseSettlementSignal: Sendable {
     case settled
     case deferred
@@ -205,46 +135,102 @@ extension ConnectionManager {
     return try await task.value
   }
 
+  private struct ResumedRadioEraseEntry {
+    let target: PendingRadioEraseDTO
+    let eraseTarget: ActiveRadioEraseTarget
+    let context: ConnectionRemovalContext
+  }
+
+  private func prepareResumedRadioEraseEntries(
+    _ targets: [PendingRadioEraseDTO]
+  ) async -> [UUID: ResumedRadioEraseEntry] {
+    var entries: [UUID: ResumedRadioEraseEntry] = [:]
+    for target in targets {
+      let currentLink = installedLink?.device.radioID == target.radioID ? installedLink : nil
+      let storedWiFi = currentLink?.device.wifiConnectionMethod ?? currentLink?.target.method
+      let resolvedWiFiMethod = if let storedWiFi {
+        storedWiFi
+      } else {
+        await (try? persistenceStore.fetchDevice(radioID: target.radioID))?.wifiConnectionMethod
+      }
+      let eraseTarget = ActiveRadioEraseTarget(
+        radioID: target.radioID,
+        deviceID: target.deviceID,
+        pairingID: target.pairingID,
+        wifiMethod: resolvedWiFiMethod,
+        generation: currentLink?.generation
+      )
+      let context = ConnectionRemovalContext(
+        deviceID: target.deviceID,
+        identity: .init(deviceID: target.deviceID, radioID: target.radioID, wifiMethod: resolvedWiFiMethod),
+        requestID: desiredRequest?.id,
+        generation: eraseTarget.generation
+      )
+      radioEraseTargets[target.radioID] = eraseTarget
+      radioCleanup[target.radioID] = .init(target: target, state: .running)
+      pairingRemovalOutcomes[target.radioID] = nil
+      pairingRemovalErrors[target.radioID] = nil
+      entries[target.radioID] = ResumedRadioEraseEntry(target: target, eraseTarget: eraseTarget, context: context)
+    }
+    return entries
+  }
+
   func resumePendingRadioErases(pairingReady: Bool) async {
     guard let host = rustHost else { return }
     do {
       let pending = try await persistenceStore.fetchPendingRadioErases()
       guard !pending.isEmpty else { return }
-      if pairingReady {
-        for target in pending {
-          retryRadioErase(target)
-          _ = await radioEraseTasks[target.radioID]?.result
-        }
-      } else {
-        for target in pending {
-          radioCleanup[target.radioID] = .init(target: target, state: .failed)
-        }
+      guard pairingReady, let bridge = engineBridge else {
+        pending.forEach { radioCleanup[$0.radioID] = .init(target: $0, state: .failed) }
         try? await host.dispatch(.resumePendingRadioErases(pairingReady: false))
+        return
+      }
+
+      let idleTargets = pending.filter { radioEraseTasks[$0.radioID] == nil }
+      guard !idleTargets.isEmpty else { return }
+
+      var activeByRadioID = await prepareResumedRadioEraseEntries(idleTargets)
+      defer {
+        for radioID in activeByRadioID.keys {
+          radioEraseTargets[radioID] = nil
+          pairingRemovalOutcomes[radioID] = nil
+          pairingRemovalErrors[radioID] = nil
+          if radioCleanup[radioID]?.state == .running {
+            radioCleanup[radioID]?.state = .failed
+          }
+        }
+      }
+
+      let settledUpdates = bridge.pairingRemovalSettledUpdates()
+      try await host.dispatch(.resumePendingRadioErases(pairingReady: true))
+
+      for await settledRadioID in settledUpdates {
+        guard let entry = activeByRadioID.removeValue(forKey: settledRadioID) else { continue }
+        let disposition = pairingRemovalOutcomes[settledRadioID] ?? .failed
+        let result = try? await finalizeRadioEraseDisposition(
+          disposition: disposition,
+          radioID: entry.target.radioID,
+          deviceID: entry.target.deviceID,
+          pairingID: entry.target.pairingID,
+          isFactoryReset: entry.target.isFactoryReset == true,
+          context: entry.context
+        )
+        radioEraseTargets[settledRadioID] = nil
+        if case .removed = result {
+        } else {
+          await retireDeadLinkAfterNonRemovalErase(target: entry.eraseTarget)
+        }
+        if activeByRadioID.isEmpty { break }
       }
     } catch {
-      logger.error("Failed to read pending radio cleanup: \(RustErrorBridge.describeError(error))")
+      logger.error("Failed to resume pending radio cleanup: \(RustErrorBridge.describeError(error))")
     }
   }
 
   func performEnginePairingRemoval(
     radioID: UUID,
-    pairingID: UUID,
-    isRetry: Bool = false
+    pairingID: UUID
   ) async -> AppleRustEngineBridge.PairingRemovalDisposition {
-    if !isRetry, installedLink?.device.radioID != radioID {
-      let isFactoryReset: Bool = if let known = radioCleanup[radioID]?.target.isFactoryReset {
-        known
-      } else {
-        await (try? persistenceStore.fetchPendingRadioErases())?
-          .first(where: { $0.radioID == radioID })?.isFactoryReset == true
-      }
-      if isFactoryReset {
-        try? await reconnectionClock.sleep(
-          for: .milliseconds(Self.factoryResetRebootGraceMilliseconds)
-        )
-      }
-    }
-
     let operationID = UUID()
     let activeTarget = radioEraseTargets[radioID]
     let ownsCurrentTarget = installedLink?.device.radioID == radioID
@@ -444,8 +430,7 @@ extension ConnectionManager {
     let barrier = beginOwnedRetirement(
       previousRequest: request,
       phase: .disconnected,
-      closePhysical: true,
-      retainMembership: true
+      closePhysical: true
     )
     await barrier.value
     guard isCurrent(barrier.receipt) else { return }

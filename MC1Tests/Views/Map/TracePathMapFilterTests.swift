@@ -743,4 +743,96 @@ struct TracePathMapFilterTests {
     #expect(mapVM.outlierNotice == nil)
     #expect(mapVM.cameraRegion?.span.latitudeDelta ?? 0 > 100)
   }
+
+  @Test
+  func `rebuildOverlays breaks polyline continuity across an unlocated intermediate hop`() {
+    let first = ContactDTO(
+      id: UUID(),
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x01, count: 32),
+      name: "First",
+      typeRawValue: ContactType.repeater.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 37.77,
+      longitude: -122.42,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+      ocvPreset: nil,
+      customOCVArrayString: nil
+    )
+    let unlocated = ContactDTO(
+      id: UUID(),
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x02, count: 32),
+      name: "Unlocated",
+      typeRawValue: ContactType.repeater.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+      ocvPreset: nil,
+      customOCVArrayString: nil
+    )
+    let third = ContactDTO(
+      id: UUID(),
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x03, count: 32),
+      name: "Third",
+      typeRawValue: ContactType.repeater.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 37.85,
+      longitude: -122.30,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+      ocvPreset: nil,
+      customOCVArrayString: nil
+    )
+
+    let traceVM = TracePathViewModel()
+    traceVM.availableRepeaters = [first, unlocated, third]
+    traceVM.addNode(first)
+    traceVM.addNode(unlocated)
+    traceVM.addNode(third)
+
+    let mapVM = TracePathMapViewModel()
+    mapVM.configure(
+      traceViewModel: traceVM,
+      userLocation: CLLocation(latitude: 37.75, longitude: -122.45)
+    )
+    mapVM.rebuildOverlays()
+
+    #expect(mapVM.mapLines.map(\.pathIndex) == [0])
+    #expect(mapVM.mapLines.count == 1)
+  }
 }

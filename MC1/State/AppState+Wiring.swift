@@ -56,32 +56,15 @@ extension AppState {
       for await event in events {
         guard let self, !Task.isCancelled, context.isCurrent(connectionManager) else { return }
         switch event {
-        case let .nameUpdated(name):
-          await self.connectionManager.applyNodeName(name)
-        case let .coordinatesUpdated(latitude, longitude):
-          await self.connectionManager.applyCoordinates(latitude: latitude, longitude: longitude)
-        case let .deviceObserved(info):
-          await self.connectionManager.applyDeviceObservation(info, from: services)
-        case let .radioUpdated(change):
-          await self.connectionManager.applyRadio(change)
-        case let .txPowerUpdated(power):
-          await self.connectionManager.applyTxPower(power)
-        case let .otherParamsUpdated(intent):
-          await self.connectionManager.applyOtherParams(intent)
+        case .nameUpdated, .coordinatesUpdated, .deviceObserved, .radioUpdated,
+             .txPowerUpdated, .otherParamsUpdated, .clientRepeatUpdated,
+             .pathHashModeUpdated, .defaultFloodScopeUpdated:
+          await self.connectionManager.refreshPublishedDevice(from: services)
         case let .autoAddConfigUpdated(config):
-          self.connectionManager.updateAutoAddConfig(config)
-          // Clear storage full flag when overwrite oldest is enabled.
+          await self.connectionManager.refreshPublishedDevice(from: services)
           if config.bitmask & AutoAddConfig.overwriteOldestBit != 0 {
             self.connectionUI.isNodeStorageFull = false
           }
-        case let .clientRepeatUpdated(enabled):
-          self.connectionManager.updateClientRepeat(enabled)
-        case let .pathHashModeUpdated(mode):
-          self.connectionManager.updatePathHashMode(mode)
-        case let .allowedRepeatFreqUpdated(ranges):
-          self.connectionManager.allowedRepeatFreqRanges = ranges
-        case let .defaultFloodScopeUpdated(name):
-          self.connectionManager.updateDefaultFloodScopeName(name)
         }
       }
     }
@@ -133,8 +116,7 @@ extension AppState {
               return context.isCurrent(connectionManager)
             }
           }
-        case .newContactDiscovered, .nodeStorageFullChanged,
-             .traceResponse, .traceSnrObserved, .orphanDirectMessagesAdopted:
+        case .newContactDiscovered, .nodeStorageFullChanged, .orphanDirectMessagesAdopted:
           // The paired .conversationsChanged already refreshes the list; the
           // banner and badge are handled by the SyncCoordinator consumer.
           break

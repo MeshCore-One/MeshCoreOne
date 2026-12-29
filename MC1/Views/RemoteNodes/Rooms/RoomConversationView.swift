@@ -13,9 +13,15 @@ struct RoomConversationView: View {
   @Environment(\.colorSchemeContrast) private var colorSchemeContrast
   @Environment(\.locale) private var locale
 
+  private struct RoomKeepAliveKey: Equatable {
+    let isActive: Bool
+    let isConnected: Bool
+    let servicesVersion: Int
+  }
+
   @State private var session: RemoteNodeSessionDTO
   @State private var viewModel = RoomConversationViewModel()
-  @State private var chatViewModel = ChatViewModel()
+  @State private var contacts: [ContactDTO] = []
   @State private var showingRoomInfo = false
   @State private var roomToAuthenticate: RemoteNodeSessionDTO?
   @State private var selectedRoomMessage: RoomMessageDTO?
@@ -48,7 +54,7 @@ struct RoomConversationView: View {
   var body: some View {
     makeMessagesView()
       .mentionTapHandling(
-        contacts: { chatViewModel.allContacts },
+        contacts: { contacts },
         radioID: session.radioID,
         shouldSuppressOpen: { selectedRoomMessage != nil }
       )
@@ -103,7 +109,6 @@ struct RoomConversationView: View {
       }
       .sheet(isPresented: $showingRoomInfo) {
         RoomInfoSheet(session: session)
-          .environment(\.chatViewModel, chatViewModel)
       }
       .sheet(item: $roomToAuthenticate) { sessionToAuth in
         RoomAuthenticationSheet(session: sessionToAuth) { authenticatedSession in
@@ -160,14 +165,7 @@ struct RoomConversationView: View {
             scrollToTargetRequest += 1
           }
         )
-        chatViewModel.configure(
-          dependencies: appState.makeChatViewModelDependencies(radioID: radioID),
-          onNavigateToMap: { appState.navigation.navigateToMap(coordinate: $0) },
-          linkPreviewCache: nil,
-          chatCoordinatorRegistry: nil,
-          conversation: nil
-        )
-        await chatViewModel.loadAllContacts(radioID: session.radioID)
+        await loadContacts(radioID: session.radioID)
         viewModel.applyPreferredLanguageCode(resolvedPreferredLanguage(from: locale))
         viewModel.applyTranslationOffersEnabled(translationOffersEnabled)
         viewModel.applyFormattingStyle(currentFormattingStyle)
@@ -213,13 +211,14 @@ struct RoomConversationView: View {
       }
       .errorAlert($viewModel.errorMessage)
       .onChange(of: appState.contactsVersion) { _, _ in
-        // Keep the mention-resolution snapshot fresh: a contact added after the
-        // room opened must be tappable without reopening the screen.
-        Task { await chatViewModel.loadAllContacts(radioID: session.radioID) }
+        Task { await loadContacts(radioID: session.radioID) }
       }
-      .task(id: scenePhase == .active ? appState.servicesVersion : nil) {
+      .task(id: RoomKeepAliveKey(
+        isActive: scenePhase == .active,
+        isConnected: session.isConnected,
+        servicesVersion: appState.servicesVersion
+      )) {
         guard scenePhase == .active else { return }
-        // Reassert the active room when servicesVersion changes because reconnect replaces NotificationService.
         appState.connectionSnapshot(for: session.radioID)?.services.notificationService.setActiveConversation(roomSessionID: session.id)
         await startSessionKeepAlive()
       }
@@ -237,10 +236,6 @@ struct RoomConversationView: View {
           }
         }
       }
-      .task(id: scenePhase == .active && session.isConnected) {
-        guard scenePhase == .active, session.isConnected else { return }
-        await startSessionKeepAlive()
-      }
       .onChange(of: session.isConnected) { _, isConnected in
         if isConnected {
           AccessibilityNotification.Announcement(
@@ -253,8 +248,6 @@ struct RoomConversationView: View {
           if oldPhase == .background, viewModel.hasLoadedOnce {
             Task { await viewModel.loadMessages(for: session) }
           }
-          // Re-clear the tray: notifications usually arrive while
-          // backgrounded with this room already on screen.
           Task {
             guard let source = appState.connectionSnapshot(for: session.radioID) else { return }
             let context = ConnectionCallbackContext(source)
@@ -265,7 +258,6 @@ struct RoomConversationView: View {
               context.isCurrent(appState.connectionManager) && source.services.isAcceptingRuntimeWork
             }
           }
-          Task { await startSessionKeepAlive() }
         }
       }
       .onChange(of: session) { _, updated in
@@ -302,11 +294,16 @@ struct RoomConversationView: View {
     )
   }
 
+  private func loadContacts(radioID: UUID) async {
+    guard let store = appState.offlineDataStore else { return }
+    contacts = await (try? store.fetchContacts(radioID: radioID)) ?? []
+  }
+
   private func startSessionKeepAlive() async {
     guard scenePhase == .active,
           session.isConnected,
           let source = appState.connectionSnapshot(for: session.radioID) else { return }
-    await source.services.remoteNodeService.startSessionKeepAlive(sessionID: session.id, publicKey: session.publicKey)
+    await source.services.remoteNodeService.startSessionKeepAlive(sessionID: session.id)
   }
 
   private var connectionStatus: String {

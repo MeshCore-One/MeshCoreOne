@@ -139,14 +139,8 @@ const CHANNEL_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
 const DM_WINDOW_FOR_RADIO_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
 );
-const DM_WINDOW_PAGE_SQL: &str = message_select_no_preview!(
-    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_index IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
-);
 const CHANNEL_WINDOW_SQL: &str = message_select_no_preview!(
     "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
-);
-const CHANNEL_WINDOW_PAGE_SQL: &str = message_select_no_preview!(
-    "WHERE radio_id = ?1 AND channel_index = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3 OFFSET ?4;"
 );
 
 fn fetch_canonical_page(
@@ -297,26 +291,6 @@ fn fetch_page(
     })
 }
 
-fn fetch_offset_page(
-    store: &SqliteStore,
-    sql: &str,
-    params: impl rusqlite::Params,
-    limit: usize,
-) -> Result<MessageWindow, StorageError> {
-    store.with_read(|conn| {
-        let mut fetched = query_all(conn, sql, params, map_message_row)?;
-        let has_more = fetched.len() > limit;
-        if has_more {
-            fetched.pop();
-        }
-        fetched.reverse();
-        Ok(MessageWindow {
-            messages: fetched,
-            has_more,
-        })
-    })
-}
-
 impl SqliteStore {
     pub fn fetch_dm_message_window(
         &self,
@@ -373,46 +347,6 @@ impl SqliteStore {
                     map_message_row,
                 )
             },
-        )
-    }
-
-    pub fn fetch_dm_messages_page(
-        &self,
-        radio_id: UuidBytes,
-        contact_id: UuidBytes,
-        limit: usize,
-        offset: usize,
-    ) -> Result<MessageWindow, StorageError> {
-        fetch_offset_page(
-            self,
-            DM_WINDOW_PAGE_SQL,
-            params![
-                &contact_id[..],
-                &radio_id[..],
-                clamp_sql_limit(limit.saturating_add(1)),
-                clamp_sql_limit(offset)
-            ],
-            limit,
-        )
-    }
-
-    pub fn fetch_channel_messages_page(
-        &self,
-        radio_id: UuidBytes,
-        channel_index: u8,
-        limit: usize,
-        offset: usize,
-    ) -> Result<MessageWindow, StorageError> {
-        fetch_offset_page(
-            self,
-            CHANNEL_WINDOW_PAGE_SQL,
-            params![
-                &radio_id[..],
-                channel_index,
-                clamp_sql_limit(limit.saturating_add(1)),
-                clamp_sql_limit(offset)
-            ],
-            limit,
         )
     }
 

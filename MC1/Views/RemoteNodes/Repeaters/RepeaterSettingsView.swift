@@ -105,7 +105,7 @@ struct RepeaterSettingsView: View {
       }
     }
     .onDisappear {
-      statusViewModel.pauseDiscoveryPolls()
+      statusViewModel.stopPollingOnViewDismissKeepingCountdown()
     }
     .alert(L10n.RemoteNodes.RemoteNodes.Settings.success, isPresented: $viewModel.helper.showSuccessAlert) {
       Button(L10n.RemoteNodes.RemoteNodes.Settings.ok, role: .cancel) {}

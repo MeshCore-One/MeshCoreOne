@@ -3,10 +3,9 @@ use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, blob_prefix_upper_bound, query_all, query_opt, sql_placeholders};
 use crate::error::StorageError;
 use crate::store::{
-    BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit,
-    TextRulesOverride, blob_uuid, check_finite, check_opt_finite,
+    BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit, blob_uuid,
+    check_finite, check_opt_finite,
     discovered_nodes::{enforce_discovered_node_cap_tx, insert_discovered_node_tx},
-    text_rules::parse_opt_override,
 };
 use meshcore::{ContactFlags, ContactType, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
@@ -14,14 +13,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const CONTACT_SELECT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
 
-const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, (a.public_key IS NOT NULL), a.updated_at, c.text_rules_override";
+const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, (a.public_key IS NOT NULL), a.updated_at";
 
 fn map_contact_with_meta_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
     let mut contact = map_contact_row(row)?;
     contact.has_avatar = row.get(24)?;
     contact.avatar_updated_at = row.get(25)?;
-    let ovr: Option<String> = row.get(26)?;
-    contact.text_rules_override = parse_opt_override(ovr);
     Ok(contact)
 }
 
@@ -38,7 +35,6 @@ pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError>
         unread_mention_count: g 19, ocv_preset: g 20, custom_ocv_array_string: g 21,
         is_my_node: g 22, my_node_firmware_version: g 23, avatar_image_data = None,
         has_avatar = false, avatar_updated_at = None,
-        text_rules_override = TextRulesOverride::Inherit,
     })
 }
 
@@ -107,8 +103,8 @@ fn upsert_contact_from_frame_tx(
     let new_id = new_uuid_v4()?;
     let fav_bit = ContactFlags::FAVORITE.0;
     let id: UuidBytes = tx.query_row(
-        "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, text_rules_override)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,NULL,0,0,0,NULL,0,0,NULL,NULL,0,NULL,NULL)
+        "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,NULL,0,0,0,NULL,0,0,NULL,NULL,0,NULL)
          ON CONFLICT(radio_id, public_key) DO UPDATE SET
              name = excluded.name,
              type_raw_value = excluded.type_raw_value,
@@ -317,22 +313,6 @@ impl SqliteStore {
                 }
             }
             Ok(out)
-        })
-    }
-
-    pub fn fetch_contact_public_keys(
-        &self,
-        radio_id: UuidBytes,
-    ) -> Result<HashSet<Vec<u8>>, StorageError> {
-        self.with_read(|conn| {
-            Ok(query_all(
-                conn,
-                "SELECT public_key FROM contacts WHERE radio_id = ?1;",
-                [&radio_id[..]],
-                |r| Ok(r.get::<_, Vec<u8>>(0)?),
-            )?
-            .into_iter()
-            .collect())
         })
     }
 }
@@ -549,10 +529,10 @@ impl SqliteStore {
         }
         check_finite(at_epoch_secs, "at_epoch_secs")?;
         check_finite(now_secs, "now_secs")?;
-        let mut writer = self.writer.lock().map_err(|_| StorageError::PoisonedLock)?;
+        let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
-            pending_inbound_hops,
+            pre_advert_log_rx_hops,
             ..
         } = &mut *writer;
         let mut drained_pk = None;
@@ -596,7 +576,7 @@ impl SqliteStore {
                 longitude_e6: (c.lon * 1_000_000.0).round() as i32,
                 last_modified_secs: 0,
             };
-            let pending = pending_inbound_hops.get(radio_id, public_key);
+            let pending = pre_advert_log_rx_hops.get(radio_id, public_key);
             if pending.is_some() {
                 drained_pk = Some(public_key.to_vec());
             }
@@ -605,7 +585,7 @@ impl SqliteStore {
         }
         tx.commit()?;
         if let Some(pk) = drained_pk {
-            pending_inbound_hops.remove(&radio_id, &pk);
+            pre_advert_log_rx_hops.remove(&radio_id, &pk);
         }
         Ok(true)
     }

@@ -45,16 +45,11 @@ public actor ContactService {
     MeshCoreURLCodec.exportContactURI(name: name, publicKey: publicKey, contactType: type)
   }
 
-  public static func hasTelemetryPermissions(flags: UInt8) -> Bool {
-    (flags & telemetryFlagsMask) != 0
-  }
-
   public static func hasRemoteCLIAllowed(flags: UInt8) -> Bool {
     ContactFlags(rawValue: flags).contains(.remoteCLIAllowed)
   }
 
-  @discardableResult
-  public func syncContactsForRefresh(radioID: UUID) async throws -> ContactSyncResult {
+  public func syncContactsForRefresh(radioID: UUID) async throws {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw ContactServiceError.notConnected
     }
@@ -72,12 +67,7 @@ public actor ContactService {
         if result.contacts == .failed {
           throw ContactServiceError.syncInterrupted
         }
-        let contacts = try await dataStore.fetchContacts(radioID: radioID)
-        return ContactSyncResult(
-          contactsReceived: contacts.count,
-          lastSyncTimestamp: host.clock.unixSeconds(),
-          isIncremental: false
-        )
+        return
       case let .syncExhausted(rawRadioID, _) where UUID(ffiBytes: rawRadioID) == radioID:
         throw ContactServiceError.syncInterrupted
       case let .connectionStateChanged(state) where state.radioIDOrNil != radioID:
@@ -157,6 +147,10 @@ public actor ContactService {
   }
 
   public func removeContact(radioID: UUID, publicKey: Data) async throws {
+    try await removeContact(radioID: radioID, publicKey: publicKey, notify: true)
+  }
+
+  private func removeContact(radioID: UUID, publicKey: Data, notify: Bool) async throws {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw ContactServiceError.notConnected
     }
@@ -167,19 +161,27 @@ public actor ContactService {
       throw ContactServiceError.contactNotFound
     }
     try await performContactMutation(contactID: contact.id, action: .removeContact)
-    eventHub.publish(.nodeDeleted)
-    syncCoordinator?.notifyContactsChanged()
-    syncCoordinator?.notifyConversationsChanged()
+    if notify {
+      eventHub.publish(.nodeDeleted)
+      syncCoordinator?.notifyContactsChanged()
+      syncCoordinator?.notifyConversationsChanged()
+    }
   }
 
   public func removeLocalContact(contactID: UUID, publicKey: Data) async throws {
+    try await removeLocalContact(contactID: contactID, publicKey: publicKey, notify: true)
+  }
+
+  private func removeLocalContact(contactID: UUID, publicKey: Data, notify: Bool) async throws {
     if let existing = try await dataStore.fetchContact(id: contactID),
        try await isProtectedVContact(radioID: existing.radioID, publicKey: publicKey) {
       return
     }
     try await dataStore.deleteContact(id: contactID)
-    syncCoordinator?.notifyContactsChanged()
-    syncCoordinator?.notifyConversationsChanged()
+    if notify {
+      syncCoordinator?.notifyContactsChanged()
+      syncCoordinator?.notifyConversationsChanged()
+    }
   }
 
   public func unfavoritedNodeCount(radioID: UUID) async throws -> Int {
@@ -265,6 +267,7 @@ public actor ContactService {
 
     var removedCount = 0
     var totalCount = batchTargets.count
+    var removedOnRadio = false
 
     for (index, target) in batchTargets.enumerated() {
       if await !shouldContinue() {
@@ -287,12 +290,13 @@ public actor ContactService {
       }
 
       do {
-        try await removeContact(radioID: radioID, publicKey: contact.publicKey)
+        try await removeContact(radioID: radioID, publicKey: contact.publicKey, notify: false)
         removedCount += 1
+        removedOnRadio = true
         onRemove?(contact)
       } catch ContactServiceError.contactNotFound {
         do {
-          try await removeLocalContact(contactID: contact.id, publicKey: contact.publicKey)
+          try await removeLocalContact(contactID: contact.id, publicKey: contact.publicKey, notify: false)
           removedCount += 1
           logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
         } catch is CancellationError {
@@ -308,6 +312,13 @@ public actor ContactService {
         logger.warning("Failed to remove contact \(contact.name): \(RustErrorBridge.describeError(error))")
         break
       }
+    }
+    if removedCount > 0 {
+      if removedOnRadio {
+        eventHub.publish(.nodeDeleted)
+      }
+      syncCoordinator?.notifyContactsChanged()
+      syncCoordinator?.notifyConversationsChanged()
     }
     try Task.checkCancellation()
     return RemoveUnfavoritedResult(removed: removedCount, total: totalCount, deferredCount: deferredCount)
@@ -629,10 +640,6 @@ public actor ChannelService {
     Data(SHA256.hash(data: Data(passphrase.utf8)).prefix(secretByteCount))
   }
 
-  public static func validateSecret(_ secret: Data) -> Bool {
-    secret.count == secretByteCount
-  }
-
   public static func exportChannelURI(
     name: String,
     secret: Data,
@@ -725,14 +732,17 @@ public actor ChannelService {
 
 public actor MessageService {
   public let host: RustRuntimeHost
+  public let radioID: UUID?
   public let dataStore: RustDataStore
   private let statusEventHub = StreamBroadcastHub<MessageStatusEvent>(bufferingPolicy: .unbounded)
 
   public init(
     host: RustRuntimeHost,
+    radioID: UUID? = nil,
     dataStore: RustDataStore? = nil
   ) {
     self.host = host
+    self.radioID = radioID
     self.dataStore = dataStore ?? RustDataStore(host: host)
   }
 
@@ -822,21 +832,12 @@ public actor MessageService {
     textType: TextType = .plain,
     replyToID: UUID? = nil
   ) async throws -> MessageDTO {
-    let queue = ChatSendQueueService(radioID: contact.radioID, host: host, dataStore: dataStore)
-    do {
-      let admission = try await queue.enqueueDirectMessage(
-        text: text,
-        to: contact,
-        textType: textType,
-        replyToID: replyToID
-      )
-      guard case let .queued(persisted) = admission else {
-        throw MessageServiceError.notConnected
-      }
-      return persisted
-    } catch let error as ChatSendQueueServiceError {
-      throw Self.unwrapQueueError(error)
-    }
+    try await enqueueDirectMessage(
+      text: text,
+      to: contact,
+      textType: textType,
+      replyToID: replyToID
+    )
   }
 
   @discardableResult
@@ -846,30 +847,177 @@ public actor MessageService {
     radioID: UUID,
     textType: TextType = .plain
   ) async throws -> (id: UUID, timestamp: UInt32) {
-    let queue = ChatSendQueueService(radioID: radioID, host: host, dataStore: dataStore)
+    let persisted = try await enqueueChannelMessage(
+      text: text,
+      channelIndex: channelIndex,
+      radioID: radioID,
+      textType: textType
+    )
+    return (id: persisted.id, timestamp: persisted.timestamp)
+  }
+
+  @discardableResult
+  public func enqueueDirectMessage(
+    text: String,
+    to contact: ContactDTO,
+    textType: TextType = .plain,
+    replyToID: UUID? = nil,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> MessageDTO {
+    guard host.connectionState.radioIDOrNil == contact.radioID else {
+      throw MessageServiceError.notConnected
+    }
+    let preparedText = try Self.prepareDirectMessageText(text, to: contact)
+    let messageID = UUID()
     do {
-      let admission = try await queue.enqueueChannelMessage(
-        text: text,
-        channelIndex: channelIndex,
-        radioID: radioID,
-        textType: textType
+      try await host.dispatch(
+        .enqueueDirectMessage(
+          messageId: messageID.ffiBytes,
+          contactId: contact.id.ffiBytes,
+          text: preparedText,
+          textType: textType.rawValue,
+          replyToId: replyToID?.ffiBytes,
+          isResend: false,
+          isSingleAttempt: false
+        )
       )
-      guard case let .queued(persisted) = admission else {
-        throw MessageServiceError.notConnected
-      }
-      return (id: persisted.id, timestamp: persisted.timestamp)
-    } catch let error as ChatSendQueueServiceError {
-      throw Self.unwrapQueueError(error)
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+
+    guard let message = try await dataStore.fetchMessage(id: messageID) else {
+      throw MessageServiceError.notConnected
+    }
+    if let onMessageCreated {
+      await onMessageCreated(message)
+    }
+    return message
+  }
+
+  @discardableResult
+  public func enqueueChannelMessage(
+    text: String,
+    to channel: ChannelDTO,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> MessageDTO {
+    try await enqueueChannelMessage(
+      text: text,
+      channelIndex: channel.index,
+      radioID: channel.radioID,
+      textType: .plain,
+      onMessageCreated: onMessageCreated
+    )
+  }
+
+  func enqueueChannelMessage(
+    text: String,
+    channelIndex: UInt8,
+    radioID: UUID,
+    textType: TextType,
+    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
+  ) async throws -> MessageDTO {
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MessageServiceError.notConnected
+    }
+    let prepared = try await Self.prepareChannelMessage(
+      text,
+      radioID: radioID,
+      host: host
+    )
+    guard host.connectionState.radioIDOrNil == radioID else {
+      throw MessageServiceError.notConnected
+    }
+    let messageID = UUID()
+    do {
+      try await host.dispatch(
+        .enqueueChannelMessage(
+          messageId: messageID.ffiBytes,
+          channelIndex: channelIndex,
+          text: prepared.canonicalText,
+          textType: textType.rawValue,
+          isResend: false,
+          forceGroupText: prepared.forceGroupText
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+
+    guard let message = try await dataStore.fetchMessage(id: messageID) else {
+      throw MessageServiceError.notConnected
+    }
+    if let onMessageCreated {
+      await onMessageCreated(message)
+    }
+    return message
+  }
+
+  public func enqueueChannel(_ envelope: ChannelMessageEnvelope) async throws {
+    guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil,
+          host.connectionState.radioIDOrNil == targetRadioID else {
+      throw MessageServiceError.notConnected
+    }
+    let existing = envelope.isResend
+      ? try await dataStore.fetchMessage(id: envelope.messageID)
+      : nil
+    let forceGroupText = existing.map(Self.shouldForceGroupTextOnResend) ?? false
+    let (canonicalText, resolvedForceGroupText) = try await Self.prepareChannelTextForSend(
+      envelope.messageText,
+      radioID: targetRadioID,
+      forceGroupText: forceGroupText,
+      storedSenderName: existing?.senderNodeName,
+      host: host
+    )
+    guard host.connectionState.radioIDOrNil == targetRadioID else {
+      throw MessageServiceError.notConnected
+    }
+    do {
+      try await host.dispatch(
+        .enqueueChannelMessage(
+          messageId: envelope.messageID.ffiBytes,
+          channelIndex: envelope.channelIndex,
+          text: canonicalText,
+          textType: TextType.plain.rawValue,
+          isResend: envelope.isResend,
+          forceGroupText: resolvedForceGroupText
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
     }
   }
 
-  private static func unwrapQueueError(_ error: ChatSendQueueServiceError) -> Error {
-    switch error {
-    case .notConnected:
-      MessageServiceError.notConnected
-    case let .persistFailed(underlying):
-      underlying
+  public func enqueueReaction(
+    to target: MessageDTO,
+    emoji: String,
+    senderName: String
+  ) async throws -> MessageDTO? {
+    guard host.connectionState.radioIDOrNil == target.radioID else {
+      throw MessageServiceError.notConnected
     }
+    if try await dataStore.reactionExists(
+      messageID: target.id,
+      senderName: senderName,
+      emoji: emoji
+    ) {
+      return nil
+    }
+    let messageID = UUID()
+    do {
+      try await host.dispatch(
+        .enqueueReaction(
+          messageId: messageID.ffiBytes,
+          targetMessageId: target.id.ffiBytes,
+          emoji: emoji,
+          contactId: target.contactID?.ffiBytes,
+          channelIndex: target.channelIndex,
+          senderName: senderName
+        )
+      )
+    } catch {
+      throw RustErrorBridge.mapMessageError(error)
+    }
+    return try await dataStore.fetchMessage(id: messageID)
   }
 
   static func prepareChannelMessage(
@@ -953,196 +1101,5 @@ public actor MessageService {
     case .damaged:
       .sendFailed("Damaged MCO image payload.")
     }
-  }
-}
-
-public final class ChatSendQueueService: Sendable {
-  public let radioID: UUID
-  public let host: RustRuntimeHost
-  public let dataStore: RustDataStore
-
-  public init(
-    radioID: UUID,
-    host: RustRuntimeHost,
-    dataStore: RustDataStore? = nil
-  ) {
-    self.radioID = radioID
-    self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
-  }
-
-  public func shutdown() async {}
-
-  public func enqueueDirectMessage(
-    text: String,
-    to contact: ContactDTO,
-    textType: TextType = .plain,
-    replyToID: UUID? = nil,
-    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
-  ) async throws -> ChatSendAdmission {
-    guard host.connectionState.radioIDOrNil == contact.radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    let preparedText = try MessageService.prepareDirectMessageText(text, to: contact)
-    let messageID = UUID()
-    do {
-      try await host.dispatch(
-        .enqueueDirectMessage(
-          messageId: messageID.ffiBytes,
-          contactId: contact.id.ffiBytes,
-          text: preparedText,
-          textType: textType.rawValue,
-          replyToId: replyToID?.ffiBytes,
-          isResend: false,
-          isSingleAttempt: false
-        )
-      )
-    } catch {
-      let mapped = RustErrorBridge.mapMessageError(error)
-      if case MessageServiceError.notConnected = mapped {
-        throw ChatSendQueueServiceError.notConnected
-      }
-      throw ChatSendQueueServiceError.persistFailed(underlying: mapped)
-    }
-
-    guard let message = try await dataStore.fetchMessage(id: messageID) else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    if let onMessageCreated {
-      await onMessageCreated(message)
-    }
-    return .queued(message)
-  }
-
-  public func enqueueChannelMessage(
-    text: String,
-    to channel: ChannelDTO,
-    localNodeName _: String? = nil,
-    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
-  ) async throws -> ChatSendAdmission {
-    try await enqueueChannelMessage(
-      text: text,
-      channelIndex: channel.index,
-      radioID: channel.radioID,
-      textType: .plain,
-      onMessageCreated: onMessageCreated
-    )
-  }
-
-  func enqueueChannelMessage(
-    text: String,
-    channelIndex: UInt8,
-    radioID: UUID,
-    textType: TextType,
-    onMessageCreated: (@MainActor (MessageDTO) -> Void)? = nil
-  ) async throws -> ChatSendAdmission {
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    let prepared = try await MessageService.prepareChannelMessage(
-      text,
-      radioID: radioID,
-      host: host
-    )
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    let messageID = UUID()
-    do {
-      try await host.dispatch(
-        .enqueueChannelMessage(
-          messageId: messageID.ffiBytes,
-          channelIndex: channelIndex,
-          text: prepared.canonicalText,
-          textType: textType.rawValue,
-          isResend: false,
-          forceGroupText: prepared.forceGroupText
-        )
-      )
-    } catch {
-      let mapped = RustErrorBridge.mapMessageError(error)
-      if case MessageServiceError.notConnected = mapped {
-        throw ChatSendQueueServiceError.notConnected
-      }
-      if let messageError = mapped as? MessageServiceError {
-        throw messageError
-      }
-      throw ChatSendQueueServiceError.persistFailed(underlying: mapped)
-    }
-
-    guard let message = try await dataStore.fetchMessage(id: messageID) else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    if let onMessageCreated {
-      await onMessageCreated(message)
-    }
-    return .queued(message)
-  }
-
-  public func enqueueChannel(_ envelope: ChannelMessageEnvelope) async throws {
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    let existing = envelope.isResend
-      ? try await dataStore.fetchMessage(id: envelope.messageID)
-      : nil
-    let forceGroupText = existing.map(MessageService.shouldForceGroupTextOnResend) ?? false
-    let (canonicalText, resolvedForceGroupText) = try await MessageService.prepareChannelTextForSend(
-      envelope.messageText,
-      radioID: radioID,
-      forceGroupText: forceGroupText,
-      storedSenderName: existing?.senderNodeName,
-      host: host
-    )
-    guard host.connectionState.radioIDOrNil == radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    do {
-      try await host.dispatch(
-        .enqueueChannelMessage(
-          messageId: envelope.messageID.ffiBytes,
-          channelIndex: envelope.channelIndex,
-          text: canonicalText,
-          textType: TextType.plain.rawValue,
-          isResend: envelope.isResend,
-          forceGroupText: resolvedForceGroupText
-        )
-      )
-    } catch {
-      throw RustErrorBridge.mapMessageError(error)
-    }
-  }
-
-  public func enqueueReaction(
-    to target: MessageDTO,
-    emoji: String,
-    senderName: String
-  ) async throws -> MessageDTO? {
-    guard host.connectionState.radioIDOrNil == target.radioID else {
-      throw ChatSendQueueServiceError.notConnected
-    }
-    if try await dataStore.reactionExists(
-      messageID: target.id,
-      senderName: senderName,
-      emoji: emoji
-    ) {
-      return nil
-    }
-    let messageID = UUID()
-    do {
-      try await host.dispatch(
-        .enqueueReaction(
-          messageId: messageID.ffiBytes,
-          targetMessageId: target.id.ffiBytes,
-          emoji: emoji,
-          contactId: target.contactID?.ffiBytes,
-          channelIndex: target.channelIndex,
-          senderName: senderName
-        )
-      )
-    } catch {
-      throw RustErrorBridge.mapMessageError(error)
-    }
-    return try await dataStore.fetchMessage(id: messageID)
   }
 }

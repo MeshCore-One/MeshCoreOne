@@ -54,6 +54,7 @@ final class ChatSearchState {
 
   @ObservationIgnored private let debounceDuration: Duration
   @ObservationIgnored private let transientHighlightDuration: Duration
+  @ObservationIgnored private let clock: any Clock<Duration>
   @ObservationIgnored private var searchGeneration: UInt64 = 0
   @ObservationIgnored private var jumpGeneration: UInt64 = 0
   @ObservationIgnored private var lastCommittedHitIndex: Int?
@@ -62,16 +63,14 @@ final class ChatSearchState {
   @ObservationIgnored private var announcementTask: Task<Void, Never>?
   @ObservationIgnored private var transientHighlightTask: Task<Void, Never>?
 
-  #if DEBUG
-    @ObservationIgnored var testBeforeSearchHook: (@MainActor () async -> Void)?
-  #endif
-
   init(
     debounceDuration: Duration = ChatSearchState.defaultDebounceDuration,
-    transientHighlightDuration: Duration = ChatSearchState.defaultTransientHighlightDuration
+    transientHighlightDuration: Duration = ChatSearchState.defaultTransientHighlightDuration,
+    clock: (any Clock<Duration>)? = nil
   ) {
     self.debounceDuration = debounceDuration
     self.transientHighlightDuration = transientHighlightDuration
+    self.clock = clock ?? ContinuousClock()
   }
 
   var scopeTitle: String {
@@ -182,7 +181,7 @@ final class ChatSearchState {
     let dataStore = dataStoreProvider()
     let debounce = debounceDuration
 
-    searchTask = Task { @MainActor [weak self] in
+    searchTask = Task { @MainActor [weak self, clock] in
       defer {
         if let self, generation == searchGeneration {
           isSearching = false
@@ -190,14 +189,9 @@ final class ChatSearchState {
       }
 
       if debounce > .zero {
-        try? await Task.sleep(for: debounce)
+        try? await clock.sleep(for: debounce)
       }
       guard let self, !Task.isCancelled, generation == searchGeneration else { return }
-
-      #if DEBUG
-        await testBeforeSearchHook?()
-        guard !Task.isCancelled, generation == searchGeneration else { return }
-      #endif
 
       guard let scope, let dataStore else {
         hits = []

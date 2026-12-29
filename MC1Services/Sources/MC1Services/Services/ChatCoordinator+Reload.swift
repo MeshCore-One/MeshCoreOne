@@ -129,7 +129,7 @@ extension ChatCoordinator {
           self.scheduleCoalescedReload()
         }
       }
-      await self?.performWindowOperation {
+      try? await self?.performWindowOperation {
         do {
           try Task.checkCancellation()
           guard let self else { return }
@@ -153,9 +153,6 @@ extension ChatCoordinator {
                 newerCount: Self.centeredWindowHalfSize
               )
             }
-            #if DEBUG
-              await self.hardResetAfterFetchHook?()
-            #endif
             try Task.checkCancellation()
             if let centered {
               let unfilteredCount = centered.messages.count
@@ -192,9 +189,6 @@ extension ChatCoordinator {
               floorLimit: Self.pageSize
             )
           }
-          #if DEBUG
-            await self.hardResetAfterFetchHook?()
-          #endif
           try Task.checkCancellation()
           let unfilteredCount = window.messages.count
           let boundaries = MessagePageCursor.boundaries(in: window.messages)

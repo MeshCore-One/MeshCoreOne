@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("GlobalChatSearchState")
@@ -248,29 +249,29 @@ struct GlobalChatSearchStateTests {
     ))
 
     var activeRadioID: UUID? = radioA
-    let gate = AsyncGate()
-    var hookedOnce = false
+    let clock = TestClock()
 
-    let state = GlobalChatSearchState(debounceDuration: .zero, singleCharacterDebounceDuration: .zero)
+    let state = GlobalChatSearchState(
+      debounceDuration: .milliseconds(50),
+      singleCharacterDebounceDuration: .milliseconds(50),
+      clock: clock
+    )
     state.configure(dataStore: { store }, currentRadioID: { activeRadioID })
-    state.testBeforeSearchHook = {
-      if !hookedOnce {
-        hookedOnce = true
-        await gate.wait()
-      }
-    }
 
     state.updateSearch(queryText: "alpha", filter: .all)
-    await waitUntil { hookedOnce }
+    await waitUntil { clock.sleeperCount == 1 }
 
     state.updateSearch(queryText: "beta", filter: .all)
-    await gate.open()
+    await waitUntil { clock.sleeperCount == 1 }
+    clock.advance(by: .milliseconds(50))
     await waitUntil { !state.isSearching && state.hits.map(\.id) == [betaAID] }
     #expect(state.hits.map(\.id) == [betaAID])
 
     activeRadioID = radioB
     state.handleRadioChanged()
     #expect(state.hits.isEmpty)
+    await waitUntil { clock.sleeperCount == 1 }
+    clock.advance(by: .milliseconds(50))
     await waitUntil { !state.isSearching && state.hits.map(\.id) == [betaBID] }
     #expect(state.hits.map(\.id) == [betaBID])
 
@@ -335,44 +336,26 @@ struct GlobalChatSearchStateTests {
     let store = try makeStore()
     let radioA = UUID()
     var activeRadioID: UUID? = radioA
-    let gate = AsyncGate()
-    var entered = false
+    let clock = TestClock()
 
-    let state = GlobalChatSearchState(debounceDuration: .zero, singleCharacterDebounceDuration: .zero)
+    let state = GlobalChatSearchState(
+      debounceDuration: .milliseconds(50),
+      singleCharacterDebounceDuration: .milliseconds(50),
+      clock: clock
+    )
     state.configure(dataStore: { store }, currentRadioID: { activeRadioID })
-    state.testBeforeSearchHook = {
-      entered = true
-      await gate.wait()
-    }
 
     state.updateSearch(queryText: "beacon", filter: .all)
-    await waitUntil { entered && state.isSearching }
+    await waitUntil { clock.sleeperCount == 1 && state.isSearching }
 
     activeRadioID = nil
     state.handleRadioChanged()
     #expect(!state.isSearching)
 
-    await gate.open()
+    clock.advance(by: .milliseconds(50))
     await Task.yield()
     #expect(!state.isSearching)
     #expect(state.hits.isEmpty)
-  }
-}
-
-private actor AsyncGate {
-  private var isOpen = false
-  private var waiters: [CheckedContinuation<Void, Never>] = []
-
-  func wait() async {
-    guard !isOpen else { return }
-    await withCheckedContinuation { waiters.append($0) }
-  }
-
-  func open() {
-    isOpen = true
-    let pending = waiters
-    waiters.removeAll()
-    pending.forEach { $0.resume() }
   }
 }
 

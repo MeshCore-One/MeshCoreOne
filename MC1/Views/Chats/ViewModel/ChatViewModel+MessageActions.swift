@@ -128,25 +128,10 @@ extension ChatViewModel {
     }
   }
 
-  func deleteDirectConversation(for contact: ContactDTO) async throws {
-    guard connectionStateProvider() == .ready, let dataStore else {
-      throw ConversationActionError.notConnected
-    }
-
-    try await dataStore.deleteMessagesForContact(contactID: contact.id)
-    #if DEBUG
-      conversationMutationPostSaveHook?()
-    #endif
-    if currentRadioIDProvider() == contact.radioID, self.dataStore === dataStore {
-      syncCoordinator?.notifyConversationsChanged()
-    }
-    await notificationService?.updateBadgeCount()
-  }
-
   private func dataStoreForDMRetry(to contact: ContactDTO) -> DataStore? {
     guard currentRadioIDProvider() == contact.radioID,
           let dataStore,
-          connectionStateProvider() == .disconnected || chatSendQueueServiceProvider() != nil else {
+          connectionStateProvider() == .disconnected || messageService != nil else {
       return nil
     }
     return dataStore

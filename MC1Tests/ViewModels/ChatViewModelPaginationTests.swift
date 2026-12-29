@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 // MARK: - Test Helpers
@@ -191,8 +192,8 @@ struct ChatViewModelPaginationTests {
       dataStore: { dataStore },
       connectionState: { .ready }
     ))
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     let loaded = if isChannel {
       await viewModel.primeInitialChannelMessages(for: channel, populateMode: .replace)
@@ -227,8 +228,8 @@ struct ChatViewModelPaginationTests {
     let contact = createTestContact(id: contactID, radioID: radioID)
 
     viewModel.currentContact = contact
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // Without configuring dataStore, loadOlderMessages should return early
     await viewModel.loadOlderMessages()
@@ -254,8 +255,8 @@ struct ChatViewModelPaginationTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // Seed one full initial page plus an older remainder so the pagination
     // fetch returns rows and proceeds past the prepend/buildItems block
@@ -332,7 +333,7 @@ struct ChatViewModelChannelPaginationTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
 
     // Match `ChatConversationView` init: the pushed DTO stages the open before
     // the load task runs; an unstaged open reads as already presented at the
@@ -394,7 +395,7 @@ struct ChatViewModelChannelPaginationTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
     viewModel.timeline.stageOpen(.channel(channel))
     await viewModel.loadChannelMessages(for: channel, populateMode: .replace)
 
@@ -415,7 +416,7 @@ struct ChatViewModelChannelPaginationTests {
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(dataStore: { dataStore }))
-    viewModel.bindCoordinatorForTesting(ChatCoordinator.makeForTesting())
+    viewModel.bindTestCoordinator(ChatCoordinator.makeTestFixture())
 
     let channel = createTestChannel(radioID: radioID, index: channelIndex, name: "General")
     let contact = createTestContact(id: contactID, radioID: radioID)
@@ -452,8 +453,8 @@ struct ChatViewModelDisplayItemsPaginationTests {
   @Test
   func `Display items are rebuilt after loading older messages`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // Start with some messages
     let radioID = UUID()
@@ -467,7 +468,7 @@ struct ChatViewModelDisplayItemsPaginationTests {
       )
     }
 
-    coordinator.replaceAllForTesting(messages)
+    coordinator.seedMessages(messages)
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -492,15 +493,15 @@ struct ChatViewModelDisplayItemsPaginationTests {
   @Test
   func `Formatted-text cache covers the timeline and persists across pagination`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let radioID = UUID()
     let contactID = UUID()
 
     let messages = (0..<5).map { index in
       createTestMessage(contactID: contactID, radioID: radioID, timestamp: UInt32(1000 + index), text: "Message \(index)")
     }
-    coordinator.replaceAllForTesting(messages)
+    coordinator.seedMessages(messages)
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -522,8 +523,8 @@ struct ChatViewModelDisplayItemsPaginationTests {
   @Test
   func `Changing env inputs clears the formatted-text cache`() {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
 
     // Empty timeline: applyEnvInputs clears the cache and returns before any
     // rebuild, so the clear is observable in isolation.
@@ -538,21 +539,21 @@ struct ChatViewModelDisplayItemsPaginationTests {
   @Test
   func `buildItems prunes cache entries for messages no longer in the timeline`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let radioID = UUID()
     let contactID = UUID()
 
     let messages = (0..<5).map { index in
       createTestMessage(contactID: contactID, radioID: radioID, timestamp: UInt32(1000 + index))
     }
-    coordinator.replaceAllForTesting(messages)
+    coordinator.seedMessages(messages)
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
     #expect(viewModel.bake.formattedTextCache.count == 5)
 
     // Switch conversations: fewer messages than the cache holds triggers the prune.
-    coordinator.replaceAllForTesting([messages[0], messages[1]])
+    coordinator.seedMessages([messages[0], messages[1]])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -563,15 +564,15 @@ struct ChatViewModelDisplayItemsPaginationTests {
   @Test
   func `Message lookup by ID works after pagination`() async {
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     let radioID = UUID()
     let contactID = UUID()
 
     let message1 = createTestMessage(contactID: contactID, radioID: radioID, timestamp: 1000)
     let message2 = createTestMessage(contactID: contactID, radioID: radioID, timestamp: 1001)
 
-    coordinator.replaceAllForTesting([message1, message2])
+    coordinator.seedMessages([message1, message2])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 
@@ -795,8 +796,8 @@ struct ChatViewModelChannelSenderRegistrationTests {
     }
 
     let viewModel = ChatViewModel()
-    let coordinator = ChatCoordinator.makeForTesting()
-    viewModel.bindCoordinatorForTesting(coordinator)
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
     viewModel.applyEnvInputs(makeEnv(showMapPreviews: false, isOffline: false))
     let message = createTestMessage(
       contactID: UUID(),
@@ -804,7 +805,7 @@ struct ChatViewModelChannelSenderRegistrationTests {
       timestamp: 1000,
       text: "at 37.7749, -122.4194"
     )
-    coordinator.replaceAllForTesting([message])
+    coordinator.seedMessages([message])
     viewModel.buildItems()
     await coordinator.buildItemsTask?.value
 

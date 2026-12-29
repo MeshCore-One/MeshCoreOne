@@ -4,7 +4,7 @@ import SwiftUI
 struct ChannelConversationRow: View {
   private typealias Strings = L10n.Chats.Chats.Row
   let channel: ChannelDTO
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
   var referenceDate: Date?
 
   var body: some View {

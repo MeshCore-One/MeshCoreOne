@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Device Info self telemetry")
@@ -14,12 +15,9 @@ struct DeviceInfoTelemetryViewModelTests {
   func `a valid reply shows voltage and location and writes the service current at apply`() async throws {
     let opened = try await openLink()
     do {
-      let otherContainer = try TestRustContainer()
+      let otherContainer = try TestRustSeed.openContainer(devices: opened.box.device.map { [$0] } ?? [])
       defer { otherContainer.shutdown() }
       let otherStore = RustDataStore(modelContainer: otherContainer)
-      if let device = opened.box.device {
-        try await otherStore.saveDevice(device)
-      }
 
       let task = Task { await opened.model.loadTelemetry() }
       try await waitUntil("self telemetry command") { await self.commandCount(opened.transport) == 1 }
@@ -313,8 +311,12 @@ struct DeviceInfoTelemetryViewModelTests {
     let suite = "test.devicetelemetry.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let clock = TestRustClock()
-    let container = try TestRustContainer(clock: clock)
-    let transport = ConnectionTestRadioTransport(publicKey: publicKey)
+    let container = if let seededDevice {
+      try TestRustSeed.openContainer(devices: [seededDevice], clock: clock)
+    } else {
+      try TestRustContainer(clock: clock)
+    }
+    let transport = TestRadioTransport(publicKey: publicKey)
     await transport.setResponsePackets(for: .getSelfTelemetry, packets: [telemetryFrame()])
     await transport.holdReplies(for: .getSelfTelemetry)
     let pairing = MockAccessorySetupKitService(requiresActiveSession: false)
@@ -327,9 +329,6 @@ struct DeviceInfoTelemetryViewModelTests {
       pairing: pairing
     )
     do {
-      if let seededDevice {
-        try await manager.persistenceStore.saveDevice(seededDevice)
-      }
       _ = try await manager.connect(to: seededDevice?.id ?? UUID())
       let services = try #require(manager.services)
       return StartedService(
@@ -371,7 +370,7 @@ struct DeviceInfoTelemetryViewModelTests {
     return Data(bytes)
   }
 
-  private func commandCount(_ transport: ConnectionTestRadioTransport) async -> Int {
+  private func commandCount(_ transport: TestRadioTransport) async -> Int {
     await transport.sentCount(for: .getSelfTelemetry)
   }
 
@@ -400,7 +399,7 @@ private struct OpenedLink {
   let model: DeviceInfoTelemetryViewModel
   let box: LinkBox
 
-  var transport: ConnectionTestRadioTransport { started.transport }
+  var transport: TestRadioTransport { started.transport }
   var store: RustDataStore { started.store }
   var clock: TestRustClock { started.clock }
 
@@ -414,7 +413,7 @@ private struct StartedService {
   let container: TestRustContainer
   let clock: TestRustClock
   let manager: ConnectionManager
-  let transport: ConnectionTestRadioTransport
+  let transport: TestRadioTransport
   let store: RustDataStore
   let service: BinaryProtocolService
   let defaults: UserDefaults

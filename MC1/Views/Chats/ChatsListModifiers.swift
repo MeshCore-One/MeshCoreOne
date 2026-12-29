@@ -7,7 +7,7 @@ struct ChatsListModifiers: ViewModifier {
   @Environment(\.appTheme) private var theme
   @Environment(\.scenePhase) private var scenePhase
 
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
 
   @Binding var searchText: String
   @Binding var showingNewChat: Bool
@@ -48,25 +48,13 @@ struct ChatsListModifiers: ViewModifier {
       }
       .task {
         viewModel.configure(
-          dependencies: ChatViewModel.Dependencies(
+          dependencies: ConversationListViewModel.Dependencies(
             dataStore: { appState.offlineDataStore },
-            messageService: { appState.services?.messageService },
             notificationService: { appState.services?.notificationService },
-            channelService: { appState.services?.channelService },
-            roomServerService: { appState.services?.roomServerService },
-            contactService: { appState.services?.contactService },
             syncCoordinator: { appState.syncCoordinator },
             connectionState: { appState.connectionState },
-            connectedDevice: { appState.connectedDevice },
-            currentRadioID: { appState.currentRadioID },
-            chatSendQueueService: { appState.services?.chatSendQueueService },
-            inlineImageDimensionsStore: { nil },
-            prefetchDataStore: { nil }
-          ),
-          onNavigateToMap: { appState.navigation.navigateToMap(coordinate: $0) },
-          linkPreviewCache: nil,
-          chatCoordinatorRegistry: nil,
-          conversation: nil
+            currentRadioID: { appState.currentRadioID }
+          )
         )
         await viewModel.requestConversationReload()?.value
         onAnnounceOfflineStateIfNeeded()

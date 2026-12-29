@@ -2,6 +2,7 @@ import CoreLocation
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @MainActor
@@ -51,16 +52,19 @@ struct LiveMapViewModelTests {
   private func makeViewModel(
     clock: Clock = Clock(),
     contacts: @escaping @MainActor () -> [ContactDTO] = { [] },
-    location: @escaping @MainActor () -> CLLocationCoordinate2D? = { LiveMapFixtures.coordinate(40.5) }
+    location: @escaping @MainActor () -> CLLocationCoordinate2D? = { LiveMapFixtures.coordinate(40.5) },
+    indexNodeLoader: (@MainActor (UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])?)? = nil
   ) -> LiveMapViewModel {
-    let viewModel = LiveMapViewModel(now: { clock.date })
+    let viewModel = LiveMapViewModel(
+      now: { clock.date },
+      indexNodeLoader: indexNodeLoader ?? { _ in (contacts(), []) }
+    )
     viewModel.configure(
       rxLogService: { nil },
       dataStore: { nil },
       radioID: { [radioID] in radioID },
       radioLocation: location
     )
-    viewModel.fetchIndexNodesForTesting = { _ in (contacts(), []) }
     return viewModel
   }
 
@@ -90,7 +94,7 @@ struct LiveMapViewModelTests {
     viewModel.selectedPacketHash = selectedOld.packetHash
     _ = viewModel.route(for: unselectedOld)
     _ = viewModel.route(for: selectedOld)
-    #expect(viewModel.routeCacheCountForTesting == 2)
+    #expect(viewModel.routeCache.count == 2)
 
     for value in 0..<(LiveMapViewModel.maxArrivals - 2) {
       viewModel.receive(
@@ -98,7 +102,7 @@ struct LiveMapViewModelTests {
       )
     }
     #expect(viewModel.arrivals.count == LiveMapViewModel.maxArrivals)
-    #expect(viewModel.routeCacheCountForTesting == LiveMapViewModel.maxArrivals)
+    #expect(viewModel.routeCache.count == LiveMapViewModel.maxArrivals)
 
     viewModel.togglePause()
     let firstPendingSelected = LiveMapFixtures.floodEntry(path: [0x20], payload: Data([0x02]))
@@ -123,11 +127,11 @@ struct LiveMapViewModelTests {
     ])
     #expect(!viewModel.arrivals.contains { $0.id == unselectedOld.id || $0.id == selectedOld.id })
     let expectedCacheCount = LiveMapViewModel.maxArrivals - 4
-    #expect(viewModel.routeCacheCountForTesting == expectedCacheCount)
+    #expect(viewModel.routeCache.count == expectedCacheCount)
     _ = viewModel.route(for: selectedOld)
-    #expect(viewModel.routeCacheCountForTesting == expectedCacheCount)
+    #expect(viewModel.routeCache.count == expectedCacheCount)
     _ = viewModel.route(for: unselectedOld)
-    #expect(viewModel.routeCacheCountForTesting == expectedCacheCount + 1)
+    #expect(viewModel.routeCache.count == expectedCacheCount + 1)
     #expect(viewModel.selectedArrivals.map(\.id) == [
       selectedOld.id,
       firstPendingSelected.id,
@@ -188,7 +192,7 @@ struct LiveMapViewModelTests {
     defer { defaultsA.removePersistentDomain(forName: suiteA) }
 
     let containerA = try TestRustContainer()
-    let radioA = ConnectionTestRadioTransport(publicKey: Data(repeating: 0xA1, count: 32))
+    let radioA = TestRadioTransport(publicKey: Data(repeating: 0xA1, count: 32))
     let pairingA = MockAccessorySetupKitService(requiresActiveSession: false)
     pairingA.isSessionActive = false
     let managerA = ConnectionManager(
@@ -221,7 +225,7 @@ struct LiveMapViewModelTests {
       viewModel.enterReplay()
       _ = viewModel.route(for: viewModel.arrivals[0])
       #expect(viewModel.mode.isReplay)
-      #expect(viewModel.routeCacheCountForTesting > 0)
+      #expect(viewModel.routeCache.count > 0)
 
       current.value = servicesB.rxLogService
       await viewModel.subscribe()
@@ -231,7 +235,7 @@ struct LiveMapViewModelTests {
       #expect(viewModel.selectedArrivals.isEmpty)
       #expect(viewModel.scheduler.animations.isEmpty)
       #expect(!viewModel.scheduler.hasTrails)
-      #expect(viewModel.routeCacheCountForTesting == 0)
+      #expect(viewModel.routeCache.isEmpty)
       #expect(viewModel.arrivals.isEmpty)
       viewModel.unsubscribe()
       _ = await managerA.disconnect(reason: .userInitiated)
@@ -262,11 +266,10 @@ struct LiveMapViewModelTests {
   func `a contacts bump rebuilds the index once and the next route places the new repeater`() async {
     let contacts = Box<[ContactDTO]>([])
     var fetches = 0
-    let viewModel = makeViewModel()
-    viewModel.fetchIndexNodesForTesting = { _ in
+    let viewModel = makeViewModel(indexNodeLoader: { _ in
       fetches += 1
       return (contacts.value, [])
-    }
+    })
     await viewModel.rebuildIndex(for: LiveMapIndexKey(radioID: radioID, contactsVersion: 0))
     let entry = LiveMapFixtures.floodEntry(path: [0x10])
     #expect(viewModel.route(for: entry).hops.first?.coordinate == nil)
@@ -281,8 +284,7 @@ struct LiveMapViewModelTests {
   @Test
   func `three bumps during a build install the newest key's index`() async throws {
     let hang = HangingIndexFetch()
-    let viewModel = makeViewModel()
-    viewModel.fetchIndexNodesForTesting = { await hang.fetch($0) }
+    let viewModel = makeViewModel(indexNodeLoader: { await hang.fetch($0) })
 
     let first = Task { await viewModel.rebuildIndex(for: LiveMapIndexKey(radioID: radioID, contactsVersion: 0)) }
     try await waitUntil(timeout: .seconds(1), "first build starts") { hang.started.count == 1 }
@@ -309,8 +311,7 @@ struct LiveMapViewModelTests {
     let radioB = UUID()
     let hang = HangingIndexFetch()
     hang.nodes[radioA] = [located]
-    let viewModel = makeViewModel()
-    viewModel.fetchIndexNodesForTesting = { await hang.fetch($0) }
+    let viewModel = makeViewModel(indexNodeLoader: { await hang.fetch($0) })
 
     let buildA = Task { await viewModel.rebuildIndex(for: LiveMapIndexKey(radioID: radioA, contactsVersion: 0)) }
     try await waitUntil(timeout: .seconds(1), "radio A build starts") { hang.started == [radioA] }
@@ -329,8 +330,13 @@ struct LiveMapViewModelTests {
   func `a cancelled index build does not install stale nodes or latch framing`() async throws {
     let hang = HangingIndexFetch()
     hang.nodes[radioID] = [located]
-    let viewModel = makeViewModel()
-    viewModel.fetchIndexNodesForTesting = { await hang.fetch($0) }
+    var shouldHang = true
+    let viewModel = makeViewModel(indexNodeLoader: { [located] id in
+      if shouldHang {
+        return await hang.fetch(id)
+      }
+      return ([located], [])
+    })
 
     let cancelledBuild = Task {
       await viewModel.rebuildIndex(for: LiveMapIndexKey(radioID: radioID, contactsVersion: 0))
@@ -344,7 +350,7 @@ struct LiveMapViewModelTests {
     #expect(viewModel.nodeIndex.repeaterPins.isEmpty)
     #expect(viewModel.cameraRegionVersion == 0)
 
-    viewModel.fetchIndexNodesForTesting = { _ in ([located], []) }
+    shouldHang = false
     await viewModel.rebuildIndex(for: LiveMapIndexKey(radioID: radioID, contactsVersion: 1))
 
     #expect(viewModel.indexRadioID == radioID)

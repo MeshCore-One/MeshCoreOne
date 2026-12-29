@@ -1,13 +1,9 @@
 import Foundation
 
 extension ContactDetailState {
-  enum BusyOperation: Hashable, Sendable {
-    case nickname, share, ping, clearMessages, avatar, favorite, watchlistMembership
-  }
-
   func perform(_ action: Action) {
     reconcileOperationContext()
-    guard hasPresentationOwnership else { return }
+    guard isStillPresentedRoute else { return }
     if action != .refresh, actionTasks[action] != nil { return }
     if action == .discoverPath, pathViewModel.isDiscovering { return }
     actionTasks[action]?.cancel()
@@ -41,7 +37,7 @@ extension ContactDetailState {
 
   func startAvatarOperation(isWrite: Bool, work: @escaping @MainActor (ContactDetailState) async -> Void) {
     reconcileOperationContext()
-    guard hasPresentationOwnership, !avatarOperationIsWrite else { return }
+    guard isStillPresentedRoute, !avatarOperationIsWrite else { return }
     avatarTask?.cancel()
     let id = UUID()
     avatarOperationID = id
@@ -49,7 +45,7 @@ extension ContactDetailState {
     avatarTask = Task { [weak self] in
       guard let self else { return }
       defer { finishAvatarOperation(id: id) }
-      guard hasPresentationOwnership, !Task.isCancelled else { return }
+      guard isStillPresentedRoute, !Task.isCancelled else { return }
       await work(self)
     }
   }
@@ -108,14 +104,7 @@ extension ContactDetailState {
   }
 
   func canExecuteWrite(allowOfflineStore: Bool = false) -> Bool {
-    if contactService != nil || (allowOfflineStore && dataStore != nil) {
-      return true
-    }
-    #if DEBUG
-      return beforeCommandForTesting != nil
-    #else
-      return false
-    #endif
+    contactService != nil || (allowOfflineStore && dataStore != nil)
   }
 
   func requireWriteBackend(allowOfflineStore: Bool = false) -> Bool {
@@ -125,25 +114,4 @@ extension ContactDetailState {
     }
     return true
   }
-
-  func runWriteCommand(_ operation: BusyOperation, write: () async throws -> Void) async throws {
-    #if DEBUG
-      if let beforeCommandForTesting {
-        try await beforeCommandForTesting(operation)
-        return
-      }
-    #endif
-    try await write()
-  }
-
-  #if DEBUG
-    func commandTaskForTesting(_ action: Action) -> Task<Void, Never>? {
-      actionTasks[action]
-    }
-
-    func replaceOperationContextForTesting(_ context: OperationContext) {
-      operationContextForTesting = context
-      reconcileOperationContext()
-    }
-  #endif
 }

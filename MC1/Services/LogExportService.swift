@@ -130,9 +130,9 @@ enum LogExportService {
     return lines.joined(separator: "\n")
   }
 
-  private static func generateDeviceSection(device: DeviceDTO, isConnected: Bool) -> String {
+  static func generateDeviceSection(device: DeviceDTO, isConnected: Bool) -> String {
     let frequencyMHz = Double(device.frequency) / 1000.0
-    let bandwidthKHz = device.bandwidth
+    let bandwidthKHz = Double(device.bandwidth) / 1000.0
     let header = isConnected ? "=== Device Info ===" : "=== Device Info (Last Connected) ==="
 
     return """
@@ -141,7 +141,7 @@ enum LogExportService {
     Firmware: \(device.firmwareVersionString) (v\(device.firmwareVersion))
     Manufacturer: \(device.manufacturerName)
     Build Date: \(device.buildDate)
-    Radio: \(frequencyMHz.formatted(.number.precision(.fractionLength(3)))) MHz, BW \(bandwidthKHz) kHz, SF\(device.spreadingFactor), CR\(device.codingRate)
+    Radio: \(frequencyMHz.formatted(.number.precision(.fractionLength(3)))) MHz, BW \(bandwidthKHz.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))) kHz, SF\(device.spreadingFactor), CR\(device.codingRate)
     TX Power: \(device.txPower) dBm (max \(device.maxTxPower))
     Max Nodes: \(device.maxContacts)
     Max Channels: \(device.maxChannels)

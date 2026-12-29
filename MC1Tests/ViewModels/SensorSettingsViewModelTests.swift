@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import Testing
 
 @Suite("Sensor settings workspace", .timeLimit(.minutes(1)))
@@ -10,7 +11,7 @@ struct SensorSettingsViewModelTests {
   private final class Harness {
     let clock = TestRustClock()
     let container: TestRustContainer
-    let transport = ConnectionTestRadioTransport()
+    let transport = TestRadioTransport()
     let manager: ConnectionManager
     let store: PersistenceStore
     let remote: RemoteNodeService
@@ -164,7 +165,7 @@ struct SensorSettingsViewModelTests {
     }
 
     func close() async {
-      workspaces.reset()
+      workspaces.resetAllOnTerminalDisconnect()
       await transport.releaseAllGates()
       _ = await manager.disconnect(reason: .userInitiated)
       container.shutdown()
@@ -294,7 +295,7 @@ struct SensorSettingsViewModelTests {
     let h = try await Harness()
     let replacement = RemoteNodeService(host: h.container.host, dataStore: h.store)
     for (radioID, isCurrent) in [(UUID(), true), (h.descriptor.radioID, false)] {
-      await h.workspaces.rebind(
+      await h.workspaces.rebindLiveModelsAfterInPlaceReconnect(
         radioID: radioID,
         repeaterAdminService: { nil },
         roomAdminService: { nil },

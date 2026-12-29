@@ -1,5 +1,6 @@
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import Synchronization
 import Testing
 
@@ -11,13 +12,6 @@ struct ConnectionManagerPairingAndEraseTests {
     try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
       let manager = harness.manager
       let ask = harness.accessorySetupKit
-
-      manager.setTestState(isPairingInProgress: true)
-      await #expect(throws: DevicePairingError.alreadyInProgress) {
-        _ = try await manager.pairNewDevice()
-      }
-      #expect(manager.isPairingInProgress)
-      manager.setTestState(isPairingInProgress: false)
 
       let scanConsumer = Task { @MainActor in
         for await _ in manager.startBLEScanning() {}
@@ -40,6 +34,11 @@ struct ConnectionManagerPairingAndEraseTests {
       for await _ in pickerEntered.stream {
         break
       }
+      #expect(manager.isPairingInProgress)
+      await #expect(throws: DevicePairingError.alreadyInProgress) {
+        _ = try await manager.pairNewDevice()
+      }
+      #expect(manager.isPairingInProgress)
       #expect(await harness.stateMachine.stopScanningCallCount == 1)
       #expect(await !harness.stateMachine.isScanning)
 
@@ -120,7 +119,7 @@ struct ConnectionManagerPairingAndEraseTests {
       }
       let radioID = snapshot.device.radioID
       let publicChannel = try #require(try await manager.persistenceStore.fetchChannel(radioID: radioID, index: 0))
-      _ = try await snapshot.services.chatSendQueueService.enqueueChannelMessage(
+      _ = try await snapshot.services.messageService.enqueueChannelMessage(
         text: "PreservedAcrossGhostForget",
         to: publicChannel
       )
@@ -210,7 +209,7 @@ struct ConnectionManagerPairingAndEraseTests {
       }
       let radioID = snapshot.device.radioID
       let publicChannel = try #require(try await manager.persistenceStore.fetchChannel(radioID: radioID, index: 0))
-      _ = try await snapshot.services.chatSendQueueService.enqueueChannelMessage(
+      _ = try await snapshot.services.messageService.enqueueChannelMessage(
         text: "WipeMeOnErase",
         to: publicChannel
       )

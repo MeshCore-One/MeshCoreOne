@@ -51,7 +51,7 @@ import one.meshcore.transport.WakefulScheduler
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiSessionAction
-import uniffi.mc1_ffi.FfiStoreMutation
+import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.initLogging
 import java.io.File
 import java.nio.file.Files
@@ -126,7 +126,7 @@ class RustStoreAdaptersTest {
                 assertEquals(1, ioDispatcher.dispatches.get())
                 assertEquals(0, backupDispatcher.dispatches.get())
 
-                host.applyMutation(FfiStoreMutation.ClearDebugLogEntries)
+                host.applyPureStoreMutation(PureStoreMutation.ClearDebugLogEntries)
                 assertEquals(2, ioDispatcher.dispatches.get())
                 assertEquals(0, backupDispatcher.dispatches.get())
 

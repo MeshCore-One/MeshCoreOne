@@ -3,23 +3,12 @@ import Foundation
 public struct ChatSearchQuery: Sendable, Equatable, Hashable {
   public static let maxRawLength = 200
   public static let maxTokens = 8
-  public static let maxSQLFilterTokens = 4
   static let maxMECPDecodeBytes = 512
 
   public let tokens: [String]
 
   public var isEmpty: Bool {
     tokens.isEmpty
-  }
-
-  public var sqlFilterTokens: [String] {
-    let normalizedTokens = tokens.map { token -> String in
-      if token.hasPrefix("@"), token.count > 1 {
-        return String(token.dropFirst())
-      }
-      return token
-    }
-    return Array(normalizedTokens.sorted { $0.count > $1.count }.prefix(Self.maxSQLFilterTokens))
   }
 
   public init(rawQuery: String) {

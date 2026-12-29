@@ -1,6 +1,7 @@
 import Foundation
 @testable import MC1
 @testable import MC1Services
+@testable import MC1TestSupport
 import SwiftUI
 import Testing
 
@@ -19,11 +20,13 @@ struct NodesContactInvalidationTests {
   private func `confirmed removal clears only the matching root while Nodes is hidden`(
     _ selection: ConfirmedSelection
   ) async throws {
-    let fixture = try await makeConnectedFixture()
+    let radioID = UUID()
+    let contact = makeContact(radioID: radioID)
+    let replacement = selection == .replacement ? makeContact(radioID: radioID, byte: 0xBB) : nil
+    let seededContacts = [contact] + (replacement.map { [$0] } ?? [])
+    let fixture = try await makeConnectedFixture(radioID: radioID, contacts: seededContacts)
     defer { fixture.stop() }
-    let contact = makeContact(radioID: fixture.radioID)
-    try await fixture.appState.connectionManager.persistenceStore.saveContact(contact)
-    let routes = NodesNavigationState(presentation: .compact)
+    let routes = NodesNavigationState(containerMode: .compactStack)
     let oldBinding = try openHistory(contact, appState: fixture.appState, routes: routes)
     let oldPath = oldBinding.wrappedValue
     let navigation = fixture.appState.navigation
@@ -38,8 +41,7 @@ struct NodesContactInvalidationTests {
       navigation.selectedTab = AppTab.map.rawValue
       expectedID = nil
     case .replacement:
-      let replacement = makeContact(radioID: fixture.radioID, byte: 0xBB)
-      try await fixture.appState.connectionManager.persistenceStore.saveContact(replacement)
+      let replacement = try #require(replacement)
       navigation.navigateToContactDetail(replacement)
       navigation.selectedTab = AppTab.map.rawValue
       expectedID = replacement.id
@@ -96,18 +98,17 @@ struct NodesContactInvalidationTests {
 
   @Test
   func `contactsChanged prunes a missing selected contact without a mounted Nodes view`() async throws {
-    let fixture = try makeFixture()
+    let radioID = UUID()
+    let contact = makeContact(radioID: radioID)
+    let fixture = try await makeConnectedFixture(radioID: radioID, contacts: [contact])
     defer { fixture.stop() }
-    let contact = makeContact(radioID: fixture.radioID)
-    let store = fixture.appState.connectionManager.persistenceStore
-    try await store.saveContact(contact)
-    let routes = NodesNavigationState(presentation: .compact)
+    let routes = NodesNavigationState(containerMode: .compactStack)
     let oldBinding = try openHistory(contact, appState: fixture.appState, routes: routes)
     let oldPath = oldBinding.wrappedValue
     fixture.appState.navigation.selectedTab = AppTab.map.rawValue
     try fixture.appState.wireSyncDataEvents(snapshot: #require(fixture.appState.connectionManager.currentConnection))
     let listener = try #require(fixture.appState.syncDataEventsTask)
-    try await store.deleteContact(id: contact.id)
+    try await fixture.services.contactService.removeContact(radioID: radioID, publicKey: contact.publicKey)
 
     fixture.services.syncCoordinator.notifyContactsChanged()
     await fixture.services.syncCoordinator.retire()
@@ -126,17 +127,16 @@ struct NodesContactInvalidationTests {
   func `existing contact survives contact refresh while connected or manually disconnected`(
     disconnected: Bool
   ) async throws {
-    let fixture = try makeFixture()
+    let radioID = UUID()
+    let contact = makeContact(radioID: radioID)
+    let fixture = try await makeConnectedFixture(radioID: radioID, contacts: [contact])
     defer { fixture.stop() }
-    let contact = makeContact(radioID: fixture.radioID)
-    try await fixture.appState.connectionManager.persistenceStore.saveContact(contact)
     fixture.appState.navigation.navigateToContactDetail(contact)
     try fixture.appState.wireSyncDataEvents(snapshot: #require(fixture.appState.connectionManager.currentConnection))
     let listener = try #require(fixture.appState.syncDataEventsTask)
     if disconnected {
-      fixture.appState.connectionManager.setTestState(
-        connectionState: .disconnected, services: .some(nil), connectedDevice: .some(nil)
-      )
+      _ = await fixture.appState.connectionManager.disconnect(reason: .userInitiated)
+      fixture.appState.navigation.navigateToContactDetail(contact)
     }
     fixture.services.syncCoordinator.notifyContactsChanged()
     await fixture.services.syncCoordinator.retire()
@@ -146,7 +146,7 @@ struct NodesContactInvalidationTests {
 
   @Test
   func `failed authoritative fetch does not invalidate a selected contact`() async throws {
-    let fixture = try makeFixture()
+    let fixture = try await makeConnectedFixture()
     defer { fixture.stop() }
     let contact = makeContact(radioID: fixture.radioID)
     fixture.appState.navigation.navigateToContactDetail(contact)
@@ -164,7 +164,7 @@ struct NodesContactInvalidationTests {
   private func `suspended missing-contact fetch cannot invalidate a replacement owner`(
     _ replacement: LookupReplacement
   ) async throws {
-    let fixture = try makeFixture()
+    let fixture = try await makeConnectedFixture()
     defer { fixture.stop() }
     let contact = makeContact(radioID: fixture.radioID)
     let appState = fixture.appState
@@ -184,7 +184,6 @@ struct NodesContactInvalidationTests {
     fixture.services.syncCoordinator.notifyContactsChanged()
     await entered.wait()
     var expectedID = contact.id
-    var replacementServices: ServiceContainer?
     switch replacement {
     case .otherContact:
       let other = makeContact(radioID: fixture.radioID, byte: 0xBB)
@@ -194,14 +193,12 @@ struct NodesContactInvalidationTests {
       navigation.nodesSelection = nil
       navigation.navigateToContactDetail(contact)
     case .radio:
+      _ = await appState.connectionManager.disconnect(reason: .userInitiated)
       appState.connectionManager.persistConnection(deviceID: UUID(), radioID: UUID(), deviceName: "Replacement")
-      appState.connectionManager.setTestState(connectedDevice: .some(nil))
+      navigation.navigateToContactDetail(contact)
     case .services:
-      let next = ServiceContainer(
-        host: fixture.container.host, dataStore: store, radioID: fixture.radioID
-      )
-      replacementServices = next
-      appState.connectionManager.setTestState(services: next)
+      _ = try await appState.connectionManager.connect(to: UUID(), forceReconnect: true)
+      navigation.navigateToContactDetail(contact)
     case .servicesVersion:
       appState.bumpServicesVersion()
     case .cancelledSubscription:
@@ -211,7 +208,6 @@ struct NodesContactInvalidationTests {
     await fixture.services.syncCoordinator.retire()
     await listener.value
     #expect(navigation.nodesSelection?.rootContact?.id == expectedID)
-    if let replacementServices { await replacementServices.tearDown() }
   }
 
   private func openHistory(
@@ -250,33 +246,37 @@ struct NodesContactInvalidationTests {
     )
   }
 
-  private func makeFixture() throws -> Fixture {
+  private func makeConnectedFixture(
+    radioID seededRadioID: UUID? = nil,
+    contacts: [ContactDTO] = []
+  ) async throws -> Fixture {
     let suite = "NodesContactInvalidationTests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let appState = AppState(
-      modelContainer: container, isPlaceholder: true, defaults: defaults
-    )
-    let radioID = UUID()
-    let device = DeviceDTO.testFixture(
-      radioID: radioID, publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize), nodeName: "Fixture"
-    )
-    appState.connectionManager.persistConnection(deviceID: device.id, radioID: radioID, deviceName: device.nodeName)
-    let services = ServiceContainer(
-      host: container.host,
-      dataStore: appState.connectionManager.persistenceStore, radioID: radioID
-    )
-    appState.connectionManager.setTestState(connectionState: .ready, services: services, connectedDevice: device)
-    return Fixture(
-      container: container, appState: appState, services: services, radio: nil, radioID: radioID, defaults: defaults, suite: suite
-    )
-  }
-
-  private func makeConnectedFixture() async throws -> Fixture {
-    let suite = "NodesContactInvalidationTests.\(UUID())"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    let container = try PersistenceStore.createContainer(inMemory: true)
-    let radio = ConnectionTestRadioTransport(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
+    defaults.removePersistentDomain(forName: suite)
+    let publicKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
+    let deviceID = UUID()
+    let devices: [DeviceDTO] = if let seededRadioID {
+      [DeviceDTO.testFixture(id: deviceID, radioID: seededRadioID, publicKey: publicKey, nodeName: "Fixture")]
+    } else {
+      []
+    }
+    let container = try TestRustSeed.openContainer(devices: devices, contacts: contacts)
+    let radio = TestRadioTransport(publicKey: publicKey)
+    for contact in contacts {
+      await radio.setContact(MeshContact(
+        id: contact.id.uuidString,
+        publicKey: contact.publicKey,
+        type: contact.type,
+        flags: ContactFlags(rawValue: contact.flags),
+        outPathLength: contact.outPathLength,
+        outPath: contact.outPath,
+        advertisedName: contact.name,
+        lastAdvertisement: Date(timeIntervalSince1970: TimeInterval(contact.lastAdvertTimestamp)),
+        latitude: contact.latitude,
+        longitude: contact.longitude,
+        lastModified: Date(timeIntervalSince1970: TimeInterval(contact.lastModified))
+      ))
+    }
     let picker = MockAccessorySetupKitService(requiresActiveSession: false)
     picker.isSessionActive = false
     let manager = ConnectionManager(
@@ -289,7 +289,7 @@ struct NodesContactInvalidationTests {
     let appState = AppState(
       modelContainer: container, isPlaceholder: true, defaults: defaults, injectedConnectionManager: manager
     )
-    _ = try await manager.connect(to: UUID())
+    _ = try await manager.connect(to: deviceID)
     let services = try #require(manager.services)
     let radioID = try #require(manager.connectedDevice?.radioID)
     return Fixture(
@@ -301,7 +301,7 @@ struct NodesContactInvalidationTests {
     let container: TestRustContainer
     let appState: AppState
     let services: ServiceContainer
-    let radio: ConnectionTestRadioTransport?
+    let radio: TestRadioTransport?
     let radioID: UUID
     let defaults: UserDefaults
     let suite: String

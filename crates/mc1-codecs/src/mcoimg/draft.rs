@@ -1,6 +1,6 @@
 use crate::media::{
-    MAXIMUM_CHANNEL_DATA_BYTES, channel_app_data_envelope_framed_len,
-    max_composed_channel_text_bytes,
+    MAXIMUM_CHANNEL_DATA_BYTES, base91_decoded_len_lower_bound,
+    channel_app_data_envelope_framed_len, max_composed_channel_text_bytes,
 };
 
 use super::{
@@ -10,9 +10,6 @@ use super::{
 const V3_VERSION: u8 = 3;
 const V4_VERSION: u8 = 4;
 const MAXIMUM_INSPECTABLE_BODY_CHARS: usize = 240;
-const BASE91_PAIR_CHARS: usize = 2;
-const BASE91_MINIMUM_PAIR_BITS: usize = 13;
-const BITS_PER_BYTE: usize = 8;
 const V4_SUBTYPE_HEADER_BYTES: usize = 1;
 
 pub fn evaluate_channel_draft(
@@ -102,11 +99,7 @@ fn evaluate_oversized(
             max_bytes: max_channel_text_bytes,
         };
     }
-    let pairs = body_char_count / BASE91_PAIR_CHARS;
-    let lower_bound_bytes = pairs
-        .checked_mul(BASE91_MINIMUM_PAIR_BITS)
-        .map(|bits| bits / BITS_PER_BYTE)
-        .unwrap_or(usize::MAX);
+    let lower_bound_bytes = base91_decoded_len_lower_bound(body_char_count);
     let payload_lower_bound = if version == V4_VERSION {
         lower_bound_bytes.saturating_add(V4_SUBTYPE_HEADER_BYTES)
     } else {

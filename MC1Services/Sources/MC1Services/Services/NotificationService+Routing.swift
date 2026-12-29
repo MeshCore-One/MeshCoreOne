@@ -167,33 +167,33 @@ public extension NotificationService {
   static func postQuickReplyFailedNotification(
     contactName: String,
     contactID: UUID,
-    stringProvider: (any NotificationStringProvider)? = nil
+    stringProvider: (any NotificationStringProvider)? = nil,
+    systemOperations: SystemOperations = .live
   ) async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    guard settings.authorizationStatus == .authorized else { return }
+    guard await systemOperations.authorizationStatus() == .authorized else { return }
     let request = quickReplyFailedRequest(
       contactName: contactName,
       contactID: contactID,
       stringProvider: stringProvider
     )
-    await addNotificationRequest(request)
+    await addNotificationRequest(request, via: systemOperations)
   }
 
   static func postChannelQuickReplyFailedNotification(
     channelName: String,
     radioID: UUID,
     channelIndex: UInt8,
-    stringProvider: (any NotificationStringProvider)? = nil
+    stringProvider: (any NotificationStringProvider)? = nil,
+    systemOperations: SystemOperations = .live
   ) async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    guard settings.authorizationStatus == .authorized else { return }
+    guard await systemOperations.authorizationStatus() == .authorized else { return }
     let request = channelQuickReplyFailedRequest(
       channelName: channelName,
       radioID: radioID,
       channelIndex: channelIndex,
       stringProvider: stringProvider
     )
-    await addNotificationRequest(request)
+    await addNotificationRequest(request, via: systemOperations)
   }
 
   static func quickReplyFailedRequest(
@@ -243,9 +243,12 @@ public extension NotificationService {
     )
   }
 
-  private static func addNotificationRequest(_ request: UNNotificationRequest) async {
+  private static func addNotificationRequest(
+    _ request: UNNotificationRequest,
+    via systemOperations: SystemOperations
+  ) async {
     do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await systemOperations.addNotificationRequest(request)
     } catch {
       routingLogger.warning("Failed to post notification: \(error.localizedDescription)")
     }

@@ -19,7 +19,6 @@ use mc1_store::store::{
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiConversationKey {
@@ -167,23 +166,6 @@ fn map_last_messages(map: BTreeMap<UuidBytes, Vec<MessageDto>>) -> Vec<FfiLastMe
         .collect()
 }
 
-impl Mc1Runtime {
-    fn search_with_cancel<T>(
-        &self,
-        cancel: &Arc<FfiCancelToken>,
-        f: impl FnOnce(&mc1_store::db::SqliteStore, &Arc<AtomicBool>) -> Result<Vec<T>, FfiError>,
-    ) -> Result<Vec<T>, FfiError> {
-        self.with_store(|store| {
-            if cancel.is_cancelled() {
-                return Err(FfiError::Cancelled);
-            }
-            let _cancel_guard = store.register_cancel_token(cancel.flag())?;
-            self.ensure_open()?;
-            f(store, cancel.flag())
-        })
-    }
-}
-
 #[uniffi::export]
 impl Mc1Runtime {
     pub fn fetch_devices(&self) -> Result<Vec<DeviceDto>, FfiError> {
@@ -285,27 +267,6 @@ impl Mc1Runtime {
             } => {
                 Ok(s.fetch_channel_message_window(radio_id, channel_index, anchor_sort_date, lim)?)
             }
-            FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
-                detail: "use fetch_room_messages for Room targets".to_owned(),
-            }),
-        })
-    }
-    pub fn fetch_message_page(
-        &self,
-        target: FfiConversationKey,
-        limit: u32,
-        offset: u32,
-    ) -> Result<MessageWindow, FfiError> {
-        let (lim, off) = (limit as usize, offset as usize);
-        self.with_store(|s| match target {
-            FfiConversationKey::Direct {
-                radio_id,
-                contact_id,
-            } => Ok(s.fetch_dm_messages_page(radio_id, contact_id, lim, off)?),
-            FfiConversationKey::Channel {
-                radio_id,
-                channel_index,
-            } => Ok(s.fetch_channel_messages_page(radio_id, channel_index, lim, off)?),
             FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
                 detail: "use fetch_room_messages for Room targets".to_owned(),
             }),
@@ -414,7 +375,7 @@ impl Mc1Runtime {
         self.with_store(|s| Ok(s.fetch_message(id)?))
     }
     pub fn has_pending_send(&self, message_id: UuidBytes) -> Result<bool, FfiError> {
-        self.with_store(|s| Ok(s.has_pending_send_for_message(message_id)?))
+        self.with_store(|s| Ok(s.has_pending_send(message_id)?))
     }
     pub fn fetch_message_repeats(
         &self,
@@ -542,7 +503,7 @@ impl Mc1Runtime {
         cancel: Arc<FfiCancelToken>,
     ) -> Result<Vec<ConversationSearchHit>, FfiError> {
         let (lim, mecp) = (limit as usize, include_mecp_candidates);
-        self.search_with_cancel(&cancel, |s, flag| {
+        self.with_registered_cancel_token(&cancel, |s, flag| {
             Ok(match target {
                 FfiConversationKey::Direct {
                     radio_id,
@@ -569,7 +530,7 @@ impl Mc1Runtime {
         cancel: Arc<FfiCancelToken>,
     ) -> Result<Vec<GlobalMessageSearchHit>, FfiError> {
         let (lim, mecp) = (limit as usize, include_mecp_candidates);
-        self.search_with_cancel(&cancel, |s, flag| {
+        self.with_registered_cancel_token(&cancel, |s, flag| {
             Ok(s.search_global_messages(
                 radio_id,
                 &query,
@@ -690,6 +651,12 @@ impl Mc1Runtime {
         &self,
     ) -> Result<Vec<RecentlyBlockedMessageDto>, FfiError> {
         self.with_store(|s| Ok(s.recently_blocked_messages()?))
+    }
+    pub fn count_recently_blocked_messages(&self) -> Result<u32, FfiError> {
+        let count = self.with_store(|s| Ok(s.count_recently_blocked_messages()?))?;
+        u32::try_from(count).map_err(|_| FfiError::Storage {
+            detail: format!("invalid recently blocked count: {count}"),
+        })
     }
     pub fn fetch_text_rules_conversations(
         &self,

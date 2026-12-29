@@ -6,9 +6,7 @@ use mc1_codecs::reactions::{
     channel_reaction_target_for_transport, generate_message_hash, parse_channel_reaction,
 };
 use mc1_codecs::{ContactId, content_based_dedup_key};
-use mc1_store::backup::dto::{
-    NeighborSnapshotEntryDto, ReactionDto, RemoteNodeSessionDto, TelemetrySnapshotEntryDto,
-};
+use mc1_store::backup::dto::{NeighborSnapshotEntryDto, ReactionDto, TelemetrySnapshotEntryDto};
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::diagnostics::SNAPSHOT_RETENTION_SECS;
@@ -75,9 +73,8 @@ fn typed_message_transport_persists_and_prevents_sender_timestamp_zero_misclassi
     text_msg.sender_node_name = Some("Alice".to_owned());
     text_msg.sender_timestamp = Some(0);
     text_msg.deduplication_key = Some("custom-text-key".to_owned());
-    store
-        .save_message_with_transport(&text_msg, MessageTransport::Text)
-        .unwrap();
+    text_msg.transport_raw_value = Some(MessageTransport::Text.as_i64() as u8);
+    store.save_message(&text_msg).unwrap();
 
     let img_id = seed_uuid(21);
     let mut img_msg = make_msg(
@@ -113,16 +110,20 @@ fn typed_message_transport_persists_and_prevents_sender_timestamp_zero_misclassi
     sq_msg.deduplication_key = Some("ch-0-sq1-carol".to_owned());
     store.save_message(&sq_msg).unwrap();
 
+    let msg_transport = |id| {
+        store
+            .fetch_message(id)
+            .unwrap()
+            .and_then(|m| m.transport_raw_value)
+            .map(|v| MessageTransport::from_i64(i64::from(v)))
+    };
+    assert_eq!(msg_transport(text_id), Some(MessageTransport::Text));
     assert_eq!(
-        store.fetch_message_transport(text_id).unwrap(),
-        Some(MessageTransport::Text)
-    );
-    assert_eq!(
-        store.fetch_message_transport(img_id).unwrap(),
+        msg_transport(img_id),
         Some(MessageTransport::ChannelDataMcoImage)
     );
     assert_eq!(
-        store.fetch_message_transport(sq_id).unwrap(),
+        msg_transport(sq_id),
         Some(MessageTransport::ChannelDataMeshSeq)
     );
 
@@ -589,30 +590,24 @@ fn orphan_dm_adoption_uses_sender_timestamp_adopts_reactions_and_room_session_do
     assert_eq!(alice.unread_count, 1);
     assert_eq!(alice.last_message_date, Some(seed_date(500)));
 
-    let session_id = seed_uuid(620);
-    store
-        .save_remote_node_session_dto(&RemoteNodeSessionDto {
-            id: session_id,
+    let sess = store
+        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
             radio_id: rid,
             public_key: seed_pubkey(0x63, 0).to_vec(),
             name: "OpsRoom".to_owned(),
             role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
-            permission_level: 1,
-            last_connected_date: None,
-            last_battery_millivolts: None,
-            last_uptime_seconds: None,
-            last_noise_floor: None,
-            unread_count: 0,
-            notification_level: 2,
-            is_connected: false,
-            is_pinned: false,
-            last_rx_airtime_seconds: None,
-            neighbor_count: 0,
-            last_sync_timestamp: 1_700_000_999,
-            last_message_date: None,
-            text_rules_override: Default::default(),
+        })
+        .unwrap();
+    let session_id = sess.id;
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "UPDATE remote_node_sessions SET last_sync_timestamp = ?2 WHERE id = ?1;",
+                rusqlite::params![&session_id[..], 1_700_000_999u32],
+            )?;
+            Ok(())
         })
         .unwrap();
     let loaded = store
@@ -986,7 +981,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
     store.save_message(&hidden_rx).unwrap();
 
     let (deleted, _, _) = store.delete_message_with_parent_recompute(m_top).unwrap();
-    assert_eq!(deleted, 1);
+    assert_eq!(deleted.len(), 1);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(cid)
@@ -1268,8 +1263,9 @@ fn dm_blocked_by_text_rule_stays_suppressed_on_replay_after_rule_removed() {
     assert!(!replay_recorded);
     assert!(
         store
-            .fetch_messages_for_contact(cid, 10, 0)
+            .fetch_dm_message_window(rid, cid, None, 10)
             .unwrap()
+            .messages
             .is_empty()
     );
 }

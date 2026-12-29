@@ -6,7 +6,7 @@ import SwiftUI
 struct ChatsConversationSheets: ViewModifier {
   @Environment(\.appState) private var appState
 
-  let viewModel: ChatViewModel
+  let viewModel: ConversationListViewModel
 
   @Binding var showingNewChat: Bool
   @Binding var showingChannelOptions: Bool

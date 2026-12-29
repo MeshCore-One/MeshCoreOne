@@ -23,7 +23,7 @@ pub(crate) struct ChannelSyncProgress {
     active_slot: Option<u8>,
     configured: Vec<ChannelInfo>,
     unconfigured: Vec<ChannelSlotIndex>,
-    error_indices: Vec<u8>,
+    had_error: bool,
 }
 
 fn progress_mut(active: &mut crate::engine::ActiveConnection) -> Option<&mut ChannelSyncProgress> {
@@ -60,13 +60,14 @@ impl AppEngine {
     }
 
     pub(crate) fn on_get_channel_single_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let Some(index) = self
+        if self
             .active
             .as_mut()
             .and_then(|a| progress_mut(a)?.active_slot.take())
-        else {
+            .is_none()
+        {
             return Ok(());
-        };
+        }
         match out {
             Ok(CommandOutput::Packet(InboundPacket::ChannelInfo(info))) => {
                 if let Some(p) = self.active.as_mut().and_then(progress_mut) {
@@ -79,22 +80,26 @@ impl AppEngine {
                 self.dispatch_next_serial_channel(cx)
             }
             Err(
-                SessionError::NotConnected | SessionError::ConnectionLost | SessionError::Cancelled,
-            ) => self.fail_channel_progress(index, cx),
+                SessionError::Timeout
+                | SessionError::WriteFailed(_)
+                | SessionError::NotConnected
+                | SessionError::ConnectionLost
+                | SessionError::Cancelled,
+            ) => self.fail_channel_progress(cx),
             Ok(_) | Err(_) => {
                 if let Some(p) = self.active.as_mut().and_then(progress_mut) {
-                    p.error_indices.push(index);
+                    p.had_error = true;
                 }
                 self.dispatch_next_serial_channel(cx)
             }
         }
     }
 
-    fn fail_channel_progress(&mut self, index: u8, cx: &mut Cx) -> AppRes {
+    fn fail_channel_progress(&mut self, cx: &mut Cx) -> AppRes {
         if let Some(p) = self.active.as_mut().and_then(progress_mut) {
             p.active_slot = None;
-            p.error_indices.push(index);
-            p.error_indices.extend(p.queue.drain(..));
+            p.had_error = true;
+            p.queue.clear();
         }
         self.finish_channel_progress(cx)
     }
@@ -115,7 +120,7 @@ impl AppEngine {
             cx.sq,
         ) {
             mc1_log!(Level::WARN, "failed to enqueue GetChannel", pub error = %err);
-            return self.fail_channel_progress(index, cx);
+            return self.fail_channel_progress(cx);
         }
         Ok(())
     }
@@ -124,7 +129,12 @@ impl AppEngine {
         let Some((radio_id, progress)) = self.active.as_mut().and_then(|a| {
             let rid = a.radio_id?;
             let run = a.sync.active_run_mut()?;
-            let prog = match std::mem::replace(&mut run.stage, SyncRunStage::StartingAutoFetch) {
+            let prog = match std::mem::replace(
+                &mut run.stage,
+                SyncRunStage::PollingMessages {
+                    anchor: cx.clock.unix,
+                },
+            ) {
                 SyncRunStage::SyncingChannels(p) => *p,
                 other => {
                     run.stage = other;
@@ -142,12 +152,11 @@ impl AppEngine {
             )
             .is_ok();
         if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
-            run.channels_status = if commit_ok && progress.error_indices.is_empty() {
+            run.channels_status = if commit_ok && !progress.had_error {
                 SyncPhaseStatus::Clean
             } else {
                 SyncPhaseStatus::Failed
             };
-            run.failed_channel_indices = progress.error_indices;
         }
         self.start_message_polling_stage(cx)
     }
@@ -158,10 +167,7 @@ impl AppEngine {
         progress: &ChannelSyncProgress,
         fx: &mut Fx,
     ) -> AppRes {
-        let prune_beyond = progress
-            .error_indices
-            .is_empty()
-            .then_some(ChannelSlotIndex(progress.max_channels));
+        let prune_beyond = (!progress.had_error).then_some(ChannelSlotIndex(progress.max_channels));
         if prune_beyond.is_none()
             && progress.configured.is_empty()
             && progress.unconfigured.is_empty()
