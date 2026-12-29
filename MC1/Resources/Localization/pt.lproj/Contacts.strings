@@ -473,6 +473,12 @@
 /* Location: ContactDetailView.swift - Purpose: Footer for path routing */
 "contacts.detail.pathFooter" = "As mensagens seguem a rota mostrada. Reponha-a para voltar à difusão.";
 
+/* Location: ContactNetworkPathSection.swift - Purpose: Toggle that resets the route to flood before every direct message */
+"contacts.detail.alwaysFlood" = "Usar sempre difusão";
+
+/* Location: ContactNetworkPathSection.swift - Purpose: Footer when Always Use Flood Routing is on */
+"contacts.detail.alwaysFloodFooter" = "Todas as mensagens são enviadas por difusão. O rádio pode aprender uma rota após uma entrega; esta é reposta antes da mensagem seguinte.";
+
 /* Location: ContactDetailView.swift - Purpose: Accessibility label for flood route */
 "contacts.detail.routeFlood" = "Rota: Difusão";
 

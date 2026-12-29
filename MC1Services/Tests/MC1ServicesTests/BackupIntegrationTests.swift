@@ -493,6 +493,46 @@ struct BackupIntegrationTests {
     #expect(afterConversations.first?.lastMessageDate != nil)
   }
 
+  @Test(arguments: [(false, true, true), (true, false, true), (false, false, false)])
+  func `Merge import turns always-flood on but never off`(
+    existing: Bool,
+    backup: Bool,
+    expected: Bool
+  ) async throws {
+    let radioID = UUID()
+    let sharedPublicKey = Data(repeating: 0xAD, count: 32)
+    let destStore = try await PersistenceStore.createTestDataStore(radioID: radioID)
+    try await destStore.saveContact(
+      ContactDTO.testContact(radioID: radioID, publicKey: sharedPublicKey, name: "Alice").with(alwaysFlood: existing)
+    )
+    let backupContact = ContactDTO.testContact(radioID: radioID, publicKey: sharedPublicKey, name: "Alice")
+      .with(alwaysFlood: backup)
+    let envelope = AppBackupEnvelope.test(
+      devices: [DeviceDTO.testDevice(id: radioID, radioID: radioID)],
+      contacts: [backupContact]
+    )
+
+    _ = try await AppBackupService().importBackup(envelope: envelope, into: destStore)
+
+    let merged = try await destStore.fetchContact(radioID: radioID, publicKey: sharedPublicKey)
+    #expect(merged?.alwaysFlood == expected)
+  }
+
+  @Test
+  func `Fresh import keeps a backed-up always-flood contact`() async throws {
+    let radioID = UUID()
+    let publicKey = Data(repeating: 0xAE, count: 32)
+    let destStore = try await PersistenceStore.createTestDataStore(radioID: radioID)
+    let envelope = AppBackupEnvelope.test(
+      devices: [DeviceDTO.testDevice(id: radioID, radioID: radioID)],
+      contacts: [ContactDTO.testContact(radioID: radioID, publicKey: publicKey).with(alwaysFlood: true)]
+    )
+
+    _ = try await AppBackupService().importBackup(envelope: envelope, into: destStore)
+
+    #expect(try await destStore.fetchContact(radioID: radioID, publicKey: publicKey)?.alwaysFlood == true)
+  }
+
   // MARK: - Test 5: Merge import — MessageRepeat relationship set (pre-existing parent)
 
   @Test

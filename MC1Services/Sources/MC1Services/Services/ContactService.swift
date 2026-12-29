@@ -874,6 +874,36 @@ public actor ContactService {
     }
   }
 
+  /// Saves the phone-local always-flood preference. Enabling it also resets a direct-routed
+  /// contact to flood right away. That reset is best effort: every direct message resets the
+  /// path again before sending, so a failed reset is logged and the saved preference stands.
+  public func setContactAlwaysFlood(_ contactID: UUID, alwaysFlood: Bool) async throws -> ContactDTO {
+    try await withContactOperation {
+      guard try await dataStore.fetchContact(id: contactID) != nil else {
+        throw ContactServiceError.contactNotFound
+      }
+      var saved: ContactDTO
+      do {
+        saved = try await dataStore.updateContactAlwaysFlood(contactID: contactID, alwaysFlood: alwaysFlood)
+      } catch let error as PersistenceStoreError {
+        throw mapStoreError(error)
+      }
+      if alwaysFlood, !saved.isFloodRouted {
+        do {
+          try await resetPathOwned(radioID: saved.radioID, publicKey: saved.publicKey)
+          if let refreshed = try await dataStore.fetchContact(id: contactID) {
+            saved = refreshed
+          }
+        } catch {
+          let keyHex = saved.publicKey.prefix(3).uppercaseHexString()
+          logger.warning("Always-flood path reset deferred to next send for \(keyHex): \(error.localizedDescription)")
+        }
+      }
+      await syncCoordinator?.notifyContactsChanged()
+      return saved
+    }
+  }
+
   /// Add confirms Favorite on the radio before saving membership. Remove changes membership alone.
   @discardableResult
   public func setWatchlistMembership(

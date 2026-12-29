@@ -42,8 +42,15 @@ struct ContactNetworkPathSection: View {
     }
   }
 
+  /// Direct messages only go to chat contacts. A raw sensor type is coerced to chat by `type`, so compare raw values.
+  private var showsAlwaysFloodToggle: Bool {
+    currentContact.typeRawValue == ContactType.chat.rawValue
+  }
+
   private var networkPathFooterText: String {
-    if currentContact.isFloodRouted {
+    if currentContact.alwaysFlood, showsAlwaysFloodToggle {
+      L10n.Contacts.Contacts.Detail.alwaysFloodFooter
+    } else if currentContact.isFloodRouted {
       L10n.Contacts.Contacts.Detail.floodFooter
     } else {
       L10n.Contacts.Contacts.Detail.pathFooter
@@ -156,6 +163,16 @@ struct ContactNetworkPathSection: View {
         }
       }
       .radioDisabled(for: appState.connectionState, or: pathViewModel.isSettingPath || currentContact.isFloodRouted)
+
+      if showsAlwaysFloodToggle {
+        Toggle(isOn: Binding(
+          get: { currentContact.alwaysFlood },
+          set: { state.requestAlwaysFlood($0) }
+        )) {
+          Label(L10n.Contacts.Contacts.Detail.alwaysFlood, systemImage: "dot.radiowaves.left.and.right")
+        }
+        .radioDisabled(for: appState.connectionState, or: state.isSettingAlwaysFlood || pathViewModel.isSettingPath)
+      }
     } header: {
       Text(L10n.Contacts.Contacts.Detail.outboundPath)
     } footer: {

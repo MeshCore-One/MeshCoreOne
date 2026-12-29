@@ -36,6 +36,12 @@ public struct DMSendBudget: Sendable, Equatable {
     directAttempts + floodAttempts
   }
 
+  /// Attempt total for an always-flood contact, which skips the direct phase. Uses the flood
+  /// count, or the direct count when Fall Back to Flood is off, so it never adds airtime.
+  public var alwaysFloodAttempts: Int {
+    floodAttempts > 0 ? floodAttempts : directAttempts
+  }
+
   public init(directAttempts: Int, floodAttempts: Int) {
     self.directAttempts = Self.clampedDirectAttempts(directAttempts)
     self.floodAttempts = Self.clampedFloodAttempts(floodAttempts)

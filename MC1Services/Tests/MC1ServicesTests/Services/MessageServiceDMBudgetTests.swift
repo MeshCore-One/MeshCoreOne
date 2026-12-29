@@ -25,6 +25,96 @@ struct MessageServiceDMBudgetTests {
     #expect(observed.retryMaxAttempts == Array(repeating: totalAttempts - 1, count: totalAttempts - 1))
   }
 
+  @Test(arguments: DMSendBudget.directRange, DMSendBudget.floodRange)
+  func `an always-flood contact resets before the first attempt and never adds airtime`(
+    directAttempts: Int,
+    floodAttempts: Int
+  ) async throws {
+    let budget = DMSendBudget(directAttempts: directAttempts, floodAttempts: floodAttempts)
+    let observed = try await exhaust(budget: budget, alwaysFlood: true)
+    let expected = floodAttempts > 0 ? floodAttempts : directAttempts
+    #expect(observed.attempts == Array(0..<UInt8(expected)))
+    #expect(observed.resetIndexes == [0])
+    #expect(expected <= budget.totalAttempts)
+    #expect(observed.retryMaxAttempts == Array(repeating: expected - 1, count: expected - 1))
+  }
+
+  @Test
+  func `a stored always-flood preference wins over a stale queued contact`() async throws {
+    let observed = try await exhaust(
+      budget: DMSendBudget(directAttempts: 2, floodAttempts: 2),
+      alwaysFlood: false,
+      storedAlwaysFlood: true
+    )
+    #expect(observed.attempts == [0, 1])
+    #expect(observed.resetIndexes == [0])
+  }
+
+  @Test
+  func `a stored preference that was turned off restores the direct phase`() async throws {
+    let observed = try await exhaust(
+      budget: DMSendBudget(directAttempts: 2, floodAttempts: 2),
+      alwaysFlood: true,
+      storedAlwaysFlood: false
+    )
+    #expect(observed.attempts == [0, 1, 2, 3])
+    #expect(observed.resetIndexes == [2])
+  }
+
+  @Test
+  func `a resumed always-flood drain resets before its next byte`() async throws {
+    let observed = try await drainPreserved(
+      startingAttempt: 1,
+      budget: DMSendBudget(directAttempts: 2, floodAttempts: 2),
+      alwaysFlood: true
+    )
+    #expect(observed.attempts == [1, 2])
+    #expect(observed.resetIndexes == [0])
+  }
+
+  @Test
+  func `an always-flood single-attempt replay resets before its one byte`() async throws {
+    let observed = try await drainPreserved(startingAttempt: 1, budget: .singleAttempt, alwaysFlood: true)
+    #expect(observed.attempts == [1])
+    #expect(observed.resetIndexes == [0])
+  }
+
+  @Test(arguments: [true, false])
+  func `a quick reply resets the path first only for an always-flood contact`(alwaysFlood: Bool) async throws {
+    let transport = MockTransport()
+    let session = MeshCoreSession(transport: transport, configuration: SessionConfiguration(defaultTimeout: 10))
+    let start = Task { try await session.start() }
+    try await waitUntil("session should send app start") { await transport.sentData.count == 1 }
+    await transport.simulateReceive(selfInfoPacket(publicKey: senderKey))
+    try await start.value
+    defer { Task { await session.stop() } }
+
+    let store = try PersistenceStore(modelContainer: PersistenceStore.createContainer(inMemory: true))
+    let service = MessageService(
+      session: session,
+      dataStore: store,
+      contactService: nil,
+      config: MessageServiceConfig(minTimeout: 0)
+    )
+    let contact = ContactDTO.testContact(radioID: UUID(), publicKey: Data(repeating: 0x42, count: 32))
+      .with(alwaysFlood: alwaysFlood)
+    let responder = Task { await answerCommands(on: transport, after: 1, resetPathFails: false) }
+    defer { responder.cancel() }
+
+    _ = try await service.sendDirectMessage(text: "reply", to: contact)
+    responder.cancel()
+
+    let commands = await transport.sentData.compactMap(\.first)
+    let sendIndex = try #require(commands.firstIndex(of: CommandCode.sendMessage.rawValue))
+    let resetIndexes = commands.indices.filter { commands[$0] == CommandCode.resetPath.rawValue }
+    if alwaysFlood {
+      #expect(resetIndexes.count == 1)
+      #expect(resetIndexes.allSatisfy { $0 < sendIndex })
+    } else {
+      #expect(resetIndexes.isEmpty)
+    }
+  }
+
   @Test
   func `a rejected path reset still uses the remaining attempts without another reset`() async throws {
     let observed = try await exhaust(
@@ -346,14 +436,25 @@ struct MessageServiceDMBudgetTests {
 
   private func exhaust(
     budget: DMSendBudget,
-    resetPathFails: Bool = false
+    resetPathFails: Bool = false,
+    alwaysFlood: Bool = false,
+    storedAlwaysFlood: Bool? = nil
   ) async throws -> Observation {
-    try await exhaust(budgetProvider: { budget }, resetPathFails: resetPathFails)
+    try await exhaust(
+      budgetProvider: { budget },
+      resetPathFails: resetPathFails,
+      alwaysFlood: alwaysFlood,
+      storedAlwaysFlood: storedAlwaysFlood
+    )
   }
 
+  /// `alwaysFlood` sets the DTO handed to the send. `storedAlwaysFlood` saves the contact
+  /// first with that value, so the send must read the stored flag rather than the DTO's.
   private func exhaust(
     budgetProvider: @escaping @Sendable () -> DMSendBudget,
-    resetPathFails: Bool = false
+    resetPathFails: Bool = false,
+    alwaysFlood: Bool = false,
+    storedAlwaysFlood: Bool? = nil
   ) async throws -> Observation {
     let transport = MockTransport()
     let clock = TestClock()
@@ -377,7 +478,11 @@ struct MessageServiceDMBudgetTests {
       dmSendBudget: budgetProvider
     )
     let events = service.statusEvents()
-    let contact = ContactDTO.testContact(radioID: UUID(), publicKey: Data(repeating: 0x42, count: 32))
+    let baseContact = ContactDTO.testContact(radioID: UUID(), publicKey: Data(repeating: 0x42, count: 32))
+    if let storedAlwaysFlood {
+      try await store.saveContact(baseContact.with(alwaysFlood: storedAlwaysFlood))
+    }
+    let contact = baseContact.with(alwaysFlood: alwaysFlood)
     let responder = Task { await answerCommands(on: transport, after: 1, resetPathFails: resetPathFails, clock: clock) }
     defer { responder.cancel() }
 
@@ -418,7 +523,8 @@ struct MessageServiceDMBudgetTests {
     startingAttempt: UInt8,
     budget: DMSendBudget,
     config: MessageServiceConfig = MessageServiceConfig(minTimeout: 0),
-    clock: (any Clock<Duration>)? = nil
+    clock: (any Clock<Duration>)? = nil,
+    alwaysFlood: Bool = false
   ) async throws -> PreservedHarness {
     let transport = MockTransport()
     let session = MeshCoreSession(
@@ -440,6 +546,7 @@ struct MessageServiceDMBudgetTests {
       dmSendBudget: { budget }
     )
     let contact = ContactDTO.testContact(radioID: UUID(), publicKey: Data(repeating: 0x42, count: 32))
+      .with(alwaysFlood: alwaysFlood)
     let message = try await service.createPendingMessage(text: "budget", to: contact)
     try await store.updateMessageTimestamp(id: message.id, timestamp: preservedTimestamp)
     let pendingID = UUID()
@@ -478,9 +585,18 @@ struct MessageServiceDMBudgetTests {
     return packets.dropFirst(answered).filter { $0.first == CommandCode.sendMessage.rawValue }
   }
 
-  private func drainPreserved(startingAttempt: UInt8, budget: DMSendBudget) async throws -> Observation {
+  private func drainPreserved(
+    startingAttempt: UInt8,
+    budget: DMSendBudget,
+    alwaysFlood: Bool = false
+  ) async throws -> Observation {
     let clock = TestClock()
-    let harness = try await makePreservedHarness(startingAttempt: startingAttempt, budget: budget, clock: clock)
+    let harness = try await makePreservedHarness(
+      startingAttempt: startingAttempt,
+      budget: budget,
+      clock: clock,
+      alwaysFlood: alwaysFlood
+    )
     defer { Task { await harness.session.stop() } }
     let responder = Task { await answerCommands(on: harness.transport, after: 1, resetPathFails: false, clock: clock) }
     defer { responder.cancel() }

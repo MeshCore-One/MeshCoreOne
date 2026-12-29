@@ -52,6 +52,13 @@ extension ContactDetailState {
     perform(.favorite(favorite))
   }
 
+  func requestAlwaysFlood(_ enabled: Bool) {
+    reconcileOperationContext()
+    guard hasPresentationOwnership, !isSettingAlwaysFlood, enabled != currentContact.alwaysFlood else { return }
+    isSettingAlwaysFlood = true
+    perform(.alwaysFlood(enabled))
+  }
+
   func requestWatchlistMembership(_ isMember: Bool) {
     reconcileOperationContext()
     guard hasPresentationOwnership, !isSettingWatchlistMembership, !isSettingFavorite else { return }
@@ -107,6 +114,29 @@ extension ContactDetailState {
       try await runWriteCommand(.favorite) {
         if let service {
           updated = try await service.setContactFavorite(currentContact.id, isFavorite: favorite)
+        }
+      }
+      guard accepts(context) else { return }
+      updateContact(updated)
+    } catch {
+      guard accepts(context) else { return }
+      errorMessage = error.userFacingMessage
+    }
+  }
+
+  func setAlwaysFlood(_ enabled: Bool) async {
+    let service = contactService
+    guard service != nil || hasCommandOverrideForTesting else {
+      errorMessage = L10n.Contacts.Contacts.Detail.Error.servicesUnavailable
+      return
+    }
+    let context = operationContext
+    errorMessage = nil
+    do {
+      var updated = currentContact.with(alwaysFlood: enabled)
+      try await runWriteCommand(.alwaysFlood) {
+        if let service {
+          updated = try await service.setContactAlwaysFlood(currentContact.id, alwaysFlood: enabled)
         }
       }
       guard accepts(context) else { return }

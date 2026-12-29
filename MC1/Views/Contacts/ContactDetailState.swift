@@ -19,6 +19,7 @@ final class ContactDetailState {
   var isClearingMessages = false
   var isSaving = false
   var isSettingFavorite = false
+  var isSettingAlwaysFlood = false
   var isSettingWatchlistMembership = false
   var isFavorite: Bool {
     get { currentContact.isFavorite }
