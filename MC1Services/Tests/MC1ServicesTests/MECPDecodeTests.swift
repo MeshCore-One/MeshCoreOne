@@ -41,11 +41,30 @@ struct MECPDecodeTests {
   }
 
   @Test
-  func `codes and free text are separated by exactly one space`() {
-    #expect(MECPDecode.decode("MECP/0/M01  M02") == nil)
-    #expect(MECPDecode.decode("MECP/0/M01\tM02") == nil)
-    #expect(MECPDecode.decode("MECP/0/M01\u{A0}help") == nil)
-    #expect(MECPDecode.decode("MECP/1/R03  15") == nil)
+  func `a run of whitespace separates codes and free text`() throws {
+    let separated: [(input: String, codes: [String], freetext: String?)] = [
+      ("MECP/1/M01 T05  x", ["M01", "T05"], "x"),
+      ("MECP/1/M01 T05\tx", ["M01", "T05"], "x"),
+      ("MECP/1/M01 T05\u{A0}x", ["M01", "T05"], "x"),
+      ("MECP/1/M01 \u{A0}T05 x", ["M01", "T05"], "x"),
+      ("MECP/0/B01  help", ["B01"], "help"),
+      ("MECP/0/B01\u{A0}help", ["B01"], "help"),
+      ("MECP/0/M01 B01  need help", ["M01", "B01"], "need help"),
+      ("MECP/0/B01\thelp", ["B01"], "help"),
+    ]
+    for vector in separated {
+      let message = try #require(MECPDecode.decode(vector.input))
+      #expect(message.codes == vector.codes)
+      #expect(message.freetext == vector.freetext)
+    }
+    for input in ["MECP/2/R03  45", "MECP/2/L01 R03  45"] {
+      let message = try #require(MECPDecode.decode(input))
+      #expect(message.eta == 45)
+    }
+  }
+
+  @Test
+  func `a trailing space or tab is invalid`() {
     #expect(MECPDecode.decode("MECP/1/T05 ") == nil)
     #expect(MECPDecode.decode("MECP/1/T05 help ") == nil)
     #expect(MECPDecode.decode("MECP/1/T05 help\t") == nil)
@@ -56,10 +75,6 @@ struct MECPDecodeTests {
     let glued = try #require(MECPDecode.decode("MECP/1/T05 T05x"))
     #expect(glued.codes == ["T05"])
     #expect(glued.freetext == "T05x")
-
-    let spaced = try #require(MECPDecode.decode("MECP/1/T05 T05  x"))
-    #expect(spaced.codes == ["T05"])
-    #expect(spaced.freetext == "T05  x")
   }
 
   @Test

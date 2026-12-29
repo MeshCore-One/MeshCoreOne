@@ -2,7 +2,7 @@
 public enum MECPDecode {
   public static func decode(_ input: String) -> MECPMessage? {
     guard let envelope = parseEnvelope(input) else { return nil }
-    let codes = envelope.codes.split(separator: " ").map(String.init)
+    let codes = envelope.codes.split(whereSeparator: \.isWhitespace).map(String.init)
     return MECPMessage(
       severity: envelope.severity,
       codes: codes,
@@ -32,10 +32,11 @@ public enum MECPDecode {
     return (severity, match.2, match.3)
   }
 
-  /// MECP 1.4.0 §6.1: a severity, space-separated codes, and optional free text without line breaks
-  /// or leading/trailing space or tab. Matched by Unicode scalar so CRLF is two scalars.
+  /// MECP v1.6.1 §6.1: a severity, codes, and optional free text without line breaks or leading/trailing
+  /// space or tab. A run of §6.6 whitespace separates codes and free text; `[\t\p{Zs}]` is exactly that set.
+  /// Matched by Unicode scalar so CRLF is two scalars.
   private static var messagePattern: Regex<(Substring, Substring, Substring, Substring?)> {
-    #/^MECP/([0-3])/([A-Z][0-9]{2}(?: [A-Z][0-9]{2})*)(?: ([^ \t\n\f\r\u0085\u2028\u2029](?:[^\n\f\r\u0085\u2028\u2029]*[^ \t\n\f\r\u0085\u2028\u2029])?))?$/#
+    #/^MECP/([0-3])/([A-Z][0-9]{2}(?:[\t\p{Zs}]+[A-Z][0-9]{2})*)(?:[\t\p{Zs}]+([^ \t\n\f\r\u0085\u2028\u2029](?:[^\n\f\r\u0085\u2028\u2029]*[^ \t\n\f\r\u0085\u2028\u2029])?))?$/#
       .matchingSemantics(.unicodeScalar)
   }
 
