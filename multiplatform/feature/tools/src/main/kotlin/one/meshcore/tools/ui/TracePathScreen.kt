@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -110,6 +112,7 @@ import one.meshcore.ui.PreferenceHubCard
 import one.meshcore.ui.PreferenceHubCardPadding
 import one.meshcore.ui.PreferenceHubFooter
 import one.meshcore.ui.PreferenceHubSegmentedGroup
+import one.meshcore.ui.PreferenceHubSegmentedRadioRow
 import one.meshcore.ui.formatTemplate
 import one.meshcore.ui.icons.AppIconButton
 import one.meshcore.ui.icons.AppIcons
@@ -487,21 +490,24 @@ internal fun TracePathSaveNameDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun TraceHashSizeRow(hashSize: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
-    val options = remember { TraceHashWidth.entries.map { it.byteCount } }
-    PreferenceHubCard(
+    PreferenceHubSegmentedGroup(
         title = stringResource(R.string.contacts_trace_list_hash_size),
+        contentModifier = Modifier.selectableGroup(),
     ) {
-        Column(Modifier.padding(PreferenceHubCardPadding)) {
-            ConnectedToggleGroup(
-                items = options,
-                selected = hashSize,
-                onSelect = onSelect,
-                enabled = enabled,
-                modifier = Modifier.fillMaxWidth(),
-                label = { hashSizeLabel(it) },
-            )
+        TraceHashWidth.entries.forEach { width ->
+            val size = width.byteCount
+            item { shapes ->
+                PreferenceHubSegmentedRadioRow(
+                    label = hashSizeLabel(size),
+                    selected = hashSize == size,
+                    shapes = shapes,
+                    enabled = enabled,
+                    onSelect = { if (hashSize != size) onSelect(size) },
+                )
+            }
         }
     }
     if (traceHashSizeFooterVisible(hashSize)) {

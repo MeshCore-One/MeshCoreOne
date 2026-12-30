@@ -398,6 +398,29 @@ class TracePathBuilderTest {
             assertContentEquals(byteArrayOf(0xFE.toByte()), shrinkBuilder.outboundPath.single().hashBytes)
         }
     }
+
+    @Test
+    fun adoptHashSizeReportsFailureForUnresolvedHopAndSuccessWhenWidening() = runTest {
+        withContactService { service ->
+            val unresolvable = builder(service, devicePathHashMode = 0)
+            unresolvable.load()
+            unresolvable.loadSavedPath(byteArrayOf(0xFE.toByte()), savedHashSize = 1)
+            assertFalse(unresolvable.adoptHashSize("1122,3344"))
+            assertEquals(1, unresolvable.hashSize)
+            assertEquals(TraceHashModeError.UNRESOLVED_HOP, unresolvable.hashModeError.value)
+
+            val resolvable = builder(service, devicePathHashMode = 0)
+            resolvable.load()
+            resolvable.appendHop(PickerNode.Contact(repeaterA))
+            assertTrue(resolvable.adoptHashSize("1122,3344"))
+            assertEquals(2, resolvable.hashSize)
+            assertNull(resolvable.hashModeError.value)
+
+            assertTrue(resolvable.adoptHashSize("1122334455667788,66778899AABBCCDD"))
+            assertEquals(8, resolvable.hashSize)
+            assertNull(resolvable.hashModeError.value)
+        }
+    }
 }
 
 private class QuietTrace(val builder: TracePathBuilder, val reads: QuietTraceReads)

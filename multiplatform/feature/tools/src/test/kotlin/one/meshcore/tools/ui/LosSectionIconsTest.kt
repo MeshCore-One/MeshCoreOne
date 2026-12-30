@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -46,6 +48,7 @@ import one.meshcore.uitesting.ui.testing.runSizedComposeUiTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -528,5 +531,68 @@ class TraceResultHopHeadlineTest {
             0xCD.toByte(),
             0xEF.toByte(),
         )
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "fr-rFR-w360dp-h800dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(ExperimentalTestApi::class)
+class TraceHashSizeRowLayoutTest {
+    @Test
+    fun verboseLocaleLabelsFitWithoutOverflowAtNarrowWidthAndScaledFont() =
+        runSizedComposeUiTest(size = Size(NARROW_SCENE_WIDTH_PX, NARROW_SCENE_HEIGHT_PX)) {
+            lateinit var labels: List<String>
+            setContent {
+                labels = listOf(
+                    stringResource(R.string.contacts_trace_list_hash_size_one_byte),
+                    stringResource(R.string.contacts_trace_list_hash_size_two_bytes),
+                    stringResource(R.string.contacts_trace_list_hash_size_four_bytes),
+                    stringResource(R.string.contacts_trace_list_hash_size_eight_bytes),
+                )
+                CompositionLocalProvider(
+                    LocalDensity provides Density(density = 1f, fontScale = SCALED_FONT),
+                ) {
+                    MaterialTheme {
+                        Box(Modifier.width(NARROW_WIDTH_DP.dp)) {
+                            androidx.compose.foundation.layout.Column {
+                                TraceHashSizeRow(hashSize = HASH_SIZE_ONE, enabled = true, onSelect = {})
+                            }
+                        }
+                    }
+                }
+            }
+
+            assertEquals("8 octets", labels.last())
+            labels.forEach { label ->
+                val node = onNodeWithText(label, substring = false).assertIsDisplayed().fetchSemanticsNode()
+                val layouts = mutableListOf<TextLayoutResult>()
+                val resolved = node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) == true
+                assertTrue(resolved && layouts.isNotEmpty(), "Expected TextLayoutResult for '$label'")
+                layouts.forEach { layout ->
+                    val diag = "label='$label' bounds=${node.boundsInRoot} " +
+                        "size=${layout.size} lineRight=${layout.getLineRight(0)} " +
+                        "maxIntrinsic=${layout.multiParagraph.maxIntrinsicWidth} " +
+                        "constraints=${layout.layoutInput.constraints} lines=${layout.lineCount}"
+                    assertFalse(layout.isLineEllipsized(0), "Expected no ellipsis: $diag")
+                    assertFalse(layout.didOverflowHeight, "Expected no height overflow: $diag")
+                    assertEquals(1, layout.lineCount, "Expected single line: $diag")
+                    assertTrue(
+                        layout.getLineRight(0) <= layout.size.width,
+                        "Expected rendered text to fit within allocated width: $diag",
+                    )
+                    assertTrue(
+                        layout.multiParagraph.maxIntrinsicWidth <= layout.layoutInput.constraints.maxWidth,
+                        "Expected intrinsic width to fit within constraints: $diag",
+                    )
+                }
+            }
+        }
+
+    private companion object {
+        const val NARROW_SCENE_WIDTH_PX = 360f
+        const val NARROW_SCENE_HEIGHT_PX = 800f
+        const val NARROW_WIDTH_DP = 360
+        const val SCALED_FONT = 1.15f
     }
 }

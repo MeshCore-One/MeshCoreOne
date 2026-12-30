@@ -171,9 +171,7 @@ interface HopPickerSource {
 
     fun isPathFull(): Boolean = hopLimit?.let { currentHopCount() >= it } ?: false
 
-    fun adoptHashSize(pastedCodes: String) {
-        // Fixed hash width: nothing to adopt.
-    }
+    fun adoptHashSize(pastedCodes: String): Boolean = true
 }
 
 object HopResolution {

@@ -27,6 +27,7 @@ import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,7 +42,9 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +88,7 @@ fun AddHopPickerScreen(source: HopPickerSource, onBack: () -> Unit, modifier: Mo
     val state by source.state.collectAsStateWithLifecycle()
     var searchText by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(AddHopFilter.ALL) }
+    var hashResizeError by remember { mutableStateOf(false) }
     val sessionRecentKeys = remember { state.recentPublicKeys }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -130,7 +134,7 @@ fun AddHopPickerScreen(source: HopPickerSource, onBack: () -> Unit, modifier: Mo
                                 val pasted = clipboard.getClipEntry()?.plainText()?.trim().orEmpty()
                                 if (pasted.isEmpty()) return@launch
                                 searchText = pasted
-                                if (pasted.contains(",")) source.adoptHashSize(pasted)
+                                hashResizeError = pasted.contains(",") && !source.adoptHashSize(pasted)
                             }
                         },
                     )
@@ -147,10 +151,15 @@ fun AddHopPickerScreen(source: HopPickerSource, onBack: () -> Unit, modifier: Mo
                 value = searchText,
                 onValueChange = {
                     searchText = it
-                    if (it.contains(",")) source.adoptHashSize(it)
+                    hashResizeError = it.contains(",") && !source.adoptHashSize(it)
                 },
                 placeholder = stringResource(R.string.contacts_path_edit_search_prompt),
             )
+            if (hashResizeError) {
+                HashResizeErrorBanner(
+                    modifier = Modifier.padding(horizontal = PathEditMetrics.rowInset, vertical = 4.dp),
+                )
+            }
             AddHopSegmentPicker(
                 selection = filter,
                 isSearching = isSearching,
@@ -163,7 +172,10 @@ fun AddHopPickerScreen(source: HopPickerSource, onBack: () -> Unit, modifier: Mo
                     isBulkMode -> BulkAddContent(
                         source = source,
                         input = searchText,
-                        onAdded = { searchText = "" },
+                        onAdded = {
+                            searchText = ""
+                            hashResizeError = false
+                        },
                         onHopsAdded = { announceBanner() },
                     )
                     else -> ResultsContent(
@@ -188,6 +200,37 @@ fun AddHopPickerScreen(source: HopPickerSource, onBack: () -> Unit, modifier: Mo
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HashResizeErrorBanner(modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = PathEditMetrics.rowInset,
+                vertical = PathEditMetrics.rowVerticalPadding,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(AppIcons.Warning),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = PathEditError.HopResizeRequired.text(),
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

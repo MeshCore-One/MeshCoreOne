@@ -291,11 +291,11 @@ internal class TracePathPicker(private val parts: TracePathParts) : HopPickerSou
         return bucket.result
     }
 
-    override fun adoptHashSize(pastedCodes: String) {
-        if (!parts.dependencies.supportsHashSizeOverride()) return
-        val width = inferredTraceHashWidth(pastedCodes) ?: return
-        if (width == effectiveTraceHashWidth) return
-        setTraceHashMode(width.wireFlags)
+    override fun adoptHashSize(pastedCodes: String): Boolean {
+        if (!parts.dependencies.supportsHashSizeOverride()) return true
+        val width = inferredTraceHashWidth(pastedCodes) ?: return true
+        if (width == effectiveTraceHashWidth) return true
+        return setTraceHashMode(width.wireFlags)
     }
 
     fun setTraceHashMode(mode: Int): Boolean {
