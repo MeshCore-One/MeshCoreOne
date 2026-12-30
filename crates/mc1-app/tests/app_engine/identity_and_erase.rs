@@ -186,7 +186,7 @@ fn identity_switchover_flushes_pre_import_queue_to_source_radio_and_isolates_tar
             telemetry_mode_loc: 0,
             telemetry_mode_env: 0,
             advert_location_policy: 0,
-            last_connected: 0.0,
+            last_connected_ms: 0,
             last_contact_sync: 0,
             ocv_preset: None,
             applied_radio_preset_id: None,
@@ -194,6 +194,8 @@ fn identity_switchover_flushes_pre_import_queue_to_source_radio_and_isolates_tar
             endpoints: Vec::new(),
             pairing_state: PairingState::Ghost,
             known_regions: Vec::new(),
+            config_updated_at_ms: 0,
+            user_updated_at_ms: 0,
         };
         store.save_device(&ghost_dev).unwrap();
 

@@ -47,7 +47,7 @@ pub(crate) fn plan_full_snapshot_contact_orphans(
         {
             continue;
         }
-        if omitted_by_strict_gt_zero_filter(c.last_modified) {
+        if omitted_by_strict_gt_zero_filter(c.rf_last_modified_secs) {
             missing_zero.push(c.public_key.clone());
         } else {
             orphans.insert(c.public_key.clone());

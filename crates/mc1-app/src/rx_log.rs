@@ -8,6 +8,7 @@ use mc1_codecs::{
 };
 use mc1_store::channel_slots::{PersistedChannelSlot, canonical_channel_secret};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::diagnostics::{
     ChannelMessageRegionUpdate, DECRYPT_STATUS_DM_NO_MATCHING_KEY, DECRYPT_STATUS_NO_MATCHING_KEY,
@@ -60,7 +61,7 @@ impl DecodedChannelPayload {
 
 struct RxRepeatMeta {
     id: UuidBytes,
-    received_at: f64,
+    received_at_ms: i64,
     path_length: i64,
     path_nodes: Vec<u8>,
     snr: Option<f64>,
@@ -72,7 +73,7 @@ impl RxRepeatMeta {
     fn from_entry(entry: &RxLogEntryDto) -> Self {
         Self {
             id: entry.id,
-            received_at: entry.received_at,
+            received_at_ms: entry.received_at_ms,
             path_length: entry.path_length,
             path_nodes: entry.path_nodes.clone(),
             snr: entry.snr,
@@ -397,7 +398,7 @@ fn try_decrypt_channel_with_secret(
 enum MessageRegionTarget {
     Datagram {
         dedup_key: String,
-        received_at: f64,
+        received_at_ms: i64,
         region_scope: Option<String>,
         region_scope_matches: Vec<String>,
     },
@@ -459,7 +460,7 @@ fn recompute_entry_region_update(
         let dedup_key = channel_datagram_dedup_key(secret, dt, data);
         Some(MessageRegionTarget::Datagram {
             dedup_key,
-            received_at: entry.received_at,
+            received_at_ms: entry.received_at_ms,
             region_scope,
             region_scope_matches,
         })
@@ -665,7 +666,7 @@ impl AppEngine {
         }
         let (mut rx_updates, mut datagram_updates, mut channel_updates, mut dm_updates) = (
             Vec::new(),
-            BTreeMap::<String, (f64, Option<String>, Vec<String>)>::new(),
+            BTreeMap::<String, (i64, Option<String>, Vec<String>)>::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -680,16 +681,18 @@ impl AppEngine {
             match target {
                 Some(MessageRegionTarget::Datagram {
                     dedup_key,
-                    received_at,
+                    received_at_ms,
                     region_scope,
                     region_scope_matches,
                 }) => {
                     let should_replace = datagram_updates
                         .get(&dedup_key)
-                        .is_none_or(|(prev_at, _, _)| received_at < *prev_at);
+                        .is_none_or(|(prev_at, _, _)| received_at_ms < *prev_at);
                     if should_replace {
-                        datagram_updates
-                            .insert(dedup_key, (received_at, region_scope, region_scope_matches));
+                        datagram_updates.insert(
+                            dedup_key,
+                            (received_at_ms, region_scope, region_scope_matches),
+                        );
                     }
                 }
                 Some(MessageRegionTarget::Channel(u)) => channel_updates.push(u),
@@ -837,7 +840,7 @@ impl AppEngine {
         let entry = RxLogEntryDto {
             id: mc1_store::codec::uuid_v4::new_uuid_v4()?,
             radio_id: radio_id.0,
-            received_at: f64::from(clock.unix.0),
+            received_at_ms: unix_secs_to_ms(clock.unix.0),
             snr: parsed.snr(),
             rssi: parsed.rssi.map(i64::from),
             route_type: i64::from(parsed.route_type.as_byte()),
@@ -1000,7 +1003,7 @@ impl AppEngine {
             if let Some(count) = self.store.admit_sent_echo(
                 message_id,
                 message_timestamp,
-                meta.received_at,
+                meta.received_at_ms,
                 &meta.path_nodes,
                 path_len,
                 meta.snr,
@@ -1018,7 +1021,7 @@ impl AppEngine {
                 path_len,
                 meta.snr,
                 meta.rssi,
-                meta.received_at,
+                meta.received_at_ms,
                 Some(meta.id),
                 canonical_ctx,
             )? {
@@ -1167,7 +1170,7 @@ mod tests {
                 telemetry_mode_loc: 0,
                 telemetry_mode_env: 0,
                 advert_location_policy: 0,
-                last_connected: 1_000.0,
+                last_connected_ms: 1_000_000,
                 last_contact_sync: 0,
                 ocv_preset: None,
                 applied_radio_preset_id: None,
@@ -1175,6 +1178,8 @@ mod tests {
                 endpoints: Vec::new(),
                 pairing_state: mc1_store::backup::dto::PairingState::Paired,
                 known_regions: Vec::new(),
+                config_updated_at_ms: 0,
+                user_updated_at_ms: 0,
             })
             .unwrap();
         store
@@ -1236,7 +1241,7 @@ mod tests {
                 channel_id: Some(ops_ch_id),
                 contact_id: None,
                 contains_self_mention: false,
-                created_at: 1_000.0,
+                created_at_ms: 1_000_000,
                 deduplication_key: Some(dedup),
                 direction: MESSAGE_DIRECTION_INCOMING,
                 failure_seen: false,
@@ -1251,6 +1256,7 @@ mod tests {
                 link_preview_url: None,
                 max_retry_attempts: 0,
                 media_blob: None,
+                media_sha256: None,
                 mention_seen: false,
                 path_length: 1,
                 path_nodes: Some(vec![0x99]),
@@ -1269,18 +1275,19 @@ mod tests {
                 sender_node_name: sender_name.map(str::to_owned),
                 sender_timestamp: Some(ch_pt.timestamp_secs),
                 snr: None,
-                sort_date: 1_000.0,
+                sort_date_ms: 1_000_000,
                 status: MessageStatus::Received,
                 text: body.to_owned(),
                 text_type: 0,
                 timestamp: ch_pt.timestamp_secs,
                 timestamp_corrected: false,
                 transport_raw_value: None,
+                updated_at_ms: 0,
             })
             .unwrap();
 
         let mk_rx = |id_byte: u8,
-                     recv_at: f64,
+                     recv_at_ms: i64,
                      pt: PayloadType,
                      status: i64,
                      path: Vec<u8>,
@@ -1288,7 +1295,7 @@ mod tests {
                      datagram_data: Option<Vec<u8>>| RxLogEntryDto {
             id: [id_byte; 16],
             radio_id: rid.0,
-            received_at: recv_at,
+            received_at_ms: recv_at_ms,
             snr: Some(6.0),
             rssi: Some(-80),
             route_type: i64::from(RouteType::Flood.as_byte()),
@@ -1318,7 +1325,7 @@ mod tests {
         store
             .save_rx_log_entry(mk_rx(
                 0x61,
-                1_001.0,
+                1_001_000,
                 PayloadType::GroupText,
                 DECRYPT_STATUS_NO_MATCHING_KEY,
                 vec![0xAA],
@@ -1329,7 +1336,7 @@ mod tests {
         store
             .save_rx_log_entry(mk_rx(
                 0x62,
-                1_002.0,
+                1_002_000,
                 PayloadType::GroupText,
                 DECRYPT_STATUS_SUCCESS,
                 vec![0xBB],
@@ -1340,7 +1347,7 @@ mod tests {
         store
             .save_rx_log_entry(mk_rx(
                 0x63,
-                1_003.0,
+                1_003_000,
                 PayloadType::GroupData,
                 DECRYPT_STATUS_SUCCESS,
                 vec![0xCC],
@@ -1351,7 +1358,7 @@ mod tests {
         store
             .save_rx_log_entry(mk_rx(
                 0x64,
-                1_004.0,
+                1_004_000,
                 PayloadType::GroupData,
                 DECRYPT_STATUS_SUCCESS,
                 vec![0xDD],
@@ -1362,7 +1369,7 @@ mod tests {
         store
             .save_rx_log_entry(mk_rx(
                 0x65,
-                1_005.0,
+                1_005_000,
                 PayloadType::TextMessage,
                 DECRYPT_STATUS_SUCCESS,
                 vec![],

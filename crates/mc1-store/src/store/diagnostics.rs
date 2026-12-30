@@ -3,13 +3,15 @@ use crate::backup::dto::{
     SnapshotSampleKind, TelemetrySnapshotEntryDto, TracePathRunDto,
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
-use crate::db::{SqliteStore, query_all, query_exists, query_opt};
+use crate::codec::uuid_v5::derive_trace_path_id;
+use crate::db::{SqliteStore, SyncEntityKind, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
     DebugLogEntryDto, NodeStatusMetrics, RxLogEntryDto, blob_uuid, check_finite, check_opt_finite,
     clamp_sql_limit,
     messages::{MESSAGE_DIRECTION_INCOMING, UPDATE_MESSAGE_REGION_SQL},
     reactions::is_incoming_channel_datagram,
+    sync_meta::{clear_tombstone_tx, mark_sync_dirty_tx, record_tombstone_tx, wall_clock_now_ms},
 };
 use mc1_codecs::grapheme::truncate_graphemes;
 use meshcore::{PayloadType, RouteType};
@@ -19,14 +21,14 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RX_LOG_KEEP_COUNT: usize = 1_000;
 pub const RX_LOG_PRUNE_THRESHOLD: usize = 100;
 
-pub(crate) const RX_LOG_INSERT_SQL: &str = "INSERT OR REPLACE INTO rx_log_entries (id, radio_id, received_at, snr, rssi, route_type, payload_type, payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, packet_hash, channel_id, channel_name, decrypt_status, from_contact_name, to_contact_name, sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, decoded_text, datagram_data_type, datagram_data) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);";
+pub(crate) const RX_LOG_INSERT_SQL: &str = "INSERT OR REPLACE INTO local_rx_log_entries (id, radio_id, received_at_ms, snr, rssi, route_type, payload_type, payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, packet_hash, channel_id, channel_name, decrypt_status, from_contact_name, to_contact_name, sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, decoded_text, datagram_data_type, datagram_data) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);";
 
 macro_rules! rx_log_params {
     ($row:expr, $matches_json:expr) => {
         params![
             &$row.id[..],
             &$row.radio_id[..],
-            $row.received_at,
+            $row.received_at_ms,
             $row.snr,
             $row.rssi,
             $row.route_type,
@@ -73,40 +75,40 @@ pub const DECRYPT_STATUS_DM_NO_MATCHING_KEY: i64 = 6;
 macro_rules! rx_log_sql {
     ($tail:literal) => {
         concat!(
-            "SELECT id, radio_id, received_at, snr, rssi, route_type, payload_type, ",
+            "SELECT id, radio_id, received_at_ms, snr, rssi, route_type, payload_type, ",
             "payload_version, transport_code, path_length, path_nodes, packet_payload, raw_payload, ",
             "packet_hash, channel_id, channel_name, decrypt_status, from_contact_name, to_contact_name, ",
             "sender_timestamp, region_scope, region_scope_matches_json, payload_type_bits, ",
             "decoded_text, datagram_data_type, datagram_data ",
-            "FROM rx_log_entries ",
+            "FROM local_rx_log_entries ",
             $tail
         )
     };
 }
 
 pub(crate) const RX_LOG_FETCH_SQL: &str =
-    rx_log_sql!("WHERE radio_id = ?1 ORDER BY received_at DESC LIMIT ?2;");
+    rx_log_sql!("WHERE radio_id = ?1 ORDER BY received_at_ms DESC LIMIT ?2;");
 pub(crate) const RX_LOG_FETCH_PAGE_SQL: &str =
-    rx_log_sql!("WHERE radio_id = ?1 ORDER BY received_at DESC LIMIT ?2 OFFSET ?3;");
+    rx_log_sql!("WHERE radio_id = ?1 ORDER BY received_at_ms DESC LIMIT ?2 OFFSET ?3;");
 pub(crate) const RX_LOG_FIND_CHANNEL_SQL: &str = rx_log_sql!(
-    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at DESC LIMIT 1;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at_ms DESC LIMIT 1;"
 );
 pub const RX_LOG_FIND_DM_SQL: &str = rx_log_sql!(
-    "WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND payload_type = ?3 AND LENGTH(packet_payload) >= 2 AND SUBSTR(packet_payload, 2, 1) = ?4 ORDER BY received_at DESC LIMIT 1;"
+    "WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND payload_type = ?3 AND LENGTH(packet_payload) >= 2 AND SUBSTR(packet_payload, 2, 1) = ?4 ORDER BY received_at_ms DESC LIMIT 1;"
 );
 pub(crate) const RX_LOG_FETCH_CHANNEL_STS_SQL: &str = rx_log_sql!(
-    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at ASC;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at_ms ASC;"
 );
 pub(crate) const RX_LOG_FETCH_WINDOW_SQL: &str = rx_log_sql!(
-    "WHERE channel_id = ?1 AND radio_id = ?2 AND payload_type = ?3 AND received_at >= ?4 AND received_at <= ?5 ORDER BY received_at ASC;"
+    "WHERE channel_id = ?1 AND radio_id = ?2 AND payload_type = ?3 AND received_at_ms >= ?4 AND received_at_ms <= ?5 ORDER BY received_at_ms ASC;"
 );
 pub(crate) const RX_LOG_FETCH_DECRYPT_STATUS_SQL: &str =
-    rx_log_sql!("WHERE radio_id = ?1 AND decrypt_status = ?2 ORDER BY received_at ASC;");
+    rx_log_sql!("WHERE radio_id = ?1 AND decrypt_status = ?2 ORDER BY received_at_ms ASC;");
 pub(crate) const RX_LOG_FETCH_UNDECODED_DECRYPT_STATUS_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND decrypt_status = ?2 AND decoded_text IS NULL AND datagram_data IS NULL ORDER BY received_at ASC;"
+    "WHERE radio_id = ?1 AND decrypt_status = ?2 AND decoded_text IS NULL AND datagram_data IS NULL ORDER BY received_at_ms ASC;"
 );
 pub(crate) const RX_LOG_FETCH_TRANSPORT_CODE_SQL: &str = rx_log_sql!(
-    "WHERE radio_id = ?1 AND route_type IN (0, 1) AND transport_code IS NOT NULL ORDER BY received_at DESC LIMIT ?2;"
+    "WHERE radio_id = ?1 AND route_type IN (0, 1) AND transport_code IS NOT NULL ORDER BY received_at_ms DESC LIMIT ?2;"
 );
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +150,7 @@ fn map_rx_log_row(row: &Row<'_>) -> Result<RxLogEntryDto, StorageError> {
         &packet_payload,
     );
     crate::db::row_dto!(row => RxLogEntryDto {
-        id: u 0, radio_id: u 1, received_at: g 2, snr: g 3, rssi: g 4, route_type = route_type,
+        id: u 0, radio_id: u 1, received_at_ms: g 2, snr: g 3, rssi: g 4, route_type = route_type,
         payload_type = payload_type, payload_version: g 7, transport_code: g 8,
         path_length = path_length, path_nodes = path_nodes, packet_payload = packet_payload,
         raw_payload: g 12, packet_hash: g 13, channel_id: ou 14, channel_name: g 15,
@@ -169,7 +171,6 @@ fn query_rx_rows(
 
 impl SqliteStore {
     pub fn save_rx_log_entry(&self, entry: RxLogEntryDto) -> Result<(), StorageError> {
-        check_finite(entry.received_at, "received_at")?;
         check_opt_finite(entry.snr, "snr")?;
         let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
@@ -187,14 +188,14 @@ impl SqliteStore {
         let should_prune = next_count >= RX_LOG_PRUNE_THRESHOLD;
         if should_prune {
             let disk_count: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM rx_log_entries WHERE radio_id = ?1;",
+                "SELECT COUNT(*) FROM local_rx_log_entries WHERE radio_id = ?1;",
                 [&entry.radio_id[..]],
                 |r| r.get(0),
             )?;
             let count = disk_count.max(0) as usize;
             if count > RX_LOG_KEEP_COUNT {
                 tx.execute(
-                    "DELETE FROM rx_log_entries WHERE rowid IN (SELECT rowid FROM rx_log_entries WHERE radio_id = ?1 ORDER BY received_at ASC, rowid ASC LIMIT ?2);",
+                    "DELETE FROM local_rx_log_entries WHERE rowid IN (SELECT rowid FROM local_rx_log_entries WHERE radio_id = ?1 ORDER BY received_at_ms ASC, rowid ASC LIMIT ?2);",
                     params![&entry.radio_id[..], clamp_sql_limit(count - RX_LOG_KEEP_COUNT)],
                 )?;
             }
@@ -248,7 +249,7 @@ impl SqliteStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "DELETE FROM rx_log_entries WHERE radio_id = ?1;",
+            "DELETE FROM local_rx_log_entries WHERE radio_id = ?1;",
             [&radio_id[..]],
         )?;
         tx.commit()?;
@@ -314,11 +315,9 @@ impl SqliteStore {
         radio_id: UuidBytes,
         channel_id: UuidBytes,
         payload_type: u8,
-        earliest: f64,
-        latest: f64,
+        earliest_ms: i64,
+        latest_ms: i64,
     ) -> Result<Vec<RxLogEntryDto>, StorageError> {
-        check_finite(earliest, "earliest")?;
-        check_finite(latest, "latest")?;
         self.with_read(|conn| {
             query_rx_rows(
                 conn,
@@ -327,8 +326,8 @@ impl SqliteStore {
                     &channel_id[..],
                     &radio_id[..],
                     i64::from(payload_type),
-                    earliest,
-                    latest
+                    earliest_ms,
+                    latest_ms
                 ],
             )
         })
@@ -371,7 +370,7 @@ impl SqliteStore {
         }
         self.with_write_tx(|tx| {
             let mut stmt = tx.prepare(
-                "UPDATE rx_log_entries
+                "UPDATE local_rx_log_entries
                  SET channel_id = ?2, channel_name = ?3,
                      decrypt_status = ?4, sender_timestamp = ?5,
                      decoded_text = ?6, datagram_data_type = ?7, datagram_data = ?8
@@ -416,7 +415,7 @@ impl SqliteStore {
         }
         self.with_write_tx(|tx| {
             let mut stmt = tx.prepare(
-                "UPDATE rx_log_entries
+                "UPDATE local_rx_log_entries
                  SET region_scope = ?2, region_scope_matches_json = ?3
                  WHERE id = ?1;",
             )?;
@@ -580,7 +579,9 @@ impl SqliteStore {
 
 pub const DEBUG_LOG_MAX_MESSAGE_GRAPHEMES: usize = 4_000;
 pub const DEBUG_LOG_RETENTION_SECS: f64 = 604_800.0;
+pub const DEBUG_LOG_RETENTION_MS: i64 = 604_800_000;
 pub const DEBUG_LOG_MAX_ENTRIES: usize = 5_000;
+pub const DEBUG_LOG_MAX_ROWS: usize = 10_000;
 
 pub const DEBUG_LOG_LEVEL_DEBUG: i64 = 0;
 pub const DEBUG_LOG_LEVEL_INFO: i64 = 1;
@@ -595,8 +596,21 @@ pub fn truncate_debug_log_message(message: &str) -> &str {
 
 fn map_debug_log_row(row: &Row<'_>) -> Result<DebugLogEntryDto, StorageError> {
     crate::db::row_dto!(row => DebugLogEntryDto {
-        id: u 0, timestamp: g 1, level: g 2, subsystem: g 3, category: g 4, message: g 5,
+        id: u 0, timestamp_ms: g 1, level: g 2, subsystem: g 3, category: g 4, message: g 5,
     })
+}
+
+fn prune_debug_log_entries_tx(tx: &Transaction<'_>, keep_count: usize) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM local_debug_log_entries
+         WHERE rowid IN (
+             SELECT rowid FROM local_debug_log_entries
+             ORDER BY timestamp_ms ASC, rowid ASC
+             LIMIT MAX(0, (SELECT COUNT(*) FROM local_debug_log_entries) - ?1)
+         );",
+        [clamp_sql_limit(keep_count)],
+    )?;
+    Ok(())
 }
 
 impl SqliteStore {
@@ -604,29 +618,35 @@ impl SqliteStore {
         if entries.is_empty() {
             return Ok(());
         }
-        for dto in entries {
-            check_finite(dto.timestamp, "timestamp")?;
-        }
         self.with_write_tx(|tx| {
-            let mut stmt = tx.prepare("INSERT INTO debug_log_entries (id, timestamp, level, subsystem, category, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6);")?;
+            let mut stmt = tx.prepare(
+                "INSERT INTO local_debug_log_entries (id, timestamp_ms, level, subsystem, category, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+            )?;
             for dto in entries {
-                stmt.execute(params![&dto.id[..], dto.timestamp, dto.level, &dto.subsystem, &dto.category, truncate_debug_log_message(&dto.message)])?;
+                stmt.execute(params![
+                    &dto.id[..],
+                    dto.timestamp_ms,
+                    dto.level,
+                    &dto.subsystem,
+                    &dto.category,
+                    truncate_debug_log_message(&dto.message),
+                ])?;
             }
-            Ok(())
+            drop(stmt);
+            prune_debug_log_entries_tx(tx, DEBUG_LOG_MAX_ROWS)
         })
     }
 
     pub fn fetch_debug_log_entries(
         &self,
-        since: f64,
+        since_ms: i64,
         limit: usize,
     ) -> Result<Vec<DebugLogEntryDto>, StorageError> {
-        check_finite(since, "since")?;
         self.with_read(|conn| {
             query_all(
                 conn,
-                "SELECT id, timestamp, level, subsystem, category, message FROM debug_log_entries WHERE timestamp >= ?1 ORDER BY timestamp DESC LIMIT ?2;",
-                params![since, clamp_sql_limit(limit)],
+                "SELECT id, timestamp_ms, level, subsystem, category, message FROM local_debug_log_entries WHERE timestamp_ms >= ?1 ORDER BY timestamp_ms DESC LIMIT ?2;",
+                params![since_ms, clamp_sql_limit(limit)],
                 map_debug_log_row,
             )
         })
@@ -635,36 +655,29 @@ impl SqliteStore {
     pub fn count_debug_log_entries(&self) -> Result<usize, StorageError> {
         self.with_read(|conn| {
             let count: i64 =
-                conn.query_row("SELECT COUNT(*) FROM debug_log_entries;", [], |r| r.get(0))?;
+                conn.query_row("SELECT COUNT(*) FROM local_debug_log_entries;", [], |r| {
+                    r.get(0)
+                })?;
             Ok(count.max(0) as usize)
         })
     }
 
-    pub fn prune_debug_log_entries(
-        &self,
-        older_than: f64,
-        keep_count: usize,
-    ) -> Result<(), StorageError> {
-        check_finite(older_than, "older_than")?;
-        self.with_write_tx(|tx| {
-            tx.execute("DELETE FROM debug_log_entries WHERE timestamp < ?1;", [older_than])?;
-            tx.execute("DELETE FROM debug_log_entries WHERE rowid IN (SELECT rowid FROM debug_log_entries ORDER BY timestamp ASC, rowid ASC LIMIT MAX(0, (SELECT COUNT(*) FROM debug_log_entries) - ?1));", [clamp_sql_limit(keep_count)])?;
-            Ok(())
-        })
+    pub fn prune_debug_log_entries(&self, keep_count: usize) -> Result<(), StorageError> {
+        self.with_write_tx(|tx| prune_debug_log_entries_tx(tx, keep_count))
     }
 
     pub fn clear_debug_log_entries(&self) -> Result<(), StorageError> {
-        let _ = self.exec_write("DELETE FROM debug_log_entries;", [])?;
+        let _ = self.exec_write("DELETE FROM local_debug_log_entries;", [])?;
         Ok(())
     }
 }
 
 pub const MAX_TRACE_PATH_RUNS_PER_PATH: usize = 100;
 
-pub(crate) const TRACE_PATHS_BY_RADIO_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date FROM saved_trace_paths WHERE radio_id = ?1 ORDER BY created_date DESC;";
-const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date FROM saved_trace_paths WHERE id = ?1 LIMIT 1;";
-const TRACE_RUNS_FOR_PATH_SQL: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date DESC, id DESC LIMIT ?2;";
-const TRACE_RUNS_FOR_RADIO_SQL: &str = "SELECT r.saved_path_id, r.id, r.date, r.success, r.round_trip_ms, r.hops_data, r.end_snr FROM trace_path_runs r INNER JOIN saved_trace_paths p ON p.id = r.saved_path_id WHERE p.radio_id = ?1 ORDER BY r.date DESC, r.id DESC;";
+pub(crate) const TRACE_PATHS_BY_RADIO_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms, updated_at_ms FROM saved_trace_paths WHERE radio_id = ?1 ORDER BY created_at_ms DESC;";
+const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms, updated_at_ms FROM saved_trace_paths WHERE id = ?1 LIMIT 1;";
+const TRACE_RUNS_FOR_PATH_SQL: &str = "SELECT id, run_at_ms, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY run_at_ms DESC, id DESC LIMIT ?2;";
+const TRACE_RUNS_FOR_RADIO_SQL: &str = "SELECT r.saved_path_id, r.id, r.run_at_ms, r.success, r.round_trip_ms, r.hops_data, r.end_snr FROM trace_path_runs r INNER JOIN saved_trace_paths p ON p.id = r.saved_path_id WHERE p.radio_id = ?1 ORDER BY r.run_at_ms DESC, r.id DESC;";
 
 pub(crate) fn map_trace_run_row(
     row: &Row<'_>,
@@ -674,7 +687,7 @@ pub(crate) fn map_trace_run_row(
     let hops_snr: Vec<f64> = serde_json::from_slice(&hops_blob)?;
     Ok(TracePathRunDto {
         id: blob_uuid(row, offset)?,
-        date: row.get(offset + 1)?,
+        run_at_ms: row.get(offset + 1)?,
         success: row.get(offset + 2)?,
         round_trip_ms: row.get(offset + 3)?,
         hops_snr,
@@ -703,7 +716,8 @@ struct TracePathHead {
     path_bytes: Vec<u8>,
     hash_width: crate::backup::dto::TraceHashWidth,
     is_auto_return: bool,
-    created_date: f64,
+    created_at_ms: i64,
+    updated_at_ms: i64,
 }
 
 impl TracePathHead {
@@ -715,8 +729,9 @@ impl TracePathHead {
             path_bytes: self.path_bytes,
             hash_width: self.hash_width,
             is_auto_return: self.is_auto_return,
-            created_date: self.created_date,
+            created_at_ms: self.created_at_ms,
             runs,
+            updated_at_ms: self.updated_at_ms,
         }
     }
 }
@@ -727,16 +742,16 @@ fn map_trace_path_head(row: &Row<'_>) -> Result<TracePathHead, StorageError> {
         .ok_or(StorageError::InvalidData("invalid trace hash width"))?;
     crate::db::row_dto!(row => TracePathHead {
         id: u 0, radio_id: u 1, name: g 2, path_bytes: g 3, hash_width = hash_width,
-        is_auto_return: g 5, created_date: g 6,
+        is_auto_return: g 5, created_at_ms: g 6, updated_at_ms: g 7,
     })
 }
 
 fn insert_trace_run_tx(
     tx: &Transaction<'_>,
+    radio_id: &UuidBytes,
     saved_path_id: &UuidBytes,
     run: &TracePathRunDto,
 ) -> Result<(), StorageError> {
-    check_finite(run.date, "run.date")?;
     for &snr in &run.hops_snr {
         check_finite(snr, "run.hops_snr")?;
     }
@@ -745,32 +760,51 @@ fn insert_trace_run_tx(
     }
     let hops_data = serde_json::to_vec(&run.hops_snr)?;
     tx.execute(
-        "INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr)
+        "INSERT OR REPLACE INTO trace_path_runs (id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data, end_snr)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
         params![
             &run.id[..],
             &saved_path_id[..],
-            run.date,
+            run.run_at_ms,
             run.success,
             run.round_trip_ms,
             &hops_data,
             run.end_snr,
         ],
     )?;
-    tx.execute(
-        "DELETE FROM trace_path_runs
+    clear_tombstone_tx(tx, SyncEntityKind::TracePathRuns, &run.id)?;
+    mark_sync_dirty_tx(tx, SyncEntityKind::TracePathRuns, &run.id)?;
+
+    let evicted_ids = query_all(
+        tx,
+        "SELECT id FROM trace_path_runs
          WHERE saved_path_id = ?1
            AND id NOT IN (
                SELECT id FROM trace_path_runs
                WHERE saved_path_id = ?1
-               ORDER BY date DESC, id DESC
+               ORDER BY run_at_ms DESC, id DESC
                LIMIT ?2
            );",
         params![
             &saved_path_id[..],
             clamp_sql_limit(MAX_TRACE_PATH_RUNS_PER_PATH)
         ],
+        |r| Ok(blob_uuid(r, 0)?),
     )?;
+    if !evicted_ids.is_empty() {
+        let now_ms = wall_clock_now_ms();
+        let mut del_stmt = tx.prepare("DELETE FROM trace_path_runs WHERE id = ?1;")?;
+        for evicted_id in &evicted_ids {
+            del_stmt.execute([&evicted_id[..]])?;
+            record_tombstone_tx(
+                tx,
+                SyncEntityKind::TracePathRuns,
+                evicted_id,
+                Some(radio_id),
+                now_ms,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -833,10 +867,10 @@ impl SqliteStore {
         path_bytes: &[u8],
         hash_width: crate::backup::dto::TraceHashWidth,
         is_auto_return: bool,
-        created_date: f64,
+        created_at_ms: i64,
         initial_run: Option<&TracePathRunDto>,
     ) -> Result<SavedTracePathDto, StorageError> {
-        let id = new_uuid_v4()?;
+        let id = derive_trace_path_id(&radio_id, path_bytes, hash_width.byte_len());
         self.create_saved_trace_path_with_id(
             id,
             radio_id,
@@ -844,7 +878,7 @@ impl SqliteStore {
             path_bytes,
             hash_width,
             is_auto_return,
-            created_date,
+            created_at_ms,
             initial_run,
         )
     }
@@ -858,14 +892,18 @@ impl SqliteStore {
         path_bytes: &[u8],
         hash_width: crate::backup::dto::TraceHashWidth,
         is_auto_return: bool,
-        created_date: f64,
+        created_at_ms: i64,
         initial_run: Option<&TracePathRunDto>,
     ) -> Result<SavedTracePathDto, StorageError> {
-        check_finite(created_date, "created_date")?;
         self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
             tx.execute(
-                "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
+                "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                     name = excluded.name,
+                     is_auto_return = excluded.is_auto_return,
+                     updated_at_ms = excluded.updated_at_ms;",
                 params![
                     &id[..],
                     &radio_id[..],
@@ -873,24 +911,19 @@ impl SqliteStore {
                     path_bytes,
                     hash_width.as_i64(),
                     is_auto_return,
-                    created_date
+                    created_at_ms,
+                    now_ms,
                 ],
             )?;
-            let mut runs = Vec::new();
+            clear_tombstone_tx(tx, SyncEntityKind::SavedTracePaths, &id)?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::SavedTracePaths, &id)?;
             if let Some(run) = initial_run {
-                insert_trace_run_tx(tx, &id, run)?;
-                runs.push(run.clone());
+                insert_trace_run_tx(tx, &radio_id, &id, run)?;
             }
-            Ok(SavedTracePathDto {
-                id,
-                radio_id,
-                name: name.to_owned(),
-                path_bytes: path_bytes.to_vec(),
-                hash_width,
-                is_auto_return,
-                created_date,
-                runs,
-            })
+            let head = query_opt(tx, TRACE_PATH_BY_ID_SQL, [&id[..]], map_trace_path_head)?
+                .ok_or(StorageError::InvalidData("saved trace path not found"))?;
+            let runs = fetch_runs_for_path_conn(tx, &id)?;
+            Ok(head.into_dto(runs))
         })
     }
 
@@ -899,16 +932,58 @@ impl SqliteStore {
         id: UuidBytes,
         name: &str,
     ) -> Result<(), StorageError> {
-        self.exec_write_checked(
-            "UPDATE saved_trace_paths SET name = ?2 WHERE id = ?1;",
-            params![&id[..], name],
-            StorageError::InvalidData("saved trace path not found"),
-        )
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let changed = tx.execute(
+                "UPDATE saved_trace_paths SET name = ?2, updated_at_ms = ?3 WHERE id = ?1;",
+                params![&id[..], name, now_ms],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::InvalidData("saved trace path not found"));
+            }
+            clear_tombstone_tx(tx, SyncEntityKind::SavedTracePaths, &id)?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::SavedTracePaths, &id)?;
+            Ok(())
+        })
     }
 
     pub fn delete_saved_trace_path(&self, id: UuidBytes) -> Result<(), StorageError> {
-        let _ = self.exec_write("DELETE FROM saved_trace_paths WHERE id = ?1;", [&id[..]])?;
-        Ok(())
+        self.with_write_tx(|tx| {
+            let Some(radio_id) = query_opt(
+                tx,
+                "SELECT radio_id FROM saved_trace_paths WHERE id = ?1 LIMIT 1;",
+                [&id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?
+            else {
+                return Ok(());
+            };
+            let run_ids = query_all(
+                tx,
+                "SELECT id FROM trace_path_runs WHERE saved_path_id = ?1;",
+                [&id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?;
+            tx.execute("DELETE FROM saved_trace_paths WHERE id = ?1;", [&id[..]])?;
+            let now_ms = wall_clock_now_ms();
+            for run_id in &run_ids {
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::TracePathRuns,
+                    run_id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
+            }
+            record_tombstone_tx(
+                tx,
+                SyncEntityKind::SavedTracePaths,
+                &id,
+                Some(&radio_id),
+                now_ms,
+            )?;
+            Ok(())
+        })
     }
 
     pub fn append_trace_path_run(
@@ -917,24 +992,26 @@ impl SqliteStore {
         run: &TracePathRunDto,
     ) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
-            if !query_exists(
+            let Some(radio_id) = query_opt(
                 tx,
-                "SELECT EXISTS(SELECT 1 FROM saved_trace_paths WHERE id = ?1);",
+                "SELECT radio_id FROM saved_trace_paths WHERE id = ?1 LIMIT 1;",
                 [&path_id[..]],
-            )? {
+                |r| Ok(blob_uuid(r, 0)?),
+            )?
+            else {
                 return Err(StorageError::InvalidData("saved trace path not found"));
-            }
-            insert_trace_run_tx(tx, &path_id, run)
+            };
+            insert_trace_run_tx(tx, &radio_id, &path_id, run)
         })
     }
 }
 
 pub const SNAPSHOT_MIN_INTERVAL_SECS: f64 = 15.0 * 60.0;
+pub const SNAPSHOT_MIN_INTERVAL_MS: i64 = 15 * 60 * 1_000;
 const SELF_TELEMETRY_CHANNEL: i64 = 1;
 const MILLIVOLTS_PER_VOLT: f64 = 1000.0;
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct NodeStatusSnapshotHistory {
     pub snapshots: Vec<NodeStatusSnapshotDto>,
     pub has_any_history: bool,
@@ -953,7 +1030,7 @@ pub fn telemetry_battery_millivolts(entries: Option<&[TelemetrySnapshotEntryDto]
 
 macro_rules! snapshot_select_cols {
     () => {
-        "id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude"
+        "id, timestamp_ms, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude"
     };
 }
 pub(crate) const SNAPSHOT_SELECT_COLS: &str = snapshot_select_cols!();
@@ -963,7 +1040,7 @@ macro_rules! snapshot_sql {
         $vis const $name: &str = concat!(
             "SELECT ",
             snapshot_select_cols!(),
-            " FROM node_status_snapshots ",
+            " FROM local_node_status_snapshots ",
             $tail
         );
     };
@@ -971,58 +1048,58 @@ macro_rules! snapshot_sql {
 
 snapshot_sql!(
     pub(crate) SNAPSHOT_LATEST_REMOTE_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL,
-    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
-    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp >= ?3 ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp_ms >= ?3 ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub(crate) SNAPSHOT_LATEST_SELF_BY_KIND_SINCE_SQL,
-    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id = ?3 AND timestamp >= ?4 ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id = ?3 AND timestamp_ms >= ?4 ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub(crate) SNAPSHOT_BY_PK_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp ASC;"
+    "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp_ms ASC;"
 );
 snapshot_sql!(
     pub(crate) SNAPSHOT_BY_PK_SINCE_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp >= ?2 ORDER BY timestamp ASC;"
+    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp_ms >= ?2 ORDER BY timestamp_ms ASC;"
 );
 snapshot_sql!(
     pub(crate) SNAPSHOT_SELF_BY_PK_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id = ?2 ORDER BY timestamp ASC;"
+    "WHERE node_public_key = ?1 AND self_radio_id = ?2 ORDER BY timestamp_ms ASC;"
 );
 snapshot_sql!(
     pub SNAPSHOT_LATEST_BATTERY_SQL,
-    "INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+    "INDEXED BY idx_local_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL,
-    "INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' ORDER BY timestamp DESC LIMIT 1;"
+    "INDEXED BY idx_local_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub SNAPSHOT_PREV_STATUS_SQL,
-    "WHERE node_public_key = ?1 AND sample_kind = 'status' AND self_radio_id IS NULL AND timestamp < ?2 AND uptime_seconds IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND sample_kind = 'status' AND self_radio_id IS NULL AND timestamp_ms < ?2 AND uptime_seconds IS NOT NULL ORDER BY timestamp_ms DESC LIMIT 1;"
 );
 snapshot_sql!(
     pub SNAPSHOT_PREV_NEIGHBOR_SQL,
-    "WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+    "WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp_ms < ?2 AND timestamp_ms >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp_ms DESC LIMIT 1;"
 );
-pub const SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL: &str = "SELECT timestamp FROM node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp <= ?3 ORDER BY timestamp DESC LIMIT 1;";
-pub const SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL: &str = "SELECT neighbor_snapshots_json FROM node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT ?4;";
-pub(crate) const SNAPSHOT_HAS_ANY_REMOTE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL);";
+pub const SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL: &str = "SELECT timestamp_ms FROM local_node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp_ms <= ?3 ORDER BY timestamp_ms DESC LIMIT 1;";
+pub const SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL: &str = "SELECT neighbor_snapshots_json FROM local_node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp_ms < ?2 AND timestamp_ms >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp_ms DESC LIMIT ?4;";
+pub(crate) const SNAPSHOT_HAS_ANY_REMOTE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM local_node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL);";
 
 pub(crate) fn map_snapshot_row(row: &Row<'_>) -> Result<NodeStatusSnapshotDto, StorageError> {
     let sample_kind_raw: String = row.get(4)?;
     let sample_kind = SnapshotSampleKind::from_sql_str(&sample_kind_raw)?;
     let (nb_json, tel_json): (Option<String>, Option<String>) = (row.get(22)?, row.get(23)?);
     crate::db::row_dto!(row => NodeStatusSnapshotDto {
-        id: u 0, timestamp: g 1, node_public_key: g 2, self_radio_id: ou 3,
+        id: u 0, timestamp_ms: g 1, node_public_key: g 2, self_radio_id: ou 3,
         sample_kind = sample_kind,
         battery_millivolts: g 5, last_snr: g 6, last_rssi: g 7, noise_floor: g 8,
         uptime_seconds: g 9, rx_airtime_seconds: g 10, packets_sent: g 11, packets_received: g 12,
@@ -1040,20 +1117,20 @@ fn latest_snapshot_by_kind_since_conn(
     node_public_key: &[u8],
     self_radio_id: Option<&UuidBytes>,
     sample_kind: SnapshotSampleKind,
-    since: f64,
+    since_ms: i64,
 ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
     let kind_sql = sample_kind.as_sql_str();
     match self_radio_id {
         None => query_opt(
             conn,
             SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
-            params![node_public_key, kind_sql, since],
+            params![node_public_key, kind_sql, since_ms],
             map_snapshot_row,
         ),
         Some(rid) => query_opt(
             conn,
             SNAPSHOT_LATEST_SELF_BY_KIND_SINCE_SQL,
-            params![node_public_key, kind_sql, &rid[..], since],
+            params![node_public_key, kind_sql, &rid[..], since_ms],
             map_snapshot_row,
         ),
     }
@@ -1086,7 +1163,7 @@ macro_rules! snapshot_params {
     ($s:expr, $kind:expr, $nb:expr, $tel:expr) => {
         params![
             &$s.id[..],
-            $s.timestamp,
+            $s.timestamp_ms,
             &$s.node_public_key,
             $s.self_radio_id.as_ref().map(|b| &b[..]),
             $kind,
@@ -1143,7 +1220,7 @@ fn upsert_modality_snapshot_tx(
     tx: &Transaction<'_>,
     node_public_key: &[u8],
     self_radio_id: Option<UuidBytes>,
-    captured_at: f64,
+    captured_at_ms: i64,
     payload: SnapshotModalityPayload<'_>,
 ) -> Result<UuidBytes, StorageError> {
     let sample_kind = payload.sample_kind();
@@ -1155,16 +1232,19 @@ fn upsert_modality_snapshot_tx(
             node_public_key,
             self_radio_id.as_ref(),
             sample_kind,
-            captured_at - SNAPSHOT_MIN_INTERVAL_SECS,
+            captured_at_ms.saturating_sub(SNAPSHOT_MIN_INTERVAL_MS),
         )?
-        .filter(|cur| (captured_at - cur.timestamp) < SNAPSHOT_MIN_INTERVAL_SECS)
+        .filter(|cur| {
+            i128::from(captured_at_ms) - i128::from(cur.timestamp_ms)
+                < i128::from(SNAPSHOT_MIN_INTERVAL_MS)
+        })
     };
 
     let mut dto = match active {
         Some(cur) => cur,
         None => NodeStatusSnapshotDto {
             id: new_uuid_v4()?,
-            timestamp: captured_at,
+            timestamp_ms: captured_at_ms,
             node_public_key: node_public_key.to_vec(),
             self_radio_id,
             sample_kind,
@@ -1205,7 +1285,7 @@ fn upsert_modality_snapshot_tx(
         .map(serde_json::to_string)
         .transpose()?;
     tx.execute(
-        "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);",
+        "INSERT OR REPLACE INTO local_node_status_snapshots (id, timestamp_ms, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);",
         snapshot_params!(
             dto,
             dto.sample_kind.as_sql_str(),
@@ -1217,13 +1297,11 @@ fn upsert_modality_snapshot_tx(
 }
 
 fn validate_snapshot_inputs(
-    captured_at: f64,
     status: Option<&NodeStatusMetrics>,
     telemetry: Option<&[TelemetrySnapshotEntryDto]>,
     neighbors: Option<&[NeighborSnapshotEntryDto]>,
     location: Option<(f64, f64, Option<f64>)>,
 ) -> Result<(), StorageError> {
-    check_finite(captured_at, "captured_at")?;
     if let Some(status) = status {
         check_opt_finite(status.last_snr, "last_snr")?;
     }
@@ -1242,24 +1320,30 @@ fn validate_snapshot_inputs(
 }
 
 pub const SNAPSHOT_RETENTION_SECS: f64 = 31_536_000.0;
+pub const SNAPSHOT_RETENTION_MS: i64 = 31_536_000_000;
 const NEIGHBOR_BASELINE_HISTORY_LIMIT: i64 = 512;
 
 fn baseline_cutoff_conn(
     conn: &Connection,
     node_public_key: &[u8],
     sample_kind: SnapshotSampleKind,
-    now_secs: f64,
-) -> Result<f64, StorageError> {
-    let latest_ts: Option<f64> = conn
+    now_ms: i64,
+) -> Result<i64, StorageError> {
+    let latest_ts: Option<i64> = conn
         .query_row(
             SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL,
-            params![node_public_key, sample_kind.as_sql_str(), now_secs],
+            params![node_public_key, sample_kind.as_sql_str(), now_ms],
             |r| r.get(0),
         )
         .optional()?;
     Ok(match latest_ts {
-        Some(ts) if ts <= now_secs && now_secs - ts < SNAPSHOT_MIN_INTERVAL_SECS => ts,
-        _ => now_secs,
+        Some(ts)
+            if ts <= now_ms
+                && i128::from(now_ms) - i128::from(ts) < i128::from(SNAPSHOT_MIN_INTERVAL_MS) =>
+        {
+            ts
+        }
+        _ => now_ms,
     })
 }
 
@@ -1296,12 +1380,11 @@ impl SqliteStore {
     pub fn fetch_status_baseline(
         &self,
         node_public_key: &[u8],
-        now_secs: f64,
+        now_ms: i64,
     ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
-        check_finite(now_secs, "now_secs")?;
         self.with_read_tx(|tx| {
             let cutoff =
-                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Status, now_secs)?;
+                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Status, now_ms)?;
             query_opt(
                 tx,
                 SNAPSHOT_PREV_STATUS_SQL,
@@ -1314,17 +1397,16 @@ impl SqliteStore {
     pub fn fetch_neighbor_baseline(
         &self,
         node_public_key: &[u8],
-        now_secs: f64,
+        now_ms: i64,
     ) -> Result<(Option<NodeStatusSnapshotDto>, BTreeSet<Vec<u8>>), StorageError> {
-        check_finite(now_secs, "now_secs")?;
-        let retention_floor = now_secs - SNAPSHOT_RETENTION_SECS;
+        let retention_floor_ms = now_ms.saturating_sub(SNAPSHOT_RETENTION_MS);
         self.with_read_tx(|tx| {
             let cutoff =
-                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Neighbors, now_secs)?;
+                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Neighbors, now_ms)?;
             let Some(previous) = query_opt(
                 tx,
                 SNAPSHOT_PREV_NEIGHBOR_SQL,
-                params![node_public_key, cutoff, retention_floor],
+                params![node_public_key, cutoff, retention_floor_ms],
                 map_snapshot_row,
             )?
             else {
@@ -1341,8 +1423,8 @@ impl SqliteStore {
                 SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL,
                 params![
                     node_public_key,
-                    previous.timestamp,
-                    retention_floor,
+                    previous.timestamp_ms,
+                    retention_floor_ms,
                     NEIGHBOR_BASELINE_HISTORY_LIMIT
                 ],
                 |r| Ok(r.get::<_, String>(0)?),
@@ -1357,11 +1439,10 @@ impl SqliteStore {
     pub fn fetch_node_status_snapshot_history(
         &self,
         node_public_key: &[u8],
-        since_secs: Option<f64>,
+        since_ms: Option<i64>,
     ) -> Result<NodeStatusSnapshotHistory, StorageError> {
-        check_opt_finite(since_secs, "since_secs")?;
         self.with_read_tx(|tx| {
-            let snapshots = match since_secs {
+            let snapshots = match since_ms {
                 Some(cutoff) => query_all(
                     tx,
                     SNAPSHOT_BY_PK_SINCE_SQL,
@@ -1372,7 +1453,7 @@ impl SqliteStore {
             };
             let has_any_history = if !snapshots.is_empty() {
                 true
-            } else if since_secs.is_some() {
+            } else if since_ms.is_some() {
                 query_exists(tx, SNAPSHOT_HAS_ANY_REMOTE_SQL, [node_public_key])?
             } else {
                 false
@@ -1387,10 +1468,10 @@ impl SqliteStore {
     pub fn fetch_node_status_snapshots(
         &self,
         node_public_key: &[u8],
-        since: Option<f64>,
+        since_ms: Option<i64>,
     ) -> Result<Vec<NodeStatusSnapshotDto>, StorageError> {
         Ok(self
-            .fetch_node_status_snapshot_history(node_public_key, since)?
+            .fetch_node_status_snapshot_history(node_public_key, since_ms)?
             .snapshots)
     }
 
@@ -1417,9 +1498,9 @@ impl SqliteStore {
         telemetry: Option<&[TelemetrySnapshotEntryDto]>,
         neighbors: Option<&[NeighborSnapshotEntryDto]>,
         location: Option<(f64, f64, Option<f64>)>,
-        captured_at: f64,
+        captured_at_ms: i64,
     ) -> Result<Vec<UuidBytes>, StorageError> {
-        validate_snapshot_inputs(captured_at, status, telemetry, neighbors, location)?;
+        validate_snapshot_inputs(status, telemetry, neighbors, location)?;
         self.with_write_tx(|tx| {
             let mut ids = Vec::new();
             if let Some(metrics) = status {
@@ -1427,7 +1508,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     None,
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::Status(metrics),
                 )?);
             }
@@ -1436,7 +1517,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     None,
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::Telemetry(entries),
                 )?);
             }
@@ -1445,7 +1526,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     None,
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::Neighbors(entries),
                 )?);
             }
@@ -1454,7 +1535,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     None,
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::LocationFix {
                         latitude,
                         longitude,
@@ -1472,9 +1553,9 @@ impl SqliteStore {
         node_public_key: &[u8],
         telemetry: Option<&[TelemetrySnapshotEntryDto]>,
         location: Option<(f64, f64, Option<f64>)>,
-        captured_at: f64,
+        captured_at_ms: i64,
     ) -> Result<Option<Vec<UuidBytes>>, StorageError> {
-        validate_snapshot_inputs(captured_at, None, telemetry, None, location)?;
+        validate_snapshot_inputs(None, telemetry, None, location)?;
         self.with_write_tx(|tx| {
             let stored_pk: Option<Vec<u8>> = tx
                 .query_row(
@@ -1498,7 +1579,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     Some(radio_id),
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::Telemetry(entries),
                 )?);
             }
@@ -1507,7 +1588,7 @@ impl SqliteStore {
                     tx,
                     node_public_key,
                     Some(radio_id),
-                    captured_at,
+                    captured_at_ms,
                     SnapshotModalityPayload::LocationFix {
                         latitude,
                         longitude,
@@ -1519,11 +1600,13 @@ impl SqliteStore {
         })
     }
 
-    pub fn delete_old_node_status_snapshots(&self, older_than: f64) -> Result<usize, StorageError> {
-        check_finite(older_than, "older_than")?;
+    pub fn delete_old_node_status_snapshots(
+        &self,
+        older_than_ms: i64,
+    ) -> Result<usize, StorageError> {
         self.exec_write(
-            "DELETE FROM node_status_snapshots WHERE timestamp < ?1;",
-            [older_than],
+            "DELETE FROM local_node_status_snapshots WHERE timestamp_ms < ?1;",
+            [older_than_ms],
         )
     }
 }
@@ -1537,13 +1620,13 @@ mod tests {
     fn make_rx_row(
         id_byte: u8,
         radio_id: UuidBytes,
-        received_at: f64,
+        received_at_ms: i64,
         snr: Option<f64>,
     ) -> RxLogEntryDto {
         RxLogEntryDto {
             id: [id_byte; 16],
             radio_id,
-            received_at,
+            received_at_ms,
             snr,
             rssi: Some(-80),
             route_type: 1,
@@ -1579,7 +1662,7 @@ mod tests {
         store
             .with_write_tx(|tx| {
                 tx.execute(
-                    "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,'paired');",
+                    "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,2,2,0,0,0);",
                     params![&rid[..], &[0x23u8; 32][..]],
                 )?;
                 Ok(())
@@ -1587,22 +1670,17 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            store.save_rx_log_entry(make_rx_row(1, rid, f64::NAN, Some(5.0))),
-            Err(StorageError::NonFiniteFloat {
-                field: "received_at"
-            })
-        ));
-        assert!(matches!(
-            store.save_rx_log_entry(make_rx_row(2, rid, 100.0, Some(f64::INFINITY))),
+            store.save_rx_log_entry(make_rx_row(2, rid, 100_000, Some(f64::INFINITY))),
             Err(StorageError::NonFiniteFloat { field: "snr" })
         ));
         store
-            .save_rx_log_entry(make_rx_row(3, rid, 101.0, Some(6.5)))
+            .save_rx_log_entry(make_rx_row(3, rid, 101_000, Some(6.5)))
             .unwrap();
 
         let rows = store.fetch_rx_log_entries(rid, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id[0], 3);
+        assert_eq!(rows[0].received_at_ms, 101_000);
         assert_eq!(rows[0].snr, Some(6.5));
     }
 }

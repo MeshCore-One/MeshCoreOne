@@ -297,7 +297,7 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
     let legacy_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(97));
     store.with_write_tx(|tx| {
         tx.execute(
-            "INSERT INTO pending_radio_erases (radio_id, bluetooth_address_kind, bluetooth_address, radio_name, is_factory_reset) VALUES (?1, ?2, ?3, 'Legacy', NULL);",
+            "INSERT INTO local_pending_radio_erases (radio_id, bluetooth_address_kind, bluetooth_address, radio_name, is_factory_reset) VALUES (?1, ?2, ?3, 'Legacy', NULL);",
             (&seed_uuid(99)[..], legacy_addr.sql_transport_kind(), legacy_addr.as_bytes()),
         )?;
         Ok(())

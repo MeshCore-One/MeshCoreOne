@@ -1,6 +1,6 @@
 use crate::backup::serde_codecs::{
-    base64_bytes, finite_ts, mac_str, opt_base64_bytes, opt_base64_bytes_4, opt_finite_ts,
-    opt_uuid_str, serialize_finite_number, uuid_str,
+    base64_bytes, finite_ts, mac_str, ms_as_finite_sec, opt_base64_bytes, opt_base64_bytes_4,
+    opt_finite_ts, opt_ms_as_finite_sec, opt_uuid_str, serialize_finite_number, uuid_str,
 };
 pub use crate::channel_slots::{ChannelKind, FloodScope};
 use crate::codec::uuid_v4::{BleMacBytes, RoomAuthorPrefixBytes, UuidBytes};
@@ -287,24 +287,25 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-fn missing_sort_date() -> f64 {
-    f64::NAN
+const MISSING_SORT_DATE_MS: i64 = i64::MIN;
+
+fn missing_sort_date_ms() -> i64 {
+    MISSING_SORT_DATE_MS
 }
 
-mod sort_date_serde {
+mod sort_date_ms_serde {
     use super::*;
 
-    pub fn serialize<S: Serializer>(val: &f64, s: S) -> Result<S::Ok, S::Error> {
-        serialize_finite_number(*val, s)
+    pub fn serialize<S: Serializer>(val: &i64, s: S) -> Result<S::Ok, S::Error> {
+        serialize_finite_number((*val as f64) / 1000.0, s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-        Ok(opt_finite_ts::deserialize(d)?.unwrap_or(f64::NAN))
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        Ok(opt_ms_as_finite_sec::deserialize(d)?.unwrap_or(MISSING_SORT_DATE_MS))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceDto {
     pub advert_location_policy: u8,
@@ -324,6 +325,8 @@ pub struct DeviceDto {
     #[serde(default)]
     pub client_repeat: bool,
     pub coding_rate: u8,
+    #[serde(skip)]
+    pub config_updated_at_ms: i64,
     #[serde(
         rename = "customOCVArrayString",
         default,
@@ -339,8 +342,8 @@ pub struct DeviceDto {
     pub frequency: u32,
     #[serde(default)]
     pub known_regions: Vec<String>,
-    #[serde(with = "finite_ts")]
-    pub last_connected: f64,
+    #[serde(rename = "lastConnected", with = "ms_as_finite_sec")]
+    pub last_connected_ms: i64,
     pub last_contact_sync: u32,
     #[serde(with = "finite_ts")]
     pub latitude: f64,
@@ -376,6 +379,8 @@ pub struct DeviceDto {
     pub telemetry_mode_env: u8,
     pub telemetry_mode_loc: u8,
     pub tx_power: i8,
+    #[serde(skip)]
+    pub user_updated_at_ms: i64,
 }
 
 impl DeviceDto {
@@ -429,10 +434,10 @@ impl DeviceDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContactDto {
     pub avatar_image_data: Option<Vec<u8>>,
-    pub avatar_updated_at: Option<f64>,
+    pub avatar_sha256: Option<[u8; 32]>,
+    pub avatar_updated_at_ms: Option<i64>,
     pub custom_ocv_array_string: Option<String>,
     pub flags: u8,
     pub has_avatar: bool,
@@ -446,9 +451,9 @@ pub struct ContactDto {
     pub is_virtual_local_cli: bool,
     pub last_advert_timestamp: u32,
     pub last_heard_timestamp: Option<u32>,
-    pub last_message_date: Option<f64>,
-    pub last_modified: u32,
-    pub last_read_watermark: Option<i64>,
+    pub last_message_date_ms: Option<i64>,
+    pub last_read_message_id: Option<UuidBytes>,
+    pub last_read_sort_date_ms: Option<i64>,
     pub latitude: f64,
     pub longitude: f64,
     pub my_node_firmware_version: Option<String>,
@@ -460,8 +465,10 @@ pub struct ContactDto {
     pub out_path_length: u8,
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
+    pub rf_last_modified_secs: u32,
     pub unread_count: i64,
     pub unread_mention_count: i64,
+    pub user_updated_at_ms: i64,
 }
 
 impl ContactDto {
@@ -484,7 +491,9 @@ struct ContactDtoSerde {
     )]
     avatar_image_data: Option<Vec<u8>>,
     #[serde(skip)]
-    avatar_updated_at: Option<f64>,
+    avatar_sha256: Option<[u8; 32]>,
+    #[serde(skip)]
+    avatar_updated_at_ms: Option<i64>,
     #[serde(
         rename = "customOCVArrayString",
         default,
@@ -511,14 +520,18 @@ struct ContactDtoSerde {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_heard_timestamp: Option<u32>,
     #[serde(
+        rename = "lastMessageDate",
         default,
         skip_serializing_if = "Option::is_none",
-        with = "opt_finite_ts"
+        with = "opt_ms_as_finite_sec"
     )]
-    last_message_date: Option<f64>,
-    last_modified: u32,
+    last_message_date_ms: Option<i64>,
+    #[serde(rename = "lastModified")]
+    rf_last_modified_secs: u32,
     #[serde(skip)]
-    last_read_watermark: Option<i64>,
+    last_read_message_id: Option<UuidBytes>,
+    #[serde(skip)]
+    last_read_sort_date_ms: Option<i64>,
     #[serde(with = "finite_ts")]
     latitude: f64,
     #[serde(with = "finite_ts")]
@@ -542,6 +555,8 @@ struct ContactDtoSerde {
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     unread_mention_count: i64,
+    #[serde(skip)]
+    user_updated_at_ms: i64,
 }
 
 impl Serialize for ContactDto {
@@ -566,21 +581,16 @@ impl<'de> Deserialize<'de> for ContactDto {
     }
 }
 
-fn default_channel_kind() -> ChannelKind {
-    ChannelKind::Private
-}
-
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelDto {
     pub flood_scope: FloodScope,
     pub has_unread_reminder: bool,
     pub id: UuidBytes,
-    pub is_enabled: bool,
     pub is_pinned: bool,
     pub kind: ChannelKind,
-    pub last_message_date: Option<f64>,
-    pub last_read_watermark: Option<i64>,
+    pub last_message_date_ms: Option<i64>,
+    pub last_read_message_id: Option<UuidBytes>,
+    pub last_read_sort_date_ms: Option<i64>,
     pub name: String,
     pub notification_level: u8,
     pub radio_id: UuidBytes,
@@ -588,47 +598,46 @@ pub struct ChannelDto {
     pub slot_index: Option<u8>,
     pub unread_count: i64,
     pub unread_mention_count: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "ChannelDto", rename_all = "camelCase")]
-struct ChannelDtoSerde {
-    #[serde(default)]
-    flood_scope: FloodScope,
-    #[serde(skip)]
-    has_unread_reminder: bool,
-    #[serde(with = "uuid_str")]
-    id: UuidBytes,
-    is_enabled: bool,
-    #[serde(default)]
-    is_pinned: bool,
-    #[serde(default = "default_channel_kind")]
-    kind: ChannelKind,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "opt_finite_ts"
-    )]
-    last_message_date: Option<f64>,
-    #[serde(skip)]
-    last_read_watermark: Option<i64>,
-    name: String,
-    #[serde(default)]
-    notification_level: u8,
-    #[serde(rename = "radioID", with = "uuid_str")]
-    radio_id: UuidBytes,
-    #[serde(with = "base64_bytes")]
-    secret: Vec<u8>,
-    #[serde(skip)]
-    slot_index: Option<u8>,
-    unread_count: i64,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    unread_mention_count: i64,
+    pub user_updated_at_ms: i64,
 }
 
 impl Serialize for ChannelDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ChannelDtoSerde::serialize(self, serializer)
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WireOut<'a> {
+            flood_scope: &'a FloodScope,
+            #[serde(with = "uuid_str")]
+            id: &'a UuidBytes,
+            is_enabled: bool,
+            is_pinned: bool,
+            kind: ChannelKind,
+            #[serde(skip_serializing_if = "Option::is_none", with = "opt_ms_as_finite_sec")]
+            last_message_date: &'a Option<i64>,
+            name: &'a str,
+            notification_level: u8,
+            #[serde(rename = "radioID", with = "uuid_str")]
+            radio_id: &'a UuidBytes,
+            #[serde(with = "base64_bytes")]
+            secret: &'a [u8],
+            unread_count: i64,
+            unread_mention_count: i64,
+        }
+        WireOut {
+            flood_scope: &self.flood_scope,
+            id: &self.id,
+            is_enabled: self.slot_index.unwrap_or(1) != u8::MAX,
+            is_pinned: self.is_pinned,
+            kind: self.kind,
+            last_message_date: &self.last_message_date_ms,
+            name: &self.name,
+            notification_level: self.notification_level,
+            radio_id: &self.radio_id,
+            secret: &self.secret,
+            unread_count: self.unread_count,
+            unread_mention_count: self.unread_mention_count,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -638,30 +647,60 @@ impl<'de> Deserialize<'de> for ChannelDto {
         #[serde(rename_all = "camelCase")]
         struct Wire {
             #[serde(default)]
+            flood_scope: FloodScope,
+            #[serde(with = "uuid_str")]
+            id: UuidBytes,
+            #[allow(dead_code)]
+            is_enabled: bool,
+            #[serde(default)]
             is_pinned: Option<bool>,
             #[serde(default)]
             is_favorite: Option<bool>,
             #[serde(default)]
             kind: Option<ChannelKind>,
+            #[serde(default, with = "opt_ms_as_finite_sec")]
+            last_message_date: Option<i64>,
+            name: String,
             #[serde(default)]
             notification_level: Option<u8>,
-            #[serde(flatten, with = "ChannelDtoSerde")]
-            dto: ChannelDto,
+            #[serde(rename = "radioID", with = "uuid_str")]
+            radio_id: UuidBytes,
+            #[serde(with = "base64_bytes")]
+            secret: Vec<u8>,
+            unread_count: i64,
+            #[serde(default, deserialize_with = "deserialize_null_default")]
+            unread_mention_count: i64,
         }
-        let mut w = Wire::deserialize(d)?;
+        let w = Wire::deserialize(d)?;
         let notification_level = w.notification_level.unwrap_or(NOTIFICATION_LEVEL_ALL);
         if notification_level > NOTIFICATION_LEVEL_ALL {
             return Err(D::Error::custom("invalid NotificationLevel value"));
         }
-        w.dto.notification_level = notification_level;
-        w.dto.flood_scope = w.dto.flood_scope.normalize();
-        w.dto.is_pinned = w
+        let flood_scope = w.flood_scope.normalize();
+        let is_pinned = w
             .is_pinned
             .unwrap_or_else(|| w.is_favorite.unwrap_or(false));
-        w.dto.kind = w
+        let kind = w
             .kind
-            .unwrap_or_else(|| ChannelKind::classify(&w.dto.name, &w.dto.secret));
-        Ok(w.dto)
+            .unwrap_or_else(|| ChannelKind::classify(&w.name, &w.secret));
+        Ok(Self {
+            flood_scope,
+            has_unread_reminder: false,
+            id: w.id,
+            is_pinned,
+            kind,
+            last_message_date_ms: w.last_message_date,
+            last_read_message_id: None,
+            last_read_sort_date_ms: None,
+            name: w.name,
+            notification_level,
+            radio_id: w.radio_id,
+            secret: w.secret,
+            slot_index: None,
+            unread_count: w.unread_count,
+            unread_mention_count: w.unread_mention_count,
+            user_updated_at_ms: 0,
+        })
     }
 }
 
@@ -1007,14 +1046,13 @@ impl RoomMessageStatus {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessageDto {
     pub ack_code: Option<u32>,
     pub admitted_seq: i64,
     pub channel_id: Option<UuidBytes>,
     pub contact_id: Option<UuidBytes>,
     pub contains_self_mention: bool,
-    pub created_at: f64,
+    pub created_at_ms: i64,
     pub deduplication_key: Option<String>,
     pub direction: i64,
     pub failure_seen: bool,
@@ -1029,6 +1067,7 @@ pub struct MessageDto {
     pub link_preview_url: Option<String>,
     pub max_retry_attempts: i64,
     pub media_blob: Option<Vec<u8>>,
+    pub media_sha256: Option<[u8; 32]>,
     pub mention_seen: bool,
     pub path_length: u8,
     pub path_nodes: Option<Vec<u8>>,
@@ -1047,13 +1086,14 @@ pub struct MessageDto {
     pub sender_node_name: Option<String>,
     pub sender_timestamp: Option<u32>,
     pub snr: Option<f64>,
-    pub sort_date: f64,
+    pub sort_date_ms: i64,
     pub status: MessageStatus,
     pub text: String,
     pub text_type: u8,
     pub timestamp: u32,
     pub timestamp_corrected: bool,
     pub transport_raw_value: Option<u8>,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1078,8 +1118,8 @@ struct MessageDtoSerde {
     )]
     contact_id: Option<UuidBytes>,
     contains_self_mention: bool,
-    #[serde(with = "finite_ts")]
-    created_at: f64,
+    #[serde(rename = "createdAt", with = "ms_as_finite_sec")]
+    created_at_ms: i64,
     #[serde(skip)]
     deduplication_key: Option<String>,
     direction: i64,
@@ -1120,6 +1160,8 @@ struct MessageDtoSerde {
         with = "opt_base64_bytes"
     )]
     media_blob: Option<Vec<u8>>,
+    #[serde(skip)]
+    media_sha256: Option<[u8; 32]>,
     mention_seen: bool,
     path_length: u8,
     #[serde(
@@ -1169,8 +1211,12 @@ struct MessageDtoSerde {
         with = "opt_finite_ts"
     )]
     snr: Option<f64>,
-    #[serde(default = "missing_sort_date", with = "sort_date_serde")]
-    sort_date: f64,
+    #[serde(
+        rename = "sortDate",
+        default = "missing_sort_date_ms",
+        with = "sort_date_ms_serde"
+    )]
+    sort_date_ms: i64,
     status: MessageStatus,
     text: String,
     text_type: u8,
@@ -1178,6 +1224,8 @@ struct MessageDtoSerde {
     timestamp_corrected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transport_raw_value: Option<u8>,
+    #[serde(skip)]
+    updated_at_ms: i64,
 }
 
 impl MessageDto {
@@ -1212,8 +1260,8 @@ pub(crate) fn deserialize_message_dto_with_scope<'de, D: Deserializer<'de>>(
         dto: MessageDto,
     }
     let mut w = Wire::deserialize(d)?;
-    if w.dto.sort_date.is_nan() {
-        w.dto.sort_date = w.dto.created_at;
+    if w.dto.sort_date_ms == MISSING_SORT_DATE_MS {
+        w.dto.sort_date_ms = w.dto.created_at_ms;
     }
     if !(0..=1).contains(&w.dto.direction) {
         return Err(D::Error::custom("invalid MessageDirection"));
@@ -1314,13 +1362,12 @@ impl RoomPostAuthor {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomMessageDto {
     pub ack_code: Option<u32>,
     pub admitted_seq: i64,
     pub author: RoomPostAuthor,
     pub author_name: Option<String>,
-    pub created_at: f64,
+    pub created_at_ms: i64,
     pub deduplication_key: String,
     pub failure_seen: bool,
     pub has_inline_media: bool,
@@ -1332,6 +1379,7 @@ pub struct RoomMessageDto {
     pub status: RoomMessageStatus,
     pub text: String,
     pub timestamp: u32,
+    pub updated_at_ms: i64,
 }
 
 impl RoomMessageDto {
@@ -1354,8 +1402,8 @@ struct RoomMessageDtoSerde {
     author: RoomPostAuthor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     author_name: Option<String>,
-    #[serde(with = "finite_ts")]
-    created_at: f64,
+    #[serde(rename = "createdAt", with = "ms_as_finite_sec")]
+    created_at_ms: i64,
     deduplication_key: String,
     #[serde(default)]
     failure_seen: bool,
@@ -1372,6 +1420,8 @@ struct RoomMessageDtoSerde {
     status: RoomMessageStatus,
     text: String,
     timestamp: u32,
+    #[serde(skip)]
+    updated_at_ms: i64,
 }
 
 impl Serialize for RoomMessageDto {
@@ -1408,7 +1458,6 @@ impl<'de> Deserialize<'de> for RoomMessageDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRepeatDto {
     #[serde(with = "uuid_str")]
@@ -1418,8 +1467,8 @@ pub struct MessageRepeatDto {
     pub path_length: u8,
     #[serde(with = "base64_bytes")]
     pub path_nodes: Vec<u8>,
-    #[serde(with = "finite_ts")]
-    pub received_at: f64,
+    #[serde(rename = "receivedAt", with = "ms_as_finite_sec")]
+    pub received_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rssi: Option<i64>,
     #[serde(
@@ -1444,7 +1493,6 @@ impl MessageRepeatDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionDto {
     #[serde(
@@ -1465,19 +1513,20 @@ pub struct ReactionDto {
     #[serde(rename = "radioID", with = "uuid_str")]
     pub radio_id: UuidBytes,
     pub raw_text: String,
-    #[serde(with = "finite_ts")]
-    pub received_at: f64,
+    #[serde(rename = "receivedAt", with = "ms_as_finite_sec")]
+    pub received_at_ms: i64,
     pub sender_name: String,
     #[serde(default)]
     pub status: ReactionStatus,
+    #[serde(skip)]
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct TracePathRunDto {
-    #[serde(with = "finite_ts")]
-    pub date: f64,
+    #[serde(rename = "date", with = "ms_as_finite_sec")]
+    pub run_at_ms: i64,
     #[serde(
         rename = "endSNR",
         default,
@@ -1494,11 +1543,10 @@ pub struct TracePathRunDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct SavedTracePathDto {
-    #[serde(with = "finite_ts")]
-    pub created_date: f64,
+    #[serde(rename = "createdDate", with = "ms_as_finite_sec")]
+    pub created_at_ms: i64,
     #[serde(with = "trace_hash_width_serde")]
     pub hash_width: TraceHashWidth,
     #[serde(with = "uuid_str")]
@@ -1511,14 +1559,15 @@ pub struct SavedTracePathDto {
     #[serde(rename = "radioID", with = "uuid_str")]
     pub radio_id: UuidBytes,
     pub runs: Vec<TracePathRunDto>,
+    #[serde(skip)]
+    pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockedChannelSenderDto {
-    #[serde(with = "finite_ts")]
-    pub date_blocked: f64,
+    #[serde(rename = "dateBlocked", with = "ms_as_finite_sec")]
+    pub blocked_at_ms: i64,
     #[serde(with = "uuid_str")]
     pub id: UuidBytes,
     pub name: String,
@@ -1667,7 +1716,6 @@ pub struct TelemetrySnapshotEntryDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct NodeStatusSnapshotDto {
     #[serde(
@@ -1742,14 +1790,13 @@ pub struct NodeStatusSnapshotDto {
     pub sent_flood: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry_entries: Option<Vec<TelemetrySnapshotEntryDto>>,
-    #[serde(with = "finite_ts")]
-    pub timestamp: f64,
+    #[serde(rename = "timestamp", with = "ms_as_finite_sec")]
+    pub timestamp_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uptime_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredNodeDto {
     #[serde(with = "uuid_str")]
@@ -1759,8 +1806,8 @@ pub struct DiscoveredNodeDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound_hop_count: Option<i64>,
     pub last_advert_timestamp: u32,
-    #[serde(with = "finite_ts")]
-    pub last_heard: f64,
+    #[serde(rename = "lastHeard", with = "ms_as_finite_sec")]
+    pub last_heard_ms: i64,
     #[serde(with = "finite_ts")]
     pub latitude: f64,
     #[serde(with = "finite_ts")]
@@ -1788,14 +1835,14 @@ impl DiscoveredNodeDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomMembershipDto {
     pub has_unread_reminder: bool,
     pub id: UuidBytes,
     pub is_pinned: bool,
-    pub last_connected_date: Option<f64>,
-    pub last_message_date: Option<f64>,
-    pub last_read_watermark: Option<i64>,
+    pub last_connected_ms: Option<i64>,
+    pub last_message_date_ms: Option<i64>,
+    pub last_read_message_id: Option<UuidBytes>,
+    pub last_read_sort_date_ms: Option<i64>,
     pub last_sync_timestamp: u32,
     pub latitude: f64,
     pub longitude: f64,
@@ -1805,6 +1852,7 @@ pub struct RoomMembershipDto {
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
     pub unread_count: i64,
+    pub user_updated_at_ms: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1817,19 +1865,23 @@ struct RoomMembershipDtoSerde {
     #[serde(default)]
     is_pinned: bool,
     #[serde(
+        rename = "lastConnectedDate",
         default,
         skip_serializing_if = "Option::is_none",
-        with = "opt_finite_ts"
+        with = "opt_ms_as_finite_sec"
     )]
-    last_connected_date: Option<f64>,
+    last_connected_ms: Option<i64>,
     #[serde(
+        rename = "lastMessageDate",
         default,
         skip_serializing_if = "Option::is_none",
-        with = "opt_finite_ts"
+        with = "opt_ms_as_finite_sec"
     )]
-    last_message_date: Option<f64>,
+    last_message_date_ms: Option<i64>,
     #[serde(skip)]
-    last_read_watermark: Option<i64>,
+    last_read_message_id: Option<UuidBytes>,
+    #[serde(skip)]
+    last_read_sort_date_ms: Option<i64>,
     #[serde(skip)]
     last_sync_timestamp: u32,
     #[serde(with = "finite_ts")]
@@ -1845,6 +1897,8 @@ struct RoomMembershipDtoSerde {
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     unread_count: i64,
+    #[serde(skip)]
+    user_updated_at_ms: i64,
 }
 
 fn default_notification_level() -> u8 {
@@ -1871,10 +1925,9 @@ impl<'de> Deserialize<'de> for RoomMembershipDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RemoteAdminTargetDto {
     pub id: UuidBytes,
-    pub last_connected_date: Option<f64>,
+    pub last_connected_ms: Option<i64>,
     pub latitude: f64,
     pub longitude: f64,
     pub name: String,
@@ -1882,6 +1935,7 @@ pub struct RemoteAdminTargetDto {
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
     pub role: u8,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1890,11 +1944,12 @@ struct RemoteAdminTargetDtoSerde {
     #[serde(with = "uuid_str")]
     id: UuidBytes,
     #[serde(
+        rename = "lastConnectedDate",
         default,
         skip_serializing_if = "Option::is_none",
-        with = "opt_finite_ts"
+        with = "opt_ms_as_finite_sec"
     )]
-    last_connected_date: Option<f64>,
+    last_connected_ms: Option<i64>,
     #[serde(with = "finite_ts")]
     latitude: f64,
     #[serde(with = "finite_ts")]
@@ -1906,6 +1961,8 @@ struct RemoteAdminTargetDtoSerde {
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     role: u8,
+    #[serde(skip)]
+    updated_at_ms: i64,
 }
 
 impl Serialize for RemoteAdminTargetDto {

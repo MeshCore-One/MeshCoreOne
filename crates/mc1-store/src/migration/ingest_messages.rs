@@ -1,8 +1,10 @@
 use crate::backup::dto::{MessagePayloadKind, MessageStatus, ReactionStatus};
+use crate::backup::serde_codecs::secs_f64_to_ms_clamped;
 use crate::backup::wire_v1_v2::{
     derive_room_admin_target_id, is_legacy_reaction_carrier, upcast_legacy_media_fields,
 };
 use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v5::ms_to_unix_secs_floor;
 use crate::db::blob_uuid;
 use crate::error::StorageError;
 use crate::migration::local_store::{
@@ -18,9 +20,13 @@ use crate::store::rooms::{
     REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
     ROOM_PERMISSION_ADMIN,
 };
+use crate::store::sync_meta::upsert_media_blob_tx;
+use mc1_codecs::format_uuid_upper;
 use mc1_codecs::media::MessageTransport;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
+
+const PLACEHOLDER_CHANNEL_ID: UuidBytes = [0u8; 16];
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upsert_migrated_reaction_tx(
@@ -31,7 +37,7 @@ pub(crate) fn upsert_migrated_reaction_tx(
     sender_name: &str,
     message_hash: &str,
     raw_text: &str,
-    received_at: f64,
+    received_at_ms: i64,
     contact_id: Option<UuidBytes>,
     radio_id: UuidBytes,
     incoming_status: ReactionStatus,
@@ -89,7 +95,7 @@ pub(crate) fn upsert_migrated_reaction_tx(
         return Ok(false);
     }
     tx.execute(
-        "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, contact_id, radio_id, status_raw_value, failure_seen)
+        "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at_ms, contact_id, radio_id, status_raw_value, failure_seen)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11);",
         params![
             &id[..],
@@ -98,7 +104,7 @@ pub(crate) fn upsert_migrated_reaction_tx(
             sender_name,
             message_hash,
             raw_text,
-            received_at,
+            received_at_ms,
             contact_id.as_ref().map(|b| &b[..]),
             &radio_id[..],
             incoming_status.as_i64(),
@@ -127,8 +133,8 @@ impl LocalMigrationWriter {
                 "INSERT INTO messages ({MESSAGE_INSERT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43)
                 ON CONFLICT(id) DO UPDATE SET
                     radio_id=excluded.radio_id, contact_id=excluded.contact_id, channel_id=excluded.channel_id,
-                    text=excluded.text, timestamp=excluded.timestamp, created_at=excluded.created_at,
-                    sort_date=excluded.sort_date, direction_raw_value=excluded.direction_raw_value,
+                    text=excluded.text, timestamp=excluded.timestamp, created_at_ms=excluded.created_at_ms,
+                    sort_date_ms=excluded.sort_date_ms, direction_raw_value=excluded.direction_raw_value,
                     status=excluded.status, text_type_raw_value=excluded.text_type_raw_value,
                     ack_code=excluded.ack_code, path_length=excluded.path_length, snr=excluded.snr, rssi=excluded.rssi,
                     path_nodes=excluded.path_nodes, sender_key_prefix=excluded.sender_key_prefix,
@@ -146,7 +152,7 @@ impl LocalMigrationWriter {
                     region_scope_matches_json=excluded.region_scope_matches_json,
                     transport_raw_value=excluded.transport_raw_value,
                     payload_kind=excluded.payload_kind,
-                    media_blob=excluded.media_blob,
+                    media_sha256=excluded.media_sha256,
                     has_wire_send_time=excluded.has_wire_send_time,
                     has_inline_media=excluded.has_inline_media,
                     searchable_text_override=excluded.searchable_text_override;"
@@ -162,17 +168,18 @@ impl LocalMigrationWriter {
                 "INSERT OR REPLACE INTO _mig_message_read (message_id, is_read) VALUES (?1, ?2);",
             )?;
             let mut carrier_ins = tx.prepare(
-                "INSERT OR REPLACE INTO _mig_reaction_carriers (id, radio_id, contact_id, channel_index, target_message_id, text, created_at, direction_raw_value, status, failure_seen, reaction_sender_name, sender_node_name)
+                "INSERT OR REPLACE INTO _mig_reaction_carriers (id, radio_id, contact_id, channel_index, target_message_id, text, created_at_ms, direction_raw_value, status, failure_seen, reaction_sender_name, sender_node_name)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12);",
             )?;
             let mut preview_stmt = tx.prepare(
-                "INSERT OR IGNORE INTO link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5);",
+                "INSERT OR IGNORE INTO local_link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at_ms) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5);",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
                 check_finite(row.created_at, "created_at")?;
                 check_finite(row.sort_date, "sort_date")?;
                 check_opt_finite(row.snr, "snr")?;
+                let created_at_ms = secs_f64_to_ms_clamped(row.created_at);
                 let is_channel = row.channel_index.is_some();
                 let status = MessageStatus::from_legacy_i64(
                     row.direction_raw_value,
@@ -195,7 +202,7 @@ impl LocalMigrationWriter {
                             row.channel_index,
                             &target_mid[..],
                             &row.text,
-                            row.created_at,
+                            created_at_ms,
                             row.direction_raw_value,
                             status.as_sql_str(),
                             row.failure_seen,
@@ -206,14 +213,20 @@ impl LocalMigrationWriter {
                     count += 1;
                     continue;
                 }
+                if !is_channel
+                    && row.direction_raw_value == MESSAGE_DIRECTION_OUTGOING
+                    && row.contact_id.is_none()
+                {
+                    continue;
+                }
                 let matches_json = serde_json::to_string(&row.region_scope_matches)?;
-                let sort_date = if row.sort_date <= SWIFT_DISTANT_PAST_MAX_EPOCH_SECS {
-                    row.created_at
+                let sort_date_ms = if row.sort_date <= SWIFT_DISTANT_PAST_MAX_EPOCH_SECS {
+                    created_at_ms
                 } else {
-                    row.sort_date
+                    secs_f64_to_ms_clamped(row.sort_date)
                 };
                 let effective_ts = if row.timestamp == 0 {
-                    row.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+                    ms_to_unix_secs_floor(created_at_ms)
                 } else {
                     row.timestamp
                 };
@@ -236,16 +249,37 @@ impl LocalMigrationWriter {
                     row.sender_timestamp,
                     row.sender_node_name.as_deref(),
                 );
+                let media_sha256: Option<[u8; 32]> =
+                    if let Some(bytes) = upcast.media_blob.as_deref() {
+                        let media_kind_str = match upcast.payload_kind {
+                            MessagePayloadKind::MeshSeq => "mesh_seq",
+                            MessagePayloadKind::McoImage | MessagePayloadKind::Text => "mco_image",
+                        };
+                        Some(upsert_media_blob_tx(
+                            &tx,
+                            media_kind_str,
+                            created_at_ms,
+                            bytes,
+                        )?)
+                    } else {
+                        None
+                    };
+                let (contact_param, channel_param) = if is_channel {
+                    (None, Some(&PLACEHOLDER_CHANNEL_ID[..]))
+                } else {
+                    (row.contact_id.as_ref().map(|b| &b[..]), None)
+                };
+                let temp_dk = format!("__mig:{}", format_uuid_upper(&row.id));
                 count += stmt.execute(params![
                     0i64,
                     &row.id[..],
                     &row.radio_id[..],
-                    row.contact_id.as_ref().map(|b| &b[..]),
-                    Option::<&[u8]>::None,
+                    contact_param,
+                    channel_param,
                     &row.text,
                     row.timestamp,
-                    row.created_at,
-                    sort_date,
+                    created_at_ms,
+                    sort_date_ms,
                     row.direction_raw_value,
                     status.as_sql_str(),
                     row.text_type_raw_value,
@@ -262,7 +296,7 @@ impl LocalMigrationWriter {
                     row.send_count,
                     row.retry_attempt,
                     row.max_retry_attempts,
-                    Option::<&str>::None,
+                    temp_dk.as_str(),
                     row.link_preview_url.as_deref(),
                     row.link_preview_title.as_deref(),
                     row.contains_self_mention,
@@ -278,7 +312,7 @@ impl LocalMigrationWriter {
                     &matches_json,
                     upcast.payload_kind.to_transport().as_i64(),
                     upcast.payload_kind.as_sql_str(),
-                    upcast.media_blob.as_deref(),
+                    media_sha256.as_ref().map(|h| &h[..]),
                     upcast.has_wire_send_time,
                     upcast.has_inline_media,
                     upcast.searchable_override.as_deref(),
@@ -300,7 +334,7 @@ impl LocalMigrationWriter {
                         row.link_preview_title.as_deref(),
                         row.link_preview_image_data.as_deref(),
                         row.link_preview_icon_data.as_deref(),
-                        row.created_at,
+                        created_at_ms,
                     ])?;
                 }
             }
@@ -315,9 +349,9 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO message_repeats (id, message_id, received_at, path_nodes, path_length, snr, rssi, rx_log_entry_id)
-            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-            WHERE ?8 IS NOT NULL
+        let sql = "INSERT OR IGNORE INTO message_repeats (id, message_id, received_at_ms, path_nodes, path_length, snr, rssi, rx_log_entry_id)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL
+            WHERE ?8 != 0
                OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = ?2 AND m.direction_raw_value = 0)
                OR NOT EXISTS (
                    SELECT 1 FROM message_repeats r
@@ -328,7 +362,17 @@ impl LocalMigrationWriter {
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.received_at, "received_at")?;
             check_opt_finite(row.snr, "snr")?;
-            Ok(stmt.execute(crate::store::messages::message_repeat_params!(row))?)
+            let received_at_ms = secs_f64_to_ms_clamped(row.received_at);
+            Ok(stmt.execute(params![
+                &row.id[..],
+                &row.message_id[..],
+                received_at_ms,
+                &row.path_nodes,
+                row.path_length,
+                row.snr,
+                row.rssi,
+                i64::from(row.rx_log_entry_id.is_some()),
+            ])?)
         })
     }
 
@@ -348,6 +392,7 @@ impl LocalMigrationWriter {
         for row in rows {
             check_cancel(cancel)?;
             check_finite(row.received_at, "received_at")?;
+            let received_at_ms = secs_f64_to_ms_clamped(row.received_at);
             let status = match row.status_raw_value {
                 Some(raw) => ReactionStatus::from_sql_i64(raw)?,
                 None => ReactionStatus::Incoming,
@@ -360,7 +405,7 @@ impl LocalMigrationWriter {
                 &row.sender_name,
                 &row.message_hash,
                 &row.raw_text,
-                row.received_at,
+                received_at_ms,
                 row.contact_id,
                 row.radio_id,
                 status,
@@ -390,52 +435,52 @@ impl LocalMigrationWriter {
             let mut room_stmt = tx.prepare(
                 "INSERT INTO room_memberships (
                      id, radio_id, public_key, name, latitude, longitude,
-                     permission_level_raw_value, last_connected_date, unread_count,
-                     notification_level, is_pinned, last_message_date
+                     permission_level_raw_value, last_connected_ms, unread_count,
+                     notification_level, is_pinned, last_message_date_ms
                  ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                  ON CONFLICT(id) DO UPDATE SET
                      radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
                      latitude=excluded.latitude, longitude=excluded.longitude,
                      permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date,
+                     last_connected_ms=excluded.last_connected_ms,
                      unread_count=excluded.unread_count,
                      notification_level=excluded.notification_level,
                      is_pinned=excluded.is_pinned,
-                     last_message_date=excluded.last_message_date
+                     last_message_date_ms=excluded.last_message_date_ms
                  ON CONFLICT(radio_id, public_key) DO UPDATE SET
                      name=excluded.name,
                      latitude=excluded.latitude, longitude=excluded.longitude,
                      permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date,
+                     last_connected_ms=excluded.last_connected_ms,
                      unread_count=excluded.unread_count,
                      notification_level=excluded.notification_level,
                      is_pinned=excluded.is_pinned,
-                     last_message_date=excluded.last_message_date
+                     last_message_date_ms=excluded.last_message_date_ms
                  RETURNING id;",
             )?;
             let mut cursor_stmt = tx.prepare(
-                "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+                "INSERT INTO local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs)
                  VALUES (?1, ?2)
                  ON CONFLICT(room_membership_id) DO UPDATE SET
-                     last_sync_timestamp = MAX(room_sync_cursors.last_sync_timestamp, excluded.last_sync_timestamp);",
+                     last_sync_timestamp_secs = MAX(local_room_sync_cursors.last_sync_timestamp_secs, excluded.last_sync_timestamp_secs);",
             )?;
             let mut admin_stmt = tx.prepare(
                 "INSERT INTO remote_admin_targets (
                      id, radio_id, public_key, name, role_raw_value,
-                     latitude, longitude, permission_level_raw_value, last_connected_date
+                     latitude, longitude, permission_level_raw_value, last_connected_ms
                  ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
                  ON CONFLICT(id) DO UPDATE SET
                      radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
                      role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
                      longitude=excluded.longitude,
                      permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date
+                     last_connected_ms=excluded.last_connected_ms
                  ON CONFLICT(radio_id, public_key) DO UPDATE SET
                      name=excluded.name,
                      role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
                      longitude=excluded.longitude,
                      permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date;",
+                     last_connected_ms=excluded.last_connected_ms;",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
@@ -443,6 +488,8 @@ impl LocalMigrationWriter {
                 check_finite(row.longitude, "longitude")?;
                 check_opt_finite(row.last_connected_date, "last_connected_date")?;
                 check_opt_finite(row.last_message_date, "last_message_date")?;
+                let last_connected_ms = row.last_connected_date.map(secs_f64_to_ms_clamped);
+                let last_message_date_ms = row.last_message_date.map(secs_f64_to_ms_clamped);
                 if !(REMOTE_NODE_ROLE_REPEATER..=REMOTE_NODE_ROLE_SENSOR)
                     .contains(&row.role_raw_value)
                 {
@@ -465,11 +512,11 @@ impl LocalMigrationWriter {
                             row.latitude,
                             row.longitude,
                             row.permission_level_raw_value,
-                            row.last_connected_date,
+                            last_connected_ms,
                             row.unread_count,
                             notif,
                             row.is_pinned,
-                            row.last_message_date,
+                            last_message_date_ms,
                         ],
                         |r| blob_uuid(r, 0),
                     )?;
@@ -487,7 +534,7 @@ impl LocalMigrationWriter {
                             row.latitude,
                             row.longitude,
                             row.permission_level_raw_value,
-                            row.last_connected_date,
+                            last_connected_ms,
                         ])?;
                     }
                 } else {
@@ -500,7 +547,7 @@ impl LocalMigrationWriter {
                         row.latitude,
                         row.longitude,
                         row.permission_level_raw_value,
-                        row.last_connected_date,
+                        last_connected_ms,
                     ])?;
                 }
             }

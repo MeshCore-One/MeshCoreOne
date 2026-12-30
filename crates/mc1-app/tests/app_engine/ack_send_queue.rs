@@ -350,6 +350,52 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         "both reactions must count in summary once sent"
     );
 
+    let fx_terminal_rxn = e
+        .step(
+            EngineInput::RetryReaction { reaction_id: r1_id },
+            clock(2_150, 21),
+        )
+        .unwrap();
+    assert!(fx_terminal_rxn.is_empty());
+    assert_eq!(
+        store.fetch_reaction(r1_id).unwrap().unwrap().status,
+        ReactionStatus::OutgoingSent
+    );
+    assert!(!store.has_pending_reaction_send(r1_id).unwrap());
+
+    let sent_ch_msg_id = seed_uuid(9399);
+    store
+        .save_message(&make_test_message_dto(
+            sent_ch_msg_id,
+            rid,
+            None,
+            Some(pub_ch_id),
+            "ReactRadio: already sent",
+            FIXED_EPOCH + 21,
+            mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::ChannelOutgoing(mc1_store::backup::dto::BroadcastDeliveryStatus::Sent),
+        ))
+        .unwrap();
+    let fx_terminal_msg = e
+        .step(
+            EngineInput::EnqueueChannelMessage {
+                message_id: sent_ch_msg_id,
+                channel_id: pub_ch_id,
+                text: "already sent".into(),
+                text_type: 0,
+                is_resend: false,
+                force_group_text: false,
+            },
+            clock(2_160, 21),
+        )
+        .unwrap();
+    assert!(fx_terminal_msg.is_empty());
+    assert_eq!(
+        store.fetch_message(sent_ch_msg_id).unwrap().unwrap().status,
+        MessageStatus::ChannelOutgoing(mc1_store::backup::dto::BroadcastDeliveryStatus::Sent)
+    );
+    assert!(!store.has_pending_send(sent_ch_msg_id).unwrap());
+
     // Enqueue a DM reaction, fail it via radio error, then delete it cleanly.
     let dm_rxn_id = seed_uuid(9313);
     let fx_dm_rxn = e

@@ -1792,7 +1792,7 @@ mod tests {
             })
             .unwrap();
         store
-            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1_000))
             .unwrap();
 
         let op1 = RemoteOpId(500);
@@ -1937,7 +1937,7 @@ mod tests {
             })
             .unwrap();
         store
-            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1_000))
             .unwrap();
 
         let op = RemoteOpId(600);

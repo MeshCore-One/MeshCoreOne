@@ -1,8 +1,9 @@
 use crate::backup::dto::{ContactNodeType, DiscoveredNodeDto};
-use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
+use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v5::derive_discovered_node_id;
 use crate::db::{SqliteStore, pool::WriterState, query_all, sql_placeholders};
 use crate::error::StorageError;
-use crate::store::{CHUNK_BIND_LIMIT, blob_uuid, check_finite};
+use crate::store::{CHUNK_BIND_LIMIT, blob_uuid};
 use meshcore::MeshContact;
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -108,7 +109,7 @@ impl PreAdvertLogRxHops {
 }
 
 pub const MAX_DISCOVERED_NODES: usize = 1_000;
-pub(crate) const DISCOVERED_NODE_SELECT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, last_heard, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp";
+pub(crate) const DISCOVERED_NODE_SELECT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, last_heard_ms, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp";
 
 macro_rules! discovered_node_params {
     ($n:expr) => {
@@ -118,7 +119,7 @@ macro_rules! discovered_node_params {
             &$n.public_key,
             &$n.name,
             $n.node_type.as_byte(),
-            $n.last_heard,
+            $n.last_heard_ms,
             $n.last_advert_timestamp,
             $n.latitude,
             $n.longitude,
@@ -137,7 +138,7 @@ pub(crate) fn map_discovered_node_row(row: &Row<'_>) -> Result<DiscoveredNodeDto
     crate::db::row_dto!(row => DiscoveredNodeDto {
         id: u 0, radio_id: u 1, public_key: g 2, name: g 3,
         node_type = ContactNodeType::from_byte(type_raw),
-        last_heard: g 5, last_advert_timestamp: g 6, latitude: g 7, longitude: g 8,
+        last_heard_ms: g 5, last_advert_timestamp: g 6, latitude: g 7, longitude: g 8,
         out_path_length = (out_len as i8) as u8, out_path: g 10,
         inbound_hop_count: g 11, inbound_hop_advert_timestamp: g 12,
     })
@@ -147,17 +148,16 @@ pub(crate) fn insert_discovered_node_tx(
     tx: &Transaction<'_>,
     radio_id: &UuidBytes,
     frame: &MeshContact,
-    received_at: f64,
+    received_at_ms: i64,
     pending_hop: Option<PreAdvertLogRxHop>,
 ) -> Result<DiscoveredNodeDto, StorageError> {
-    check_finite(received_at, "received_at")?;
     let dto = DiscoveredNodeDto {
-        id: new_uuid_v4()?,
+        id: derive_discovered_node_id(radio_id, &frame.public_key),
         radio_id: *radio_id,
         public_key: frame.public_key.to_vec(),
         name: frame.advertised_name.clone(),
         node_type: ContactNodeType::from_wire(frame.contact_type),
-        last_heard: received_at,
+        last_heard_ms: received_at_ms,
         last_advert_timestamp: frame.last_advertisement_secs,
         latitude: frame.latitude(),
         longitude: frame.longitude(),
@@ -167,7 +167,7 @@ pub(crate) fn insert_discovered_node_tx(
         inbound_hop_advert_timestamp: pending_hop.and_then(|h| h.advert_timestamp),
     };
     tx.execute(
-        "INSERT INTO discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);",
+        "INSERT INTO local_discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard_ms, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);",
         discovered_node_params!(dto),
     )?;
     Ok(dto)
@@ -178,7 +178,7 @@ pub(crate) fn enforce_discovered_node_cap_tx(
     radio_id: &UuidBytes,
 ) -> Result<(), StorageError> {
     tx.execute(
-        "DELETE FROM discovered_nodes WHERE id IN (SELECT id FROM discovered_nodes WHERE radio_id = ?1 ORDER BY last_heard ASC, rowid ASC LIMIT MAX(0, (SELECT COUNT(*) FROM discovered_nodes WHERE radio_id = ?1) - ?2));",
+        "DELETE FROM local_discovered_nodes WHERE id IN (SELECT id FROM local_discovered_nodes WHERE radio_id = ?1 ORDER BY last_heard_ms ASC, rowid ASC LIMIT MAX(0, (SELECT COUNT(*) FROM local_discovered_nodes WHERE radio_id = ?1) - ?2));",
         params![&radio_id[..], MAX_DISCOVERED_NODES as i64],
     )?;
     Ok(())
@@ -188,7 +188,7 @@ impl SqliteStore {
     pub fn batch_upsert_discovered_nodes(
         &self,
         radio_id: UuidBytes,
-        entries: &[(&MeshContact, f64)],
+        entries: &[(&MeshContact, i64)],
     ) -> Result<Vec<(DiscoveredNodeDto, bool)>, StorageError> {
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -208,7 +208,7 @@ impl SqliteStore {
         let mut existing_by_pk: HashMap<Vec<u8>, DiscoveredNodeDto> = HashMap::new();
         for chunk in key_list.chunks(CHUNK_BIND_LIMIT) {
             let sql = format!(
-                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1 AND public_key IN ({});",
+                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes WHERE radio_id = ?1 AND public_key IN ({});",
                 sql_placeholders(chunk.len(), 2)
             );
             let mut values = Vec::with_capacity(chunk.len() + 1);
@@ -226,18 +226,17 @@ impl SqliteStore {
 
         let mut results = Vec::with_capacity(entries.len());
         let mut inserted_any = false;
-        for &(frame, received_at) in entries {
-            check_finite(received_at, "received_at")?;
+        for &(frame, received_at_ms) in entries {
             let pk_vec = frame.public_key.to_vec();
             let pending = pre_advert_log_rx_hops.get(radio_id, &pk_vec);
             if pending.is_some() {
                 drained_pks.push(pk_vec.clone());
             }
             let (dto, is_new) = if let Some(mut cur) = existing_by_pk.remove(&pk_vec) {
-                if received_at >= cur.last_heard {
+                if received_at_ms >= cur.last_heard_ms {
                     cur.name = frame.advertised_name.clone();
                     cur.node_type = ContactNodeType::from_wire(frame.contact_type);
-                    cur.last_heard = received_at;
+                    cur.last_heard_ms = received_at_ms;
                     cur.last_advert_timestamp = frame.last_advertisement_secs;
                     cur.latitude = frame.latitude();
                     cur.longitude = frame.longitude();
@@ -256,12 +255,13 @@ impl SqliteStore {
                     cur.inbound_hop_advert_timestamp = ats;
                 }
                 tx.execute(
-                    "UPDATE discovered_nodes SET name=?2, type_raw_value=?3, last_heard=?4, last_advert_timestamp=?5, latitude=?6, longitude=?7, out_path_length=?8, out_path=?9, inbound_hop_count=?10, inbound_hop_advert_timestamp=?11 WHERE id = ?1;",
-                    params![&cur.id[..], &cur.name, cur.node_type.as_byte(), cur.last_heard, cur.last_advert_timestamp, cur.latitude, cur.longitude, i64::from(cur.out_path_length), &cur.out_path, cur.inbound_hop_count, cur.inbound_hop_advert_timestamp],
+                    "UPDATE local_discovered_nodes SET name=?2, type_raw_value=?3, last_heard_ms=?4, last_advert_timestamp=?5, latitude=?6, longitude=?7, out_path_length=?8, out_path=?9, inbound_hop_count=?10, inbound_hop_advert_timestamp=?11 WHERE id = ?1;",
+                    params![&cur.id[..], &cur.name, cur.node_type.as_byte(), cur.last_heard_ms, cur.last_advert_timestamp, cur.latitude, cur.longitude, i64::from(cur.out_path_length), &cur.out_path, cur.inbound_hop_count, cur.inbound_hop_advert_timestamp],
                 )?;
                 (cur, false)
             } else {
-                let cur = insert_discovered_node_tx(&tx, &radio_id, frame, received_at, pending)?;
+                let cur =
+                    insert_discovered_node_tx(&tx, &radio_id, frame, received_at_ms, pending)?;
                 inserted_any = true;
                 (cur, true)
             };
@@ -295,7 +295,7 @@ impl SqliteStore {
         let row: Option<(UuidBytes, Option<i64>, Option<u32>)> = tx
             .query_row(
                 "SELECT id, inbound_hop_count, inbound_hop_advert_timestamp
-                 FROM discovered_nodes WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",
+                 FROM local_discovered_nodes WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",
                 params![&radio_id[..], public_key],
                 |r| Ok((blob_uuid(r, 0)?, r.get(1)?, r.get(2)?)),
             )
@@ -305,7 +305,7 @@ impl SqliteStore {
                 adopt_inbound_hop(stored_hops, stored_ts, hop_count, advert_timestamp)
             {
                 tx.execute(
-                    "UPDATE discovered_nodes SET inbound_hop_count = ?2, inbound_hop_advert_timestamp = ?3 WHERE id = ?1;",
+                    "UPDATE local_discovered_nodes SET inbound_hop_count = ?2, inbound_hop_advert_timestamp = ?3 WHERE id = ?1;",
                     params![&node_id[..], ah, ats],
                 )?;
                 tx.commit()?;
@@ -322,7 +322,7 @@ impl SqliteStore {
         radio_id: UuidBytes,
     ) -> Result<Vec<DiscoveredNodeDto>, StorageError> {
         let sql = format!(
-            "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1;"
+            "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes WHERE radio_id = ?1;"
         );
         self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_discovered_node_row))
     }
@@ -340,7 +340,7 @@ impl SqliteStore {
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "DELETE FROM discovered_nodes WHERE radio_id = ?1 AND public_key = ?2;",
+            "DELETE FROM local_discovered_nodes WHERE radio_id = ?1 AND public_key = ?2;",
             params![&radio_id[..], public_key],
         )?;
         tx.commit()?;
@@ -359,7 +359,7 @@ impl SqliteStore {
         } = &mut *writer;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
-            "DELETE FROM discovered_nodes WHERE radio_id = ?1;",
+            "DELETE FROM local_discovered_nodes WHERE radio_id = ?1;",
             [&radio_id[..]],
         )?;
         tx.commit()?;

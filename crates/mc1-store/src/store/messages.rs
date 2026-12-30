@@ -3,23 +3,32 @@ use crate::backup::dto::{
     ReactionDto, ReactionStatus,
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
+use crate::codec::uuid_v5::{
+    derive_message_id, derive_message_repeat_id, ms_to_unix_secs_floor, outgoing_message_dedup_key,
+};
 use crate::db::{
-    SqliteStore, blob_prefix_upper_bound, query_all, query_exists, query_opt, sql_placeholders,
+    SqliteStore, SyncEntityKind, blob_prefix_upper_bound, opt_blob_sha256, query_all, query_exists,
+    query_opt, sql_placeholders,
 };
 use crate::error::StorageError;
 use crate::store::{
     CHUNK_BIND_LIMIT, PendingSendDestination, PendingSendDto, PendingSendTarget, TextRulesKind,
     TextRulesPreference, blob_uuid,
-    channels::mark_channel_read_tx,
-    check_finite, check_opt_finite, clamp_sql_limit,
-    contacts::{mark_contact_read_tx, query_contact_without_avatar_by_id_conn},
+    channels::{mark_channel_read_tx, recompute_channel_conversation_stats_tx},
+    check_opt_finite, clamp_sql_limit,
+    contacts::{
+        mark_contact_read_tx, query_contact_without_avatar_by_id_conn,
+        recompute_contact_conversation_stats_tx,
+    },
     next_admitted_seq_tx, opt_blob_uuid,
     reactions::{
         ReactionAdmission, admit_reaction_tx, fetch_failed_unseen_channel_reactions_tx,
         fetch_failed_unseen_dm_reactions_tx, mark_failed_reactions_seen_for_channel_tx,
-        mark_failed_reactions_seen_for_contact_tx,
+        mark_failed_reactions_seen_for_contact_tx, recompute_message_reaction_summary_tx,
+        reconcile_pending_reactions_for_message_tx,
     },
     rooms::fetch_failed_room_membership_ids_tx,
+    sync_meta::{is_tombstoned_conn, record_tombstone_tx, upsert_media_blob_tx, wall_clock_now_ms},
     text_rules::{TextRuleEvaluation, evaluate_and_record_text_rule_tx, has_recently_blocked_tx},
 };
 use mc1_codecs::media::{
@@ -33,7 +42,7 @@ use mc1_codecs::reactions::{
 use mc1_codecs::{
     channel_datagram_dedup_key, channel_text_dedup_key, direct_message_dedup_key, format_uuid_upper,
 };
-use meshcore::encode_hex_upper;
+use meshcore::{encode_hex_lower, encode_hex_upper};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -44,19 +53,19 @@ pub const MESSAGE_DIRECTION_INCOMING: i64 = 0;
 pub const MESSAGE_DIRECTION_OUTGOING: i64 = 1;
 
 pub(crate) const MESSAGE_INSERT_COLS: &str = concat!(
-    "admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, ",
+    "admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, ",
     "direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, ",
     "rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, ",
     "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
     "deduplication_key, link_preview_url, link_preview_title, ",
     "contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, ",
     "reaction_summary, route_type_raw_value, ",
-    "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, ",
+    "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_sha256, ",
     "has_wire_send_time, has_inline_media, searchable_text_override"
 );
 
 pub(crate) const MESSAGE_STAGE_COLS: &str = concat!(
-    "id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, ",
+    "id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, ",
     "direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, ",
     "rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, ",
     "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
@@ -70,16 +79,18 @@ pub(crate) const MESSAGE_STAGE_COLS: &str = concat!(
 macro_rules! message_select_cols {
     ($extra:literal, $tail:literal) => {
         concat!(
-            "SELECT admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, ",
+            "SELECT admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, ",
             "direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, ",
             "rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, ",
             "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
             "deduplication_key, link_preview_url, link_preview_title, ",
             "contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, ",
             "reaction_summary, route_type_raw_value, ",
-            "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, ",
+            "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, ",
+            "(SELECT mb.data FROM media_blobs mb WHERE mb.sha256 = messages.media_sha256), ",
             "has_wire_send_time, has_inline_media",
             $extra,
+            ", media_sha256, updated_at_ms",
             " FROM messages ",
             $tail
         )
@@ -97,7 +108,7 @@ pub(crate) use message_select_no_preview;
 
 pub(crate) const UPDATE_MESSAGE_REGION_SQL: &str = "UPDATE messages SET region_scope = ?2, region_scope_matches_json = ?3, route_type_raw_value = CASE WHEN direction_raw_value = 0 AND (route_type_raw_value IS NULL OR route_type_raw_value < 0) THEN ?4 ELSE route_type_raw_value END WHERE id = ?1;";
 
-const PENDING_SEND_COLS: &str = "id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at, attempt_count, next_wire_attempt, ack_codes, ack_sent_at, ack_deadline";
+const PENDING_SEND_COLS: &str = "id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, is_transmitted, message_text, message_timestamp, local_node_name, sequence, enqueued_at_ms, attempt_count, next_wire_attempt, ack_codes, ack_sent_at_ms, ack_deadline_ms";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageStatusUpdate {
@@ -136,6 +147,7 @@ pub(crate) fn compute_searchable_text_override(
 }
 
 pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError> {
+    let col_count = row.as_ref().column_count();
     let channel_id = opt_blob_uuid(row, 4)?;
     let direction: i64 = row.get(9)?;
     let status_raw: String = row.get(10)?;
@@ -149,9 +161,11 @@ pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError>
     let transport_raw_value = Some(MessageTransport::from_i64(row.get(37)?).as_i64() as u8);
     let payload_kind_raw: String = row.get(38)?;
     let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)?;
+    let media_sha256 = opt_blob_sha256(row, col_count - 2)?;
+    let updated_at_ms: i64 = row.get(col_count - 1)?;
     crate::db::row_dto!(row => MessageDto {
         admitted_seq: g 0, id: u 1, radio_id: u 2, contact_id: ou 3, channel_id = channel_id,
-        text: g 5, timestamp: g 6, created_at: g 7, sort_date: g 8, direction = direction,
+        text: g 5, timestamp: g 6, created_at_ms: g 7, sort_date_ms: g 8, direction = direction,
         status = status, text_type: g 11, ack_code: g 12, path_length: g 13, snr: g 14,
         rssi: g 15, path_nodes: g 16, sender_key_prefix: g 17, sender_node_name: g 18,
         reply_to_id: ou 19, round_trip_time: g 20, heard_repeats: g 21, send_count: g 22,
@@ -162,7 +176,8 @@ pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError>
         reaction_summary: g 33,
         route_type = route_type, region_scope: g 35, region_scope_matches = region_scope_matches,
         transport_raw_value = transport_raw_value, payload_kind = payload_kind,
-        media_blob: g 39, has_wire_send_time: g 40, has_inline_media: g 41,
+        media_blob: g 39, media_sha256 = media_sha256, has_wire_send_time: g 40,
+        has_inline_media: g 41, updated_at_ms = updated_at_ms,
     })
 }
 
@@ -280,27 +295,29 @@ pub(crate) fn infer_message_dto_transport(dto: &MessageDto) -> MessageTransport 
 macro_rules! message_params {
     (
         $admitted_seq:expr,
+        $id:expr,
         $m:expr,
         $ts:expr,
-        $sort:expr,
+        $sort_ms:expr,
         $dk:expr,
         $route:expr,
         $matches:expr,
         $transport:expr,
         $payload_kind:expr,
+        $media_sha256:expr,
         $has_inline_media:expr,
         $searchable_override:expr $(,)?
     ) => {
         params![
             $admitted_seq,
-            &$m.id[..],
+            &$id[..],
             &$m.radio_id[..],
             $m.contact_id.as_ref().map(|b| &b[..]),
             $m.channel_id.as_ref().map(|b| &b[..]),
             &$m.text,
             $ts,
-            $m.created_at,
-            $sort,
+            $m.created_at_ms,
+            $sort_ms,
             $m.direction,
             $m.status.as_sql_str(),
             $m.text_type,
@@ -331,10 +348,11 @@ macro_rules! message_params {
             $matches,
             $transport,
             $payload_kind,
-            $m.media_blob.as_deref(),
+            $media_sha256,
             $m.has_wire_send_time,
             $has_inline_media,
             $searchable_override,
+            $m.updated_at_ms,
         ]
     };
 }
@@ -349,11 +367,11 @@ pub(crate) fn resolve_message_dto_transport(dto: &MessageDto) -> MessageTranspor
     }
 }
 
-fn fetch_channel_canonical_secret_tx(
-    tx: &Transaction<'_>,
+fn fetch_channel_canonical_secret_conn(
+    conn: &Connection,
     channel_id: UuidBytes,
 ) -> Result<Option<[u8; 16]>, StorageError> {
-    let raw: Option<Vec<u8>> = tx
+    let raw: Option<Vec<u8>> = conn
         .query_row(
             "SELECT canonical_secret FROM channels WHERE id = ?1 LIMIT 1;",
             [&channel_id[..]],
@@ -363,83 +381,166 @@ fn fetch_channel_canonical_secret_tx(
     Ok(raw.and_then(|bytes| bytes.try_into().ok()))
 }
 
-fn resolve_message_dedup_key_tx(
-    tx: &Transaction<'_>,
+fn dedup_key_taken_by_other_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+    dedup_key: &str,
+    self_id: UuidBytes,
+) -> Result<bool, StorageError> {
+    query_exists(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE radio_id = ?1 AND deduplication_key = ?2 AND id != ?3);",
+        params![&radio_id[..], dedup_key, &self_id[..]],
+    )
+}
+
+fn compute_channel_datagram_dedup_key(
+    secret: &[u8; 16],
     dto: &MessageDto,
     payload_kind: MessagePayloadKind,
     effective_ts: u32,
-) -> Result<Option<String>, StorageError> {
-    if dto.direction == MESSAGE_DIRECTION_OUTGOING && payload_kind == MessagePayloadKind::Text {
-        return Ok(None);
-    }
-    if let Some(existing) = dto.deduplication_key.as_deref() {
-        return Ok(Some(existing.to_owned()));
-    }
-    let wire_sender_ts = dto.sender_timestamp.unwrap_or(effective_ts);
-    if let Some(channel_id) = dto.channel_id {
-        let Some(secret) = fetch_channel_canonical_secret_tx(tx, channel_id)? else {
-            return Ok(None);
-        };
-        return match payload_kind {
-            MessagePayloadKind::Text => Ok(Some(channel_text_dedup_key(
-                &secret,
-                wire_sender_ts,
-                dto.sender_node_name.as_deref(),
-                &dto.text,
-            ))),
-            MessagePayloadKind::McoImage => {
-                if let Some(raw) = dto.media_blob.as_deref() {
-                    Ok(Some(channel_datagram_dedup_key(
-                        &secret,
-                        MCO_IMAGE_APP_DATA_TYPE,
-                        raw,
-                    )))
-                } else if let Some((data_type, raw)) = classify_channel_datagram_for_transport(
+) -> Option<String> {
+    match payload_kind {
+        MessagePayloadKind::McoImage => {
+            if let Some(raw) = dto.media_blob.as_deref() {
+                Some(channel_datagram_dedup_key(
+                    secret,
+                    MCO_IMAGE_APP_DATA_TYPE,
+                    raw,
+                ))
+            } else {
+                classify_channel_datagram_for_transport(
                     MessageTransport::ChannelDataMcoImage,
                     &dto.text,
                     effective_ts,
                     dto.sender_timestamp,
                     dto.sender_node_name.as_deref(),
-                ) {
-                    Ok(Some(channel_datagram_dedup_key(&secret, data_type, &raw)))
-                } else {
-                    Ok(None)
-                }
+                )
+                .map(|(data_type, raw)| channel_datagram_dedup_key(secret, data_type, &raw))
             }
-            MessagePayloadKind::MeshSeq => {
-                if let Some(raw) = dto.media_blob.as_deref() {
-                    Ok(Some(channel_datagram_dedup_key(
-                        &secret,
-                        MESH_SEQ_APP_DATA_TYPE,
-                        raw,
-                    )))
-                } else if let Some((data_type, raw)) = classify_channel_datagram_for_transport(
+        }
+        MessagePayloadKind::MeshSeq => {
+            if let Some(raw) = dto.media_blob.as_deref() {
+                Some(channel_datagram_dedup_key(
+                    secret,
+                    MESH_SEQ_APP_DATA_TYPE,
+                    raw,
+                ))
+            } else {
+                classify_channel_datagram_for_transport(
                     MessageTransport::ChannelDataMeshSeq,
                     &dto.text,
                     effective_ts,
                     dto.sender_timestamp,
                     dto.sender_node_name.as_deref(),
-                ) {
-                    Ok(Some(channel_datagram_dedup_key(&secret, data_type, &raw)))
-                } else {
-                    Ok(None)
+                )
+                .map(|(data_type, raw)| channel_datagram_dedup_key(secret, data_type, &raw))
+            }
+        }
+        MessagePayloadKind::Text => None,
+    }
+}
+
+fn fallback_incoming_dedup_key(dto: &MessageDto, wire_sender_ts: u32) -> String {
+    let conv_id = dto.contact_id.or(dto.channel_id).unwrap_or([0u8; 16]);
+    let mut hasher = Sha256::new();
+    hasher.update(dto.radio_id);
+    hasher.update(conv_id);
+    hasher.update(wire_sender_ts.to_be_bytes());
+    hasher.update([dto.text_type]);
+    if let Some(prefix) = dto.sender_key_prefix.as_deref() {
+        hasher.update((prefix.len() as u32).to_be_bytes());
+        hasher.update(prefix);
+    }
+    if let Some(sender) = dto.sender_node_name.as_deref() {
+        hasher.update((sender.len() as u32).to_be_bytes());
+        hasher.update(sender.as_bytes());
+    }
+    hasher.update((dto.text.len() as u32).to_be_bytes());
+    hasher.update(dto.text.as_bytes());
+    if let Some(blob) = dto.media_blob.as_deref() {
+        hasher.update(blob);
+    }
+    let digest = hasher.finalize();
+    format!("in:v1:{}", encode_hex_lower(&digest[..16]))
+}
+
+fn resolve_message_dedup_key_conn(
+    conn: &Connection,
+    dto: &MessageDto,
+    payload_kind: MessagePayloadKind,
+    effective_ts: u32,
+) -> Result<String, StorageError> {
+    if dto.direction == MESSAGE_DIRECTION_OUTGOING {
+        if let Some(existing) = dto.deduplication_key.as_deref().filter(|k| !k.is_empty()) {
+            return Ok(existing.to_owned());
+        }
+        if payload_kind != MessagePayloadKind::Text
+            && let Some(channel_id) = dto.channel_id
+            && let Some(secret) = fetch_channel_canonical_secret_conn(conn, channel_id)?
+            && let Some(dk) =
+                compute_channel_datagram_dedup_key(&secret, dto, payload_kind, effective_ts)
+            && !dedup_key_taken_by_other_conn(conn, dto.radio_id, &dk, dto.id)?
+        {
+            return Ok(dk);
+        }
+        let conv_id = dto.contact_id.or(dto.channel_id).unwrap_or(dto.radio_id);
+        let nonce = if dto.id != [0u8; 16] {
+            dto.id
+        } else {
+            new_uuid_v4()?
+        };
+        let candidate = outgoing_message_dedup_key(&conv_id, dto.created_at_ms, &nonce);
+        if !dedup_key_taken_by_other_conn(conn, dto.radio_id, &candidate, dto.id)? {
+            return Ok(candidate);
+        }
+        let fresh_nonce = new_uuid_v4()?;
+        return Ok(outgoing_message_dedup_key(
+            &conv_id,
+            dto.created_at_ms,
+            &fresh_nonce,
+        ));
+    }
+
+    if let Some(existing) = dto.deduplication_key.as_deref().filter(|k| !k.is_empty()) {
+        return Ok(existing.to_owned());
+    }
+    let wire_sender_ts = dto.sender_timestamp.unwrap_or(effective_ts);
+    if let Some(channel_id) = dto.channel_id {
+        if let Some(secret) = fetch_channel_canonical_secret_conn(conn, channel_id)? {
+            match payload_kind {
+                MessagePayloadKind::Text => {
+                    return Ok(channel_text_dedup_key(
+                        &secret,
+                        wire_sender_ts,
+                        dto.sender_node_name.as_deref(),
+                        &dto.text,
+                    ));
+                }
+                MessagePayloadKind::McoImage | MessagePayloadKind::MeshSeq => {
+                    if let Some(dk) =
+                        compute_channel_datagram_dedup_key(&secret, dto, payload_kind, effective_ts)
+                    {
+                        return Ok(dk);
+                    }
                 }
             }
-        };
+        }
+        return Ok(fallback_incoming_dedup_key(dto, wire_sender_ts));
     }
     if let Some(prefix) = dto
         .sender_key_prefix
         .as_deref()
         .and_then(|p| <[u8; DM_SENDER_PREFIX_LEN]>::try_from(p).ok())
     {
-        return Ok(Some(direct_message_dedup_key(
+        return Ok(direct_message_dedup_key(
             &prefix,
             wire_sender_ts,
             dto.text_type,
             &dto.text,
-        )));
+        ));
     }
-    Ok(None)
+    Ok(fallback_incoming_dedup_key(dto, wire_sender_ts))
 }
 
 pub(crate) fn insert_message_tx(
@@ -454,8 +555,6 @@ pub(crate) fn insert_message_with_transport_tx(
     dto: &MessageDto,
     transport: MessageTransport,
 ) -> Result<i64, StorageError> {
-    check_finite(dto.created_at, "created_at")?;
-    check_finite(dto.sort_date, "sort_date")?;
     check_opt_finite(dto.snr, "snr")?;
     if !dto
         .status
@@ -467,7 +566,7 @@ pub(crate) fn insert_message_with_transport_tx(
     }
     let admitted_seq = next_admitted_seq_tx(tx)?;
     let effective_ts = if dto.timestamp == 0 {
-        dto.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+        ms_to_unix_secs_floor(dto.created_at_ms)
     } else {
         dto.timestamp
     };
@@ -481,30 +580,114 @@ pub(crate) fn insert_message_with_transport_tx(
         effective_payload_kind == MessagePayloadKind::Text && has_inline_media_text(&dto.text);
     let searchable_override = compute_searchable_text_override(effective_payload_kind, &dto.text);
     let effective_dedup =
-        resolve_message_dedup_key_tx(tx, dto, effective_payload_kind, effective_ts)?;
+        resolve_message_dedup_key_conn(tx, dto, effective_payload_kind, effective_ts)?;
+    let effective_id = if dto.id == [0u8; 16] {
+        derive_message_id(&dto.radio_id, &effective_dedup)
+    } else {
+        dto.id
+    };
+    let media_kind_str = match effective_payload_kind {
+        MessagePayloadKind::MeshSeq => "mesh_seq",
+        MessagePayloadKind::McoImage | MessagePayloadKind::Text => "mco_image",
+    };
+    let effective_media_sha256: Option<[u8; 32]> = if let Some(bytes) = dto.media_blob.as_deref() {
+        Some(upsert_media_blob_tx(
+            tx,
+            media_kind_str,
+            dto.created_at_ms,
+            bytes,
+        )?)
+    } else {
+        dto.media_sha256
+    };
     let matches_json = serde_json::to_string(&dto.region_scope_matches)?;
     tx.execute(
-        "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, has_wire_send_time, has_inline_media, searchable_text_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43);",
+        "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_sha256, has_wire_send_time, has_inline_media, searchable_text_override, updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44);",
         message_params!(
             admitted_seq,
+            effective_id,
             dto,
             effective_ts,
-            dto.sort_date,
-            effective_dedup.as_deref(),
+            dto.sort_date_ms,
+            &effective_dedup,
             dto.route_type.map(i64::from),
             &matches_json,
             effective_transport.as_i64(),
             effective_payload_kind.as_sql_str(),
+            effective_media_sha256.as_ref().map(|h| &h[..]),
             has_inline_media,
             searchable_override.as_deref(),
         ),
     )?;
+    let mut inserted_dto = dto.clone();
+    inserted_dto.admitted_seq = admitted_seq;
+    inserted_dto.id = effective_id;
+    inserted_dto.timestamp = effective_ts;
+    inserted_dto.deduplication_key = Some(effective_dedup);
+    inserted_dto.payload_kind = effective_payload_kind;
+    inserted_dto.transport_raw_value = Some(effective_transport.as_i64() as u8);
+    inserted_dto.media_sha256 = effective_media_sha256;
+    inserted_dto.has_inline_media = has_inline_media;
+    reconcile_pending_reactions_for_message_tx(tx, &inserted_dto)?;
     Ok(admitted_seq)
 }
 
 impl SqliteStore {
+    pub fn derive_incoming_message_id(
+        &self,
+        dto: &MessageDto,
+    ) -> Result<(UuidBytes, String), StorageError> {
+        let transport = resolve_message_dto_transport(dto);
+        let payload_kind = if dto.payload_kind != MessagePayloadKind::Text {
+            dto.payload_kind
+        } else {
+            MessagePayloadKind::from_transport(transport)
+        };
+        let effective_ts = if dto.timestamp == 0 {
+            ms_to_unix_secs_floor(dto.created_at_ms)
+        } else {
+            dto.timestamp
+        };
+        let dedup_key = self.with_read(|conn| {
+            resolve_message_dedup_key_conn(conn, dto, payload_kind, effective_ts)
+        })?;
+        let id = derive_message_id(&dto.radio_id, &dedup_key);
+        Ok((id, dedup_key))
+    }
+
     pub fn save_message(&self, dto: &MessageDto) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
+            if dto.direction == MESSAGE_DIRECTION_INCOMING && dto.deduplication_key.is_none() {
+                let transport = resolve_message_dto_transport(dto);
+                let payload_kind = if dto.payload_kind != MessagePayloadKind::Text {
+                    dto.payload_kind
+                } else {
+                    MessagePayloadKind::from_transport(transport)
+                };
+                let effective_ts = if dto.timestamp == 0 {
+                    ms_to_unix_secs_floor(dto.created_at_ms)
+                } else {
+                    dto.timestamp
+                };
+                let base_dk = resolve_message_dedup_key_conn(tx, dto, payload_kind, effective_ts)?;
+                if dedup_key_taken_by_other_conn(tx, dto.radio_id, &base_dk, dto.id)? {
+                    let mut adjusted = dto.clone();
+                    let disambig_id = if dto.id != [0u8; 16] {
+                        dto.id
+                    } else {
+                        new_uuid_v4()?
+                    };
+                    let mut cand =
+                        format!("{base_dk}#{}", mc1_codecs::format_uuid_upper(&disambig_id));
+                    while dedup_key_taken_by_other_conn(tx, dto.radio_id, &cand, dto.id)? {
+                        let fresh = new_uuid_v4()?;
+                        cand = format!("{base_dk}#{}", mc1_codecs::format_uuid_upper(&fresh));
+                    }
+                    adjusted.deduplication_key = Some(cand);
+                    insert_message_with_transport_tx(tx, &adjusted, transport)?;
+                    return Ok(());
+                }
+            }
             insert_message_tx(tx, dto)?;
             Ok(())
         })
@@ -546,7 +729,7 @@ impl SqliteStore {
     ) -> Result<BTreeMap<UuidBytes, Vec<MessageDto>>, StorageError> {
         let lim = clamp_sql_limit(limit);
         let sql = message_select_no_preview!(
-            "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+            "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
         );
         self.with_read_tx(|tx| {
             query_last_messages(
@@ -574,7 +757,7 @@ impl SqliteStore {
     ) -> Result<BTreeMap<UuidBytes, Vec<MessageDto>>, StorageError> {
         let lim = clamp_sql_limit(limit);
         let sql = message_select_no_preview!(
-            "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+            "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
         );
         self.with_read_tx(|tx| {
             query_last_messages(
@@ -604,7 +787,7 @@ impl SqliteStore {
             query_all(
                 conn,
                 message_select_no_preview!(
-                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
                 ),
                 params![&channel_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row,
@@ -628,7 +811,7 @@ impl SqliteStore {
             query_all(
                 conn,
                 message_select_no_preview!(
-                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
                 ),
                 params![&channel_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row_with_transport,
@@ -649,7 +832,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_all(
                 conn,
-                message_select_no_preview!("WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"),
+                message_select_no_preview!("WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"),
                 params![&contact_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row,
             )
@@ -723,11 +906,27 @@ pub const CHANNEL_UNSEEN_MENTIONS_WHERE: &str =
 
 impl SqliteStore {
     pub fn mark_mention_seen(&self, message_id: UuidBytes) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE messages SET mention_seen = 1 WHERE id = ?1;",
-            [&message_id[..]],
-        )?;
-        Ok(())
+        self.with_write_tx(|tx| {
+            let parent = query_opt(
+                tx,
+                "SELECT radio_id, contact_id, channel_id FROM messages WHERE id = ?1 LIMIT 1;",
+                [&message_id[..]],
+                |r| Ok((blob_uuid(r, 0)?, opt_blob_uuid(r, 1)?, opt_blob_uuid(r, 2)?)),
+            )?;
+            if let Some((radio_id, contact_id, channel_id)) = parent {
+                tx.execute(
+                    "UPDATE messages SET mention_seen = 1, updated_at_ms = ?2 WHERE id = ?1;",
+                    params![&message_id[..], wall_clock_now_ms()],
+                )?;
+                if let Some(cid) = contact_id {
+                    recompute_contact_conversation_stats_tx(tx, &cid)?;
+                }
+                if let Some(ch_id) = channel_id {
+                    recompute_channel_conversation_stats_tx(tx, &radio_id, &ch_id)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn mark_direct_mentions_seen_returning_ids(
@@ -735,7 +934,9 @@ impl SqliteStore {
         contact_id: UuidBytes,
     ) -> Result<Vec<UuidBytes>, StorageError> {
         self.with_write_tx(|tx| {
-            mark_mentions_seen_tx(tx, DIRECT_UNSEEN_MENTIONS_WHERE, [&contact_id[..]])
+            let ids = mark_mentions_seen_tx(tx, DIRECT_UNSEEN_MENTIONS_WHERE, [&contact_id[..]])?;
+            recompute_contact_conversation_stats_tx(tx, &contact_id)?;
+            Ok(ids)
         })
     }
 
@@ -745,11 +946,13 @@ impl SqliteStore {
         channel_id: UuidBytes,
     ) -> Result<Vec<UuidBytes>, StorageError> {
         self.with_write_tx(|tx| {
-            mark_mentions_seen_tx(
+            let ids = mark_mentions_seen_tx(
                 tx,
                 CHANNEL_UNSEEN_MENTIONS_WHERE,
                 params![&channel_id[..], &radio_id[..]],
-            )
+            )?;
+            recompute_channel_conversation_stats_tx(tx, &radio_id, &channel_id)?;
+            Ok(ids)
         })
     }
 
@@ -836,11 +1039,27 @@ impl SqliteStore {
         id: UuidBytes,
         deduplication_key: &str,
     ) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE messages SET deduplication_key = ?2 WHERE id = ?1;",
-            params![&id[..], deduplication_key],
-        )?;
-        Ok(())
+        if deduplication_key.is_empty() {
+            return Ok(());
+        }
+        self.with_write_tx(|tx| {
+            let Some(radio_id) = query_opt(
+                tx,
+                "SELECT radio_id FROM messages WHERE id = ?1 LIMIT 1;",
+                [&id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?
+            else {
+                return Ok(());
+            };
+            if !dedup_key_taken_by_other_conn(tx, radio_id, deduplication_key, id)? {
+                tx.execute(
+                    "UPDATE messages SET deduplication_key = ?2 WHERE id = ?1;",
+                    params![&id[..], deduplication_key],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn update_message_media_blob_and_dedup_key(
@@ -849,11 +1068,43 @@ impl SqliteStore {
         media_blob: &[u8],
         deduplication_key: &str,
     ) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE messages SET media_blob = ?2, deduplication_key = ?3 WHERE id = ?1;",
-            params![&id[..], media_blob, deduplication_key],
-        )?;
-        Ok(())
+        self.with_write_tx(|tx| {
+            let Some((radio_id, payload_kind_raw, created_at_ms)) = query_opt(
+                tx,
+                "SELECT radio_id, payload_kind, created_at_ms FROM messages WHERE id = ?1 LIMIT 1;",
+                [&id[..]],
+                |r| {
+                    Ok((
+                        blob_uuid(r, 0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )?
+            else {
+                return Ok(());
+            };
+            let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)?;
+            let media_kind_str = match payload_kind {
+                MessagePayloadKind::MeshSeq => "mesh_seq",
+                MessagePayloadKind::McoImage | MessagePayloadKind::Text => "mco_image",
+            };
+            let sha = upsert_media_blob_tx(tx, media_kind_str, created_at_ms, media_blob)?;
+            if !deduplication_key.is_empty()
+                && !dedup_key_taken_by_other_conn(tx, radio_id, deduplication_key, id)?
+            {
+                tx.execute(
+                    "UPDATE messages SET media_sha256 = ?2, deduplication_key = ?3 WHERE id = ?1;",
+                    params![&id[..], &sha[..], deduplication_key],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE messages SET media_sha256 = ?2 WHERE id = ?1;",
+                    params![&id[..], &sha[..]],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn commit_outgoing_direct_message_timestamp(
@@ -942,14 +1193,6 @@ impl SqliteStore {
     }
 }
 
-fn newest_visible_sort_date_tx(
-    tx: &Transaction<'_>,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<Option<f64>, StorageError> {
-    query_opt(tx, sql, params, |r| Ok(r.get::<_, f64>(0)?))
-}
-
 impl SqliteStore {
     pub fn delete_message_with_parent_recompute(
         &self,
@@ -967,23 +1210,20 @@ impl SqliteStore {
             if let Some((radio_id, contact_id, channel_id)) = parent {
                 if tx.execute("DELETE FROM messages WHERE id = ?1;", [&id[..]])? > 0 {
                     deleted_ids.push(id);
+                    record_tombstone_tx(
+                        tx,
+                        SyncEntityKind::Messages,
+                        &id,
+                        Some(&radio_id),
+                        wall_clock_now_ms(),
+                    )?;
                 }
                 if let Some(cid) = contact_id {
-                    let newest = newest_visible_sort_date_tx(
-                        tx,
-                        "SELECT sort_date FROM messages WHERE contact_id = ?1 AND channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
-                        [&cid[..]],
-                    )?;
-                    tx.execute("UPDATE contacts SET last_message_date = ?2 WHERE id = ?1;", params![&cid[..], newest])?;
+                    recompute_contact_conversation_stats_tx(tx, &cid)?;
                     touched_contact = true;
                 }
                 if let Some(ch_id) = channel_id {
-                    let newest = newest_visible_sort_date_tx(
-                        tx,
-                        "SELECT sort_date FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
-                        params![&ch_id[..], &radio_id[..]],
-                    )?;
-                    tx.execute("UPDATE channels SET last_message_date = ?2 WHERE id = ?1;", params![&ch_id[..], newest])?;
+                    recompute_channel_conversation_stats_tx(tx, &radio_id, &ch_id)?;
                     touched_channel = true;
                 }
             }
@@ -1000,7 +1240,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_opt(
                 conn,
-                message_select_no_preview!("WHERE contact_id = ?1 AND +channel_id IS NULL AND direction_raw_value = ?2 AND EXISTS (SELECT 1 FROM contacts c WHERE c.id = ?1 AND c.radio_id = messages.radio_id AND (c.last_read_watermark IS NULL OR messages.admitted_seq > c.last_read_watermark)) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;"),
+                message_select_no_preview!("WHERE contact_id = ?1 AND +channel_id IS NULL AND direction_raw_value = ?2 AND EXISTS (SELECT 1 FROM contacts c WHERE c.id = ?1 AND c.radio_id = messages.radio_id AND (c.last_read_sort_date_ms IS NULL OR messages.sort_date_ms > c.last_read_sort_date_ms OR (messages.sort_date_ms = c.last_read_sort_date_ms AND c.last_read_message_id IS NOT NULL AND messages.id > c.last_read_message_id))) ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT 1;"),
                 params![&contact_id[..], MESSAGE_DIRECTION_INCOMING],
                 map_message_row,
             )
@@ -1017,7 +1257,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_opt(
                 conn,
-                message_select_no_preview!("WHERE channel_id = ?1 AND radio_id = ?2 AND timestamp = ?3 AND direction_raw_value = ?4 AND text = ?5 ORDER BY created_at DESC LIMIT 1;"),
+                message_select_no_preview!("WHERE channel_id = ?1 AND radio_id = ?2 AND timestamp = ?3 AND direction_raw_value = ?4 AND text = ?5 ORDER BY created_at_ms DESC LIMIT 1;"),
                 params![&channel_id[..], &radio_id[..], timestamp, MESSAGE_DIRECTION_OUTGOING, text],
                 map_message_row,
             )
@@ -1040,7 +1280,7 @@ impl SqliteStore {
                    AND m.direction_raw_value = ?2 \
                    AND m.status IN ('pending', 'sent') \
                    AND substr(c.public_key, 1, 1) = ?3 \
-                 ORDER BY m.created_at DESC LIMIT 1;",
+                 ORDER BY m.created_at_ms DESC LIMIT 1;",
                 params![
                     &radio_id[..],
                     MESSAGE_DIRECTION_OUTGOING,
@@ -1136,28 +1376,9 @@ fn saved_direct_message_tx(
     tx: &Transaction<'_>,
     incoming: &MessageDto,
     wire_timestamp: u32,
+    lookup_key: &str,
 ) -> Result<Option<MessageDto>, StorageError> {
-    let Some(prefix) = incoming.sender_key_prefix.as_deref() else {
-        return Ok(None);
-    };
-    let Ok(prefix6) = <[u8; DM_SENDER_PREFIX_LEN]>::try_from(prefix) else {
-        return Ok(None);
-    };
     let body = incoming.text.as_bytes();
-    let computed_key;
-    let lookup_key = match incoming.deduplication_key.as_deref() {
-        Some(key) => key,
-        None => {
-            computed_key = direct_message_dedup_key(
-                &prefix6,
-                wire_timestamp,
-                incoming.text_type,
-                &incoming.text,
-            );
-            &computed_key
-        }
-    };
-
     if let Some(saved) = query_opt(
         tx,
         message_select_no_preview!("WHERE deduplication_key = ?1 AND radio_id = ?2 LIMIT 1;"),
@@ -1167,18 +1388,29 @@ fn saved_direct_message_tx(
         let saved_wire_ts = saved
             .sender_timestamp
             .or_else(|| (!saved.timestamp_corrected).then_some(saved.timestamp));
+        let prefix_matches = match (
+            incoming.sender_key_prefix.as_deref(),
+            saved.sender_key_prefix.as_deref(),
+        ) {
+            (Some(inc_p), Some(sav_p)) => inc_p == sav_p,
+            _ => true,
+        };
         if saved.direction == MESSAGE_DIRECTION_INCOMING
             && saved.channel_id.is_none()
-            && saved
-                .sender_key_prefix
-                .as_deref()
-                .is_none_or(|p| p == prefix)
+            && prefix_matches
             && saved.text_type == incoming.text_type
             && saved_wire_ts == Some(wire_timestamp)
             && saved.text.as_bytes() == body
         {
             return Ok(Some(saved));
         }
+    }
+
+    let Some(prefix) = incoming.sender_key_prefix.as_deref() else {
+        return Ok(None);
+    };
+    if prefix.len() != DM_SENDER_PREFIX_LEN {
+        return Ok(None);
     }
 
     for sql in [
@@ -1239,18 +1471,13 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let orphans = query_all(
                 tx,
-                "SELECT id, text, sort_date, sender_key_prefix, deduplication_key, admitted_seq, contains_self_mention, mention_seen FROM messages WHERE radio_id = ?1 AND contact_id IS NULL AND channel_id IS NULL AND direction_raw_value = ?2;",
+                "SELECT id, sender_key_prefix, deduplication_key FROM messages WHERE radio_id = ?1 AND contact_id IS NULL AND channel_id IS NULL AND direction_raw_value = ?2;",
                 params![&radio_id[..], MESSAGE_DIRECTION_INCOMING],
                 |r| {
                     Ok((
                         blob_uuid(r, 0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, f64>(2)?,
-                        r.get::<_, Option<Vec<u8>>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, bool>(6)?,
-                        r.get::<_, bool>(7)?,
+                        r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, String>(2)?,
                     ))
                 },
             )?;
@@ -1258,30 +1485,22 @@ impl SqliteStore {
                 return Ok(BTreeMap::new());
             }
 
-            let mut existing_contacts: BTreeMap<UuidBytes, (bool, Option<f64>, Option<i64>)> =
-                BTreeMap::new();
+            let mut existing_contacts: BTreeMap<UuidBytes, bool> = BTreeMap::new();
             for chunk in contacts.chunks(CHUNK_BIND_LIMIT.saturating_sub(1)) {
                 let sql = format!(
-                    "SELECT id, is_blocked, last_message_date, last_read_watermark FROM contacts WHERE radio_id = ?1 AND id IN ({});",
+                    "SELECT id, is_blocked FROM contacts WHERE radio_id = ?1 AND id IN ({});",
                     sql_placeholders(chunk.len(), 2)
                 );
                 let mut vals = Vec::with_capacity(1 + chunk.len());
                 vals.push(Value::Blob(radio_id.to_vec()));
                 vals.extend(chunk.iter().map(|(cid, _)| Value::Blob(cid.to_vec())));
-                for (cid, is_blocked, last_date, watermark) in query_all(
+                for (cid, is_blocked) in query_all(
                     tx,
                     &sql,
                     rusqlite::params_from_iter(vals),
-                    |r| {
-                        Ok((
-                            blob_uuid(r, 0)?,
-                            r.get::<_, bool>(1)?,
-                            r.get::<_, Option<f64>>(2)?,
-                            r.get::<_, Option<i64>>(3)?,
-                        ))
-                    },
+                    |r| Ok((blob_uuid(r, 0)?, r.get::<_, bool>(1)?)),
                 )? {
-                    existing_contacts.insert(cid, (is_blocked, last_date, watermark));
+                    existing_contacts.insert(cid, is_blocked);
                 }
             }
             if existing_contacts.is_empty() {
@@ -1290,7 +1509,7 @@ impl SqliteStore {
 
             let prefix_lens: BTreeSet<usize> = orphans
                 .iter()
-                .filter_map(|o| o.3.as_deref().filter(|p| !p.is_empty()).map(<[u8]>::len))
+                .filter_map(|o| o.1.as_deref().filter(|p| !p.is_empty()).map(<[u8]>::len))
                 .collect();
             let mut by_prefix: BTreeMap<usize, BTreeMap<&[u8], Option<UuidBytes>>> =
                 BTreeMap::new();
@@ -1310,56 +1529,54 @@ impl SqliteStore {
                 by_prefix.insert(len, map);
             }
 
-            let (mut adopted, mut newest_date, mut unread_adds, mut mention_adds) = (
-                BTreeMap::<UuidBytes, usize>::new(),
-                BTreeMap::<UuidBytes, f64>::new(),
-                BTreeMap::<UuidBytes, i64>::new(),
-                BTreeMap::<UuidBytes, i64>::new(),
-            );
+            let mut adopted = BTreeMap::<UuidBytes, usize>::new();
+            let mut adopted_msg_ids = Vec::<UuidBytes>::new();
             let mut upd_msg = tx.prepare("UPDATE messages SET contact_id = ?2 WHERE id = ?1;")?;
             let mut del_dup = tx.prepare("DELETE FROM messages WHERE id = ?1;")?;
-            let mut has_dup = tx.prepare("SELECT EXISTS(SELECT 1 FROM messages WHERE radio_id = ?1 AND deduplication_key = ?2 AND id != ?3);")?;
+            let mut has_dup = tx.prepare("SELECT EXISTS(SELECT 1 FROM messages WHERE radio_id = ?1 AND (deduplication_key = ?2 OR deduplication_key = ?3) AND id != ?4);")?;
             let mut seen_dedups = HashSet::new();
-            for (msg_id, text, sort_date, prefix_opt, dedup_opt, admitted_seq, has_mention, mention_seen) in orphans {
+            for (msg_id, prefix_opt, dedup) in orphans {
                 let Some(prefix) = prefix_opt.as_deref().filter(|p| !p.is_empty()) else { continue };
                 let Some(Some(cid)) = by_prefix.get(&prefix.len()).and_then(|m| m.get(prefix)).copied() else { continue };
-                let Some(&(_, _, watermark)) = existing_contacts.get(&cid) else { continue };
-                if let Some(dedup) = dedup_opt {
-                    let already_present = !seen_dedups.insert(dedup.clone())
-                        || has_dup.query_row(params![&radio_id[..], &dedup, &msg_id[..]], |r| r.get::<_, bool>(0))?;
-                    if already_present {
-                        del_dup.execute([&msg_id[..]])?;
-                        continue;
-                    }
+                if !existing_contacts.contains_key(&cid) {
+                    continue;
+                }
+                let base_dedup = dedup
+                    .split_once('#')
+                    .map_or(dedup.as_str(), |(base, _)| base);
+                let already_present = !seen_dedups.insert(base_dedup.to_owned())
+                    || has_dup.query_row(
+                        params![&radio_id[..], &dedup, base_dedup, &msg_id[..]],
+                        |r| r.get::<_, bool>(0),
+                    )?;
+                if already_present {
+                    del_dup.execute([&msg_id[..]])?;
+                    continue;
                 }
                 upd_msg.execute(params![&msg_id[..], &cid[..]])?;
                 *adopted.entry(cid).or_insert(0) += 1;
-                if !is_reaction_text(&text, true) {
-                    newest_date.entry(cid).and_modify(|c| *c = c.max(sort_date)).or_insert(sort_date);
-                    if watermark.is_none_or(|wm| admitted_seq > wm) {
-                        *unread_adds.entry(cid).or_insert(0) += 1;
-                    }
-                    if has_mention && !mention_seen { *mention_adds.entry(cid).or_insert(0) += 1; }
-                }
+                adopted_msg_ids.push(msg_id);
             }
             drop(upd_msg);
             drop(del_dup);
             drop(has_dup);
 
-            let mut upd_date = tx.prepare("UPDATE contacts SET last_message_date = ?2 WHERE id = ?1;")?;
-            let mut upd_counts = tx.prepare("UPDATE contacts SET unread_count = unread_count + ?2, unread_mention_count = unread_mention_count + ?3 WHERE id = ?1;")?;
+            for msg_id in adopted_msg_ids {
+                if let Some(msg) = query_opt(
+                    tx,
+                    message_select_no_preview!("WHERE id = ?1 LIMIT 1;"),
+                    [&msg_id[..]],
+                    map_message_row,
+                )? {
+                    reconcile_pending_reactions_for_message_tx(tx, &msg)?;
+                }
+            }
+
             for &cid in adopted.keys() {
-                let &(is_blocked, prev_date, _) = &existing_contacts[&cid];
-                if let Some(&newest) = newest_date.get(&cid) {
-                    upd_date.execute(params![&cid[..], prev_date.map_or(newest, |o| o.max(newest))])?;
+                if existing_contacts[&cid] {
+                    mark_contact_read_tx(tx, &cid)?;
                 }
-                if !is_blocked {
-                    let u_add = unread_adds.get(&cid).copied().unwrap_or(0);
-                    let m_add = mention_adds.get(&cid).copied().unwrap_or(0);
-                    if u_add > 0 || m_add > 0 {
-                        upd_counts.execute(params![&cid[..], u_add, m_add])?;
-                    }
-                }
+                recompute_contact_conversation_stats_tx(tx, &cid)?;
             }
             Ok(adopted)
         })
@@ -1373,7 +1590,6 @@ impl SqliteStore {
         preference: Option<&TextRulesPreference>,
         is_viewing_contact: bool,
     ) -> Result<(DirectMessageAdmission, bool), StorageError> {
-        check_finite(message.created_at, "created_at")?;
         self.with_write_tx(|tx| {
             let contact = if let Some(captured) = captured_contact {
                 let Some(dto) = fetch_current_dm_contact_tx(tx, captured, message.radio_id)? else {
@@ -1384,8 +1600,26 @@ impl SqliteStore {
                 None
             };
 
-            let wire_timestamp = message.sender_timestamp.unwrap_or(message.timestamp);
-            if let Some(saved) = saved_direct_message_tx(tx, message, wire_timestamp)? {
+            let effective_ts = if message.timestamp == 0 {
+                ms_to_unix_secs_floor(message.created_at_ms)
+            } else {
+                message.timestamp
+            };
+            let wire_timestamp = message.sender_timestamp.unwrap_or(effective_ts);
+            let dedup_key = resolve_message_dedup_key_conn(
+                tx,
+                message,
+                MessagePayloadKind::Text,
+                effective_ts,
+            )?;
+            let derived_id = derive_message_id(&message.radio_id, &dedup_key);
+            if is_tombstoned_conn(tx, SyncEntityKind::Messages, &derived_id)?
+                || (message.id != [0u8; 16]
+                    && is_tombstoned_conn(tx, SyncEntityKind::Messages, &message.id)?)
+            {
+                return Ok((DirectMessageAdmission::Discarded, false));
+            }
+            if let Some(saved) = saved_direct_message_tx(tx, message, wire_timestamp, &dedup_key)? {
                 return Ok((DirectMessageAdmission::Replay(Box::new(saved)), false));
             }
             let is_virtual_local_cli = match contact.as_ref() {
@@ -1430,7 +1664,7 @@ impl SqliteStore {
                             sender_timestamp: wire_timestamp,
                             wire_text_type,
                             wire_text: message.text.as_bytes(),
-                            arrived_at: message.created_at,
+                            arrived_at_ms: message.created_at_ms,
                             body: &message.text,
                             conversation_name: conv_name,
                             is_reaction,
@@ -1456,31 +1690,58 @@ impl SqliteStore {
                 if is_reaction {
                     return Ok((DirectMessageAdmission::Reaction(Box::new(current)), false));
                 }
-                let admitted_seq = insert_message_tx(tx, message)?;
-                tx.execute(
-                    "UPDATE contacts SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END WHERE id = ?1;",
-                    params![&current.id[..], message.created_at],
-                )?;
-                if is_viewing_contact || current.is_blocked {
+                let mut msg_to_insert = message.clone();
+                if !(is_viewing_contact || current.is_blocked)
+                    && let Some(wm_ms) = current.last_read_sort_date_ms
+                    && msg_to_insert.sort_date_ms.div_euclid(1_000) == wm_ms.div_euclid(1_000)
+                    && msg_to_insert.sort_date_ms <= wm_ms
+                {
+                    let sec_start = wm_ms.div_euclid(1_000) * 1_000;
+                    let sec_end = sec_start.saturating_add(1_000);
+                    let max_same_sec: Option<i64> = tx.query_row(
+                        "SELECT MAX(sort_date_ms) FROM messages WHERE contact_id = ?1 AND channel_id IS NULL AND sort_date_ms >= ?2 AND sort_date_ms < ?3;",
+                        params![&current.id[..], sec_start, sec_end],
+                        |r| r.get(0),
+                    )?;
+                    msg_to_insert.sort_date_ms =
+                        (wm_ms + 1).max(max_same_sec.unwrap_or(wm_ms) + 1);
+                }
+                insert_message_tx(tx, &msg_to_insert)?;
+                if current.is_blocked {
+                    mark_contact_read_tx(tx, &current.id)?;
+                    recompute_contact_conversation_stats_tx(tx, &current.id)?;
+                } else if is_viewing_contact {
+                    let effective_id = if msg_to_insert.id == [0u8; 16] {
+                        derived_id
+                    } else {
+                        msg_to_insert.id
+                    };
+                    let (next_sort, next_id) = crate::store::channels::advance_read_watermark(
+                        current.last_read_sort_date_ms,
+                        current.last_read_message_id,
+                        Some((msg_to_insert.sort_date_ms, effective_id)),
+                    );
+                    tx.execute(
+                        "UPDATE messages
+                         SET mention_seen = 1
+                         WHERE id = ?1 AND contains_self_mention = 1 AND mention_seen = 0;",
+                        [&effective_id[..]],
+                    )?;
                     tx.execute(
                         "UPDATE contacts
                          SET has_unread_reminder = 0,
-                             last_read_watermark = CASE
-                                 WHEN last_read_watermark IS NULL THEN ?2
-                                 ELSE MAX(last_read_watermark, ?2)
-                             END
+                             last_read_sort_date_ms = ?2,
+                             last_read_message_id = ?3
                          WHERE id = ?1;",
-                        params![&current.id[..], admitted_seq],
+                        params![
+                            &current.id[..],
+                            next_sort,
+                            next_id.as_ref().map(|id| &id[..]),
+                        ],
                     )?;
+                    recompute_contact_conversation_stats_tx(tx, &current.id)?;
                 } else {
-                    let mention_inc: i64 = i64::from(message.contains_self_mention);
-                    tx.execute(
-                        "UPDATE contacts
-                         SET unread_count = unread_count + 1,
-                             unread_mention_count = unread_mention_count + ?2
-                         WHERE id = ?1;",
-                        params![&current.id[..], mention_inc],
-                    )?;
+                    recompute_contact_conversation_stats_tx(tx, &current.id)?;
                 }
                 let updated = fetch_current_dm_contact_tx(tx, &current, message.radio_id)?
                     .unwrap_or(current);
@@ -1507,51 +1768,63 @@ impl SqliteStore {
                 MessagePayloadKind::from_transport(transport)
             };
             let effective_ts = if dto.timestamp == 0 {
-                dto.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+                ms_to_unix_secs_floor(dto.created_at_ms)
             } else {
                 dto.timestamp
             };
-            if let Some(dk) = resolve_message_dedup_key_tx(tx, dto, payload_kind, effective_ts)?
-                && let Some(existing_id) = query_opt(
-                    tx,
-                    "SELECT id FROM messages WHERE deduplication_key = ?1 AND radio_id = ?2 LIMIT 1;",
-                    params![&dk, &dto.radio_id[..]],
-                    |r| Ok(blob_uuid(r, 0)?),
-                )?
-            {
+            let dk = resolve_message_dedup_key_conn(tx, dto, payload_kind, effective_ts)?;
+            if let Some(existing_id) = query_opt(
+                tx,
+                "SELECT id FROM messages WHERE deduplication_key = ?1 AND radio_id = ?2 LIMIT 1;",
+                params![&dk, &dto.radio_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )? {
                 return Ok(ChannelMessageSaveOutcome::Duplicate(existing_id));
             }
-            let admitted_seq = insert_message_with_transport_tx(tx, dto, transport)?;
-            if let Some(channel_id) = dto.channel_id {
-                tx.execute(
-                    "UPDATE channels
-                     SET last_message_date = CASE
-                         WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2
-                         ELSE last_message_date
-                     END
-                     WHERE id = ?1;",
-                    params![&channel_id[..], dto.created_at],
+            let derived_id = derive_message_id(&dto.radio_id, &dk);
+            let effective_id = if dto.id == [0u8; 16] {
+                derived_id
+            } else {
+                dto.id
+            };
+            if is_tombstoned_conn(tx, SyncEntityKind::Messages, &derived_id)?
+                || (effective_id != derived_id
+                    && is_tombstoned_conn(tx, SyncEntityKind::Messages, &effective_id)?)
+            {
+                return Ok(ChannelMessageSaveOutcome::Duplicate(effective_id));
+            }
+
+            let mut msg_to_insert = dto.clone();
+            if !is_viewing_channel
+                && let Some(channel_id) = dto.channel_id
+                && let Some(wm_ms) = tx
+                    .query_row(
+                        "SELECT last_read_sort_date_ms FROM channels WHERE id = ?1 LIMIT 1;",
+                        [&channel_id[..]],
+                        |r| r.get::<_, Option<i64>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                && msg_to_insert.sort_date_ms.div_euclid(1_000) == wm_ms.div_euclid(1_000)
+                && msg_to_insert.sort_date_ms <= wm_ms
+            {
+                let sec_start = wm_ms.div_euclid(1_000) * 1_000;
+                let sec_end = sec_start.saturating_add(1_000);
+                let max_same_sec: Option<i64> = tx.query_row(
+                    "SELECT MAX(sort_date_ms) FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 AND sort_date_ms >= ?3 AND sort_date_ms < ?4;",
+                    params![&channel_id[..], &dto.radio_id[..], sec_start, sec_end],
+                    |r| r.get(0),
                 )?;
+                msg_to_insert.sort_date_ms = (wm_ms + 1).max(max_same_sec.unwrap_or(wm_ms) + 1);
+            }
+
+            insert_message_with_transport_tx(tx, &msg_to_insert, transport)?;
+            if let Some(channel_id) = dto.channel_id {
                 if is_viewing_channel {
-                    tx.execute(
-                        "UPDATE channels
-                         SET has_unread_reminder = 0,
-                             last_read_watermark = CASE
-                                 WHEN last_read_watermark IS NULL THEN ?2
-                                 ELSE MAX(last_read_watermark, ?2)
-                             END
-                         WHERE id = ?1;",
-                        params![&channel_id[..], admitted_seq],
-                    )?;
+                    mark_channel_read_tx(tx, &channel_id)?;
+                    recompute_channel_conversation_stats_tx(tx, &dto.radio_id, &channel_id)?;
                 } else {
-                    let mention_inc: i64 = i64::from(dto.contains_self_mention);
-                    tx.execute(
-                        "UPDATE channels
-                         SET unread_count = unread_count + 1,
-                             unread_mention_count = unread_mention_count + ?2
-                         WHERE id = ?1;",
-                        params![&channel_id[..], mention_inc],
-                    )?;
+                    recompute_channel_conversation_stats_tx(tx, &dto.radio_id, &channel_id)?;
                 }
             }
             Ok(ChannelMessageSaveOutcome::Saved)
@@ -1587,13 +1860,14 @@ pub(crate) fn map_pending_send_row(row: &Row<'_>) -> Result<PendingSendDto, Stor
         opt_blob_uuid(row, 6)?,
         opt_blob_uuid(row, 7)?,
     )?;
-    let ack_blob: Option<Vec<u8>> = row.get(17)?;
+    let ack_blob: Option<Vec<u8>> = row.get(18)?;
     let ack_codes = ack_blob.as_deref().map(unpack_ack_codes).transpose()?;
     crate::db::row_dto!(row => PendingSendDto {
         id: u 0, radio_id: u 1, target = target, is_resend: g 8, is_single_attempt: g 9,
-        message_text: g 10, message_timestamp: g 11, local_node_name: g 12, sequence: g 13,
-        enqueued_at: g 14, attempt_count: g 15, next_wire_attempt: g 16,
-        ack_codes = ack_codes, ack_sent_at: g 18, ack_deadline: g 19,
+        is_transmitted: g 10, message_text: g 11, message_timestamp: g 12,
+        local_node_name: g 13, sequence: g 14, enqueued_at_ms: g 15,
+        attempt_count: g 16, next_wire_attempt: g 17,
+        ack_codes = ack_codes, ack_sent_at_ms: g 19, ack_deadline_ms: g 20,
     })
 }
 
@@ -1603,7 +1877,7 @@ pub(crate) fn next_sequence_for_radio_tx(
 ) -> Result<i64, StorageError> {
     let latest: Option<i64> = tx
         .query_row(
-            "SELECT sequence FROM pending_sends
+            "SELECT sequence FROM local_pending_sends
              WHERE radio_id = ?1
              ORDER BY sequence DESC
              LIMIT 1;",
@@ -1627,16 +1901,17 @@ macro_rules! pending_send_params {
             $d.target.channel_id().as_ref().map(|b| &b[..]),
             $d.is_resend,
             $d.is_single_attempt,
+            $d.is_transmitted,
             &$d.message_text,
             $d.message_timestamp,
             $d.local_node_name.as_deref(),
             $seq,
-            $d.enqueued_at,
+            $d.enqueued_at_ms,
             $attempt,
             $d.next_wire_attempt,
             $ack,
-            $d.ack_sent_at,
-            $d.ack_deadline,
+            $d.ack_sent_at_ms,
+            $d.ack_deadline_ms,
         ]
     };
 }
@@ -1646,12 +1921,9 @@ pub(crate) fn insert_pending_send_row_tx(
     dto: &PendingSendDto,
     sequence: i64,
 ) -> Result<(), StorageError> {
-    check_finite(dto.enqueued_at, "enqueued_at")?;
-    check_opt_finite(dto.ack_sent_at, "ack_sent_at")?;
-    check_opt_finite(dto.ack_deadline, "ack_deadline")?;
     let ack_blob = dto.ack_codes.as_deref().map(pack_ack_codes).transpose()?;
     tx.execute(
-        "INSERT INTO pending_sends (id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at, attempt_count, next_wire_attempt, ack_codes, ack_sent_at, ack_deadline) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20);",
+        "INSERT INTO local_pending_sends (id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, is_transmitted, message_text, message_timestamp, local_node_name, sequence, enqueued_at_ms, attempt_count, next_wire_attempt, ack_codes, ack_sent_at_ms, ack_deadline_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21);",
         pending_send_params!(dto, sequence, dto.attempt_count, ack_blob.as_deref()),
     )?;
     Ok(())
@@ -1672,7 +1944,7 @@ pub(crate) fn has_pending_send_tx(
 ) -> Result<bool, StorageError> {
     query_exists(
         conn,
-        "SELECT EXISTS(SELECT 1 FROM pending_sends WHERE message_id = ?1);",
+        "SELECT EXISTS(SELECT 1 FROM local_pending_sends WHERE message_id = ?1);",
         [&message_id[..]],
     )
 }
@@ -1685,81 +1957,146 @@ impl SqliteStore {
         self.with_write_tx(|tx| insert_pending_send_assigning_sequence_tx(tx, dto))
     }
 
+    pub fn mark_pending_send_transmitted(&self, id: UuidBytes) -> Result<bool, StorageError> {
+        Ok(self.exec_write(
+            "UPDATE local_pending_sends SET is_transmitted = 1 WHERE id = ?1;",
+            [&id[..]],
+        )? > 0)
+    }
+
+    pub fn update_pending_send_ack_state(
+        &self,
+        id: UuidBytes,
+        next_wire_attempt: u8,
+        ack_codes: Option<&[Vec<u8>]>,
+        ack_sent_at_ms: Option<i64>,
+        ack_deadline_ms: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        let ack_blob = ack_codes.map(pack_ack_codes).transpose()?;
+        Ok(self.exec_write(
+            "UPDATE local_pending_sends
+             SET is_transmitted = CASE WHEN ?5 IS NOT NULL THEN 1 ELSE is_transmitted END,
+                 next_wire_attempt = ?2,
+                 ack_codes = ?3,
+                 ack_sent_at_ms = ?4,
+                 ack_deadline_ms = ?5
+             WHERE id = ?1;",
+            params![
+                &id[..],
+                next_wire_attempt,
+                ack_blob.as_deref(),
+                ack_sent_at_ms,
+                ack_deadline_ms,
+            ],
+        )? > 0)
+    }
+
     pub fn stage_pending_send_for_retry(
         &self,
         message_id: UuidBytes,
         refreshed_text: Option<&str>,
         dto: &PendingSendDto,
-    ) -> Result<(i64, bool), StorageError> {
+    ) -> Result<Option<(i64, bool)>, StorageError> {
+        self.stage_pending_send_replacement(message_id, refreshed_text, dto, false)
+    }
+
+    pub fn stage_pending_send_for_resend(
+        &self,
+        message_id: UuidBytes,
+        refreshed_text: Option<&str>,
+        dto: &PendingSendDto,
+    ) -> Result<Option<(i64, bool)>, StorageError> {
+        self.stage_pending_send_replacement(message_id, refreshed_text, dto, true)
+    }
+
+    fn stage_pending_send_replacement(
+        &self,
+        message_id: UuidBytes,
+        refreshed_text: Option<&str>,
+        dto: &PendingSendDto,
+        allow_terminal_resend: bool,
+    ) -> Result<Option<(i64, bool)>, StorageError> {
         self.with_write_tx(|tx| {
-            tx.execute(
-                "DELETE FROM pending_sends WHERE message_id = ?1;",
-                [&message_id[..]],
-            )?;
-            let current = query_opt(
-                tx,
-                "SELECT status, heard_repeats, payload_kind, text FROM messages WHERE id = ?1 LIMIT 1;",
-                [&message_id[..]],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                },
-            )?;
-            let mut cleared_repeats = false;
-            if let Some((status, heard_repeats, payload_kind_raw, existing_text)) = current {
-                let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)?;
-                let next_text = refreshed_text.unwrap_or(&existing_text);
-                let has_inline_media =
-                    payload_kind == MessagePayloadKind::Text && has_inline_media_text(next_text);
-                let searchable_override =
-                    compute_searchable_text_override(payload_kind, next_text);
-                let deleted_repeats = tx.execute(
-                    "DELETE FROM message_repeats WHERE message_id = ?1;",
+            let Some((direction, is_channel, status, heard_repeats, payload_kind_raw, existing_text)) =
+                query_opt(
+                    tx,
+                    "SELECT direction_raw_value, channel_id IS NOT NULL, status, heard_repeats, payload_kind, text
+                     FROM messages WHERE id = ?1 LIMIT 1;",
                     [&message_id[..]],
-                )?;
-                cleared_repeats = deleted_repeats > 0 || heard_repeats > 0;
-                match status.as_str() {
-                    "failed" => {
-                        tx.execute(
-                            "UPDATE messages SET status = 'pending', retry_attempt = 0, max_retry_attempts = 0, ack_code = NULL, round_trip_time = NULL, failure_seen = 0, heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4 WHERE id = ?1;",
-                            params![
-                                &message_id[..],
-                                next_text,
-                                has_inline_media,
-                                searchable_override.as_deref(),
-                            ],
-                        )?;
-                    }
-                    s if s != "delivered" && s != "received" => {
-                        tx.execute(
-                            "UPDATE messages SET status = 'pending', heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4 WHERE id = ?1;",
-                            params![
-                                &message_id[..],
-                                next_text,
-                                has_inline_media,
-                                searchable_override.as_deref(),
-                            ],
-                        )?;
-                    }
-                    _ => {
-                        tx.execute(
-                            "UPDATE messages SET heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4 WHERE id = ?1;",
-                            params![
-                                &message_id[..],
-                                next_text,
-                                has_inline_media,
-                                searchable_override.as_deref(),
-                            ],
-                        )?;
-                    }
-                }
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    },
+                )?
+            else {
+                return Ok(None);
+            };
+            if direction == MESSAGE_DIRECTION_INCOMING
+                || status == "received"
+                || (!allow_terminal_resend
+                    && (status == "delivered" || (is_channel && status == "sent")))
+            {
+                return Ok(None);
             }
-            let seq = insert_pending_send_assigning_sequence_tx(tx, dto)?;
-            Ok((seq, cleared_repeats))
+
+            let seq = next_sequence_for_radio_tx(tx, &dto.radio_id)?;
+            tx.execute(
+                "DELETE FROM local_pending_sends WHERE message_id = ?1;",
+                [&message_id[..]],
+            )?;
+            let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)?;
+            let next_text = refreshed_text.unwrap_or(&existing_text);
+            let has_inline_media =
+                payload_kind == MessagePayloadKind::Text && has_inline_media_text(next_text);
+            let searchable_override = compute_searchable_text_override(payload_kind, next_text);
+            let deleted_repeats = tx.execute(
+                "DELETE FROM message_repeats WHERE message_id = ?1;",
+                [&message_id[..]],
+            )?;
+            let cleared_repeats = deleted_repeats > 0 || heard_repeats > 0;
+            let now_ms = wall_clock_now_ms();
+            if status == "failed" {
+                tx.execute(
+                    "UPDATE messages SET status = 'pending', retry_attempt = 0, max_retry_attempts = 0, ack_code = NULL, round_trip_time = NULL, failure_seen = 0, heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4, updated_at_ms = ?5 WHERE id = ?1;",
+                    params![
+                        &message_id[..],
+                        next_text,
+                        has_inline_media,
+                        searchable_override.as_deref(),
+                        now_ms,
+                    ],
+                )?;
+            } else if status == "delivered" {
+                tx.execute(
+                    "UPDATE messages SET heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4, updated_at_ms = ?5 WHERE id = ?1;",
+                    params![
+                        &message_id[..],
+                        next_text,
+                        has_inline_media,
+                        searchable_override.as_deref(),
+                        now_ms,
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE messages SET status = 'pending', heard_repeats = 0, text = ?2, has_inline_media = ?3, searchable_text_override = ?4, updated_at_ms = ?5 WHERE id = ?1;",
+                    params![
+                        &message_id[..],
+                        next_text,
+                        has_inline_media,
+                        searchable_override.as_deref(),
+                        now_ms,
+                    ],
+                )?;
+            }
+            insert_pending_send_row_tx(tx, dto, seq)?;
+            Ok(Some((seq, cleared_repeats)))
         })
     }
 
@@ -1767,21 +2104,45 @@ impl SqliteStore {
         &self,
         reaction_id: UuidBytes,
         dto: &PendingSendDto,
-    ) -> Result<i64, StorageError> {
+    ) -> Result<Option<i64>, StorageError> {
         self.with_write_tx(|tx| {
+            let Some((message_id, contact_id, status_raw)) = query_opt(
+                tx,
+                "SELECT message_id, contact_id, status_raw_value FROM reactions WHERE id = ?1 LIMIT 1;",
+                [&reaction_id[..]],
+                |r| {
+                    Ok((
+                        blob_uuid(r, 0)?,
+                        opt_blob_uuid(r, 1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )?
+            else {
+                return Ok(None);
+            };
+            if status_raw == ReactionStatus::Incoming.as_i64()
+                || status_raw == ReactionStatus::OutgoingDelivered.as_i64()
+                || (contact_id.is_none() && status_raw == ReactionStatus::OutgoingSent.as_i64())
+            {
+                return Ok(None);
+            }
+            let seq = next_sequence_for_radio_tx(tx, &dto.radio_id)?;
             tx.execute(
-                "DELETE FROM pending_sends WHERE reaction_id = ?1;",
+                "DELETE FROM local_pending_sends WHERE reaction_id = ?1;",
                 [&reaction_id[..]],
             )?;
             tx.execute(
-                "UPDATE reactions SET status_raw_value = ?2, failure_seen = 0 WHERE id = ?1 AND status_raw_value != ?3;",
+                "UPDATE reactions SET status_raw_value = ?2, failure_seen = 0, updated_at_ms = ?3 WHERE id = ?1;",
                 params![
                     &reaction_id[..],
                     ReactionStatus::OutgoingPending.as_i64(),
-                    ReactionStatus::OutgoingDelivered.as_i64(),
+                    wall_clock_now_ms(),
                 ],
             )?;
-            insert_pending_send_assigning_sequence_tx(tx, dto)
+            recompute_message_reaction_summary_tx(tx, message_id)?;
+            insert_pending_send_row_tx(tx, dto, seq)?;
+            Ok(Some(seq))
         })
     }
 
@@ -1789,10 +2150,32 @@ impl SqliteStore {
         &self,
         room_message_id: UuidBytes,
         dto: &PendingSendDto,
-    ) -> Result<i64, StorageError> {
+    ) -> Result<Option<i64>, StorageError> {
         self.with_write_tx(|tx| {
+            let Some((author_kind, status, ack_code)) = query_opt(
+                tx,
+                "SELECT author_kind, status, ack_code FROM room_messages WHERE id = ?1 LIMIT 1;",
+                [&room_message_id[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<u32>>(2)?,
+                    ))
+                },
+            )?
+            else {
+                return Ok(None);
+            };
+            if author_kind != "self_local"
+                || status == "received"
+                || (status == "sent" && ack_code.is_some())
+            {
+                return Ok(None);
+            }
+            let seq = next_sequence_for_radio_tx(tx, &dto.radio_id)?;
             tx.execute(
-                "DELETE FROM pending_sends WHERE room_message_id = ?1;",
+                "DELETE FROM local_pending_sends WHERE room_message_id = ?1;",
                 [&room_message_id[..]],
             )?;
             tx.execute(
@@ -1802,18 +2185,18 @@ impl SqliteStore {
                      max_retry_attempts = 0,
                      ack_code = NULL,
                      round_trip_time = NULL,
-                     failure_seen = 0
-                 WHERE id = ?1
-                   AND author_kind = 'self_local'
-                   AND NOT (status = 'sent' AND ack_code IS NOT NULL);",
-                [&room_message_id[..]],
+                     failure_seen = 0,
+                     updated_at_ms = ?2
+                 WHERE id = ?1;",
+                params![&room_message_id[..], wall_clock_now_ms()],
             )?;
-            insert_pending_send_assigning_sequence_tx(tx, dto)
+            insert_pending_send_row_tx(tx, dto, seq)?;
+            Ok(Some(seq))
         })
     }
 
     pub fn delete_pending_send(&self, id: UuidBytes) -> Result<(), StorageError> {
-        let _ = self.exec_write("DELETE FROM pending_sends WHERE id = ?1;", [&id[..]])?;
+        let _ = self.exec_write("DELETE FROM local_pending_sends WHERE id = ?1;", [&id[..]])?;
         Ok(())
     }
 
@@ -1825,7 +2208,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_exists(
                 conn,
-                "SELECT EXISTS(SELECT 1 FROM pending_sends WHERE reaction_id = ?1);",
+                "SELECT EXISTS(SELECT 1 FROM local_pending_sends WHERE reaction_id = ?1);",
                 [&reaction_id[..]],
             )
         })
@@ -1838,7 +2221,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_exists(
                 conn,
-                "SELECT EXISTS(SELECT 1 FROM pending_sends WHERE room_message_id = ?1);",
+                "SELECT EXISTS(SELECT 1 FROM local_pending_sends WHERE room_message_id = ?1);",
                 [&room_message_id[..]],
             )
         })
@@ -1878,7 +2261,7 @@ impl SqliteStore {
         id: UuidBytes,
     ) -> Result<Vec<PendingSendDto>, StorageError> {
         let sql = format!(
-            "SELECT {PENDING_SEND_COLS} FROM pending_sends WHERE {pred} ORDER BY sequence ASC;"
+            "SELECT {PENDING_SEND_COLS} FROM local_pending_sends WHERE {pred} ORDER BY sequence ASC;"
         );
         self.with_read(|conn| query_all(conn, &sql, [&id[..]], map_pending_send_row))
     }
@@ -1890,7 +2273,7 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let Some((ps_id, radio_id, target, is_resend, is_single_attempt, attempt_count)) = query_opt(
                 tx,
-                "SELECT id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, attempt_count FROM pending_sends WHERE message_id = ?1 AND ack_deadline IS NULL ORDER BY sequence ASC LIMIT 1;",
+                "SELECT id, radio_id, kind, message_id, reaction_id, room_message_id, contact_id, channel_id, is_resend, is_single_attempt, attempt_count FROM local_pending_sends WHERE message_id = ?1 AND ack_deadline_ms IS NULL ORDER BY sequence ASC LIMIT 1;",
                 [&message_id[..]],
                 |r| {
                     let kind: String = r.get(2)?;
@@ -1934,7 +2317,7 @@ impl SqliteStore {
                 .unwrap_or(INITIAL_ATTEMPT_COUNT)
                 .saturating_add(1);
             tx.execute(
-                "UPDATE pending_sends SET attempt_count = ?2 WHERE id = ?1;",
+                "UPDATE local_pending_sends SET attempt_count = ?2 WHERE id = ?1;",
                 params![&ps_id[..], next_count],
             )?;
             Ok(Some((ps_id, next_count)))
@@ -1948,7 +2331,7 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let Some((ps_id, attempt_count)) = query_opt(
                 tx,
-                "SELECT id, attempt_count FROM pending_sends WHERE reaction_id = ?1 AND ack_deadline IS NULL ORDER BY sequence ASC LIMIT 1;",
+                "SELECT id, attempt_count FROM local_pending_sends WHERE reaction_id = ?1 AND ack_deadline_ms IS NULL ORDER BY sequence ASC LIMIT 1;",
                 [&reaction_id[..]],
                 |r| Ok((blob_uuid(r, 0)?, r.get::<_, Option<i64>>(1)?)),
             )?
@@ -1959,7 +2342,7 @@ impl SqliteStore {
                 .unwrap_or(INITIAL_ATTEMPT_COUNT)
                 .saturating_add(1);
             tx.execute(
-                "UPDATE pending_sends SET attempt_count = ?2 WHERE id = ?1;",
+                "UPDATE local_pending_sends SET attempt_count = ?2 WHERE id = ?1;",
                 params![&ps_id[..], next_count],
             )?;
             Ok(Some((ps_id, next_count)))
@@ -1973,7 +2356,7 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let Some((ps_id, attempt_count)) = query_opt(
                 tx,
-                "SELECT id, attempt_count FROM pending_sends WHERE room_message_id = ?1 AND ack_deadline IS NULL ORDER BY sequence ASC LIMIT 1;",
+                "SELECT id, attempt_count FROM local_pending_sends WHERE room_message_id = ?1 AND ack_deadline_ms IS NULL ORDER BY sequence ASC LIMIT 1;",
                 [&room_message_id[..]],
                 |r| Ok((blob_uuid(r, 0)?, r.get::<_, Option<i64>>(1)?)),
             )?
@@ -1984,7 +2367,7 @@ impl SqliteStore {
                 .unwrap_or(INITIAL_ATTEMPT_COUNT)
                 .saturating_add(1);
             tx.execute(
-                "UPDATE pending_sends SET attempt_count = ?2 WHERE id = ?1;",
+                "UPDATE local_pending_sends SET attempt_count = ?2 WHERE id = ?1;",
                 params![&ps_id[..], next_count],
             )?;
             Ok(Some((ps_id, next_count)))
@@ -2011,11 +2394,11 @@ fn query_msg_status_tx(
 }
 
 pub(crate) const MESSAGE_REPEAT_SELECT_COLS: &str =
-    "id, message_id, received_at, path_nodes, path_length, snr, rssi, rx_log_entry_id";
+    "id, message_id, received_at_ms, path_nodes, path_length, snr, rssi, rx_log_entry_id";
 
 pub(crate) fn map_message_repeat_row(r: &Row<'_>) -> Result<MessageRepeatDto, StorageError> {
     crate::db::row_dto!(r => MessageRepeatDto {
-        id: u 0, message_id: u 1, received_at: g 2, path_nodes: g 3, path_length: g 4,
+        id: u 0, message_id: u 1, received_at_ms: g 2, path_nodes: g 3, path_length: g 4,
         snr: g 5, rssi: g 6, rx_log_entry_id: ou 7,
     })
 }
@@ -2040,7 +2423,7 @@ macro_rules! message_repeat_params {
         params![
             &$r.id[..],
             &$r.message_id[..],
-            $r.received_at,
+            $r.received_at_ms,
             &$r.path_nodes,
             $r.path_length,
             $r.snr,
@@ -2052,11 +2435,31 @@ macro_rules! message_repeat_params {
 pub(crate) use message_repeat_params;
 
 fn insert_repeat_tx(tx: &Transaction<'_>, dto: &MessageRepeatDto) -> Result<(), StorageError> {
-    check_finite(dto.received_at, "received_at")?;
     check_opt_finite(dto.snr, "snr")?;
+    let valid_rx_log_id = match dto.rx_log_entry_id {
+        Some(rx_id)
+            if query_exists(
+                tx,
+                "SELECT EXISTS(SELECT 1 FROM local_rx_log_entries WHERE id = ?1);",
+                [&rx_id[..]],
+            )? =>
+        {
+            Some(rx_id)
+        }
+        _ => None,
+    };
     tx.execute(
-        "INSERT INTO message_repeats (id, message_id, received_at, path_nodes, path_length, snr, rssi, rx_log_entry_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
-        message_repeat_params!(dto),
+        "INSERT OR IGNORE INTO message_repeats (id, message_id, received_at_ms, path_nodes, path_length, snr, rssi, rx_log_entry_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
+        params![
+            &dto.id[..],
+            &dto.message_id[..],
+            dto.received_at_ms,
+            &dto.path_nodes,
+            dto.path_length,
+            dto.snr,
+            dto.rssi,
+            valid_rx_log_id.as_ref().map(|b| &b[..]),
+        ],
     )?;
     Ok(())
 }
@@ -2077,20 +2480,27 @@ fn record_repeat_and_bump_tx(
     tx: &Transaction<'_>,
     message_id: UuidBytes,
     heard_repeats: i64,
-    received_at: f64,
+    received_at_ms: i64,
     path_nodes: &[u8],
     path_length: u8,
     snr: Option<f64>,
     rssi: Option<i64>,
     rx_log_entry_id: Option<UuidBytes>,
 ) -> Result<i64, StorageError> {
-    let repeat_id = new_uuid_v4()?;
+    let repeat_id = derive_message_repeat_id(
+        &message_id,
+        path_length,
+        path_nodes,
+        received_at_ms,
+        rx_log_entry_id.as_ref(),
+        heard_repeats,
+    );
     insert_repeat_tx(
         tx,
         &MessageRepeatDto {
             id: repeat_id,
             message_id,
-            received_at,
+            received_at_ms,
             path_nodes: path_nodes.to_vec(),
             path_length,
             snr,
@@ -2098,7 +2508,11 @@ fn record_repeat_and_bump_tx(
             rx_log_entry_id,
         },
     )?;
-    let next_repeats = heard_repeats.saturating_add(1);
+    let next_repeats: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM message_repeats WHERE message_id = ?1;",
+        [&message_id[..]],
+        |r| r.get(0),
+    )?;
     tx.execute(
         "UPDATE messages SET heard_repeats = ?2 WHERE id = ?1;",
         params![&message_id[..], next_repeats],
@@ -2112,7 +2526,7 @@ impl SqliteStore {
         message_id: UuidBytes,
     ) -> Result<Vec<MessageRepeatDto>, StorageError> {
         let sql = format!(
-            "SELECT {MESSAGE_REPEAT_SELECT_COLS} FROM message_repeats WHERE message_id = ?1 ORDER BY received_at ASC;"
+            "SELECT {MESSAGE_REPEAT_SELECT_COLS} FROM message_repeats WHERE message_id = ?1 ORDER BY received_at_ms ASC;"
         );
         self.with_read(|conn| query_all(conn, &sql, [&message_id[..]], map_message_repeat_row))
     }
@@ -2125,11 +2539,10 @@ impl SqliteStore {
         path_length: u8,
         snr: Option<f64>,
         rssi: Option<i64>,
-        received_at: f64,
+        received_at_ms: i64,
         rx_log_entry_id: Option<UuidBytes>,
         canonical_context: Option<&IncomingCanonicalContext>,
     ) -> Result<IncomingPathAdmission, StorageError> {
-        check_finite(received_at, "received_at")?;
         check_opt_finite(snr, "snr")?;
         let ctx_route = canonical_context
             .and_then(|c| c.route_type)
@@ -2178,7 +2591,7 @@ impl SqliteStore {
                 tx,
                 message_id,
                 heard_repeats,
-                received_at,
+                received_at_ms,
                 path_nodes,
                 path_length,
                 snr,
@@ -2194,14 +2607,13 @@ impl SqliteStore {
         &self,
         message_id: UuidBytes,
         expected_timestamp: u32,
-        received_at: f64,
+        received_at_ms: i64,
         path_nodes: &[u8],
         path_length: u8,
         snr: Option<f64>,
         rssi: Option<i64>,
         rx_log_entry_id: Option<UuidBytes>,
     ) -> Result<Option<i64>, StorageError> {
-        check_finite(received_at, "received_at")?;
         check_opt_finite(snr, "snr")?;
         self.with_write_tx(|tx| {
             let Some((stored_ts, heard_repeats)) = query_opt(
@@ -2238,7 +2650,7 @@ impl SqliteStore {
                 tx,
                 message_id,
                 heard_repeats,
-                received_at,
+                received_at_ms,
                 path_nodes,
                 path_length,
                 snr,
@@ -2334,39 +2746,39 @@ impl SqliteStore {
         self.with_read_tx(|tx| {
             let (mut contact_ids, mut channel_ids) = (BTreeSet::new(), BTreeSet::new());
             let mut unseen_failed_dm_count = 0i64;
-            let mut newest_failed_dm: Option<(f64, i64, UuidBytes)> = None;
-            for (cid, ch_id, heard_repeats, created_at) in query_all(
+            let mut newest_failed_dm: Option<(i64, i64, UuidBytes)> = None;
+            for (cid, ch_id, heard_repeats, created_at_ms) in query_all(
                 tx,
-                "SELECT contact_id, channel_id, heard_repeats, created_at
+                "SELECT contact_id, channel_id, heard_repeats, created_at_ms
                  FROM messages
                  WHERE radio_id = ?1
                    AND status = 'failed'
                    AND direction_raw_value = 1
                    AND failure_seen = 0
-                 ORDER BY created_at DESC;",
+                 ORDER BY created_at_ms DESC;",
                 [&radio_id[..]],
                 |r| {
                     Ok((
                         opt_blob_uuid(r, 0)?,
                         opt_blob_uuid(r, 1)?,
                         r.get::<_, i64>(2)?,
-                        r.get::<_, f64>(3)?,
+                        r.get::<_, i64>(3)?,
                     ))
                 },
             )? {
                 if let Some(contact_id) = cid {
                     contact_ids.insert(contact_id);
-                    if newest_failed_dm.is_none_or(|(ts, _, _)| created_at > ts) {
-                        newest_failed_dm = Some((created_at, heard_repeats, contact_id));
+                    if newest_failed_dm.is_none_or(|(ts, _, _)| created_at_ms > ts) {
+                        newest_failed_dm = Some((created_at_ms, heard_repeats, contact_id));
                     }
                     unseen_failed_dm_count += 1;
                 }
                 channel_ids.extend(ch_id);
             }
-            for (contact_id, received_at) in fetch_failed_unseen_dm_reactions_tx(tx, radio_id)? {
+            for (contact_id, received_at_ms) in fetch_failed_unseen_dm_reactions_tx(tx, radio_id)? {
                 contact_ids.insert(contact_id);
-                if newest_failed_dm.is_none_or(|(ts, _, _)| received_at > ts) {
-                    newest_failed_dm = Some((received_at, 0, contact_id));
+                if newest_failed_dm.is_none_or(|(ts, _, _)| received_at_ms > ts) {
+                    newest_failed_dm = Some((received_at_ms, 0, contact_id));
                 }
                 unseen_failed_dm_count += 1;
             }

@@ -9,6 +9,7 @@ use crate::watchlist::WATCHLIST_SELF_TELEMETRY_CHANNEL;
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::backup::dto::{LppSensorType, NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::store::NodeStatusMetrics;
 use meshcore::lpp::{LppDataPoint, LppValue, decode_lpp};
 use meshcore::{
@@ -487,7 +488,7 @@ impl AppEngine {
         match out {
             Ok(output) => match &mut q.kind {
                 RemoteQueryKind::Single(req) => {
-                    let now_secs = f64::from(cx.clock.unix.0);
+                    let now_ms = unix_secs_to_ms(cx.clock.unix.0);
                     let mapped = match (req, output) {
                         (_, CommandOutput::Status(status)) => {
                             let metrics = status_to_metrics(&status);
@@ -497,7 +498,7 @@ impl AppEngine {
                                 None,
                                 None,
                                 None,
-                                now_secs,
+                                now_ms,
                             )?;
                             self.clear_watchlist_failure_for_public_key(
                                 op.radio_id,
@@ -521,7 +522,7 @@ impl AppEngine {
                                     slice,
                                     None,
                                     location,
-                                    now_secs,
+                                    now_ms,
                                 )?;
                             }
                             if has_battery {
@@ -650,7 +651,7 @@ impl AppEngine {
             None,
             Some(&entries),
             None,
-            f64::from(cx.clock.unix.0),
+            unix_secs_to_ms(cx.clock.unix.0),
         )?;
         emit_admin_done(
             cx.fx,

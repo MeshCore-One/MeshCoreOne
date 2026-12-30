@@ -1,3 +1,4 @@
+use crate::backup::serde_codecs::secs_f64_to_ms_clamped;
 use crate::error::StorageError;
 use crate::migration::local_store::{
     LocalMigrationWriter, check_cancel, check_finite, check_opt_finite,
@@ -16,9 +17,8 @@ impl LocalMigrationWriter {
         rows: &[LinkPreviewDataMigrationRow],
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
-        let sql = "INSERT OR REPLACE INTO link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at) VALUES (?1,?2,?3,?4,?5,?6,?7);";
+        let sql = "INSERT OR REPLACE INTO local_link_preview_data (url, title, image_data, icon_data, image_width, image_height, fetched_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
-            check_finite(row.fetched_at, "fetched_at")?;
             Ok(stmt.execute(params![
                 &row.url,
                 row.title.as_deref(),
@@ -26,7 +26,7 @@ impl LocalMigrationWriter {
                 row.icon_data.as_deref(),
                 row.image_width,
                 row.image_height,
-                row.fetched_at
+                row.fetched_at_ms
             ])?)
         })
     }
@@ -46,7 +46,7 @@ impl LocalMigrationWriter {
         let mut count = 0usize;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR IGNORE INTO _mig_pending_sends (id, radio_id, target_id, kind_raw_value, contact_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at, attempt_count, next_wire_attempt, ack_codes, ack_sent_at, ack_deadline)
+                "INSERT OR IGNORE INTO _mig_pending_sends (id, radio_id, target_id, kind_raw_value, contact_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at_ms, attempt_count, next_wire_attempt, ack_codes, ack_sent_at_ms, ack_deadline_ms)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);",
             )?;
             for row in rows {
@@ -57,6 +57,9 @@ impl LocalMigrationWriter {
                 check_finite(row.enqueued_at, "enqueued_at")?;
                 check_opt_finite(row.ack_sent_at, "ack_sent_at")?;
                 check_opt_finite(row.ack_deadline, "ack_deadline")?;
+                let enqueued_at_ms = secs_f64_to_ms_clamped(row.enqueued_at);
+                let ack_sent_at_ms = row.ack_sent_at.map(secs_f64_to_ms_clamped);
+                let ack_deadline_ms = row.ack_deadline.map(secs_f64_to_ms_clamped);
                 let ack_blob = match row.ack_codes.as_deref() {
                     Some(codes) => {
                         let valid: Vec<Vec<u8>> =
@@ -91,12 +94,12 @@ impl LocalMigrationWriter {
                     row.message_timestamp,
                     row.local_node_name.as_deref(),
                     row.sequence,
-                    row.enqueued_at,
+                    enqueued_at_ms,
                     attempt_count,
                     row.next_wire_attempt,
                     ack_blob.as_deref(),
-                    row.ack_sent_at,
-                    row.ack_deadline,
+                    ack_sent_at_ms,
+                    ack_deadline_ms,
                 ])?;
             }
         }

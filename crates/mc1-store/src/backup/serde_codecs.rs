@@ -215,16 +215,48 @@ pub mod opt_finite_ts {
     }
 }
 
-pub fn node_status_snapshot_key(timestamp: f64) -> i64 {
-    if !timestamp.is_finite() {
+pub fn secs_f64_to_ms_clamped(val: f64) -> i64 {
+    if !val.is_finite() {
         return 0;
     }
-    let ms = (timestamp * 1000.0).trunc();
-    if ms <= i64::MIN as f64 {
+    let scaled = (val * 1000.0).round();
+    if scaled <= i64::MIN as f64 {
         i64::MIN
-    } else if ms >= i64::MAX as f64 {
+    } else if scaled >= i64::MAX as f64 {
         i64::MAX
     } else {
-        ms as i64
+        scaled as i64
     }
+}
+
+pub mod ms_as_finite_sec {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(ms: &i64, s: S) -> Result<S::Ok, S::Error> {
+        serialize_finite_number((*ms as f64) / 1000.0, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        let secs = deserialize_finite_number(d)?;
+        Ok(secs_f64_to_ms_clamped(secs))
+    }
+}
+
+pub mod opt_ms_as_finite_sec {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(val: &Option<i64>, s: S) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(ms) => serialize_finite_number((*ms as f64) / 1000.0, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+        Ok(opt_finite_ts::deserialize(d)?.map(secs_f64_to_ms_clamped))
+    }
+}
+
+pub const fn node_status_snapshot_key_ms(timestamp_ms: i64) -> i64 {
+    timestamp_ms
 }

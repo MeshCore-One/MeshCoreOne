@@ -8,7 +8,7 @@ use crate::codec::uuid_v4::UuidBytes;
 use crate::error::StorageError;
 use rusqlite::{Connection, OptionalExtension, Params, Row, types::Type};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -17,12 +17,17 @@ pub use pool::{
     BUSY_TIMEOUT_MS, CancelTokenGuard, CheckpointReport, RO_POOL_SLOTS, SqliteStore,
     WalCheckpointMode,
 };
-pub use schema::{SCHEMA_VERSION, create_all_tables, migrate_schema};
+pub use schema::{
+    SCHEMA_VERSION, SYNC_INFRA_TABLES, SyncEntityKind, WITHOUT_ROWID_TABLES, create_all_tables,
+    migrate_schema,
+};
+pub use schema_local::LOCAL_TABLES;
 
 const DB_FILENAME: &str = "mc1.sqlite";
 const WAL_FILENAME: &str = "mc1.sqlite-wal";
 const SHM_FILENAME: &str = "mc1.sqlite-shm";
 const LOCAL_STAGING_FILENAME: &str = "mc1.sqlite.staging";
+const STAGING_LOCK_FILENAME: &str = ".mc1-staging.lock";
 const BACKUP_STAGING_PREFIX: &str = "backup-staging-";
 const BACKUP_EXPORT_TMP_SUFFIX: &str = ".mc1backup.tmp";
 pub const MIGRATION_COPY_DIR_PREFIX: &str = "mc1-migration-copy-";
@@ -80,6 +85,43 @@ impl StoragePaths {
     }
 }
 
+pub(crate) struct StagingSharedLock(File);
+
+impl Drop for StagingSharedLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn open_staging_lock_file(dir: &Path) -> Result<File, StorageError> {
+    fs::create_dir_all(dir)?;
+    Ok(OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(STAGING_LOCK_FILENAME))?)
+}
+
+pub(crate) fn acquire_staging_shared_lock_dir(
+    dir: &Path,
+) -> Result<StagingSharedLock, StorageError> {
+    let file = open_staging_lock_file(dir)?;
+    file.lock_shared()?;
+    Ok(StagingSharedLock(file))
+}
+
+pub(crate) fn acquire_staging_shared_locks(
+    paths: &StoragePaths,
+) -> Result<Vec<StagingSharedLock>, StorageError> {
+    let mut locks = Vec::with_capacity(2);
+    locks.push(acquire_staging_shared_lock_dir(&paths.db_dir)?);
+    if paths.staging_dir != paths.db_dir {
+        locks.push(acquire_staging_shared_lock_dir(&paths.staging_dir)?);
+    }
+    Ok(locks)
+}
+
 pub fn sweep_orphan_staging_files(paths: &StoragePaths) -> Result<usize, StorageError> {
     fs::create_dir_all(&paths.db_dir)?;
     fs::create_dir_all(&paths.staging_dir)?;
@@ -93,39 +135,54 @@ pub fn sweep_orphan_staging_files(paths: &StoragePaths) -> Result<usize, Storage
     let mut visited = HashSet::new();
     let mut removed = 0usize;
     for dir in dirs {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !visited.insert(path.clone()) {
-                continue;
-            }
-            let file_type = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(err) => {
-                    ignore_not_found(err)?;
+        let lock_file = open_staging_lock_file(dir)?;
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(err)) => return Err(StorageError::Io(err)),
+        }
+        let sweep_res = (|| -> Result<usize, StorageError> {
+            let mut dir_removed = 0usize;
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !visited.insert(path.clone()) {
                     continue;
                 }
-            };
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if file_type.is_dir() && name.starts_with(MIGRATION_COPY_DIR_PREFIX) {
-                match fs::remove_dir_all(&path) {
-                    Ok(()) => removed += 1,
-                    Err(err) => ignore_not_found(err)?,
+                let file_type = match entry.file_type() {
+                    Ok(ft) => ft,
+                    Err(err) => {
+                        ignore_not_found(err)?;
+                        continue;
+                    }
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name == STAGING_LOCK_FILENAME {
+                    continue;
                 }
-                continue;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-            if is_orphan_staging_filename(&name) {
-                match fs::remove_file(&path) {
-                    Ok(()) => removed += 1,
-                    Err(err) => ignore_not_found(err)?,
+                if file_type.is_dir() && name.starts_with(MIGRATION_COPY_DIR_PREFIX) {
+                    match fs::remove_dir_all(&path) {
+                        Ok(()) => dir_removed += 1,
+                        Err(err) => ignore_not_found(err)?,
+                    }
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                if is_orphan_staging_filename(&name) {
+                    match fs::remove_file(&path) {
+                        Ok(()) => dir_removed += 1,
+                        Err(err) => ignore_not_found(err)?,
+                    }
                 }
             }
-        }
+            Ok(dir_removed)
+        })();
+        let _ = lock_file.unlock();
+        removed += sweep_res?;
     }
 
     Ok(removed)
@@ -143,6 +200,23 @@ pub(crate) fn opt_blob_uuid(row: &Row<'_>, idx: usize) -> rusqlite::Result<Optio
     opt.map(|bytes| {
         bytes.try_into().map_err(|bad: Vec<u8>| {
             rusqlite::Error::InvalidColumnType(idx, format!("uuid({})", bad.len()), Type::Blob)
+        })
+    })
+    .transpose()
+}
+
+pub(crate) fn blob_sha256(row: &Row<'_>, idx: usize) -> rusqlite::Result<[u8; 32]> {
+    let bytes: Vec<u8> = row.get(idx)?;
+    bytes.try_into().map_err(|bad: Vec<u8>| {
+        rusqlite::Error::InvalidColumnType(idx, format!("sha256({})", bad.len()), Type::Blob)
+    })
+}
+
+pub(crate) fn opt_blob_sha256(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<[u8; 32]>> {
+    let opt: Option<Vec<u8>> = row.get(idx)?;
+    opt.map(|bytes| {
+        bytes.try_into().map_err(|bad: Vec<u8>| {
+            rusqlite::Error::InvalidColumnType(idx, format!("sha256({})", bad.len()), Type::Blob)
         })
     })
     .transpose()
@@ -193,6 +267,8 @@ macro_rules! row_dto {
     };
     (@get $row:expr, u $i:literal) => { $crate::db::blob_uuid($row, $i)? };
     (@get $row:expr, ou $i:literal) => { $crate::db::opt_blob_uuid($row, $i)? };
+    (@get $row:expr, h $i:literal) => { $crate::db::blob_sha256($row, $i)? };
+    (@get $row:expr, oh $i:literal) => { $crate::db::opt_blob_sha256($row, $i)? };
     (@get $row:expr, g $i:literal) => { $row.get($i)? };
 }
 pub(crate) use row_dto;
@@ -217,10 +293,11 @@ pub(crate) fn blob_prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn is_orphan_staging_filename(name: &str) -> bool {
-    name.starts_with(BACKUP_STAGING_PREFIX)
-        || name.starts_with(LOCAL_STAGING_FILENAME)
-        || name.ends_with(BACKUP_EXPORT_TMP_SUFFIX)
-        || STAGING_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+    name != STAGING_LOCK_FILENAME
+        && (name.starts_with(BACKUP_STAGING_PREFIX)
+            || name.starts_with(LOCAL_STAGING_FILENAME)
+            || name.ends_with(BACKUP_EXPORT_TMP_SUFFIX)
+            || STAGING_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
 }
 
 #[derive(Clone, Copy)]
@@ -248,14 +325,24 @@ fn canonical_db_key_with_vfs(
     Ok((None, paths.db_dir.canonicalize()?.join(DB_FILENAME)))
 }
 
-pub(crate) struct OpenStoreGuard(ActivePathKey);
+pub(crate) struct OpenStoreGuard {
+    key: ActivePathKey,
+    staging_locks: Vec<StagingSharedLock>,
+}
+
+impl OpenStoreGuard {
+    pub(crate) fn attach_staging_locks(&mut self, locks: Vec<StagingSharedLock>) {
+        self.staging_locks = locks;
+    }
+}
 
 impl Drop for OpenStoreGuard {
     fn drop(&mut self) {
+        self.staging_locks.clear();
         if let Ok(mut map) = active_paths().lock()
-            && matches!(map.get(&self.0), Some(ActivePathState::OpenStore))
+            && matches!(map.get(&self.key), Some(ActivePathState::OpenStore))
         {
-            map.remove(&self.0);
+            map.remove(&self.key);
         }
     }
 }
@@ -272,19 +359,33 @@ pub(crate) fn acquire_open_store_guard_with_vfs(
         return Err(StorageError::StoreAlreadyOpen);
     }
     map.insert(key.clone(), ActivePathState::OpenStore);
-    Ok(OpenStoreGuard(key))
+    Ok(OpenStoreGuard {
+        key,
+        staging_locks: Vec::new(),
+    })
 }
 
 #[cfg(feature = "apple-swiftdata-migration")]
-pub(crate) struct MigrationLockGuard(ActivePathKey);
+pub(crate) struct MigrationLockGuard {
+    key: ActivePathKey,
+    staging_locks: Vec<StagingSharedLock>,
+}
+
+#[cfg(feature = "apple-swiftdata-migration")]
+impl MigrationLockGuard {
+    pub(crate) fn attach_staging_locks(&mut self, locks: Vec<StagingSharedLock>) {
+        self.staging_locks = locks;
+    }
+}
 
 #[cfg(feature = "apple-swiftdata-migration")]
 impl Drop for MigrationLockGuard {
     fn drop(&mut self) {
+        self.staging_locks.clear();
         if let Ok(mut map) = active_paths().lock()
-            && matches!(map.get(&self.0), Some(ActivePathState::Migrating))
+            && matches!(map.get(&self.key), Some(ActivePathState::Migrating))
         {
-            map.remove(&self.0);
+            map.remove(&self.key);
         }
     }
 }
@@ -301,7 +402,10 @@ pub(crate) fn acquire_migration_guard(
         return Err(StorageError::StoreAlreadyOpen);
     }
     map.insert(key.clone(), ActivePathState::Migrating);
-    Ok(MigrationLockGuard(key))
+    Ok(MigrationLockGuard {
+        key,
+        staging_locks: Vec::new(),
+    })
 }
 
 fn ignore_not_found(err: std::io::Error) -> Result<(), StorageError> {

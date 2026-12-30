@@ -5,7 +5,7 @@ use crate::sync_inbound::{
     DeliveryContext, InboundRxContext, adjust_inbound_timestamp, new_incoming_message_dto,
 };
 use crate::types::{
-    DATAGRAM_RX_CORRELATION_WINDOW_SECS, EngineClock, EngineEffect, PENDING_REACTIONS_CAP,
+    DATAGRAM_RX_CORRELATION_WINDOW_MS, EngineClock, EngineEffect, PENDING_REACTIONS_CAP,
     REACTION_CANDIDATE_QUERY_LIMIT,
 };
 use mc1_codecs::media::{
@@ -20,6 +20,7 @@ use mc1_store::backup::dto::{
     ContactDto, MessageDto, MessagePayloadKind, ReactionDto, ReactionStatus,
 };
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::{derive_message_id, derive_reaction_id, unix_secs_to_ms};
 use mc1_store::store::messages::{ChannelMessageSaveOutcome, MESSAGE_DIRECTION_OUTGOING};
 use mc1_store::store::{ChannelIdTextRulesInput, ChannelTextRulesDecision, UnassignedChannelFrame};
 use meshcore::{ChannelDatagram, PayloadType};
@@ -55,7 +56,7 @@ pub(crate) struct ReactionPayload {
     pub(crate) emoji: String,
     pub(crate) message_hash: String,
     pub(crate) raw_text: String,
-    pub(crate) received_at: f64,
+    pub(crate) received_at_ms: i64,
 }
 
 pub(crate) fn emit_reaction_committed(
@@ -81,7 +82,7 @@ pub(crate) fn emit_reaction_committed(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PendingChannelReaction {
     pub(crate) channel_id: UuidBytes,
-    pub(crate) target_sender: String,
+    pub(crate) target_sender: Option<String>,
     pub(crate) payload: ReactionPayload,
 }
 
@@ -137,7 +138,7 @@ impl AppEngine {
         radio_id: RadioId,
         contact: &ContactDto,
         raw_text: &str,
-        received_at: f64,
+        received_at_ms: i64,
         fx: &mut Fx,
     ) -> AppRes {
         let sender_name = contact
@@ -151,23 +152,28 @@ impl AppEngine {
                 contact.id,
                 REACTION_CANDIDATE_QUERY_LIMIT,
             )?;
+            let payload = ReactionPayload {
+                sender_name,
+                emoji: mco.emoji,
+                message_hash: mco.dart_hash,
+                raw_text: raw_text.to_owned(),
+                received_at_ms,
+            };
             if let Some(target) = candidates.into_iter().find(|c| {
                 compute_mco_reaction_hash(c.sender_timestamp.unwrap_or(c.timestamp), None, &c.text)
-                    == mco.dart_hash
+                    == payload.message_hash
             }) {
-                self.admit_dm_reaction(
-                    radio_id,
-                    contact,
-                    target.id,
-                    ReactionPayload {
-                        sender_name,
-                        emoji: mco.emoji,
-                        message_hash: mco.dart_hash,
-                        raw_text: raw_text.to_owned(),
-                        received_at,
+                self.admit_dm_reaction(radio_id, contact, target.id, payload, fx)?;
+            } else {
+                let q = self.pending_dm_reactions.entry(radio_id).or_default();
+                bounded_push_back(
+                    q,
+                    PENDING_REACTIONS_CAP,
+                    PendingDmReaction {
+                        contact_id: contact.id,
+                        payload,
                     },
-                    fx,
-                )?;
+                );
             }
             return Ok(());
         }
@@ -179,7 +185,7 @@ impl AppEngine {
             emoji: parsed.emoji,
             message_hash: parsed.message_hash,
             raw_text: raw_text.to_owned(),
-            received_at,
+            received_at_ms,
         };
         if let Some(target) = self.store.find_dm_message_for_reaction(
             radio_id.0,
@@ -203,25 +209,27 @@ impl AppEngine {
     }
 
     fn build_reaction(
-        &mut self,
+        &self,
         radio_id: RadioId,
         message_id: UuidBytes,
         contact_id: Option<UuidBytes>,
         p: ReactionPayload,
-    ) -> AppRes<ReactionDto> {
-        Ok(ReactionDto {
-            id: mc1_store::codec::uuid_v4::new_uuid_v4()?,
+    ) -> ReactionDto {
+        let id = derive_reaction_id(&message_id, &p.sender_name, &p.emoji);
+        ReactionDto {
+            id,
             message_id,
             emoji: p.emoji,
             sender_name: p.sender_name,
             message_hash: p.message_hash,
             raw_text: p.raw_text,
-            received_at: p.received_at,
+            received_at_ms: p.received_at_ms,
             contact_id,
             radio_id: radio_id.0,
             status: ReactionStatus::Incoming,
             failure_seen: false,
-        })
+            updated_at_ms: 0,
+        }
     }
 
     fn admit_dm_reaction(
@@ -232,7 +240,7 @@ impl AppEngine {
         payload: ReactionPayload,
         fx: &mut Fx,
     ) -> AppRes {
-        let dto = self.build_reaction(radio_id, target_message_id, Some(contact.id), payload)?;
+        let dto = self.build_reaction(radio_id, target_message_id, Some(contact.id), payload);
         if let Some(adm) = self.store.admit_direct_message_reaction(&dto, contact)? {
             emit_reaction_committed(fx, radio_id, adm, Some(contact.id), None);
         }
@@ -243,7 +251,7 @@ impl AppEngine {
         &mut self,
         radio_id: RadioId,
         contact: &ContactDto,
-        message_hash: &str,
+        message_hashes: &[&str],
         target_message_id: UuidBytes,
         fx: &mut Fx,
     ) -> AppRes {
@@ -252,7 +260,8 @@ impl AppEngine {
             .get_mut(&radio_id)
             .map(|q| {
                 drain_matching_items(q, |i| {
-                    i.contact_id == contact.id && i.payload.message_hash == message_hash
+                    i.contact_id == contact.id
+                        && message_hashes.contains(&i.payload.message_hash.as_str())
                 })
             })
             .unwrap_or_default();
@@ -294,13 +303,13 @@ impl AppEngine {
             self.store.append_unassigned_channel_message(
                 radio_id.0,
                 dgram.channel_index,
-                f64::from(clock.unix.0),
+                unix_secs_to_ms(clock.unix.0),
                 &frame,
             )?;
             return Ok(());
         };
         let receive_unix = clock.unix.0;
-        let received_at = f64::from(receive_unix);
+        let received_at_ms = unix_secs_to_ms(receive_unix);
         self.admit_inbound_channel_datagram_for_channel(
             radio_id,
             channel_id,
@@ -311,7 +320,7 @@ impl AppEngine {
             dgram.snr(),
             ctx,
             receive_unix,
-            received_at,
+            received_at_ms,
             fx,
         )
     }
@@ -328,7 +337,7 @@ impl AppEngine {
         snr: f64,
         ctx: DeliveryContext,
         receive_unix: u32,
-        received_at: f64,
+        received_at_ms: i64,
         fx: &mut Fx,
     ) -> AppRes {
         let Some((sender, app_payload)) = decode_channel_app_data_envelope(data) else {
@@ -351,7 +360,7 @@ impl AppEngine {
                     &existing,
                     data_type,
                     data,
-                    existing.created_at,
+                    existing.created_at_ms,
                     fx,
                 )?;
             }
@@ -370,7 +379,7 @@ impl AppEngine {
                     wire_text: data,
                     field_sender: (!sender.is_empty()).then_some(sender.as_str()),
                     field_body: "",
-                    arrived_at: received_at,
+                    arrived_at_ms: received_at_ms,
                     is_reaction: false,
                 },
                 self.text_rules_preference.as_ref(),
@@ -391,12 +400,13 @@ impl AppEngine {
         } else {
             None
         };
+        let msg_id = derive_message_id(&radio_id.0, &dedup_key);
         let mut dto = new_incoming_message_dto(
-            mc1_store::codec::uuid_v4::new_uuid_v4()?,
+            msg_id,
             radio_id,
             String::new(),
             ts,
-            (received_at, ctx),
+            (received_at_ms, ctx),
             path_length,
             InboundRxContext::default(),
         );
@@ -421,16 +431,23 @@ impl AppEngine {
                     &existing,
                     data_type,
                     data,
-                    existing.created_at,
+                    existing.created_at_ms,
                     fx,
                 )?;
             }
             return Ok(());
         }
-        self.harvest_datagram_paths(radio_id, &dto, data_type, data, dto.created_at, fx)?;
+        self.harvest_datagram_paths(radio_id, &dto, data_type, data, dto.created_at_ms, fx)?;
         if !sender.is_empty() {
             let hash = generate_untimed_hash(data);
-            self.flush_pending_channel_reactions(radio_id, channel_id, &sender, &hash, dto.id, fx)?;
+            self.flush_pending_channel_reactions(
+                radio_id,
+                channel_id,
+                Some(sender.as_str()),
+                &[hash.as_str()],
+                dto.id,
+                fx,
+            )?;
         }
         emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
@@ -442,7 +459,7 @@ impl AppEngine {
         message: &MessageDto,
         data_type: u16,
         blob: &[u8],
-        anchor_epoch: f64,
+        anchor_epoch_ms: i64,
         fx: &mut Fx,
     ) -> AppRes {
         let Some(channel_id) = message.channel_id else {
@@ -452,8 +469,8 @@ impl AppEngine {
             radio_id.0,
             channel_id,
             PayloadType::GroupData.as_byte(),
-            anchor_epoch - DATAGRAM_RX_CORRELATION_WINDOW_SECS,
-            anchor_epoch + DATAGRAM_RX_CORRELATION_WINDOW_SECS,
+            anchor_epoch_ms.saturating_sub(DATAGRAM_RX_CORRELATION_WINDOW_MS),
+            anchor_epoch_ms.saturating_add(DATAGRAM_RX_CORRELATION_WINDOW_MS),
         )?;
         let matching: Vec<_> = raw
             .into_iter()
@@ -477,7 +494,7 @@ impl AppEngine {
         payload: ReactionPayload,
         fx: &mut Fx,
     ) -> AppRes {
-        let dto = self.build_reaction(radio_id, target_message_id, None, payload)?;
+        let dto = self.build_reaction(radio_id, target_message_id, None, payload);
         if let Some(adm) = self.store.admit_reaction(&dto)? {
             emit_reaction_committed(fx, radio_id, adm, None, Some(channel_id));
         }
@@ -497,8 +514,8 @@ impl AppEngine {
         &mut self,
         radio_id: RadioId,
         channel_id: UuidBytes,
-        sender_name: &str,
-        message_hash: &str,
+        sender_name: Option<&str>,
+        message_hashes: &[&str],
         target_message_id: UuidBytes,
         fx: &mut Fx,
     ) -> AppRes {
@@ -508,8 +525,10 @@ impl AppEngine {
             .map(|q| {
                 drain_matching_items(q, |i| {
                     i.channel_id == channel_id
-                        && i.target_sender == sender_name
-                        && i.payload.message_hash == message_hash
+                        && i.target_sender
+                            .as_deref()
+                            .is_none_or(|ts| Some(ts) == sender_name)
+                        && message_hashes.contains(&i.payload.message_hash.as_str())
                 })
             })
             .unwrap_or_default();

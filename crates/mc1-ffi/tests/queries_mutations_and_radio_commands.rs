@@ -1441,7 +1441,7 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     use mc1_codecs::PublicKey;
     use mc1_ffi::mutations::{FfiOcvPatch, FfiStringPatch};
     use mc1_store::backup::dto::{LppSensorType, SnapshotSampleKind, TelemetrySnapshotEntryDto};
-    use mc1_store::store::PrefixMatch;
+    use mc1_store::uniffi_legacy::PrefixMatch;
 
     let env = TestEnv::open();
     let r1 = env.connect([0xB1; 16], [0xB2; 32], "PrimaryRadio", 4);

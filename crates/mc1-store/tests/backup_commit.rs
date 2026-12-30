@@ -678,6 +678,16 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     }
                 }
             }
+            if let Some(Value::Array(paths)) = exp_snap.get_mut("savedTracePaths") {
+                for p in paths.iter_mut() {
+                    if let Some(cd) = p
+                        .get_mut("createdDate")
+                        .and_then(|v| v.as_f64().filter(|f| f.fract() != 0.0).map(|f| (v, f)))
+                    {
+                        *cd.0 = Value::from((cd.1 * 1_000.0).round() / 1_000.0);
+                    }
+                }
+            }
             for tbl in BackupModelKind::ALL.map(BackupModelKind::as_str) {
                 assert_eq!(
                     actual_snap[tbl], exp_snap[tbl],
@@ -741,13 +751,21 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     .unwrap()
                     .unwrap();
                 let secret_16: [u8; 16] = ch.secret.as_slice().try_into().unwrap();
+                let expected_base_dk = mc1_codecs::channel_datagram_dedup_key(
+                    &secret_16,
+                    mc1_codecs::media::MESH_SEQ_APP_DATA_TYPE,
+                    sq_b.media_blob.as_deref().unwrap(),
+                );
+                assert_eq!(
+                    sq_a.deduplication_key.as_deref(),
+                    Some(expected_base_dk.as_str())
+                );
                 assert_eq!(
                     sq_b.deduplication_key.as_deref(),
                     Some(
-                        mc1_codecs::channel_datagram_dedup_key(
-                            &secret_16,
-                            mc1_codecs::media::MESH_SEQ_APP_DATA_TYPE,
-                            sq_b.media_blob.as_deref().unwrap(),
+                        format!(
+                            "{expected_base_dk}#{}",
+                            mc1_codecs::format_uuid_upper(&sq_b_id)
                         )
                         .as_str()
                     )
@@ -914,7 +932,7 @@ fn commit_preserves_local_max_channels_and_deduplicates_staged_discovered_nodes_
         .find(|n| n.public_key == pk_dup)
         .expect("deduplicated node inserted");
     assert_eq!(dup_row.name, "DupNewer");
-    assert_eq!(dup_row.last_heard, 200.0);
+    assert_eq!(dup_row.last_heard_ms, 200_000);
     let distinct_row = all_nodes
         .iter()
         .find(|n| n.public_key == pk_distinct)
@@ -1006,6 +1024,38 @@ fn outgoing_identical_path_repeats_without_rx_log_survive_commit_while_incoming_
         store.fetch_message(inc_id).unwrap().unwrap().heard_repeats,
         1
     );
+
+    let dangling_rx_env = env_with(&[
+        ("devices", vec![dev_json(&rid_s, 0x80, 8)]),
+        (
+            "messageRepeats",
+            vec![json!({
+                "id": ustr(83, 5), "messageID": inc_s, "receivedAt": 1_700_000_106.0,
+                "pathNodes": b64(&[0xCC]), "pathLength": 1, "snr": 5.0, "rssi": -65,
+                "rxLogEntryID": ustr(84, 99)
+            })],
+        ),
+    ]);
+    let dangling_res = commit_staged_backup(
+        &store,
+        stage_env(&dangling_rx_env, tmp.path()),
+        1_700_000_201,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        dangling_res.counts[&BackupModelKind::MessageRepeats].inserted,
+        1
+    );
+    let inc_repeats = store.fetch_message_repeats(inc_id).unwrap();
+    assert_eq!(inc_repeats.len(), 2);
+    let nulled_rx_rep = inc_repeats
+        .iter()
+        .find(|r| r.path_nodes == vec![0xCC])
+        .expect("dangling rx_log_entry_id repeat inserted with nulled FK");
+    assert_eq!(nulled_rx_rep.rx_log_entry_id, None);
+    assert_eq!(nulled_rx_rep.received_at_ms, 1_700_000_106_000);
 }
 
 #[test]
@@ -1274,8 +1324,12 @@ fn commit_distinguishes_corrupt_main_db_from_invalid_staging_blobs() {
     let env = env_with(&[("devices", vec![dev_json(&rid_s, 0x31, 8)])]);
     commit_staged_backup(&store, stage_env(&env, tmp.path()), 1_000, None, &cancel).unwrap();
     store
-        .with_write_tx(|tx| {
-            tx.execute("UPDATE radios SET public_key = X'010203';", [])?;
+        .with_write(|conn| {
+            conn.execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 UPDATE radios SET public_key = X'010203';
+                 PRAGMA ignore_check_constraints = OFF;",
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1631,16 +1685,16 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
     );
 
     assert_eq!(
-        store.fetch_contacts_without_avatars(rid).unwrap()[0].last_message_date,
-        Some(100.0)
+        store.fetch_contacts_without_avatars(rid).unwrap()[0].last_message_date_ms,
+        Some(100_000)
     );
     assert_eq!(
         store
             .fetch_channel_by_secret(rid, &[0x22; 16])
             .unwrap()
             .unwrap()
-            .last_message_date,
-        Some(100.0)
+            .last_message_date_ms,
+        Some(100_000)
     );
     let out_of_range = store
         .fetch_channel_by_secret(rid, &[0x99; 16])
@@ -1648,8 +1702,8 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
         .expect("out-of-range channel imported as unslotted catalog entry");
     assert_eq!(out_of_range.slot_index, None);
     assert_eq!(
-        store.fetch_room_memberships(rid).unwrap()[0].last_message_date,
-        Some(100.0)
+        store.fetch_room_memberships(rid).unwrap()[0].last_message_date_ms,
+        Some(100_000)
     );
 
     let third_env = env_with(&[
@@ -1724,20 +1778,20 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
     assert_eq!(third.counts[&BackupModelKind::Messages].inserted, 2);
     assert_eq!(third.counts[&BackupModelKind::RoomMessages].inserted, 1);
     assert_eq!(
-        store.fetch_contacts_without_avatars(rid).unwrap()[0].last_message_date,
-        Some(250.0)
+        store.fetch_contacts_without_avatars(rid).unwrap()[0].last_message_date_ms,
+        Some(250_000)
     );
     assert_eq!(
         store
             .fetch_channel_by_secret(rid, &[0x22; 16])
             .unwrap()
             .unwrap()
-            .last_message_date,
-        Some(260.0)
+            .last_message_date_ms,
+        Some(260_000)
     );
     assert_eq!(
-        store.fetch_room_memberships(rid).unwrap()[0].last_message_date,
-        Some(270.0)
+        store.fetch_room_memberships(rid).unwrap()[0].last_message_date_ms,
+        Some(270_000)
     );
 }
 
@@ -2501,7 +2555,7 @@ fn export_stage_commit_roundtrips_explicit_transport_raw_value_and_legacy_fallba
         Some(media_ch_id),
         "im3:g/5WjAL`NA",
         1_700_000_120,
-        1_700_000_120.0,
+        1_700_000_120_000,
         0,
         mc1_store::backup::dto::MessageStatus::Received,
     );
@@ -2516,7 +2570,7 @@ fn export_stage_commit_roundtrips_explicit_transport_raw_value_and_legacy_fallba
         Some(media_ch_id),
         "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"",
         1_700_000_121,
-        1_700_000_121.0,
+        1_700_000_121_000,
         0,
         mc1_store::backup::dto::MessageStatus::Received,
     );
@@ -2531,7 +2585,7 @@ fn export_stage_commit_roundtrips_explicit_transport_raw_value_and_legacy_fallba
         Some(media_ch_id),
         "im3:g/5WjAL`NA",
         1_700_000_122,
-        1_700_000_122.0,
+        1_700_000_122_000,
         0,
         mc1_store::backup::dto::MessageStatus::Received,
     );
@@ -2886,9 +2940,9 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
         .unwrap()
         .unwrap();
     assert_eq!(
-        imported_contact.last_message_date,
-        Some(1_700_000_150.0),
-        "contact last_message_date must use visible message sort_date, not hidden reaction row"
+        imported_contact.last_message_date_ms,
+        Some(1_700_000_150_000),
+        "contact last_message_date_ms must use visible message sort_date_ms, not hidden reaction row"
     );
 
     let imported_channel = dst
@@ -2896,9 +2950,9 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
         .unwrap()
         .unwrap();
     assert_eq!(
-        imported_channel.last_message_date,
-        Some(1_700_000_250.0),
-        "channel last_message_date must use visible message sort_date, not hidden reaction row"
+        imported_channel.last_message_date_ms,
+        Some(1_700_000_250_000),
+        "channel last_message_date_ms must use visible message sort_date_ms, not hidden reaction row"
     );
 
     assert!(dst.fetch_message(dm_reaction_id).unwrap().is_none());
@@ -2916,6 +2970,7 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
 #[test]
 fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     const DISTANT_PAST: f64 = -62_135_769_600.0;
+    const DISTANT_PAST_MS: i64 = -62_135_769_600_000;
     const VALID_IM4: &str = r#"im4:S[wr7*}F]C)qzB$geYLC[N;DH"~MdZ4^Vt6D=N7y49>]XBco_wR|x(YYqbUgg4B[^yTy3+T|eLd(wioM?ttPFlwJS,<:BIP#671iF,s/H:SK`ICjcEfRTD5I#i|b&>%uXeKNrp8U~$fCAA"#;
     const VALID_SQ1: &str = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"";
 
@@ -3109,7 +3164,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     let devices = store.fetch_devices().unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].radio_id, rid_a);
-    assert_eq!(devices[0].last_connected, DISTANT_PAST);
+    assert_eq!(devices[0].last_connected_ms, DISTANT_PAST_MS);
 
     let ch_pub = store
         .fetch_channel_by_secret(rid_a, &mc1_store::PUBLIC_CHANNEL_SECRET)
@@ -3119,10 +3174,9 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(ch_pub.secret, mc1_store::PUBLIC_CHANNEL_SECRET.to_vec());
     assert_eq!(ch_pub.kind, mc1_store::ChannelKind::Public);
     assert_eq!(ch_pub.slot_index, None);
-    assert!(ch_pub.is_enabled);
     assert_eq!(ch_pub.unread_count, 2);
     assert_eq!(ch_pub.notification_level, 2);
-    assert_eq!(ch_pub.last_message_date, Some(DISTANT_PAST));
+    assert_eq!(ch_pub.last_message_date_ms, Some(DISTANT_PAST_MS));
 
     let ch_ghost = store
         .fetch_channel_by_secret(rid_a, &[0x44; 16])
@@ -3134,7 +3188,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(ch_ghost.slot_index, None);
     assert_eq!(ch_ghost.unread_count, 5);
     assert!(ch_ghost.is_pinned);
-    assert_eq!(ch_ghost.last_message_date, Some(710.0));
+    assert_eq!(ch_ghost.last_message_date_ms, Some(710_000));
 
     let ch_overflow = store
         .fetch_channel_by_secret(rid_a, &[0xCC; 16])
@@ -3155,7 +3209,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
 
     let got_overflow_msg = store.fetch_message(overflow_msg_id).unwrap().unwrap();
     assert_eq!(got_overflow_msg.channel_id, Some(ch_overflow.id));
-    assert_eq!(got_overflow_msg.sort_date, DISTANT_PAST);
+    assert_eq!(got_overflow_msg.sort_date_ms, DISTANT_PAST_MS);
     assert_eq!(
         got_overflow_msg.deduplication_key.as_deref(),
         Some(
@@ -3183,6 +3237,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         mc1_store::backup::dto::MessagePayloadKind::McoImage
     );
     assert!(got_im4.media_blob.is_some());
+    assert!(got_im4.media_sha256.is_some());
     assert!(!got_im4.has_wire_send_time);
     assert_eq!(got_im4.sender_timestamp, Some(0));
     assert_eq!(got_im4.sender_node_name.as_deref(), Some("Alice"));
@@ -3207,6 +3262,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         mc1_store::backup::dto::MessagePayloadKind::MeshSeq
     );
     assert!(got_sq1.media_blob.is_some());
+    assert!(got_sq1.media_sha256.is_some());
     assert!(got_sq1.has_wire_send_time);
     assert_eq!(
         got_sq1.deduplication_key.as_deref(),
@@ -3261,8 +3317,8 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(got_room.unread_count, 4);
     assert_eq!(got_room.notification_level, 1);
     assert!(got_room.is_pinned);
-    assert_eq!(got_room.last_connected_date, Some(DISTANT_PAST));
-    assert_eq!(got_room.last_message_date, Some(210.0));
+    assert_eq!(got_room.last_connected_ms, Some(DISTANT_PAST_MS));
+    assert_eq!(got_room.last_message_date_ms, Some(210_000));
     assert_eq!(got_room.last_sync_timestamp, 0);
     let got_admin = store
         .fetch_remote_admin_target_by_public_key(got_room.radio_id, &got_room.public_key)
@@ -3271,7 +3327,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_ne!(got_admin.id, admin_session_id);
     assert_eq!(got_admin.role, 3);
     assert_eq!(got_admin.permission_level, 2);
-    assert_eq!(got_admin.last_connected_date, Some(DISTANT_PAST));
+    assert_eq!(got_admin.last_connected_ms, Some(DISTANT_PAST_MS));
     let got_room_msg = store
         .fetch_room_message(admin_room_msg_id)
         .unwrap()
@@ -3421,7 +3477,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
             Some(ble_a),
             &mk_info(pk_radio, "SharedRadio"),
             &caps,
-            1_700_000_050.0,
+            1_700_000_050_000,
         )
         .unwrap()
         .device;
@@ -3430,7 +3486,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
             Some(wifi_a),
             &mk_info(pk_radio, "SharedRadio"),
             &caps,
-            1_700_000_060.0,
+            1_700_000_060_000,
         )
         .unwrap();
     store_a
@@ -3442,7 +3498,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
             None,
             &mk_info(pk_local_set, "ExtraRadio"),
             &caps,
-            1_700_000_065.0,
+            1_700_000_065_000,
         )
         .unwrap()
         .device;
@@ -3519,7 +3575,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
             Some(ble_b.clone()),
             &mk_info(pk_radio, "SharedRadio"),
             &caps,
-            1_700_000_500.0,
+            1_700_000_500_000,
         )
         .unwrap()
         .device;
@@ -3531,7 +3587,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
             None,
             &mk_info(pk_local_set, "ExtraRadio"),
             &caps,
-            1_700_000_510.0,
+            1_700_000_510_000,
         )
         .unwrap()
         .device;
@@ -4157,7 +4213,7 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
             Some(ch_id),
             "target message",
             1_700_000_100,
-            1_700_000_100.0,
+            1_700_000_100_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         );
@@ -4185,11 +4241,12 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
             sender_name: sender.to_owned(),
             message_hash: "11223344".to_owned(),
             raw_text: format!("r:11223344:{emoji}"),
-            received_at: 1_700_000_120.0,
+            received_at_ms: 1_700_000_120_000,
             contact_id: None,
             radio_id: rid,
             status,
             failure_seen,
+            updated_at_ms: 0,
         };
 
     local
@@ -4232,7 +4289,7 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
             sender_name: "Me".to_owned(),
             raw_text: format!("🚀@[Alice]\n{target_hash}"),
             timestamp: 1_700_000_130,
-            created_at: 1_700_000_130.0,
+            created_at_ms: 1_700_000_130_000,
         })
         .unwrap()
         .expect("admit local outgoing pending reaction");
@@ -4467,7 +4524,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
             Some(ch_id),
             &text,
             ts,
-            f64::from(ts),
+            i64::from(ts) * 1_000,
             0,
             MessageStatus::Received,
         );
@@ -4495,7 +4552,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
             author_name: None,
             text: format!("bulk-room-entry-{i:04}"),
             timestamp: ts,
-            created_at: f64::from(ts),
+            created_at_ms: i64::from(ts) * 1_000,
             deduplication_key: format!("bulk-rm-{i}"),
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
             ack_code: None,
@@ -4504,6 +4561,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
             max_retry_attempts: 0,
             failure_seen: false,
             has_inline_media: false,
+            updated_at_ms: 0,
         };
         assert!(src.insert_outgoing_room_message(&rm).unwrap());
     }
@@ -4579,7 +4637,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         Some(dst_ch),
         "post-rebuild-live-trigger-msg",
         1_700_200_000,
-        1_700_200_000.0,
+        1_700_200_000_000,
         0,
         MessageStatus::Received,
     );
@@ -4607,7 +4665,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
             author_name: None,
             text: "post-rebuild-live-trigger-room".to_owned(),
             timestamp: 1_700_200_001,
-            created_at: 1_700_200_001.0,
+            created_at_ms: 1_700_200_001_000,
             deduplication_key: "post-rm-live".to_owned(),
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
             ack_code: None,
@@ -4616,6 +4674,7 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
             max_retry_attempts: 0,
             failure_seen: false,
             has_inline_media: false,
+            updated_at_ms: 0,
         })
         .unwrap()
     );
@@ -4736,6 +4795,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap();
     for i in 0u32..10 {
         let ts = 1_700_010_000 + i * 10;
+        let ts_ms = i64::from(ts) * 1_000;
         let dm_id = helpers::uid(221, i as u16);
         let mut dm = common::persistence_seeds::make_msg(
             dm_id,
@@ -4744,7 +4804,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             None,
             &format!("local-dm-read-{i}"),
             ts,
-            f64::from(ts),
+            ts_ms,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         );
@@ -4763,7 +4823,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             Some(loc_ch_id),
             &format!("local-ch-read-{i}"),
             ts,
-            f64::from(ts),
+            ts_ms,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         );
@@ -4782,7 +4842,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                         prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
                     },
                     author_name: Some("Carol".to_owned()),
-                    created_at: f64::from(ts),
+                    created_at_ms: ts_ms,
                     deduplication_key: format!("loc-rm-read-{i}"),
                     failure_seen: false,
                     has_inline_media: false,
@@ -4794,6 +4854,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                     status: RoomMessageStatus::Received,
                     text: format!("local-rm-read-{i}"),
                     timestamp: ts,
+                    updated_at_ms: 0,
                 },
                 rid,
                 false,
@@ -4815,7 +4876,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         None,
         "local-dm-unread",
         1_700_020_000,
-        1_700_020_000.0,
+        1_700_020_000_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -4834,7 +4895,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         Some(loc_ch_id),
         "local-ch-unread",
         1_700_020_000,
-        1_700_020_000.0,
+        1_700_020_000_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -4858,7 +4919,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                     prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
                 },
                 author_name: Some("Carol".to_owned()),
-                created_at: 1_700_020_000.0,
+                created_at_ms: 1_700_020_000_000,
                 deduplication_key: "loc-rm-unread".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
@@ -4870,6 +4931,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                 status: RoomMessageStatus::Received,
                 text: "local-rm-unread".to_owned(),
                 timestamp: 1_700_020_000,
+                updated_at_ms: 0,
             },
             rid,
             true,
@@ -4880,7 +4942,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     let pre_merge_high_water: i64 = local
         .with_read(|conn| {
             Ok(conn.query_row(
-                "SELECT high_water FROM admitted_seq_counter WHERE singleton = 1;",
+                "SELECT high_water FROM local_admitted_seq_counter WHERE singleton = 1;",
                 [],
                 |r| r.get(0),
             )?)
@@ -4897,6 +4959,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap();
     for i in 0u32..50 {
         let ts = 1_700_001_000 + i * 10;
+        let ts_ms = i64::from(ts) * 1_000;
         let dm_id = helpers::uid(224, i as u16);
         let mut dm = common::persistence_seeds::make_msg(
             dm_id,
@@ -4905,7 +4968,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             None,
             &format!("backup-dm-old-{i:02}"),
             ts,
-            f64::from(ts),
+            ts_ms,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         );
@@ -4925,7 +4988,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             Some(src_ch_id),
             &format!("backup-ch-old-{i:02}"),
             ts,
-            f64::from(ts),
+            ts_ms,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         );
@@ -4945,7 +5008,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                         prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
                     },
                     author_name: Some("Carol".to_owned()),
-                    created_at: f64::from(ts),
+                    created_at_ms: ts_ms,
                     deduplication_key: format!("bak-rm-old-{i:02}"),
                     failure_seen: false,
                     has_inline_media: false,
@@ -4957,6 +5020,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                     status: RoomMessageStatus::Received,
                     text: format!("backup-rm-old-{i:02}"),
                     timestamp: ts,
+                    updated_at_ms: 0,
                 },
                 rid,
                 false,
@@ -5000,7 +5064,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             Some(burst_ch_id),
             &format!("burst-{i}"),
             1_700_050_000,
-            1_700_050_000.0,
+            1_700_050_000_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         );
@@ -5022,12 +5086,12 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         })
         .unwrap();
     let skew_entries = [
-        (helpers::uid(228, 1), 1_700_062_000u32, 1_700_060_001.0),
-        (helpers::uid(228, 2), 1_700_061_000u32, 1_700_060_002.0),
-        (helpers::uid(228, 3), 1_700_061_500u32, 1_700_060_003.0),
-        (helpers::uid(228, 4), 1_700_063_000u32, 1_700_060_004.0),
+        (helpers::uid(228, 1), 1_700_062_000u32, 1_700_060_001_000i64),
+        (helpers::uid(228, 2), 1_700_061_000u32, 1_700_060_002_000i64),
+        (helpers::uid(228, 3), 1_700_061_500u32, 1_700_060_003_000i64),
+        (helpers::uid(228, 4), 1_700_063_000u32, 1_700_060_004_000i64),
     ];
-    for (idx, &(rm_id, ts, created_at)) in skew_entries.iter().enumerate() {
+    for (idx, &(rm_id, ts, created_at_ms)) in skew_entries.iter().enumerate() {
         backup_src
             .insert_received_room_post_with_rules(
                 &RoomMessageDto {
@@ -5037,7 +5101,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                         prefix: Some([0x55, 0x66, 0x77, 0x88]),
                     },
                     author_name: Some("Skew".to_owned()),
-                    created_at,
+                    created_at_ms,
                     deduplication_key: format!("skew-{idx}"),
                     failure_seen: false,
                     has_inline_media: false,
@@ -5049,6 +5113,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                     status: RoomMessageStatus::Received,
                     text: format!("skew-{ts}"),
                     timestamp: ts,
+                    updated_at_ms: 0,
                 },
                 rid,
                 idx == 3,
@@ -5075,6 +5140,8 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     .unwrap();
     commit_staged_backup(&local, staged, 1_750_000_010, None, &cancel).unwrap();
 
+    let expected_local_read_sort_ms = 1_700_010_090_000;
+
     // Verify DM (messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let dm_after = local
         .fetch_contact_without_avatar_by_id(loc_cid)
@@ -5082,23 +5149,26 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap();
     assert_eq!(dm_after.unread_count, 1);
     assert_eq!(dm_after.unread_mention_count, 1);
-    let dm_wm = dm_after
-        .last_read_watermark
-        .expect("DM watermark derived after merge");
-    assert!(dm_wm > pre_merge_high_water);
-    let mut prev_seq = pre_merge_high_water;
-    for mid in bak_dm_ids.iter().chain(loc_dm_read_ids.iter()) {
-        let seq = local.fetch_message(*mid).unwrap().unwrap().admitted_seq;
-        assert!(seq > prev_seq && seq <= dm_wm);
-        prev_seq = seq;
+    let dm_wm = (
+        dm_after
+            .last_read_sort_date_ms
+            .expect("DM sort_date_ms watermark after merge"),
+        dm_after
+            .last_read_message_id
+            .expect("DM message_id watermark after merge"),
+    );
+    assert_eq!(dm_wm, (expected_local_read_sort_ms, loc_dm_read_ids[9]));
+    for &mid in &bak_dm_ids {
+        let msg = local.fetch_message(mid).unwrap().unwrap();
+        assert!(msg.admitted_seq > pre_merge_high_water);
+        assert!((msg.sort_date_ms, msg.id) <= dm_wm);
     }
-    assert_eq!(prev_seq, dm_wm);
-    let dm_unread_seq = local
-        .fetch_message(loc_dm_unread_id)
-        .unwrap()
-        .unwrap()
-        .admitted_seq;
-    assert!(dm_unread_seq > dm_wm);
+    for &mid in &loc_dm_read_ids {
+        let msg = local.fetch_message(mid).unwrap().unwrap();
+        assert!((msg.sort_date_ms, msg.id) <= dm_wm);
+    }
+    let dm_unread_msg = local.fetch_message(loc_dm_unread_id).unwrap().unwrap();
+    assert!((dm_unread_msg.sort_date_ms, dm_unread_msg.id) > dm_wm);
     assert_eq!(
         local
             .newest_unread_incoming_message(loc_cid)
@@ -5111,23 +5181,26 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     let ch_after = local.fetch_channel_by_id(loc_ch_id).unwrap().unwrap();
     assert_eq!(ch_after.unread_count, 1);
     assert_eq!(ch_after.unread_mention_count, 1);
-    let ch_wm = ch_after
-        .last_read_watermark
-        .expect("channel watermark derived after merge");
-    assert!(ch_wm > pre_merge_high_water);
-    let mut prev_ch_seq = 0;
-    for mid in bak_ch_ids.iter().chain(loc_ch_read_ids.iter()) {
-        let seq = local.fetch_message(*mid).unwrap().unwrap().admitted_seq;
-        assert!(seq > pre_merge_high_water && seq > prev_ch_seq && seq <= ch_wm);
-        prev_ch_seq = seq;
+    let ch_wm = (
+        ch_after
+            .last_read_sort_date_ms
+            .expect("channel sort_date_ms watermark after merge"),
+        ch_after
+            .last_read_message_id
+            .expect("channel message_id watermark after merge"),
+    );
+    assert_eq!(ch_wm, (expected_local_read_sort_ms, loc_ch_read_ids[9]));
+    for &mid in &bak_ch_ids {
+        let msg = local.fetch_message(mid).unwrap().unwrap();
+        assert!(msg.admitted_seq > pre_merge_high_water);
+        assert!((msg.sort_date_ms, msg.id) <= ch_wm);
     }
-    assert_eq!(prev_ch_seq, ch_wm);
-    let ch_unread_seq = local
-        .fetch_message(loc_ch_unread_id)
-        .unwrap()
-        .unwrap()
-        .admitted_seq;
-    assert!(ch_unread_seq > ch_wm);
+    for &mid in &loc_ch_read_ids {
+        let msg = local.fetch_message(mid).unwrap().unwrap();
+        assert!((msg.sort_date_ms, msg.id) <= ch_wm);
+    }
+    let ch_unread_msg = local.fetch_message(loc_ch_unread_id).unwrap().unwrap();
+    assert!((ch_unread_msg.sort_date_ms, ch_unread_msg.id) > ch_wm);
 
     // Verify Room (room_messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let room_after = local
@@ -5135,27 +5208,26 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap()
         .unwrap();
     assert_eq!(room_after.unread_count, 1);
-    let rm_wm = room_after
-        .last_read_watermark
-        .expect("room watermark derived after merge");
-    assert!(rm_wm > pre_merge_high_water);
-    let mut prev_rm_seq = 0;
-    for rmid in bak_rm_ids.iter().chain(loc_rm_read_ids.iter()) {
-        let seq = local
-            .fetch_room_message(*rmid)
-            .unwrap()
-            .unwrap()
-            .admitted_seq;
-        assert!(seq > pre_merge_high_water && seq > prev_rm_seq && seq <= rm_wm);
-        prev_rm_seq = seq;
+    let rm_wm = (
+        room_after
+            .last_read_sort_date_ms
+            .expect("room sort_date_ms watermark after merge"),
+        room_after
+            .last_read_message_id
+            .expect("room message_id watermark after merge"),
+    );
+    assert_eq!(rm_wm, (expected_local_read_sort_ms, loc_rm_read_ids[9]));
+    for &rmid in &bak_rm_ids {
+        let rm = local.fetch_room_message(rmid).unwrap().unwrap();
+        assert!(rm.admitted_seq > pre_merge_high_water);
+        assert!((i64::from(rm.timestamp) * 1_000, rm.id) <= rm_wm);
     }
-    assert_eq!(prev_rm_seq, rm_wm);
-    let rm_unread_seq = local
-        .fetch_room_message(loc_rm_unread_id)
-        .unwrap()
-        .unwrap()
-        .admitted_seq;
-    assert!(rm_unread_seq > rm_wm);
+    for &rmid in &loc_rm_read_ids {
+        let rm = local.fetch_room_message(rmid).unwrap().unwrap();
+        assert!((i64::from(rm.timestamp) * 1_000, rm.id) <= rm_wm);
+    }
+    let rm_unread_msg = local.fetch_room_message(loc_rm_unread_id).unwrap().unwrap();
+    assert!((i64::from(rm_unread_msg.timestamp) * 1_000, rm_unread_msg.id) > rm_wm);
 
     // Verify same-second burst channel (newly created from backup).
     let burst_ch = local
@@ -5163,16 +5235,33 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap()
         .unwrap();
     assert_eq!(burst_ch.unread_count, 2);
-    let burst_wm = burst_ch
-        .last_read_watermark
-        .expect("burst channel watermark derived");
-    let burst_seqs: Vec<i64> = burst_ids
+    let burst_wm = (
+        burst_ch
+            .last_read_sort_date_ms
+            .expect("burst channel sort_date_ms watermark derived"),
+        burst_ch
+            .last_read_message_id
+            .expect("burst channel message_id watermark derived"),
+    );
+    let burst_msgs: Vec<_> = burst_ids
         .iter()
-        .map(|id| local.fetch_message(*id).unwrap().unwrap().admitted_seq)
+        .map(|id| local.fetch_message(*id).unwrap().unwrap())
         .collect();
-    assert!(burst_seqs.windows(2).all(|w| w[0] < w[1]));
-    assert_eq!(burst_wm, burst_seqs[2]);
-    assert!(burst_seqs[3] > burst_wm && burst_seqs[4] > burst_wm);
+    assert!(
+        burst_msgs
+            .windows(2)
+            .all(|w| w[0].admitted_seq < w[1].admitted_seq)
+    );
+    assert!(
+        burst_msgs
+            .windows(2)
+            .all(|w| (w[0].sort_date_ms, w[0].id) < (w[1].sort_date_ms, w[1].id))
+    );
+    assert_eq!(burst_wm, (burst_msgs[2].sort_date_ms, burst_msgs[2].id));
+    assert!(
+        (burst_msgs[3].sort_date_ms, burst_msgs[3].id) > burst_wm
+            && (burst_msgs[4].sort_date_ms, burst_msgs[4].id) > burst_wm
+    );
 
     // Verify skewed-timestamp room (newly created from backup): ordered by timestamp (1000 < 1500 < 2000 < 3000).
     let skew_after = local
@@ -5180,35 +5269,41 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap()
         .unwrap();
     assert_eq!(skew_after.unread_count, 1);
-    let seq_1000 = local
+    let rm_1000 = local
         .fetch_room_message(helpers::uid(228, 2))
         .unwrap()
-        .unwrap()
-        .admitted_seq;
-    let seq_1500 = local
+        .unwrap();
+    let rm_1500 = local
         .fetch_room_message(helpers::uid(228, 3))
         .unwrap()
-        .unwrap()
-        .admitted_seq;
-    let seq_2000 = local
+        .unwrap();
+    let rm_2000 = local
         .fetch_room_message(helpers::uid(228, 1))
         .unwrap()
-        .unwrap()
-        .admitted_seq;
-    let seq_3000 = local
+        .unwrap();
+    let rm_3000 = local
         .fetch_room_message(helpers::uid(228, 4))
         .unwrap()
-        .unwrap()
-        .admitted_seq;
-    assert!(seq_1000 < seq_1500 && seq_1500 < seq_2000 && seq_2000 < seq_3000);
-    assert_eq!(skew_after.last_read_watermark, Some(seq_2000));
+        .unwrap();
+    assert!(
+        rm_1000.admitted_seq < rm_1500.admitted_seq
+            && rm_1500.admitted_seq < rm_2000.admitted_seq
+            && rm_2000.admitted_seq < rm_3000.admitted_seq
+    );
+    assert_eq!(
+        (
+            skew_after.last_read_sort_date_ms,
+            skew_after.last_read_message_id,
+        ),
+        (Some(i64::from(rm_2000.timestamp) * 1_000), Some(rm_2000.id))
+    );
 
     // Counter high_water must be >= all admitted_seq values across messages & room_messages.
     let (high_water, max_msg_seq, max_rm_seq): (i64, i64, i64) = local
         .with_read(|conn| {
             Ok((
                 conn.query_row(
-                    "SELECT high_water FROM admitted_seq_counter WHERE singleton = 1;",
+                    "SELECT high_water FROM local_admitted_seq_counter WHERE singleton = 1;",
                     [],
                     |r| r.get(0),
                 )?,
@@ -5235,7 +5330,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
     let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
     let rid = helpers::uid(240, 1);
     let pk = [0xAB; 32];
-    let ts = 1_750_100_000.0;
+    let ts_ms: i64 = 1_750_100_000_000;
 
     src.save_device(&make_device(
         rid,
@@ -5295,7 +5390,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
             Some(&tel_entries),
             Some(&nb_entries),
             Some((37.7749, -122.4194, Some(42.5))),
-            ts,
+            ts_ms,
         )
         .unwrap();
     assert_eq!(written.len(), 4);
@@ -5340,7 +5435,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
     let s_status = by_kind(SnapshotSampleKind::Status);
     assert_eq!(
         (
-            s_status.timestamp,
+            s_status.timestamp_ms,
             s_status.battery_millivolts,
             s_status.uptime_seconds,
             s_status.last_snr,
@@ -5351,7 +5446,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
             s_status.latitude
         ),
         (
-            ts,
+            ts_ms,
             Some(4_010),
             Some(86_400),
             Some(6.25),
@@ -5363,7 +5458,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
         )
     );
     let s_tel = by_kind(SnapshotSampleKind::Telemetry);
-    assert_eq!(s_tel.timestamp, ts);
+    assert_eq!(s_tel.timestamp_ms, ts_ms);
     assert_eq!(s_tel.battery_millivolts, Some(3_940));
     assert_eq!(
         s_tel.telemetry_entries.as_deref(),
@@ -5371,7 +5466,7 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
     );
     assert_eq!(s_tel.latitude, None);
     let s_nb = by_kind(SnapshotSampleKind::Neighbors);
-    assert_eq!(s_nb.timestamp, ts);
+    assert_eq!(s_nb.timestamp_ms, ts_ms);
     assert_eq!(
         s_nb.neighbor_snapshots.as_deref(),
         Some(nb_entries.as_slice())
@@ -5379,13 +5474,13 @@ fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_r
     let s_loc = by_kind(SnapshotSampleKind::LocationFix);
     assert_eq!(
         (
-            s_loc.timestamp,
+            s_loc.timestamp_ms,
             s_loc.latitude,
             s_loc.longitude,
             s_loc.altitude,
             s_loc.battery_millivolts
         ),
-        (ts, Some(37.7749), Some(-122.4194), Some(42.5), None)
+        (ts_ms, Some(37.7749), Some(-122.4194), Some(42.5), None)
     );
 
     let staged_dup = stage_backup_reader_with_limits(

@@ -629,6 +629,7 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     use base64::engine::general_purpose::STANDARD as B64;
 
     const DISTANT_PAST: f64 = -62_135_769_600.0;
+    const DISTANT_PAST_MS: i64 = -62_135_769_600_000;
     const VALID_IM4: &str = r#"im4:S[wr7*}F]C)qzB$geYLC[N;DH"~MdZ4^Vt6D=N7y49>]XBco_wR|x(YYqbUgg4B[^yTy3+T|eLd(wioM?ttPFlwJS,<:BIP#671iF,s/H:SK`ICjcEfRTD5I#i|b&>%uXeKNrp8U~$fCAA"#;
     const VALID_SQ1: &str = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"";
 
@@ -812,22 +813,22 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     let conn = Connection::open(staged.staging_path().unwrap()).unwrap();
 
     assert_eq!(
-        conn.query_row::<f64, _, _>(
-            "SELECT last_connected FROM devices WHERE node_name = 'GhostA'",
+        conn.query_row::<i64, _, _>(
+            "SELECT last_connected_ms FROM devices WHERE node_name = 'GhostA'",
             [],
             |r| r.get(0)
         )
         .unwrap(),
-        DISTANT_PAST
+        DISTANT_PAST_MS
     );
     assert_eq!(
-        conn.query_row::<(String, Vec<u8>, i64, i64, Option<f64>), _, _>(
-            "SELECT name, secret, is_enabled, notification_level, last_message_date FROM channels WHERE legacy_channel_index = 0",
+        conn.query_row::<(String, Vec<u8>, i64, i64, Option<i64>), _, _>(
+            "SELECT name, secret, is_enabled, notification_level, last_message_date_ms FROM channels WHERE legacy_channel_index = 0",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         )
         .unwrap(),
-        ("Public".to_owned(), vec![0u8; 16], 1, 2, Some(DISTANT_PAST))
+        ("Public".to_owned(), vec![0u8; 16], 1, 2, Some(DISTANT_PAST_MS))
     );
     assert_eq!(
         conn.query_row::<(String, Vec<u8>, i64), _, _>(
@@ -849,22 +850,22 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     );
 
     assert_eq!(
-        conn.query_row::<(Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, f64, i64), _, _>(
-            "SELECT contact_id, channel_id, legacy_channel_index, sort_date, transport_raw_value FROM messages WHERE text = 'orphan slot msg'",
+        conn.query_row::<(Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, i64, i64), _, _>(
+            "SELECT contact_id, channel_id, legacy_channel_index, sort_date_ms, transport_raw_value FROM messages WHERE text = 'orphan slot msg'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         )
         .unwrap(),
-        (None, None, Some(5), 100.0, 0)
+        (None, None, Some(5), 100_000, 0)
     );
     assert_eq!(
-        conn.query_row::<f64, _, _>(
-            "SELECT sort_date FROM messages WHERE text = 'overflow msg'",
+        conn.query_row::<i64, _, _>(
+            "SELECT sort_date_ms FROM messages WHERE text = 'overflow msg'",
             [],
             |r| r.get(0)
         )
         .unwrap(),
-        DISTANT_PAST
+        DISTANT_PAST_MS
     );
     assert_eq!(
         conn.query_row::<(String, i64, String, bool, bool, bool, Option<String>, Option<String>), _, _>(
@@ -903,22 +904,22 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     }
 
     assert_eq!(
-        conn.query_row::<(i64, i64, i64, Option<f64>, bool), _, _>(
-            "SELECT permission_level_raw_value, unread_count, notification_level, last_connected_date, is_pinned FROM room_memberships LIMIT 1",
+        conn.query_row::<(i64, i64, i64, Option<i64>, bool), _, _>(
+            "SELECT permission_level_raw_value, unread_count, notification_level, last_connected_ms, is_pinned FROM room_memberships LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         )
         .unwrap(),
-        (2, 4, 2, Some(DISTANT_PAST), true)
+        (2, 4, 2, Some(DISTANT_PAST_MS), true)
     );
     assert_eq!(
-        conn.query_row::<(i64, i64, Option<f64>, String), _, _>(
-            "SELECT role_raw_value, permission_level_raw_value, last_connected_date, name FROM remote_admin_targets LIMIT 1",
+        conn.query_row::<(i64, i64, Option<i64>, String), _, _>(
+            "SELECT role_raw_value, permission_level_raw_value, last_connected_ms, name FROM remote_admin_targets LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         )
         .unwrap(),
-        (3, 2, Some(DISTANT_PAST), "AdminRoom".to_owned())
+        (3, 2, Some(DISTANT_PAST_MS), "AdminRoom".to_owned())
     );
 
     let mut neg_notif_ch = v1_dirty.clone();
@@ -1082,7 +1083,7 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
         channel_id: Some([0x22; 16]),
         contact_id: None,
         contains_self_mention: false,
-        created_at: 1_750_000_000.0,
+        created_at_ms: 1_750_000_000_000,
         deduplication_key: Some("internal-sha256-never-exported".to_owned()),
         direction: 0,
         failure_seen: false,
@@ -1097,6 +1098,7 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
         link_preview_url: None,
         max_retry_attempts: 0,
         media_blob: Some(vec![0x01, 0x02, 0x03, 0x04]),
+        media_sha256: None,
         mention_seen: false,
         path_length: 0,
         path_nodes: None,
@@ -1115,13 +1117,14 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
         sender_node_name: Some("Alice".to_owned()),
         sender_timestamp: Some(0),
         snr: None,
-        sort_date: 1_750_000_000.0,
+        sort_date_ms: 1_750_000_000_000,
         status: MessageStatus::Received,
         text: "im4:ABCD".to_owned(),
         text_type: 0,
         timestamp: 1_750_000_000,
         timestamp_corrected: false,
         transport_raw_value: Some(1),
+        updated_at_ms: 0,
     };
 
     let v3_json = serde_json::to_value(&msg).unwrap();
@@ -1137,9 +1140,13 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
     let decoded: MessageDto = serde_json::from_value(v3_json).unwrap();
     assert_eq!(decoded.deduplication_key, None);
     assert_eq!(decoded.admitted_seq, 0);
+    assert_eq!(decoded.created_at_ms, 1_750_000_000_000);
+    assert_eq!(decoded.sort_date_ms, 1_750_000_000_000);
     assert_eq!(decoded.status, MessageStatus::Received);
     assert_eq!(decoded.payload_kind, MessagePayloadKind::McoImage);
     assert_eq!(decoded.media_blob, Some(vec![0x01, 0x02, 0x03, 0x04]));
+    assert_eq!(decoded.media_sha256, None);
+    assert_eq!(decoded.updated_at_ms, 0);
     assert!(!decoded.has_wire_send_time);
 
     let legacy_rx_json = json!({
@@ -1153,6 +1160,7 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
         "receivedAt": 1_750_000_001.0
     });
     let legacy_rx: ReactionDto = serde_json::from_value(legacy_rx_json).unwrap();
+    assert_eq!(legacy_rx.received_at_ms, 1_750_000_001_000);
     assert_eq!(legacy_rx.status, ReactionStatus::Incoming);
     assert!(!legacy_rx.failure_seen);
 }

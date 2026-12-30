@@ -260,7 +260,7 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
         MESSAGE_DIRECTION_OUTGOING,
         MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
     );
-    old_msg.created_at = f64::from(old_sent_ts);
+    old_msg.created_at_ms = i64::from(old_sent_ts) * 1_000;
     store.save_message(&old_msg).unwrap();
     for i in 1..520u32 {
         let mut m = make_test_message_dto(
@@ -273,7 +273,7 @@ fn rx_log_ingest_decodes_directly_batch_redecrypts_on_channel_secret_and_keeps_r
             MESSAGE_DIRECTION_OUTGOING,
             MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
         );
-        m.created_at = f64::from(FIXED_EPOCH + 1 + i);
+        m.created_at_ms = i64::from(FIXED_EPOCH + 1 + i) * 1_000;
         store.save_message(&m).unwrap();
     }
 
@@ -522,7 +522,7 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
     let rid = e.active().unwrap().radio_id().unwrap();
 
     let _ = store
-        .batch_upsert_discovered_nodes(rid.0, &[(&alice, f64::from(FIXED_EPOCH))])
+        .batch_upsert_discovered_nodes(rid.0, &[(&alice, i64::from(FIXED_EPOCH) * 1_000)])
         .unwrap();
     let valid_adv_payload = sign_advert(&alice_expanded, FIXED_EPOCH, b"Alice");
     let adv_hdr =

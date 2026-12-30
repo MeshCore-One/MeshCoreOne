@@ -7,15 +7,18 @@ use mc1_app::{
 };
 use mc1_codecs::{ChannelId, PublicKey, RadioId};
 use mc1_store::backup::dto::{
-    BlockedChannelSenderDto, BluetoothAddress, DeviceDto, RadioEndpoint, TelemetrySnapshotEntryDto,
-    TracePathRunDto,
+    BlockedChannelSenderDto, BluetoothAddress, RadioEndpoint, TelemetrySnapshotEntryDto,
+    TracePathRunDto as StoreTracePathRunDto,
 };
+use mc1_store::codec::uuid_v5::secs_f64_to_ms;
 use mc1_store::db::SqliteStore;
 use mc1_store::store::message_search::SearchConversationKind;
 use mc1_store::store::{
-    BlockTransition, DebugLogEntryDto, FloodScope, LinkPreviewDataDto, TextRule, TextRulesKey,
-    TextRulesKind, TextRulesPreference, TextRulesSelection, TraceHashWidth,
+    BlockTransition, DebugLogEntryDto as StoreDebugLogEntryDto, FloodScope,
+    LinkPreviewDataDto as StoreLinkPreviewDataDto, TextRule, TextRulesKey, TextRulesKind,
+    TextRulesPreference, TextRulesSelection, TraceHashWidth,
 };
+use mc1_store::uniffi_legacy::{DebugLogEntryDto, DeviceDto, LinkPreviewDataDto, TracePathRunDto};
 use tracing::Level;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
@@ -481,7 +484,8 @@ pub(crate) fn execute_pure_store_mutation(
             image_data,
             updated_at,
         } => {
-            store.update_contact_avatar(contact_id, image_data.as_deref(), updated_at)?;
+            let updated_at_ms = secs_f64_to_ms(updated_at, "updated_at")?;
+            store.update_contact_avatar(contact_id, image_data.as_deref(), updated_at_ms)?;
             CONTACT
         }
         M::ClearDiscoveredNodes { radio_id } => {
@@ -520,7 +524,11 @@ pub(crate) fn execute_pure_store_mutation(
             created_date,
             initial_run,
         } => {
-            let r = initial_run.as_ref();
+            let created_at_ms = secs_f64_to_ms(created_date, "created_date")?;
+            let run = initial_run
+                .map(StoreTracePathRunDto::try_from)
+                .transpose()?;
+            let r = run.as_ref();
             let _ = match id {
                 Some(eid) => store.create_saved_trace_path_with_id(
                     eid,
@@ -529,7 +537,7 @@ pub(crate) fn execute_pure_store_mutation(
                     &path_bytes,
                     hash_width,
                     is_auto_return,
-                    created_date,
+                    created_at_ms,
                     r,
                 )?,
                 None => store.create_saved_trace_path(
@@ -538,13 +546,14 @@ pub(crate) fn execute_pure_store_mutation(
                     &path_bytes,
                     hash_width,
                     is_auto_return,
-                    created_date,
+                    created_at_ms,
                     r,
                 )?,
             };
             SET
         }
         M::AppendTracePathRun { saved_path_id, run } => {
+            let run = StoreTracePathRunDto::try_from(run)?;
             store.append_trace_path_run(saved_path_id, &run)?;
             SET
         }
@@ -597,6 +606,7 @@ pub(crate) fn execute_pure_store_mutation(
             RX
         }
         M::SaveLinkPreview { preview } => {
+            let preview = StoreLinkPreviewDataDto::try_from(preview)?;
             store.save_link_preview(&preview)?;
             MSG
         }
@@ -604,7 +614,8 @@ pub(crate) fn execute_pure_store_mutation(
             older_than,
             max_rows,
         } => {
-            store.prune_link_previews(older_than, max_rows as usize)?;
+            let older_than_ms = secs_f64_to_ms(older_than, "older_than")?;
+            store.prune_link_previews(older_than_ms, max_rows as usize)?;
             0
         }
         M::ClearLinkPreviews => {
@@ -612,6 +623,10 @@ pub(crate) fn execute_pure_store_mutation(
             0
         }
         M::SaveDebugLogEntries { entries } => {
+            let entries = entries
+                .into_iter()
+                .map(StoreDebugLogEntryDto::try_from)
+                .collect::<Result<Vec<_>, _>>()?;
             store.save_debug_log_entries(&entries)?;
             0
         }
@@ -619,17 +634,21 @@ pub(crate) fn execute_pure_store_mutation(
             older_than,
             max_rows,
         } => {
-            store.prune_debug_log_entries(older_than, max_rows as usize)?;
+            let _ = secs_f64_to_ms(older_than, "older_than")?;
+            store.prune_debug_log_entries(max_rows as usize)?;
             0
         }
         M::ClearDebugLogEntries => {
             store.clear_debug_log_entries()?;
             0
         }
-        M::PruneNodeStatusSnapshots { older_than } => flag(
-            store.delete_old_node_status_snapshots(older_than)? > 0,
-            WATCH,
-        ),
+        M::PruneNodeStatusSnapshots { older_than } => {
+            let older_than_ms = secs_f64_to_ms(older_than, "older_than")?;
+            flag(
+                store.delete_old_node_status_snapshots(older_than_ms)? > 0,
+                WATCH,
+            )
+        }
         M::RecordSelfTelemetrySnapshot {
             radio_id,
             node_public_key,
@@ -639,6 +658,7 @@ pub(crate) fn execute_pure_store_mutation(
             altitude,
             captured_at,
         } => {
+            let captured_at_ms = secs_f64_to_ms(captured_at, "captured_at")?;
             let loc = latitude
                 .zip(longitude)
                 .map(|(lat, lon)| (lat, lon, altitude));
@@ -649,7 +669,7 @@ pub(crate) fn execute_pure_store_mutation(
                         &node_public_key.0,
                         telemetry.as_deref(),
                         loc,
-                        captured_at,
+                        captured_at_ms,
                     )?
                     .is_some(),
                 DEV | WATCH,
@@ -775,11 +795,12 @@ pub(crate) fn execute_engine_store_mutation(
             name,
             date_blocked,
         } => {
+            let blocked_at_ms = secs_f64_to_ms(date_blocked, "date_blocked")?;
             store.save_blocked_channel_sender(&BlockedChannelSenderDto {
                 id,
                 radio_id: radio_id.0,
                 name,
-                date_blocked,
+                blocked_at_ms,
             })?;
             refresh(engine, &mut effects)?;
             CONTACT | MSG
@@ -868,7 +889,9 @@ impl Mc1Runtime {
         &self,
         address: BluetoothAddress,
     ) -> Result<Option<DeviceDto>, FfiError> {
-        self.remove_bluetooth_method_on_worker(address)
+        Ok(self
+            .remove_bluetooth_method_on_worker(address)?
+            .map(Into::into))
     }
 
     pub fn upsert_text_rule(&self, rule: TextRule) -> Result<bool, FfiError> {

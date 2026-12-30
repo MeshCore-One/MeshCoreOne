@@ -1824,7 +1824,7 @@ mod tests {
         entered.wait();
 
         rt.apply_pure_store_mutation(PureStoreMutation::SaveDebugLogEntries {
-            entries: vec![mc1_store::store::DebugLogEntryDto {
+            entries: vec![mc1_store::uniffi_legacy::DebugLogEntryDto {
                 id: [0xAB; 16],
                 timestamp: 1_700_000_001.0,
                 level: 1,
@@ -1917,7 +1917,7 @@ mod tests {
                     telemetry_mode_loc: 0,
                     telemetry_mode_env: 0,
                     advert_location_policy: 0,
-                    last_connected: 1_700_000_000.0,
+                    last_connected_ms: 1_700_000_000_000,
                     last_contact_sync: 0,
                     pairing_state: mc1_store::backup::dto::PairingState::Paired,
                     ocv_preset: None,
@@ -1925,6 +1925,8 @@ mod tests {
                     custom_ocv_array_string: None,
                     endpoints: vec![],
                     known_regions: vec![],
+                    config_updated_at_ms: 0,
+                    user_updated_at_ms: 0,
                 })?;
                 let cid = s
                     .save_contact_from_frame(

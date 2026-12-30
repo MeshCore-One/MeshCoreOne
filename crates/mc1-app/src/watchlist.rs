@@ -11,6 +11,7 @@ use crate::types::{EngineClock, EngineEffect, SecretString};
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::backup::dto::{ContactDto, LppSensorType};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_REPEATER, ROOM_PERMISSION_ADMIN, RemoteAdminTargetPresentation,
 };
@@ -346,7 +347,7 @@ impl AppEngine {
             let existing = self
                 .store
                 .fetch_remote_admin_target_by_public_key(run.progress.radio_id.0, &run.pk.0)?
-                .filter(|t| t.role == REMOTE_NODE_ROLE_REPEATER && t.last_connected_date.is_some());
+                .filter(|t| t.role == REMOTE_NODE_ROLE_REPEATER && t.last_connected_ms.is_some());
             if let Some(t) = existing {
                 let acl_persistence =
                     RepeaterAclPersistence::for_session_permission(t.permission_level);
@@ -524,7 +525,7 @@ impl AppEngine {
                     info.permissions,
                 );
                 if let Some(tid) = run.target_id {
-                    let ts = Some(f64::from(cx.clock.unix.0));
+                    let ts = Some(unix_secs_to_ms(cx.clock.unix.0));
                     self.store.update_remote_admin_target_login(tid, perm, ts)?;
                     self.mark_remote_admin_target_connected(rid, tid);
                     cx.fx.push(EngineEffect::Push(
@@ -572,7 +573,7 @@ impl AppEngine {
             return Ok(());
         };
         let (rid, cid, now_unix) = (run.progress.radio_id, run.cid, cx.clock.unix.0);
-        let now = f64::from(now_unix);
+        let now_ms = unix_secs_to_ms(now_unix);
         let outcome = match stage {
             WatchlistStage::Status { is_check, .. } => match out {
                 Ok(CommandOutput::Status(status)) => {
@@ -583,7 +584,7 @@ impl AppEngine {
                         None,
                         None,
                         None,
-                        now,
+                        now_ms,
                     )?;
                     self.clear_watchlist_failure(rid, cid, cx.fx)?;
                     let ttl_fresh = self
@@ -648,9 +649,9 @@ impl AppEngine {
                     let has_data = !entries.is_empty() || loc.is_some();
                     if has_data {
                         let e_opt = (!entries.is_empty()).then_some(entries.as_slice());
-                        let _ = self
-                            .store
-                            .record_node_status_snapshot(&run.pk.0, None, e_opt, None, loc, now)?;
+                        let _ = self.store.record_node_status_snapshot(
+                            &run.pk.0, None, e_opt, None, loc, now_ms,
+                        )?;
                     }
                     if has_batt {
                         Out::Succeeded

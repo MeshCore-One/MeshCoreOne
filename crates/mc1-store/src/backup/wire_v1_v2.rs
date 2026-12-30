@@ -10,7 +10,9 @@ use crate::backup::dto::{
 use crate::backup::preferences::{
     BackupUserDefaultsDto, PresetLocation, TranslationTargetPreference,
 };
-use crate::backup::serde_codecs::{base64_bytes, finite_ts, opt_finite_ts, opt_uuid_str, uuid_str};
+use crate::backup::serde_codecs::{
+    base64_bytes, finite_ts, opt_finite_ts, opt_uuid_str, secs_f64_to_ms_clamped, uuid_str,
+};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::store::diagnostics::telemetry_battery_millivolts;
 use crate::store::messages::{
@@ -157,6 +159,7 @@ impl WireDeviceV1V2 {
             build_date: self.build_date,
             client_repeat: self.client_repeat,
             coding_rate: self.coding_rate,
+            config_updated_at_ms: 0,
             custom_ocv_array_string: self.custom_ocv_array_string,
             default_flood_scope_name: FloodScope::normalize_default_scope_name(
                 self.default_flood_scope_name.as_deref(),
@@ -170,7 +173,7 @@ impl WireDeviceV1V2 {
             firmware_version_string: self.firmware_version_string,
             frequency: self.frequency,
             known_regions: self.known_regions,
-            last_connected: self.last_connected,
+            last_connected_ms: secs_f64_to_ms_clamped(self.last_connected),
             last_contact_sync: self.last_contact_sync,
             latitude: self.latitude,
             longitude: self.longitude,
@@ -195,6 +198,7 @@ impl WireDeviceV1V2 {
             telemetry_mode_env: self.telemetry_mode_env,
             telemetry_mode_loc: self.telemetry_mode_loc,
             tx_power: self.tx_power,
+            user_updated_at_ms: 0,
         }
     }
 }
@@ -340,14 +344,17 @@ impl WireRemoteNodeSessionV1V2 {
         let is_pinned = self
             .is_pinned
             .unwrap_or_else(|| self.is_favorite.unwrap_or(false));
+        let last_connected_ms = self.last_connected_date.map(secs_f64_to_ms_clamped);
+        let last_message_date_ms = self.last_message_date.map(secs_f64_to_ms_clamped);
         if self.role == REMOTE_NODE_ROLE_ROOM_SERVER {
             let room_membership = RoomMembershipDto {
                 has_unread_reminder: false,
                 id: self.id,
                 is_pinned,
-                last_connected_date: self.last_connected_date,
-                last_message_date: self.last_message_date,
-                last_read_watermark: None,
+                last_connected_ms,
+                last_message_date_ms,
+                last_read_message_id: None,
+                last_read_sort_date_ms: None,
                 last_sync_timestamp: 0,
                 latitude: self.latitude,
                 longitude: self.longitude,
@@ -357,11 +364,12 @@ impl WireRemoteNodeSessionV1V2 {
                 public_key: self.public_key.clone(),
                 radio_id: self.radio_id,
                 unread_count: self.unread_count,
+                user_updated_at_ms: 0,
             };
             let remote_admin_target =
                 (self.permission_level == ROOM_PERMISSION_ADMIN).then(|| RemoteAdminTargetDto {
                     id: derive_room_admin_target_id(self.id),
-                    last_connected_date: self.last_connected_date,
+                    last_connected_ms,
                     latitude: self.latitude,
                     longitude: self.longitude,
                     name: self.name,
@@ -369,6 +377,7 @@ impl WireRemoteNodeSessionV1V2 {
                     public_key: self.public_key,
                     radio_id: self.radio_id,
                     role: self.role,
+                    updated_at_ms: 0,
                 });
             Ok(UpcastRemoteNodeSessionV1V2 {
                 room_membership: Some(room_membership),
@@ -379,7 +388,7 @@ impl WireRemoteNodeSessionV1V2 {
                 room_membership: None,
                 remote_admin_target: Some(RemoteAdminTargetDto {
                     id: self.id,
-                    last_connected_date: self.last_connected_date,
+                    last_connected_ms,
                     latitude: self.latitude,
                     longitude: self.longitude,
                     name: self.name,
@@ -387,6 +396,7 @@ impl WireRemoteNodeSessionV1V2 {
                     public_key: self.public_key,
                     radio_id: self.radio_id,
                     role: self.role,
+                    updated_at_ms: 0,
                 }),
             })
         }
@@ -505,13 +515,13 @@ impl WireChannelV1V2 {
             flood_scope,
             has_unread_reminder: false,
             id: self.id,
-            is_enabled: self.is_enabled,
             is_pinned: self
                 .is_pinned
                 .unwrap_or_else(|| self.is_favorite.unwrap_or(false)),
             kind,
-            last_message_date: self.last_message_date,
-            last_read_watermark: None,
+            last_message_date_ms: self.last_message_date.map(secs_f64_to_ms_clamped),
+            last_read_message_id: None,
+            last_read_sort_date_ms: None,
             name: self.name,
             notification_level,
             radio_id: self.radio_id,
@@ -519,6 +529,7 @@ impl WireChannelV1V2 {
             slot_index: None,
             unread_count: self.unread_count,
             unread_mention_count: self.unread_mention_count,
+            user_updated_at_ms: 0,
         };
         Ok((dto, self.index))
     }
@@ -527,6 +538,7 @@ impl WireChannelV1V2 {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StagedChannelWire {
     pub(crate) dto: ChannelDto,
+    pub(crate) is_enabled: bool,
     pub(crate) legacy_channel_index: Option<u8>,
     pub(crate) saw_v1_v2: bool,
 }
@@ -547,17 +559,24 @@ impl<'de> Deserialize<'de> for StagedChannelWire {
         if saw_v1_v2 {
             let wire: WireChannelV1V2 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            let is_enabled = wire.is_enabled;
             let (dto, idx) = wire.into_domain::<D::Error>()?;
             Ok(Self {
                 dto,
+                is_enabled,
                 legacy_channel_index: Some(idx),
                 saw_v1_v2: true,
             })
         } else {
+            let is_enabled = map
+                .get("isEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let dto: ChannelDto =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
             Ok(Self {
                 dto,
+                is_enabled,
                 legacy_channel_index: None,
                 saw_v1_v2: false,
             })
@@ -1098,7 +1117,7 @@ impl WireNodeStatusSnapshotV1V2 {
         let mut rows = Vec::new();
         let mut used_primary = false;
         let orig_id = self.id;
-        let ts = self.timestamp;
+        let ts_ms = secs_f64_to_ms_clamped(self.timestamp);
         let pk = self.node_public_key.clone();
         let self_rid = self.self_radio_id;
         let mut alloc_id = |kind: SnapshotSampleKind| {
@@ -1113,7 +1132,7 @@ impl WireNodeStatusSnapshotV1V2 {
         if self.has_status_fields() {
             rows.push(NodeStatusSnapshotDto {
                 id: alloc_id(SnapshotSampleKind::Status),
-                timestamp: ts,
+                timestamp_ms: ts_ms,
                 node_public_key: pk.clone(),
                 self_radio_id: self_rid,
                 sample_kind: SnapshotSampleKind::Status,
@@ -1145,7 +1164,7 @@ impl WireNodeStatusSnapshotV1V2 {
                 let battery_millivolts = telemetry_battery_millivolts(Some(&entries));
                 rows.push(NodeStatusSnapshotDto {
                     id: alloc_id(SnapshotSampleKind::Telemetry),
-                    timestamp: ts,
+                    timestamp_ms: ts_ms,
                     node_public_key: pk.clone(),
                     self_radio_id: self_rid,
                     sample_kind: SnapshotSampleKind::Telemetry,
@@ -1159,7 +1178,7 @@ impl WireNodeStatusSnapshotV1V2 {
         if let Some(neighbors) = self.neighbor_snapshots {
             rows.push(NodeStatusSnapshotDto {
                 id: alloc_id(SnapshotSampleKind::Neighbors),
-                timestamp: ts,
+                timestamp_ms: ts_ms,
                 node_public_key: pk.clone(),
                 self_radio_id: self_rid,
                 sample_kind: SnapshotSampleKind::Neighbors,
@@ -1171,7 +1190,7 @@ impl WireNodeStatusSnapshotV1V2 {
         if self.latitude.is_some() || self.longitude.is_some() || self.altitude.is_some() {
             rows.push(NodeStatusSnapshotDto {
                 id: alloc_id(SnapshotSampleKind::LocationFix),
-                timestamp: ts,
+                timestamp_ms: ts_ms,
                 node_public_key: pk.clone(),
                 self_radio_id: self_rid,
                 sample_kind: SnapshotSampleKind::LocationFix,
@@ -1185,7 +1204,7 @@ impl WireNodeStatusSnapshotV1V2 {
         if rows.is_empty() {
             rows.push(NodeStatusSnapshotDto {
                 id: orig_id,
-                timestamp: ts,
+                timestamp_ms: ts_ms,
                 node_public_key: pk,
                 self_radio_id: self_rid,
                 sample_kind: SnapshotSampleKind::Status,
@@ -1272,7 +1291,7 @@ impl WireSavedTracePathV1V2 {
         let hash_width = TraceHashWidth::from_i64(self.hash_size)
             .ok_or_else(|| E::custom("invalid trace hashSize"))?;
         Ok(SavedTracePathDto {
-            created_date: self.created_date,
+            created_at_ms: secs_f64_to_ms_clamped(self.created_date),
             hash_width,
             id: self.id,
             is_auto_return: false,
@@ -1280,6 +1299,7 @@ impl WireSavedTracePathV1V2 {
             path_bytes: self.path_bytes,
             radio_id: self.radio_id,
             runs: self.runs,
+            updated_at_ms: 0,
         })
     }
 }

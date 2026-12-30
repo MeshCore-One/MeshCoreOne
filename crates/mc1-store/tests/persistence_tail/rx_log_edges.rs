@@ -20,7 +20,7 @@ fn count_rx(store: &mc1_store::db::SqliteStore, radio_id: UuidBytes) -> usize {
 fn make_rx(
     id: UuidBytes,
     radio_id: UuidBytes,
-    received_at: f64,
+    received_at_ms: i64,
     channel_id: Option<UuidBytes>,
     payload_type: PayloadType,
     sender_timestamp: Option<i64>,
@@ -31,7 +31,7 @@ fn make_rx(
     RxLogEntryDto {
         id,
         radio_id,
-        received_at,
+        received_at_ms,
         snr: Some(6.0),
         rssi: Some(-85),
         route_type: i64::from(RouteType::Flood as u8),
@@ -238,7 +238,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "DELETE FROM rx_log_entries WHERE id IN (?1, ?2);",
+                "DELETE FROM local_rx_log_entries WHERE id IN (?1, ?2);",
                 rusqlite::params![&seed_uuid(190)[..], &seed_uuid(191)[..]],
             )?;
             Ok(())
@@ -308,7 +308,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
 
     let mut repl = updated;
     repl.channel_name = Some("ThreeUpdated".into());
-    repl.received_at = seed_date(1500);
+    repl.received_at_ms = seed_date(1500);
     store.save_rx_log_entry(repl).unwrap();
     assert_eq!(count_rx(&store, r1), 18);
     assert_eq!(

@@ -64,12 +64,16 @@ impl Drop for DrainGuard<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalCheckpointMode {
     Passive,
+    Restart,
+    Truncate,
 }
 
 impl WalCheckpointMode {
     const fn as_pragma_sql(self) -> &'static str {
         match self {
             Self::Passive => "PRAGMA wal_checkpoint(PASSIVE);",
+            Self::Restart => "PRAGMA wal_checkpoint(RESTART);",
+            Self::Truncate => "PRAGMA wal_checkpoint(TRUNCATE);",
         }
     }
 }

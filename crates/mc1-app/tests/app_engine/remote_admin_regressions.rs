@@ -126,7 +126,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
     let assert_post_a_persisted_unchanged = || {
         let row = store.fetch_room_message(post_a).unwrap().unwrap();
         assert_eq!(row.timestamp, persisted_post_a_before.timestamp);
-        assert_eq!(row.created_at, persisted_post_a_before.created_at);
+        assert_eq!(row.created_at_ms, persisted_post_a_before.created_at_ms);
         assert_eq!(
             row.deduplication_key,
             persisted_post_a_before.deduplication_key
@@ -252,7 +252,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         .update_remote_admin_target_login(
             room_admin_target.id,
             ROOM_PERMISSION_ADMIN,
-            Some(f64::from(BASE_UNIX + 60)),
+            Some(i64::from(BASE_UNIX + 60) * 1_000),
         )
         .unwrap();
 
@@ -876,7 +876,7 @@ fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_posi
                 .update_remote_admin_target_login(
                     admin_target.id,
                     ROOM_PERMISSION_ADMIN,
-                    Some(f64::from(BASE_UNIX)),
+                    Some(i64::from(BASE_UNIX) * 1_000),
                 )
                 .unwrap();
             let cli_ts = companion_next_unique(companion_rtc_at_op);
@@ -1621,7 +1621,7 @@ fn repeater_and_sensor_cli_do_not_advance_room_wire_clock_while_room_cli_does() 
             .update_remote_admin_target_login(
                 target.id,
                 ROOM_PERMISSION_ADMIN,
-                Some(f64::from(BASE_UNIX + 5)),
+                Some(i64::from(BASE_UNIX + 5) * 1_000),
             )
             .unwrap();
         target.id
@@ -1765,6 +1765,6 @@ fn repeater_and_sensor_cli_do_not_advance_room_wire_clock_while_room_cli_does() 
     );
     assert_eq!(final_row.ack_code, Some(u32::from_le_bytes([0xE5; 4])));
     assert_eq!(final_row.timestamp, original_row.timestamp);
-    assert_eq!(final_row.created_at, original_row.created_at);
+    assert_eq!(final_row.created_at_ms, original_row.created_at_ms);
     assert_eq!(final_row.deduplication_key, original_row.deduplication_key);
 }

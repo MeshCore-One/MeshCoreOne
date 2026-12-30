@@ -1204,7 +1204,7 @@ fn full_snapshot_contact_sync_preserves_lastmod_zero_contacts_omitted_by_firmwar
             .fetch_contact_without_avatar_by_id(zero_id)
             .unwrap()
             .unwrap()
-            .last_modified,
+            .rf_last_modified_secs,
         0
     );
 

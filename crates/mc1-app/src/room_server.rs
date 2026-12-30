@@ -13,6 +13,7 @@ use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, RoomMembershipDto, RoomMessageDto, RoomMessageStatus, RoomPostAuthor,
 };
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::{derive_room_message_id, ms_to_unix_secs_floor, unix_secs_to_ms};
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE};
 use meshcore::{Command, ContactMessage, ContactType, StatusResponse};
@@ -179,9 +180,9 @@ impl AppEngine {
         mid: UuidBytes,
         public_key: &[u8],
         status: &StatusResponse,
-        now_secs: f64,
+        now_ms: i64,
     ) -> AppRes {
-        let _ = self.store.update_room_activity(mid, None, now_secs);
+        let _ = self.store.update_room_activity(mid, None, now_ms);
         let metrics = crate::remote_admin::status_to_metrics(status);
         let _ = self.store.record_node_status_snapshot(
             public_key,
@@ -189,7 +190,7 @@ impl AppEngine {
             None,
             None,
             None,
-            now_secs,
+            now_ms,
         )?;
         Ok(())
     }
@@ -399,11 +400,11 @@ impl AppEngine {
                         .last_status_poke_mono
                         .insert(mid, cx.clock.monotonic);
                 }
-                let now_secs = f64::from(cx.clock.unix.0);
+                let now_ms = unix_secs_to_ms(cx.clock.unix.0);
                 if let Some(membership) = self.store.fetch_room_membership_by_id(mid)? {
-                    self.persist_room_status(mid, &membership.public_key, &status, now_secs)?;
+                    self.persist_room_status(mid, &membership.public_key, &status, now_ms)?;
                 } else {
-                    let _ = self.store.update_room_activity(mid, None, now_secs);
+                    let _ = self.store.update_room_activity(mid, None, now_ms);
                 }
                 Ok(())
             }
@@ -499,9 +500,9 @@ impl AppEngine {
         if needs_seed {
             let persisted_msg_ts = self.store.fetch_room_max_wire_timestamp(rid.0, &pk.0)?;
             let login_ts = membership
-                .last_connected_date
-                .filter(|d| d.is_finite() && *d >= 0.0 && *d <= f64::from(u32::MAX))
-                .map(|d| d as u32);
+                .last_connected_ms
+                .filter(|&ms| ms >= 0)
+                .map(ms_to_unix_secs_floor);
             if let Some(s) = self.session_for_mut(rid) {
                 s.link
                     .seed_room_wire_clock(pk.0, persisted_msg_ts, login_ts);
@@ -562,7 +563,7 @@ impl AppEngine {
                 author_name: None,
                 text: prepared.clone(),
                 timestamp: ts,
-                created_at: f64::from(ts),
+                created_at_ms: unix_secs_to_ms(ts),
                 deduplication_key: room_message_dedup_key(ts, &dedup_prefix, &prepared),
                 status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
                 ack_code: None,
@@ -571,6 +572,7 @@ impl AppEngine {
                 max_retry_attempts: i64::from(ROOM_TOTAL_SEND_ATTEMPTS),
                 failure_seen: false,
                 has_inline_media: mc1_codecs::media::has_inline_media_text(&prepared),
+                updated_at_ms: 0,
             };
             let _ = self.store.insert_outgoing_room_message(&dto)?;
             fx.push(EngineEffect::Push(
@@ -682,20 +684,19 @@ impl AppEngine {
         let dedup_prefix = sig.as_ref().map_or(&[][..], |s| &s[..]);
         let post_len = msg.text.len();
         let has_inline_media = mc1_codecs::media::has_inline_media_text(&msg.text);
+        let deduplication_key =
+            room_message_dedup_key(msg.sender_timestamp_secs, dedup_prefix, &msg.text);
+        let id = derive_room_message_id(&m.id, &deduplication_key);
         let post = RoomMessageDto {
             admitted_seq: 0,
-            id: mc1_store::codec::uuid_v4::new_uuid_v4()?,
+            id,
             room_membership_id: m.id,
             author,
             author_name: None,
-            deduplication_key: room_message_dedup_key(
-                msg.sender_timestamp_secs,
-                dedup_prefix,
-                &msg.text,
-            ),
+            deduplication_key,
             text: msg.text,
             timestamp: msg.sender_timestamp_secs,
-            created_at: f64::from(clock.unix.0),
+            created_at_ms: unix_secs_to_ms(clock.unix.0),
             status: if is_from_self {
                 RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
             } else {
@@ -707,6 +708,7 @@ impl AppEngine {
             max_retry_attempts: 0,
             failure_seen: false,
             has_inline_media,
+            updated_at_ms: 0,
         };
         let adm = self.store.insert_received_room_post_with_rules(
             &post,

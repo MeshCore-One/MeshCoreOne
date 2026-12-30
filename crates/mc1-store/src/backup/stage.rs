@@ -73,6 +73,7 @@ impl Default for BackupLimits {
 
 pub struct StagedBackup {
     pub(crate) guard: UnlinkGuard,
+    pub(crate) staging_lock: Option<crate::db::StagingSharedLock>,
     pub version: i64,
     pub export_date: f64,
     pub app_version: String,
@@ -104,8 +105,17 @@ impl StagedBackup {
         drop(self);
     }
 
-    pub(crate) fn into_staging_parts(self) -> Option<(PathBuf, Option<VfsStagingCleanup>)> {
-        self.guard.into_parts()
+    pub(crate) fn into_staging_parts(
+        mut self,
+    ) -> Option<(
+        PathBuf,
+        Option<VfsStagingCleanup>,
+        Option<crate::db::StagingSharedLock>,
+    )> {
+        let lock = self.staging_lock.take();
+        self.guard
+            .into_parts()
+            .map(|(path, cleanup)| (path, cleanup, lock))
     }
 }
 
@@ -142,12 +152,12 @@ pub(crate) fn insert_sql(table: &str, cols: &str) -> String {
     format!("INSERT INTO {table} ({cols}) VALUES ({placeholders});")
 }
 
-const STAGING_DEVICE_COLS: &str = "radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state, ocv_preset, applied_radio_preset_id, custom_ocv_array_string, endpoints_json, known_regions_json";
-const STAGING_CONTACT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_favorite, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, avatar_image_data";
+const STAGING_DEVICE_COLS: &str = "radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected_ms, last_contact_sync_secs, pairing_state, ocv_preset, applied_radio_preset_id, custom_ocv_array_string, endpoints_json, known_regions_json";
+const STAGING_CONTACT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp, nickname, is_blocked, is_muted, is_favorite, is_pinned, last_message_date_ms, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, avatar_image_data";
 const STAGING_TRACE_PATH_COLS: &str =
-    "id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date";
+    "id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms";
 const STAGING_TRACE_RUN_COLS: &str =
-    "id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr";
+    "id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data, end_snr";
 
 pub(crate) fn insert_device(stmt: &mut Statement<'_>, d: &DeviceDto) -> Result<(), BackupError> {
     let endpoints_json = serde_json::to_string(&d.endpoints)?;
@@ -173,14 +183,14 @@ pub(crate) fn insert_contact(stmt: &mut Statement<'_>, c: &ContactDto) -> Result
         c.last_advert_timestamp,
         c.latitude,
         c.longitude,
-        c.last_modified,
+        c.rf_last_modified_secs,
         c.last_heard_timestamp.unwrap_or(0),
         c.nickname.as_deref(),
         c.is_blocked,
         c.is_muted,
         c.is_favorite,
         c.is_pinned,
-        c.last_message_date,
+        c.last_message_date_ms,
         c.unread_count,
         c.unread_mention_count,
         c.ocv_preset.as_deref(),
@@ -195,6 +205,7 @@ pub(crate) fn insert_contact(stmt: &mut Statement<'_>, c: &ContactDto) -> Result
 pub(crate) fn insert_staged_channel(
     stmt: &mut Statement<'_>,
     c: &ChannelDto,
+    is_enabled: bool,
     legacy_channel_index: Option<u8>,
 ) -> Result<(), BackupError> {
     let canonical_secret = canonical_channel_secret(&c.secret);
@@ -206,13 +217,13 @@ pub(crate) fn insert_staged_channel(
         &c.secret[..],
         canonical_secret,
         c.kind.as_sql_str(),
-        c.is_enabled,
-        c.last_message_date,
+        c.last_message_date_ms,
         c.unread_count,
         c.unread_mention_count,
         c.notification_level,
         c.is_pinned,
         &flood_scope_sql,
+        is_enabled,
         legacy_channel_index
     ]) {
         Ok(_) => Ok(()),
@@ -251,7 +262,7 @@ pub(crate) fn insert_staged_message(
         }
     };
     let effective_ts = if m.timestamp == 0 {
-        m.created_at.clamp(0.0, f64::from(u32::MAX)) as u32
+        crate::codec::uuid_v5::ms_to_unix_secs_floor(m.created_at_ms)
     } else {
         m.timestamp
     };
@@ -273,8 +284,8 @@ pub(crate) fn insert_staged_message(
         m.channel_id.as_ref().map(|b| &b[..]),
         &m.text,
         m.timestamp,
-        m.created_at,
-        m.sort_date,
+        m.created_at_ms,
+        m.sort_date_ms,
         m.direction,
         m.status.as_sql_str(),
         m.text_type,
@@ -337,11 +348,12 @@ pub(crate) fn insert_staged_reaction(
         &r.sender_name,
         &r.message_hash,
         &r.raw_text,
-        r.received_at,
+        r.received_at_ms,
         r.contact_id.as_ref().map(|b| &b[..]),
         &r.radio_id[..],
         r.status.as_i64(),
         r.failure_seen,
+        r.updated_at_ms,
         legacy_channel_index,
     ])?;
     Ok(())
@@ -389,14 +401,14 @@ pub(crate) fn insert_trace_path(
         &p.path_bytes[..],
         p.hash_width.as_i64(),
         p.is_auto_return,
-        p.created_date
+        p.created_at_ms
     ])?;
     for run in &p.runs {
         let hops_json = serde_json::to_vec(&run.hops_snr)?;
         run_stmt.execute(params![
             &run.id[..],
             &p.id[..],
-            run.date,
+            run.run_at_ms,
             run.success,
             run.round_trip_ms,
             &hops_json[..],
@@ -410,7 +422,12 @@ pub(crate) fn insert_blocked_sender(
     stmt: &mut Statement<'_>,
     b: &BlockedChannelSenderDto,
 ) -> Result<(), BackupError> {
-    stmt.execute(params![&b.id[..], &b.radio_id[..], &b.name, b.date_blocked])?;
+    stmt.execute(params![
+        &b.id[..],
+        &b.radio_id[..],
+        &b.name,
+        b.blocked_at_ms
+    ])?;
     Ok(())
 }
 
@@ -684,7 +701,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     )
                 }
                 "channels" => {
-                    let cols = format!("{CHANNEL_STAGE_COLS}, legacy_channel_index");
+                    let cols = format!("{CHANNEL_STAGE_COLS}, is_enabled, legacy_channel_index");
                     let sql = insert_sql("channels", &cols);
                     let mut stmt = self.tx.prepare(&sql).map_err(|e| {
                         self.set_abort(e.into());
@@ -700,7 +717,12 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                             } else {
                                 saw_v3 = true;
                             }
-                            insert_staged_channel(&mut stmt, &item.dto, item.legacy_channel_index)
+                            insert_staged_channel(
+                                &mut stmt,
+                                &item.dto,
+                                item.is_enabled,
+                                item.legacy_channel_index,
+                            )
                         },
                         _marker: PhantomData,
                     })?;
@@ -985,9 +1007,12 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
     if cancel.load(Ordering::Acquire) {
         return Err(BackupError::Cancelled);
     }
-    if vfs_name.is_none() {
+    let staging_lock = if vfs_name.is_none() {
         fs::create_dir_all(staging_dir)?;
-    }
+        Some(crate::db::acquire_staging_shared_lock_dir(staging_dir)?)
+    } else {
+        None
+    };
     let uuid = new_uuid_v4()?;
     let staging_path = staging_dir.join(format!(
         "{STAGING_PREFIX}{}.sqlite",
@@ -1168,6 +1193,7 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
 
     Ok(StagedBackup {
         guard: unlink_guard,
+        staging_lock,
         version,
         export_date,
         app_version,

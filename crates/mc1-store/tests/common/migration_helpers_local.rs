@@ -110,7 +110,7 @@ pub fn link_preview_row(url: &str) -> LinkPreviewDataMigrationRow {
         icon_data: Some(b"FAV".to_vec()),
         image_width: Some(640),
         image_height: Some(480),
-        fetched_at: 910.0,
+        fetched_at_ms: 910_000,
     }
 }
 

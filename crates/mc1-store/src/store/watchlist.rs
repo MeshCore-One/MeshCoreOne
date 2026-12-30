@@ -1,6 +1,6 @@
 use crate::backup::dto::{ContactDto, ContactNodeType, NodeStatusSnapshotDto};
 use crate::codec::uuid_v4::UuidBytes;
-use crate::db::{SqliteStore, query_all, query_exists, query_opt};
+use crate::db::{SqliteStore, SyncEntityKind, query_all, query_exists, query_opt};
 use crate::error::StorageError;
 use crate::store::{
     WatchlistFailureEntry, WatchlistFailureKind, blob_uuid,
@@ -8,6 +8,7 @@ use crate::store::{
     diagnostics::{
         SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL, map_snapshot_row,
     },
+    sync_meta::{mark_sync_dirty_tx, wall_clock_now_ms},
 };
 pub use mc1_codecs::zc_vcontact_public_key;
 use rusqlite::{Connection, params};
@@ -39,10 +40,12 @@ impl SqliteStore {
                     "contact type does not support watchlist",
                 ));
             }
+            let now_ms = wall_clock_now_ms();
             tx.execute(
-                "UPDATE contacts SET is_my_node = ?2 WHERE id = ?1;",
-                params![&contact_id[..], is_member],
+                "UPDATE contacts SET is_my_node = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&contact_id[..], is_member, now_ms],
             )?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &contact_id)?;
             query_contact_by_id_opt(tx, &contact_id)?.ok_or(StorageError::ContactNotFound)
         })
     }
@@ -130,7 +133,7 @@ impl SqliteStore {
             let (surviving, stale) = fetch_reconciled_watchlist_failures_conn(tx, &radio_id)?;
             for cid in stale {
                 tx.execute(
-                    "DELETE FROM watchlist_failures WHERE radio_id = ?1 AND contact_id = ?2;",
+                    "DELETE FROM local_watchlist_failures WHERE radio_id = ?1 AND contact_id = ?2;",
                     params![&radio_id[..], &cid[..]],
                 )?;
             }
@@ -147,7 +150,7 @@ impl SqliteStore {
     ) -> Result<Vec<WatchlistFailureEntry>, StorageError> {
         self.with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO watchlist_failures (radio_id, contact_id, kind, failed_at_secs)
+                "INSERT INTO local_watchlist_failures (radio_id, contact_id, kind, failed_at_secs)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(radio_id, contact_id) DO UPDATE SET
                    kind = excluded.kind,
@@ -171,7 +174,7 @@ impl SqliteStore {
     ) -> Result<(bool, Vec<WatchlistFailureEntry>), StorageError> {
         self.with_write_tx(|tx| {
             let removed = tx.execute(
-                "DELETE FROM watchlist_failures WHERE radio_id = ?1 AND contact_id = ?2;",
+                "DELETE FROM local_watchlist_failures WHERE radio_id = ?1 AND contact_id = ?2;",
                 params![&radio_id[..], &contact_id[..]],
             )? > 0;
             let (surviving, _) = fetch_reconciled_watchlist_failures_conn(tx, &radio_id)?;
@@ -186,7 +189,7 @@ impl SqliteStore {
     ) -> Result<(bool, Vec<WatchlistFailureEntry>), StorageError> {
         self.with_write_tx(|tx| {
             let removed = tx.execute(
-                "DELETE FROM watchlist_failures
+                "DELETE FROM local_watchlist_failures
                  WHERE radio_id = ?1
                    AND contact_id IN (SELECT id FROM contacts WHERE radio_id = ?1 AND public_key = ?2);",
                 params![&radio_id[..], public_key],
@@ -203,7 +206,7 @@ fn fetch_raw_watchlist_failures_conn(
 ) -> Result<Vec<WatchlistFailureEntry>, StorageError> {
     query_all(
         conn,
-        "SELECT contact_id, kind, failed_at_secs FROM watchlist_failures WHERE radio_id = ?1 ORDER BY contact_id ASC;",
+        "SELECT contact_id, kind, failed_at_secs FROM local_watchlist_failures WHERE radio_id = ?1 ORDER BY contact_id ASC;",
         [&radio_id[..]],
         |r| {
             let contact_id = blob_uuid(r, 0)?;
@@ -246,28 +249,28 @@ fn is_watchlist_failure_reconciled_conn(
     if !is_my_node || is_virtual_local_cli_pk(&pk, radio_pk.as_deref()) {
         return Ok(true);
     }
-    let failed_at = f64::from(entry.failed_at_unix);
+    let failed_at_ms = i64::from(entry.failed_at_unix) * 1_000;
     match ContactNodeType::from_byte(type_raw) {
         ContactNodeType::Repeater => {
             let newer_battery = query_exists(
                 conn,
-                "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND timestamp > ?2);",
-                params![pk.as_slice(), failed_at],
+                "SELECT EXISTS(SELECT 1 FROM local_node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND timestamp_ms > ?2);",
+                params![pk.as_slice(), failed_at_ms],
             )?;
             if newer_battery {
                 return Ok(true);
             }
             let newer_login = query_exists(
                 conn,
-                "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_date > ?3);",
-                params![&radio_id[..], pk.as_slice(), failed_at],
+                "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_ms > ?3);",
+                params![&radio_id[..], pk.as_slice(), failed_at_ms],
             )?;
             Ok(newer_login)
         }
         ContactNodeType::Chat => query_exists(
             conn,
-            "SELECT EXISTS(SELECT 1 FROM node_status_snapshots INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' AND timestamp > ?2);",
-            params![pk.as_slice(), failed_at],
+            "SELECT EXISTS(SELECT 1 FROM local_node_status_snapshots INDEXED BY idx_local_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' AND timestamp_ms > ?2);",
+            params![pk.as_slice(), failed_at_ms],
         ),
         ContactNodeType::Room | ContactNodeType::Sensor | ContactNodeType::Unknown(_) => Ok(false),
     }

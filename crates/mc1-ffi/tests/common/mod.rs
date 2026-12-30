@@ -742,7 +742,7 @@ pub fn device_dto(radio_id: RadioId, public_key: [u8; 32], name: &str) -> Device
         telemetry_mode_loc: 0,
         telemetry_mode_env: 0,
         advert_location_policy: 0,
-        last_connected: f64::from(UNIX),
+        last_connected_ms: i64::from(UNIX) * 1_000,
         last_contact_sync: 0,
         pairing_state: PairingState::Paired,
         ocv_preset: None,
@@ -750,5 +750,7 @@ pub fn device_dto(radio_id: RadioId, public_key: [u8; 32], name: &str) -> Device
         custom_ocv_array_string: None,
         endpoints: vec![],
         known_regions: vec![],
+        config_updated_at_ms: 0,
+        user_updated_at_ms: 0,
     }
 }

@@ -1516,7 +1516,7 @@ fn typed_sensor_pagination_143b_truncation_cycle_guard_and_validated_writes() {
         })
         .unwrap();
     store
-        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1_000))
         .unwrap();
 
     let fx_disconnected = e
@@ -1711,7 +1711,7 @@ fn typed_region_tree_default_scope_flash_save_and_clock_advert_cli_ops() {
         })
         .unwrap();
     store
-        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1_000))
         .unwrap();
 
     let fx_tree = e
@@ -1914,7 +1914,7 @@ fn typed_secret_cli_ops_abort_on_lock_zeroize_guest_password_and_rotate_admin_se
         })
         .unwrap();
     store
-        .update_room_membership_login(membership.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .update_room_membership_login(membership.id, ROOM_PERMISSION_ADMIN, Some(1_000))
         .unwrap();
     e.mark_room_membership_connected(rid, membership.id);
     secrets.insert(SecretScope::RemoteAdmin, PublicKey(room_pk), "old-admin");
@@ -2111,7 +2111,7 @@ fn typed_reboot_and_poweroff_complete_without_reply_and_disconnect_target_sessio
         })
         .unwrap();
     store
-        .update_remote_admin_target_login(rep.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .update_remote_admin_target_login(rep.id, ROOM_PERMISSION_ADMIN, Some(1_000))
         .unwrap();
     e.mark_remote_admin_target_connected(rid, rep.id);
     assert!(e.is_remote_admin_target_connected(rid, rep.id));
@@ -2165,7 +2165,7 @@ fn typed_reboot_and_poweroff_complete_without_reply_and_disconnect_target_sessio
         })
         .unwrap();
     store
-        .update_remote_admin_target_login(sensor.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .update_remote_admin_target_login(sensor.id, ROOM_PERMISSION_ADMIN, Some(1_000))
         .unwrap();
     e.mark_remote_admin_target_connected(rid, sensor.id);
     assert!(e.is_remote_admin_target_connected(rid, sensor.id));

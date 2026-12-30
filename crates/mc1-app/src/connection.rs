@@ -15,6 +15,7 @@ use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus, RadioEndpoint, ReactionStatus,
     RoomMessageStatus,
 };
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::store::PendingSendTarget;
 use meshcore::{Command, DeviceCapabilities, SelfInfo};
 use std::collections::VecDeque;
@@ -177,7 +178,7 @@ impl AppEngine {
 
         let outcome =
             self.store
-                .connect_radio(endpoint, &self_info, &caps, f64::from(clock.unix.0))?;
+                .connect_radio(endpoint, &self_info, &caps, unix_secs_to_ms(clock.unix.0))?;
         self.delete_orphaned_secrets(&outcome.orphaned_secrets);
         let selected = outcome.device;
         if let Some(prev_pk) = outcome.previous_public_key
@@ -347,7 +348,7 @@ impl AppEngine {
                         self.store.delete_pending_send(row.id)?;
                         continue;
                     }
-                    if row.attempt_count.unwrap_or(0) > 0 || row.ack_deadline.is_some() {
+                    if was_interrupted_in_flight(&row) {
                         self.store.delete_pending_send(row.id)?;
                         if reaction.status != ReactionStatus::OutgoingSent
                             && !self.store.has_pending_reaction_send(reaction_id)?
@@ -444,7 +445,7 @@ impl AppEngine {
 }
 
 fn was_interrupted_in_flight(row: &mc1_store::store::PendingSendDto) -> bool {
-    row.attempt_count.unwrap_or(0) > 0 || row.ack_deadline.is_some()
+    row.is_transmitted || row.attempt_count.unwrap_or(0) > 0 || row.ack_deadline_ms.is_some()
 }
 
 #[cfg(test)]
@@ -963,16 +964,17 @@ pub(crate) mod tests {
                     },
                     is_resend: false,
                     is_single_attempt: false,
+                    is_transmitted: false,
                     message_text: String::new(),
                     message_timestamp: 0,
                     local_node_name: Some("Radio".into()),
                     sequence: 0,
-                    enqueued_at: 100.0,
+                    enqueued_at_ms: 100_000,
                     attempt_count: Some(0),
                     next_wire_attempt: 0,
                     ack_codes: None,
-                    ack_sent_at: None,
-                    ack_deadline: None,
+                    ack_sent_at_ms: None,
+                    ack_deadline_ms: None,
                 })
                 .unwrap();
         }
@@ -1048,7 +1050,7 @@ pub(crate) mod tests {
             .unwrap();
         let mid = membership.id;
         store
-            .update_room_membership_login(mid, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_000.0))
+            .update_room_membership_login(mid, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_000_000))
             .unwrap();
         e.mark_room_membership_connected(rid, mid);
 

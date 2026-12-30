@@ -3,17 +3,25 @@ use crate::backup::dto::{
     RoomMessageDto, RoomMessageStatus, RoomPostAuthor,
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
+use crate::codec::uuid_v5::{
+    derive_remote_admin_target_id, derive_room_membership_id, derive_room_message_id,
+    outgoing_room_message_dedup_key,
+};
 use crate::db::{
-    SqliteStore, blob_prefix_upper_bound, query_all, query_exists, query_opt, sql_placeholders,
+    SqliteStore, SyncEntityKind, blob_prefix_upper_bound, query_all, query_exists, query_opt,
+    sql_placeholders,
 };
 use crate::error::StorageError;
 use crate::store::{
-    CHUNK_BIND_LIMIT, OrphanedSecret, SecretScope, blob_uuid, check_finite, check_opt_finite,
-    clamp_sql_limit, messages::compute_text_searchable_override, next_admitted_seq_tx,
+    CHUNK_BIND_LIMIT, OrphanedSecret, SecretScope, blob_uuid, check_finite, clamp_sql_limit,
+    messages::compute_text_searchable_override,
+    next_admitted_seq_tx, opt_blob_uuid,
+    sync_meta::{clear_tombstone_tx, is_tombstoned_conn, record_tombstone_tx, wall_clock_now_ms},
 };
 use mc1_codecs::media::has_inline_media_text;
-use meshcore::TextType;
+use meshcore::{TextType, encode_hex_lower};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub const REMOTE_NODE_ROLE_REPEATER: u8 = 2;
@@ -45,47 +53,46 @@ pub struct RemoteAdminTargetPresentation {
 
 macro_rules! room_membership_join_cols {
     () => {
-        "m.id, m.radio_id, m.public_key, m.name, m.latitude, m.longitude, m.permission_level_raw_value, m.last_connected_date, m.unread_count, m.notification_level, m.is_pinned, m.last_message_date, m.last_read_watermark, m.has_unread_reminder, COALESCE(rsc.last_sync_timestamp, 0)"
+        "m.id, m.radio_id, m.public_key, m.name, m.latitude, m.longitude, m.permission_level_raw_value, m.last_connected_ms, m.unread_count, m.notification_level, m.is_pinned, m.last_message_date_ms, m.last_read_sort_date_ms, m.last_read_message_id, m.has_unread_reminder, m.user_updated_at_ms, COALESCE(rsc.last_sync_timestamp_secs, 0)"
     };
 }
-pub(crate) const ROOM_MEMBERSHIP_EXPORT_SELECT_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date, last_read_watermark, has_unread_reminder, 0";
-pub(crate) const ROOM_MEMBERSHIP_STAGE_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date";
+pub(crate) const ROOM_MEMBERSHIP_EXPORT_SELECT_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder, user_updated_at_ms, 0";
+pub(crate) const ROOM_MEMBERSHIP_STAGE_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms";
 
 macro_rules! remote_admin_target_select_cols {
     () => {
-        "id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date"
+        "id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms, updated_at_ms"
     };
 }
 pub(crate) const REMOTE_ADMIN_TARGET_SELECT_COLS: &str = remote_admin_target_select_cols!();
-pub(crate) const REMOTE_ADMIN_TARGET_STAGE_COLS: &str = remote_admin_target_select_cols!();
+pub(crate) const REMOTE_ADMIN_TARGET_STAGE_COLS: &str = "id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms";
 
-const ROOM_MEMBERSHIP_FROM: &str =
-    "FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id";
+const ROOM_MEMBERSHIP_FROM: &str = "FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id";
 
 const ROOM_MEMBERSHIP_BY_RADIO_ORDERED_SQL: &str = concat!(
     "SELECT ",
     room_membership_join_cols!(),
-    " FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 ORDER BY m.name ASC;"
+    " FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 ORDER BY m.name ASC;"
 );
 const ROOM_MEMBERSHIP_BY_PK_SQL: &str = concat!(
     "SELECT ",
     room_membership_join_cols!(),
-    " FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key = ?2 LIMIT 1;"
+    " FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key = ?2 LIMIT 1;"
 );
 const ROOM_MEMBERSHIP_BY_PREFIX_BOUNDED_SQL: &str = concat!(
     "SELECT ",
     room_membership_join_cols!(),
-    " FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key >= ?2 AND m.public_key < ?3 ORDER BY m.public_key ASC;"
+    " FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key >= ?2 AND m.public_key < ?3 ORDER BY m.public_key ASC;"
 );
 const ROOM_MEMBERSHIP_BY_PREFIX_UNBOUNDED_SQL: &str = concat!(
     "SELECT ",
     room_membership_join_cols!(),
-    " FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key >= ?2 ORDER BY m.public_key ASC;"
+    " FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.radio_id = ?1 AND m.public_key >= ?2 ORDER BY m.public_key ASC;"
 );
 const ROOM_MEMBERSHIP_BY_ID_SQL: &str = concat!(
     "SELECT ",
     room_membership_join_cols!(),
-    " FROM room_memberships m LEFT JOIN room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.id = ?1 LIMIT 1;"
+    " FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id WHERE m.id = ?1 LIMIT 1;"
 );
 
 const REMOTE_ADMIN_TARGET_BY_RADIO_ORDERED_SQL: &str = concat!(
@@ -124,11 +131,11 @@ macro_rules! room_membership_stage_params {
             $m.latitude,
             $m.longitude,
             $m.permission_level,
-            $m.last_connected_date,
+            $m.last_connected_ms,
             $m.unread_count,
             $m.notification_level,
             $m.is_pinned,
-            $m.last_message_date,
+            $m.last_message_date_ms,
         ]
     };
 }
@@ -145,7 +152,7 @@ macro_rules! remote_admin_target_stage_params {
             $t.latitude,
             $t.longitude,
             $t.permission_level,
-            $t.last_connected_date,
+            $t.last_connected_ms,
         ]
     };
 }
@@ -154,10 +161,11 @@ pub(crate) use remote_admin_target_stage_params;
 pub(crate) fn map_room_membership_row(row: &Row<'_>) -> Result<RoomMembershipDto, StorageError> {
     crate::db::row_dto!(row => RoomMembershipDto {
         id: u 0, radio_id: u 1, public_key: g 2, name: g 3, latitude: g 4,
-        longitude: g 5, permission_level: g 6, last_connected_date: g 7,
+        longitude: g 5, permission_level: g 6, last_connected_ms: g 7,
         unread_count: g 8, notification_level: g 9, is_pinned: g 10,
-        last_message_date: g 11, last_read_watermark: g 12,
-        has_unread_reminder: g 13, last_sync_timestamp: g 14,
+        last_message_date_ms: g 11, last_read_sort_date_ms: g 12,
+        last_read_message_id: ou 13, has_unread_reminder: g 14,
+        user_updated_at_ms: g 15, last_sync_timestamp: g 16,
     })
 }
 
@@ -167,8 +175,21 @@ pub(crate) fn map_remote_admin_target_row(
     crate::db::row_dto!(row => RemoteAdminTargetDto {
         id: u 0, radio_id: u 1, public_key: g 2, name: g 3, role: g 4,
         latitude: g 5, longitude: g 6, permission_level: g 7,
-        last_connected_date: g 8,
+        last_connected_ms: g 8, updated_at_ms: g 9,
     })
+}
+
+const fn room_post_sort_ms(timestamp: u32, created_at_ms: i64) -> i64 {
+    if timestamp > 0 {
+        let base = (timestamp as i64) * 1_000;
+        if created_at_ms >= base && created_at_ms < base + 1_000 {
+            created_at_ms
+        } else {
+            base
+        }
+    } else {
+        created_at_ms
+    }
 }
 
 fn upsert_room_sync_cursor_tx(
@@ -177,37 +198,133 @@ fn upsert_room_sync_cursor_tx(
     sync_timestamp: u32,
 ) -> Result<(), StorageError> {
     tx.execute(
-        "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+        "INSERT INTO local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs)
          VALUES (?1, ?2)
          ON CONFLICT(room_membership_id) DO UPDATE SET
-             last_sync_timestamp = MAX(room_sync_cursors.last_sync_timestamp, excluded.last_sync_timestamp);",
+             last_sync_timestamp_secs = MAX(local_room_sync_cursors.last_sync_timestamp_secs, excluded.last_sync_timestamp_secs);",
         params![&room_membership_id[..], sync_timestamp],
     )?;
     Ok(())
 }
 
-fn mark_room_read_tx(
+pub(crate) fn mark_room_read_tx(
     tx: &Transaction<'_>,
     room_membership_id: &UuidBytes,
 ) -> Result<usize, StorageError> {
-    let max_seq: Option<i64> = tx.query_row(
-        "SELECT MAX(admitted_seq) FROM room_messages WHERE room_membership_id = ?1;",
+    let Some((cur_wm_ms, cur_wm_id)) = query_opt(
+        tx,
+        "SELECT last_read_sort_date_ms, last_read_message_id FROM room_memberships WHERE id = ?1 LIMIT 1;",
         [&room_membership_id[..]],
-        |r| r.get(0),
+        |r| Ok((r.get::<_, Option<i64>>(0)?, opt_blob_uuid(r, 1)?)),
+    )?
+    else {
+        return Ok(0);
+    };
+    let newest = query_opt(
+        tx,
+        "SELECT
+             (CASE
+                 WHEN timestamp > 0 AND created_at_ms >= timestamp * 1000 AND created_at_ms < (timestamp + 1) * 1000
+                     THEN created_at_ms
+                 WHEN timestamp > 0
+                     THEN timestamp * 1000
+                 ELSE created_at_ms
+             END) AS sort_ms,
+             id
+         FROM room_messages
+         WHERE room_membership_id = ?1 AND author_kind = 'remote'
+         ORDER BY sort_ms DESC, id DESC
+         LIMIT 1;",
+        [&room_membership_id[..]],
+        |r| Ok((r.get::<_, i64>(0)?, blob_uuid(r, 1)?)),
     )?;
+    let (next_wm_ms, next_wm_id) = match newest {
+        Some((cand_ms, cand_id)) => {
+            let advances = match cur_wm_ms {
+                None => true,
+                Some(wm_ms) => {
+                    cand_ms > wm_ms
+                        || (cand_ms == wm_ms && cur_wm_id.is_none_or(|wid| cand_id > wid))
+                }
+            };
+            if advances {
+                (Some(cand_ms), Some(cand_id))
+            } else {
+                (cur_wm_ms, cur_wm_id)
+            }
+        }
+        None => (cur_wm_ms, cur_wm_id),
+    };
     let changed = tx.execute(
         "UPDATE room_memberships
          SET unread_count = 0,
              has_unread_reminder = 0,
-             last_read_watermark = CASE
-                 WHEN ?2 IS NULL THEN last_read_watermark
-                 WHEN last_read_watermark IS NULL THEN ?2
-                 ELSE MAX(last_read_watermark, ?2)
-             END
+             last_read_sort_date_ms = ?2,
+             last_read_message_id = ?3
          WHERE id = ?1;",
-        params![&room_membership_id[..], max_seq],
+        params![
+            &room_membership_id[..],
+            next_wm_ms,
+            next_wm_id.as_ref().map(|b| &b[..]),
+        ],
     )?;
     Ok(changed)
+}
+
+pub(crate) fn recompute_room_conversation_stats_tx(
+    tx: &Transaction<'_>,
+    room_membership_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    let Some((wm_ms, wm_id)) = query_opt(
+        tx,
+        "SELECT last_read_sort_date_ms, last_read_message_id FROM room_memberships WHERE id = ?1 LIMIT 1;",
+        [&room_membership_id[..]],
+        |r| Ok((r.get::<_, Option<i64>>(0)?, opt_blob_uuid(r, 1)?)),
+    )?
+    else {
+        return Ok(());
+    };
+    let unread_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM (
+             SELECT
+                 (CASE
+                     WHEN timestamp > 0 AND created_at_ms >= timestamp * 1000 AND created_at_ms < (timestamp + 1) * 1000
+                         THEN created_at_ms
+                     WHEN timestamp > 0
+                         THEN timestamp * 1000
+                     ELSE created_at_ms
+                 END) AS sort_ms,
+                 id
+             FROM room_messages
+             WHERE room_membership_id = ?1 AND author_kind = 'remote'
+         )
+         WHERE ?2 IS NULL
+            OR sort_ms > ?2
+            OR (sort_ms = ?2 AND ?3 IS NOT NULL AND id > ?3);",
+        params![
+            &room_membership_id[..],
+            wm_ms,
+            wm_id.as_ref().map(|b| &b[..]),
+        ],
+        |r| r.get(0),
+    )?;
+    let newest_created_ms: Option<i64> = tx.query_row(
+        "SELECT MAX(created_at_ms) FROM room_messages WHERE room_membership_id = ?1;",
+        [&room_membership_id[..]],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE room_memberships
+         SET unread_count = ?2,
+             last_message_date_ms = CASE
+                 WHEN ?3 IS NULL THEN last_message_date_ms
+                 WHEN last_message_date_ms IS NULL OR last_message_date_ms < ?3 THEN ?3
+                 ELSE last_message_date_ms
+             END
+         WHERE id = ?1;",
+        params![&room_membership_id[..], unread_count, newest_created_ms],
+    )?;
+    Ok(())
 }
 
 fn fetch_room_membership_by_id_conn(
@@ -340,9 +457,11 @@ impl SqliteStore {
         check_finite(presentation.latitude, "latitude")?;
         check_finite(presentation.longitude, "longitude")?;
         self.with_write_tx(|tx| {
-            let new_id = new_uuid_v4()?;
+            let derived_id =
+                derive_room_membership_id(&presentation.radio_id, &presentation.public_key);
+            clear_tombstone_tx(tx, SyncEntityKind::RoomMemberships, &derived_id)?;
             let membership_id: UuidBytes = tx.query_row(
-                "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date)
+                "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,0,?8,0,NULL)
                  ON CONFLICT(radio_id, public_key) DO UPDATE SET
                      name = excluded.name,
@@ -350,7 +469,7 @@ impl SqliteStore {
                      longitude = excluded.longitude
                  RETURNING id;",
                 params![
-                    &new_id[..],
+                    &derived_id[..],
                     &presentation.radio_id[..],
                     &presentation.public_key,
                     &presentation.name,
@@ -370,15 +489,14 @@ impl SqliteStore {
         &self,
         id: UuidBytes,
         permission_level: u8,
-        connected_at: Option<f64>,
+        connected_at_ms: Option<i64>,
     ) -> Result<(), StorageError> {
         if permission_level > ROOM_PERMISSION_ADMIN {
             return Err(StorageError::InvalidData("invalid permission level"));
         }
-        check_opt_finite(connected_at, "connected_at")?;
         let _ = self.exec_write(
-            "UPDATE room_memberships SET permission_level_raw_value = ?2, last_connected_date = COALESCE(?3, last_connected_date) WHERE id = ?1;",
-            params![&id[..], permission_level, connected_at],
+            "UPDATE room_memberships SET permission_level_raw_value = ?2, last_connected_ms = COALESCE(?3, last_connected_ms) WHERE id = ?1;",
+            params![&id[..], permission_level, connected_at_ms],
         )?;
         Ok(())
     }
@@ -390,7 +508,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             let cursor: Option<u32> = conn
                 .query_row(
-                    "SELECT last_sync_timestamp FROM room_sync_cursors WHERE room_membership_id = ?1 LIMIT 1;",
+                    "SELECT last_sync_timestamp_secs FROM local_room_sync_cursors WHERE room_membership_id = ?1 LIMIT 1;",
                     [&room_membership_id[..]],
                     |r| r.get(0),
                 )
@@ -420,9 +538,8 @@ impl SqliteStore {
         &self,
         room_membership_id: UuidBytes,
         sync_timestamp: Option<u32>,
-        now_epoch_secs: f64,
+        now_epoch_ms: i64,
     ) -> Result<(), StorageError> {
-        check_finite(now_epoch_secs, "now_epoch_secs")?;
         self.with_write_tx(|tx| {
             if !query_exists(
                 tx,
@@ -436,9 +553,9 @@ impl SqliteStore {
             }
             tx.execute(
                 "UPDATE room_memberships
-                 SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END
+                 SET last_message_date_ms = CASE WHEN last_message_date_ms IS NULL OR last_message_date_ms < ?2 THEN ?2 ELSE last_message_date_ms END
                  WHERE id = ?1;",
-                params![&room_membership_id[..], now_epoch_secs],
+                params![&room_membership_id[..], now_epoch_ms],
             )?;
             Ok(())
         })
@@ -459,6 +576,28 @@ impl SqliteStore {
         room_membership_id: UuidBytes,
     ) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
+            let radio_id = query_opt(
+                tx,
+                "SELECT radio_id FROM room_memberships WHERE id = ?1 LIMIT 1;",
+                [&room_membership_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?;
+            let msg_ids = query_all(
+                tx,
+                "SELECT id FROM room_messages WHERE room_membership_id = ?1;",
+                [&room_membership_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?;
+            let now_ms = wall_clock_now_ms();
+            for msg_id in &msg_ids {
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::RoomMessages,
+                    msg_id,
+                    radio_id.as_ref(),
+                    now_ms,
+                )?;
+            }
             tx.execute(
                 "DELETE FROM room_messages WHERE room_membership_id = ?1;",
                 [&room_membership_id[..]],
@@ -466,9 +605,10 @@ impl SqliteStore {
             tx.execute(
                 "UPDATE room_memberships
                  SET unread_count = 0,
-                     last_read_watermark = NULL,
+                     last_read_sort_date_ms = NULL,
+                     last_read_message_id = NULL,
                      has_unread_reminder = 0,
-                     last_message_date = NULL
+                     last_message_date_ms = NULL
                  WHERE id = ?1;",
                 [&room_membership_id[..]],
             )?;
@@ -485,8 +625,8 @@ impl SqliteStore {
             return Err(StorageError::InvalidData("invalid notification level"));
         }
         self.exec_write_checked(
-            "UPDATE room_memberships SET notification_level = ?2 WHERE id = ?1;",
-            params![&room_membership_id[..], level],
+            "UPDATE room_memberships SET notification_level = ?2, user_updated_at_ms = ?3 WHERE id = ?1;",
+            params![&room_membership_id[..], level, wall_clock_now_ms()],
             StorageError::RoomMembershipNotFound,
         )
     }
@@ -497,8 +637,8 @@ impl SqliteStore {
         is_pinned: bool,
     ) -> Result<(), StorageError> {
         self.exec_write_checked(
-            "UPDATE room_memberships SET is_pinned = ?2 WHERE id = ?1;",
-            params![&room_membership_id[..], is_pinned],
+            "UPDATE room_memberships SET is_pinned = ?2, user_updated_at_ms = ?3 WHERE id = ?1;",
+            params![&room_membership_id[..], is_pinned, wall_clock_now_ms()],
             StorageError::RoomMembershipNotFound,
         )
     }
@@ -515,8 +655,31 @@ impl SqliteStore {
                 |r| Ok((blob_uuid(r, 0)?, r.get::<_, Vec<u8>>(1)?)),
             )?;
             if let Some((radio_id, public_key)) = meta {
+                let msg_ids = query_all(
+                    tx,
+                    "SELECT id FROM room_messages WHERE room_membership_id = ?1;",
+                    [&id[..]],
+                    |r| Ok(blob_uuid(r, 0)?),
+                )?;
+                let now_ms = wall_clock_now_ms();
+                for msg_id in &msg_ids {
+                    record_tombstone_tx(
+                        tx,
+                        SyncEntityKind::RoomMessages,
+                        msg_id,
+                        Some(&radio_id),
+                        now_ms,
+                    )?;
+                }
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::RoomMemberships,
+                    &id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
                 tx.execute(
-                    "DELETE FROM recently_blocked_messages WHERE radio_id = ?1 AND conversation_id = ?2;",
+                    "DELETE FROM local_recently_blocked_messages WHERE radio_id = ?1 AND conversation_id = ?2;",
                     params![&radio_id[..], &id[..]],
                 )?;
                 tx.execute("DELETE FROM room_memberships WHERE id = ?1;", [&id[..]])?;
@@ -646,9 +809,11 @@ impl SqliteStore {
         check_finite(presentation.latitude, "latitude")?;
         check_finite(presentation.longitude, "longitude")?;
         self.with_write_tx(|tx| {
-            let new_id = new_uuid_v4()?;
+            let derived_id =
+                derive_remote_admin_target_id(&presentation.radio_id, &presentation.public_key);
+            clear_tombstone_tx(tx, SyncEntityKind::RemoteAdminTargets, &derived_id)?;
             let target_id: UuidBytes = tx.query_row(
-                "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date)
+                "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL)
                  ON CONFLICT(radio_id, public_key) DO UPDATE SET
                      name = excluded.name,
@@ -657,7 +822,7 @@ impl SqliteStore {
                      longitude = excluded.longitude
                  RETURNING id;",
                 params![
-                    &new_id[..],
+                    &derived_id[..],
                     &presentation.radio_id[..],
                     &presentation.public_key,
                     &presentation.name,
@@ -677,15 +842,15 @@ impl SqliteStore {
         &self,
         id: UuidBytes,
         permission_level: u8,
-        connected_at: Option<f64>,
+        connected_at_ms: Option<i64>,
     ) -> Result<(), StorageError> {
         if permission_level > ROOM_PERMISSION_ADMIN {
             return Err(StorageError::InvalidData("invalid permission level"));
         }
-        check_opt_finite(connected_at, "connected_at")?;
+        let updated_ms = connected_at_ms.unwrap_or_else(wall_clock_now_ms);
         let _ = self.exec_write(
-            "UPDATE remote_admin_targets SET permission_level_raw_value = ?2, last_connected_date = COALESCE(?3, last_connected_date) WHERE id = ?1;",
-            params![&id[..], permission_level, connected_at],
+            "UPDATE remote_admin_targets SET permission_level_raw_value = ?2, last_connected_ms = COALESCE(?3, last_connected_ms), updated_at_ms = ?4 WHERE id = ?1;",
+            params![&id[..], permission_level, connected_at_ms, updated_ms],
         )?;
         Ok(())
     }
@@ -695,13 +860,20 @@ impl SqliteStore {
         id: UuidBytes,
     ) -> Result<Option<OrphanedSecret>, StorageError> {
         self.with_write_tx(|tx| {
-            let public_key = query_opt(
+            let meta = query_opt(
                 tx,
-                "SELECT public_key FROM remote_admin_targets WHERE id = ?1 LIMIT 1;",
+                "SELECT radio_id, public_key FROM remote_admin_targets WHERE id = ?1 LIMIT 1;",
                 [&id[..]],
-                |r| Ok(r.get::<_, Vec<u8>>(0)?),
+                |r| Ok((blob_uuid(r, 0)?, r.get::<_, Vec<u8>>(1)?)),
             )?;
-            if let Some(public_key) = public_key {
+            if let Some((radio_id, public_key)) = meta {
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::RemoteAdminTargets,
+                    &id,
+                    Some(&radio_id),
+                    wall_clock_now_ms(),
+                )?;
                 tx.execute("DELETE FROM remote_admin_targets WHERE id = ?1;", [&id[..]])?;
                 if !public_key.is_empty()
                     && !query_exists(
@@ -763,12 +935,11 @@ fn unique_room_author_name_tx(
 
 macro_rules! room_message_select_cols {
     () => {
-        "admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media"
+        "admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, updated_at_ms"
     };
 }
-pub(crate) const ROOM_MESSAGE_INSERT_COLS: &str =
-    concat!(room_message_select_cols!(), ", searchable_text_override");
-pub(crate) const ROOM_MESSAGE_STAGE_COLS: &str = "id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override";
+pub(crate) const ROOM_MESSAGE_STAGE_COLS: &str = "id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override";
+pub(crate) const ROOM_MESSAGE_INSERT_COLS: &str = "admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override";
 
 const ROOM_MESSAGE_BY_ID_SQL: &str = concat!(
     "SELECT ",
@@ -778,7 +949,7 @@ const ROOM_MESSAGE_BY_ID_SQL: &str = concat!(
 const ROOM_MESSAGES_PAGED_SQL: &str = concat!(
     "SELECT ",
     room_message_select_cols!(),
-    " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp ASC, created_at ASC LIMIT COALESCE(?2, -1) OFFSET COALESCE(?3, 0);"
+    " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp ASC, created_at_ms ASC, id ASC LIMIT COALESCE(?2, -1) OFFSET COALESCE(?3, 0);"
 );
 pub(crate) const ROOM_MESSAGE_REPLAY_SQL: &str = "SELECT timestamp, author_kind, author_key_prefix, text FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2;";
 
@@ -790,9 +961,10 @@ pub(crate) fn map_room_message_row(row: &Row<'_>) -> Result<RoomMessageDto, Stor
     let status = RoomMessageStatus::from_sql(author.is_self(), &status_raw)?;
     crate::db::row_dto!(row => RoomMessageDto {
         admitted_seq: g 0, id: u 1, room_membership_id: u 2, author = author, author_name: g 5,
-        text: g 6, timestamp: g 7, created_at: g 8,
+        text: g 6, timestamp: g 7, created_at_ms: g 8,
         deduplication_key: g 9, status = status, ack_code: g 11, round_trip_time: g 12,
         retry_attempt: g 13, max_retry_attempts: g 14, failure_seen: g 15, has_inline_media: g 16,
+        updated_at_ms: g 17,
     })
 }
 
@@ -806,7 +978,7 @@ macro_rules! room_message_stage_params {
             $m.author_name.as_deref(),
             &$m.text,
             $m.timestamp,
-            $m.created_at,
+            $m.created_at_ms,
             &$m.deduplication_key,
             $m.status.as_sql_str(),
             $m.ack_code,
@@ -821,8 +993,51 @@ macro_rules! room_message_stage_params {
 }
 pub(crate) use room_message_stage_params;
 
-fn insert_room_message_tx(tx: &Transaction<'_>, dto: &RoomMessageDto) -> Result<i64, StorageError> {
-    check_finite(dto.created_at, "created_at")?;
+pub(crate) fn canonical_remote_room_dedup_key(
+    room_membership_id: &UuidBytes,
+    timestamp: u32,
+    author_prefix: Option<&[u8]>,
+    text: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(room_membership_id);
+    hasher.update(timestamp.to_be_bytes());
+    if let Some(prefix) = author_prefix {
+        hasher.update(prefix);
+    }
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    format!("rm:v1:{}", encode_hex_lower(&digest[..16]))
+}
+
+fn resolve_room_message_dedup_key(dto: &RoomMessageDto) -> Result<String, StorageError> {
+    if !dto.deduplication_key.is_empty() {
+        return Ok(dto.deduplication_key.clone());
+    }
+    if dto.author.is_self() {
+        let nonce = if dto.id != [0u8; 16] {
+            dto.id
+        } else {
+            new_uuid_v4()?
+        };
+        return Ok(outgoing_room_message_dedup_key(
+            &dto.room_membership_id,
+            dto.created_at_ms,
+            &nonce,
+        ));
+    }
+    Ok(canonical_remote_room_dedup_key(
+        &dto.room_membership_id,
+        dto.timestamp,
+        dto.author.sql_prefix_bytes(),
+        &dto.text,
+    ))
+}
+
+fn insert_room_message_tx(
+    tx: &Transaction<'_>,
+    dto: &RoomMessageDto,
+) -> Result<(i64, UuidBytes, String), StorageError> {
     if dto.author.is_self() && dto.author_name.is_some() {
         return Err(StorageError::InvalidData(
             "self_local room message must not carry author_name",
@@ -842,22 +1057,28 @@ fn insert_room_message_tx(tx: &Transaction<'_>, dto: &RoomMessageDto) -> Result<
             "room message status does not match author",
         ));
     }
+    let effective_dedup = resolve_room_message_dedup_key(dto)?;
+    let effective_id = if dto.id == [0u8; 16] {
+        derive_room_message_id(&dto.room_membership_id, &effective_dedup)
+    } else {
+        dto.id
+    };
     let admitted_seq = next_admitted_seq_tx(tx)?;
     let has_inline_media = has_inline_media_text(&dto.text);
     let searchable_override = compute_text_searchable_override(&dto.text);
     tx.execute(
-        "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);",
+        "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override, updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19);",
         params![
             admitted_seq,
-            &dto.id[..],
+            &effective_id[..],
             &dto.room_membership_id[..],
             dto.author.sql_kind(),
             dto.author.sql_prefix_bytes(),
             dto.author_name.as_deref(),
             &dto.text,
             dto.timestamp,
-            dto.created_at,
-            &dto.deduplication_key,
+            dto.created_at_ms,
+            &effective_dedup,
             dto.status.as_sql_str(),
             dto.ack_code,
             dto.round_trip_time,
@@ -866,9 +1087,10 @@ fn insert_room_message_tx(tx: &Transaction<'_>, dto: &RoomMessageDto) -> Result<
             dto.failure_seen,
             has_inline_media,
             searchable_override.as_deref(),
+            dto.updated_at_ms,
         ],
     )?;
-    Ok(admitted_seq)
+    Ok((admitted_seq, effective_id, effective_dedup))
 }
 
 fn find_room_author_name_conn(
@@ -906,22 +1128,23 @@ fn find_room_author_name_conn(
 
 fn has_exact_room_replay_tx(
     tx: &Transaction<'_>,
+    room_membership_id: UuidBytes,
+    deduplication_key: &str,
     post: &RoomMessageDto,
 ) -> Result<bool, StorageError> {
     let mut stmt = tx.prepare(ROOM_MESSAGE_REPLAY_SQL)?;
-    let mut rows = stmt.query(params![
-        &post.room_membership_id[..],
-        &post.deduplication_key
-    ])?;
+    let mut rows = stmt.query(params![&room_membership_id[..], deduplication_key])?;
+    let want_kind = post.author.sql_kind();
+    let want_prefix = post.author.sql_prefix_bytes();
     while let Some(r) = rows.next()? {
-        let ts: u32 = r.get(0)?;
-        let author_kind: String = r.get(1)?;
-        let prefix: Option<Vec<u8>> = r.get(2)?;
-        let text: String = r.get(3)?;
-        let ex_author = RoomPostAuthor::from_sql(&author_kind, prefix.as_deref())?;
-        if ts == post.timestamp
-            && ex_author == post.author
-            && text.as_bytes() == post.text.as_bytes()
+        let ex_ts: u32 = r.get(0)?;
+        let ex_kind: String = r.get(1)?;
+        let ex_prefix: Option<Vec<u8>> = r.get(2)?;
+        let ex_text: String = r.get(3)?;
+        if ex_ts == post.timestamp
+            && ex_kind == want_kind
+            && ex_prefix.as_deref() == want_prefix
+            && ex_text.as_bytes() == post.text.as_bytes()
         {
             return Ok(true);
         }
@@ -978,21 +1201,57 @@ fn has_recently_blocked_room_tx(
 
 impl SqliteStore {
     pub fn insert_outgoing_room_message(&self, dto: &RoomMessageDto) -> Result<bool, StorageError> {
-        check_finite(dto.created_at, "created_at")?;
         if !dto.author.is_self() || !matches!(dto.status, RoomMessageStatus::Outgoing(_)) {
             return Err(StorageError::InvalidData(
                 "outgoing room message requires self_local author and outgoing status",
             ));
         }
         self.with_write_tx(|tx| {
+            let mut effective_dedup = resolve_room_message_dedup_key(dto)?;
+            let effective_id = if dto.id == [0u8; 16] {
+                derive_room_message_id(&dto.room_membership_id, &effective_dedup)
+            } else {
+                dto.id
+            };
             if query_exists(
                 tx,
                 "SELECT EXISTS(SELECT 1 FROM room_messages WHERE id = ?1);",
-                [&dto.id[..]],
+                [&effective_id[..]],
             )? {
                 return Ok(false);
             }
-            insert_room_message_tx(tx, dto)?;
+            if dto.id == [0u8; 16]
+                && has_exact_room_replay_tx(tx, dto.room_membership_id, &effective_dedup, dto)?
+            {
+                return Ok(false);
+            }
+            if query_exists(
+                tx,
+                "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
+                params![&dto.room_membership_id[..], &effective_dedup],
+            )? {
+                let mut nonce = effective_id;
+                loop {
+                    let candidate = outgoing_room_message_dedup_key(
+                        &dto.room_membership_id,
+                        dto.created_at_ms,
+                        &nonce,
+                    );
+                    if !query_exists(
+                        tx,
+                        "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
+                        params![&dto.room_membership_id[..], &candidate],
+                    )? {
+                        effective_dedup = candidate;
+                        break;
+                    }
+                    nonce = new_uuid_v4()?;
+                }
+            }
+            let mut to_insert = dto.clone();
+            to_insert.id = effective_id;
+            to_insert.deduplication_key = effective_dedup;
+            insert_room_message_tx(tx, &to_insert)?;
             Ok(true)
         })
     }
@@ -1003,11 +1262,35 @@ impl SqliteStore {
         timestamp: u32,
         deduplication_key: &str,
     ) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE room_messages SET timestamp = ?2, created_at = ?3, deduplication_key = ?4 WHERE id = ?1;",
-            params![&id[..], timestamp, f64::from(timestamp), deduplication_key],
-        )?;
-        Ok(())
+        self.with_write_tx(|tx| {
+            let Some((room_membership_id, existing_created_at_ms, existing_dedup)) = query_opt(
+                tx,
+                "SELECT room_membership_id, created_at_ms, deduplication_key FROM room_messages WHERE id = ?1 LIMIT 1;",
+                [&id[..]],
+                |r| Ok((blob_uuid(r, 0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+            )?
+            else {
+                return Ok(());
+            };
+            let sub_ms = existing_created_at_ms.rem_euclid(1_000);
+            let next_created_at_ms = i64::from(timestamp) * 1_000 + sub_ms;
+            let next_dedup = if !deduplication_key.is_empty()
+                && !query_exists(
+                    tx,
+                    "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2 AND id != ?3);",
+                    params![&room_membership_id[..], deduplication_key, &id[..]],
+                )?
+            {
+                deduplication_key
+            } else {
+                existing_dedup.as_str()
+            };
+            tx.execute(
+                "UPDATE room_messages SET timestamp = ?2, created_at_ms = ?3, deduplication_key = ?4, updated_at_ms = ?5 WHERE id = ?1;",
+                params![&id[..], timestamp, next_created_at_ms, next_dedup, wall_clock_now_ms()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn fetch_room_message(
@@ -1109,21 +1392,23 @@ impl SqliteStore {
             let next_seen = prev_seen
                 && !(status == BroadcastDeliveryStatus::Failed
                     && prev_status != BroadcastDeliveryStatus::Failed);
+            let now_ms = wall_clock_now_ms();
             if let Some((ack_code, rtt)) = ack {
                 tx.execute(
-                    "UPDATE room_messages SET status = ?2, failure_seen = ?3, ack_code = ?4, round_trip_time = ?5 WHERE id = ?1;",
+                    "UPDATE room_messages SET status = ?2, failure_seen = ?3, ack_code = ?4, round_trip_time = ?5, updated_at_ms = ?6 WHERE id = ?1;",
                     params![
                         &id[..],
                         status.as_sql_str(),
                         next_seen,
                         ack_code.or(prev_ack),
                         rtt.or(prev_rtt),
+                        now_ms,
                     ],
                 )?;
             } else if let Some((attempt, max_attempts)) = retry {
                 tx.execute(
-                    "UPDATE room_messages SET status = ?2, failure_seen = ?3, retry_attempt = ?4, max_retry_attempts = ?5 WHERE id = ?1;",
-                    params![&id[..], status.as_sql_str(), next_seen, attempt, max_attempts],
+                    "UPDATE room_messages SET status = ?2, failure_seen = ?3, retry_attempt = ?4, max_retry_attempts = ?5, updated_at_ms = ?6 WHERE id = ?1;",
+                    params![&id[..], status.as_sql_str(), next_seen, attempt, max_attempts, now_ms],
                 )?;
             }
             Ok(())
@@ -1158,7 +1443,7 @@ impl SqliteStore {
             let sql = concat!(
                 "SELECT ",
                 room_message_select_cols!(),
-                " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp DESC, created_at DESC, id DESC LIMIT ?2;"
+                " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp DESC, created_at_ms DESC, id DESC LIMIT ?2;"
             );
             query_all(
                 tx,
@@ -1174,11 +1459,10 @@ impl SqliteStore {
         radio_id: UuidBytes,
         room_membership_id: UuidBytes,
         before_timestamp: u32,
-        before_created_at: f64,
+        before_created_at_ms: i64,
         before_id: UuidBytes,
         limit: usize,
     ) -> Result<Vec<RoomMessageDto>, StorageError> {
-        check_finite(before_created_at, "before_created_at")?;
         self.with_read_tx(|tx| {
             if !has_room_membership_conn(tx, radio_id, room_membership_id)? {
                 return Ok(Vec::new());
@@ -1186,7 +1470,7 @@ impl SqliteStore {
             let sql = concat!(
                 "SELECT ",
                 room_message_select_cols!(),
-                " FROM room_messages WHERE room_membership_id = ?1 AND timestamp <= ?2 AND (timestamp < ?2 OR (timestamp = ?2 AND created_at < ?3) OR (timestamp = ?2 AND created_at = ?3 AND id < ?4)) ORDER BY timestamp DESC, created_at DESC, id DESC LIMIT ?5;"
+                " FROM room_messages WHERE room_membership_id = ?1 AND (timestamp, created_at_ms, id) < (?2, ?3, ?4) ORDER BY timestamp DESC, created_at_ms DESC, id DESC LIMIT ?5;"
             );
             query_all(
                 tx,
@@ -1194,7 +1478,7 @@ impl SqliteStore {
                 params![
                     &room_membership_id[..],
                     before_timestamp,
-                    before_created_at,
+                    before_created_at_ms,
                     &before_id[..],
                     clamp_sql_limit(limit)
                 ],
@@ -1212,11 +1496,11 @@ impl SqliteStore {
     ) -> Result<RoomPostAdmission, StorageError> {
         struct RoomMembershipMeta {
             radio_id: UuidBytes,
-            unread_count: i64,
             name: String,
+            last_read_sort_date_ms: Option<i64>,
+            last_read_message_id: Option<UuidBytes>,
         }
 
-        check_finite(post.created_at, "created_at")?;
         let none = RoomPostAdmission {
             saved: None,
             recorded_blocked: false,
@@ -1224,12 +1508,12 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let Some(meta) = query_opt(
                 tx,
-                "SELECT radio_id, unread_count, name
+                "SELECT radio_id, name, last_read_sort_date_ms, last_read_message_id
                  FROM room_memberships WHERE id = ?1 LIMIT 1;",
                 [&post.room_membership_id[..]],
                 |r| {
                     crate::db::row_dto!(r => RoomMembershipMeta {
-                        radio_id: u 0, unread_count: g 1, name: g 2,
+                        radio_id: u 0, name: g 1, last_read_sort_date_ms: g 2, last_read_message_id: ou 3,
                     })
                 },
             )? else {
@@ -1238,10 +1522,61 @@ impl SqliteStore {
             if meta.radio_id != radio_id {
                 return Ok(none);
             }
-            if has_exact_room_replay_tx(tx, post)?
+            let mut effective_dedup = resolve_room_message_dedup_key(post)?;
+            let fallback_dedup = if post.author.is_self() {
+                None
+            } else {
+                let dk = canonical_remote_room_dedup_key(
+                    &post.room_membership_id,
+                    post.timestamp,
+                    post.author.sql_prefix_bytes(),
+                    &post.text,
+                );
+                (dk != effective_dedup).then_some(dk)
+            };
+            let derived_id = derive_room_message_id(&post.room_membership_id, &effective_dedup);
+            if is_tombstoned_conn(tx, SyncEntityKind::RoomMessages, &derived_id)?
+                || (post.id != [0u8; 16]
+                    && is_tombstoned_conn(tx, SyncEntityKind::RoomMessages, &post.id)?)
+            {
+                return Ok(none);
+            }
+            if has_exact_room_replay_tx(tx, post.room_membership_id, &effective_dedup, post)?
+                || (if let Some(ref fb) = fallback_dedup {
+                    has_exact_room_replay_tx(tx, post.room_membership_id, fb, post)?
+                } else {
+                    false
+                })
                 || has_recently_blocked_room_tx(tx, radio_id, Some(post.room_membership_id), post)?
             {
                 return Ok(none);
+            }
+            if query_exists(
+                tx,
+                "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
+                params![&post.room_membership_id[..], &effective_dedup],
+            )? {
+                let base = fallback_dedup.unwrap_or_else(|| effective_dedup.clone());
+                if !query_exists(
+                    tx,
+                    "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
+                    params![&post.room_membership_id[..], &base],
+                )? {
+                    effective_dedup = base;
+                } else {
+                    loop {
+                        let fresh = new_uuid_v4()?;
+                        let candidate = format!("{base}#{}", mc1_codecs::format_uuid_upper(&fresh));
+                        if !query_exists(
+                            tx,
+                            "SELECT EXISTS(SELECT 1 FROM room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
+                            params![&post.room_membership_id[..], &candidate],
+                        )? {
+                            effective_dedup = candidate;
+                            break;
+                        }
+                    }
+                }
             }
 
             let is_from_self = post.author.is_self();
@@ -1264,7 +1599,7 @@ impl SqliteStore {
                             sender_timestamp: post.timestamp,
                             wire_text_type: 2,
                             wire_text: post.text.as_bytes(),
-                            arrived_at: post.created_at,
+                            arrived_at_ms: post.created_at_ms,
                             body: &post.text,
                             conversation_name: Some(meta.name),
                             is_reaction: false,
@@ -1286,41 +1621,68 @@ impl SqliteStore {
             }
 
             let mut saved = post.clone();
+            saved.deduplication_key = effective_dedup;
             saved.author_name = if is_from_self { None } else { display_name };
             saved.has_inline_media = has_inline_media_text(&saved.text);
-            saved.admitted_seq = insert_room_message_tx(tx, &saved)?;
+            if !is_from_self
+                && increment_unread
+                && let Some(wm_ms) = meta.last_read_sort_date_ms
+            {
+                let cand_sort_ms = room_post_sort_ms(saved.timestamp, saved.created_at_ms);
+                if cand_sort_ms.div_euclid(1_000) == wm_ms.div_euclid(1_000)
+                    && cand_sort_ms <= wm_ms
+                {
+                    let sec_start = wm_ms.div_euclid(1_000) * 1_000;
+                    let sec_end = sec_start.saturating_add(1_000);
+                    let max_same_sec: Option<i64> = tx.query_row(
+                        "SELECT MAX(created_at_ms) FROM room_messages WHERE room_membership_id = ?1 AND created_at_ms >= ?2 AND created_at_ms < ?3;",
+                        params![&post.room_membership_id[..], sec_start, sec_end],
+                        |r| r.get(0),
+                    )?;
+                    let bumped = (wm_ms + 1).max(max_same_sec.unwrap_or(wm_ms) + 1);
+                    saved.created_at_ms = if saved.timestamp > 0 {
+                        bumped.min(sec_end - 1)
+                    } else {
+                        bumped
+                    };
+                }
+            }
+            let (admitted_seq, effective_id, final_dedup) = insert_room_message_tx(tx, &saved)?;
+            saved.admitted_seq = admitted_seq;
+            saved.id = effective_id;
+            saved.deduplication_key = final_dedup;
             upsert_room_sync_cursor_tx(tx, &post.room_membership_id, post.timestamp)?;
-            let next_unread = if is_from_self || !increment_unread {
-                meta.unread_count
-            } else {
-                meta.unread_count.saturating_add(1)
-            };
-            if !increment_unread {
+            tx.execute(
+                "UPDATE room_memberships
+                 SET last_message_date_ms = CASE
+                     WHEN last_message_date_ms IS NULL OR last_message_date_ms < ?2 THEN ?2
+                     ELSE last_message_date_ms
+                 END
+                 WHERE id = ?1;",
+                params![&post.room_membership_id[..], post.created_at_ms],
+            )?;
+            if !increment_unread && !is_from_self {
+                let post_sort_ms = room_post_sort_ms(saved.timestamp, saved.created_at_ms);
+                let (next_sort, next_id) = crate::store::channels::advance_read_watermark(
+                    meta.last_read_sort_date_ms,
+                    meta.last_read_message_id,
+                    Some((post_sort_ms, effective_id)),
+                );
                 tx.execute(
                     "UPDATE room_memberships
-                     SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END,
-                         unread_count = ?3,
-                         has_unread_reminder = 0,
-                         last_read_watermark = CASE
-                             WHEN last_read_watermark IS NULL THEN ?4
-                             ELSE MAX(last_read_watermark, ?4)
-                         END
+                     SET has_unread_reminder = 0,
+                         last_read_sort_date_ms = ?2,
+                         last_read_message_id = ?3
                      WHERE id = ?1;",
                     params![
                         &post.room_membership_id[..],
-                        post.created_at,
-                        next_unread,
-                        saved.admitted_seq,
+                        next_sort,
+                        next_id.as_ref().map(|id| &id[..]),
                     ],
                 )?;
+                recompute_room_conversation_stats_tx(tx, &post.room_membership_id)?;
             } else {
-                tx.execute(
-                    "UPDATE room_memberships
-                     SET last_message_date = CASE WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2 ELSE last_message_date END,
-                         unread_count = ?3
-                     WHERE id = ?1;",
-                    params![&post.room_membership_id[..], post.created_at, next_unread],
-                )?;
+                recompute_room_conversation_stats_tx(tx, &post.room_membership_id)?;
             }
             Ok(RoomPostAdmission {
                 saved: Some(saved),

@@ -415,7 +415,7 @@ impl AppEngine {
                         c.out_path_length,
                         c.out_path.clone(),
                         c.flags,
-                        c.last_modified,
+                        c.rf_last_modified_secs,
                     )?;
                     Some((mc.public_key, mc))
                 })

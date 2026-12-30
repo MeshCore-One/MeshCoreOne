@@ -12,12 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 200;
 const MECP_LIM: usize = 200;
-const SEARCH_SQL_SCAN_MULTIPLIER: usize = 8;
-const MAX_SEARCH_SQL_SCAN_LIMIT: usize = 2_000;
-const MCOLS: &str = "m.id, m.contact_id, m.channel_id, m.text, m.sort_date, m.timestamp, m.created_at, m.direction_raw_value, m.status, m.sender_node_name, m.searchable_text";
-const RCOLS: &str = "rm.id, rm.room_membership_id, rm.text, rm.author_name, rm.author_kind, rm.author_key_prefix, rm.timestamp, rm.created_at, rm.searchable_text";
-const M_ORD: &str = "ORDER BY m.sort_date DESC, m.timestamp DESC, m.created_at DESC, m.id DESC";
-const R_ORD: &str = "ORDER BY rm.timestamp DESC, rm.created_at DESC, rm.id DESC";
+const SEARCH_SQL_BATCH_LIMIT: usize = 500;
+const MCOLS: &str = "m.id, m.contact_id, m.channel_id, m.text, m.sort_date_ms, m.timestamp, m.created_at_ms, m.direction_raw_value, m.status, m.sender_node_name, m.searchable_text";
+const RCOLS: &str = "rm.id, rm.room_membership_id, rm.text, rm.author_name, rm.author_kind, rm.author_key_prefix, rm.timestamp, rm.created_at_ms, rm.searchable_text";
+const M_ORD: &str =
+    "ORDER BY m.sort_date_ms DESC, m.timestamp DESC, m.created_at_ms DESC, m.id DESC";
+const R_ORD: &str = "ORDER BY rm.timestamp DESC, rm.created_at_ms DESC, rm.id DESC";
+
+const CHANNEL_UNBLOCKED_PRED: &str = "AND (m.direction_raw_value = 1 OR m.sender_node_name IS NULL OR (m.sender_node_name NOT IN (SELECT name FROM blocked_channel_senders WHERE radio_id = ?) AND m.sender_node_name NOT IN (SELECT name FROM contacts WHERE radio_id = ? AND is_blocked != 0)))";
+const ROOM_UNBLOCKED_PRED: &str = "AND (rm.author_kind = 'self_local' OR rm.author_key_prefix IS NULL OR rm.author_key_prefix NOT IN (SELECT substr(c.public_key, 1, 4) FROM contacts c WHERE c.radio_id = ? AND c.is_blocked != 0))";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -27,11 +30,10 @@ pub enum SearchConversationKind {
     Room,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationSearchHit {
     pub id: UuidBytes,
-    pub sort_date: f64,
+    pub sort_date_ms: i64,
     pub timestamp: u32,
     pub text: String,
     pub sender_name: Option<String>,
@@ -39,8 +41,7 @@ pub struct ConversationSearchHit {
     pub is_outgoing: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalMessageSearchHit {
     pub id: UuidBytes,
     pub conversation_id: UuidBytes,
@@ -50,11 +51,11 @@ pub struct GlobalMessageSearchHit {
     pub author_key_prefix: Option<Vec<u8>>,
     pub is_outgoing: bool,
     pub text: String,
-    pub sort_date: f64,
+    pub sort_date_ms: i64,
     pub timestamp: u32,
 }
 
-type SortKey = (f64, u32, f64);
+type SortKey = (i64, u32, i64);
 
 struct RawRow {
     id: UuidBytes,
@@ -91,22 +92,24 @@ impl RawRow {
     fn from_room(r: &Row<'_>) -> Result<Self, StorageError> {
         let author_kind: String = r.get(4)?;
         let ts: u32 = r.get(6)?;
+        let created_at_ms: i64 = r.get(7)?;
+        let sort_ms = if ts > 0 {
+            i64::from(ts) * 1_000
+        } else {
+            created_at_ms
+        };
         Ok(Self {
             id: blob_uuid(r, 0)?,
             conv_id: Some(blob_uuid(r, 1)?),
             ch_id: None,
             text: r.get(2)?,
             searchable_text: r.get(8)?,
-            key: (f64::from(ts), ts, r.get(7)?),
+            key: (sort_ms, ts, created_at_ms),
             is_out: author_kind == "self_local",
             sender: r.get(3)?,
             prefix: r.get(5)?,
             is_room: true,
         })
-    }
-
-    fn blocked(&self, blocked: &HashSet<String>) -> bool {
-        !self.is_out && self.sender.as_deref().is_some_and(|s| blocked.contains(s))
     }
 
     fn fallback_hex(&self) -> Option<String> {
@@ -138,7 +141,7 @@ impl RawRow {
             key,
             ConversationSearchHit {
                 id: self.id,
-                sort_date: key.0,
+                sort_date_ms: key.0,
                 timestamp: key.1,
                 text: self.text,
                 sender_name,
@@ -167,7 +170,7 @@ impl RawRow {
                 author_key_prefix: self.prefix,
                 is_outgoing: self.is_out,
                 text: self.text,
-                sort_date: key.0,
+                sort_date_ms: key.0,
                 timestamp: key.1,
             },
         )
@@ -234,14 +237,6 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    fn sql_scan_limit(&self) -> i64 {
-        clamp_sql_limit(
-            self.bounded
-                .saturating_mul(SEARCH_SQL_SCAN_MULTIPLIER)
-                .clamp(self.bounded, MAX_SEARCH_SQL_SCAN_LIMIT),
-        )
-    }
-
     fn short_token_predicates(
         &self,
         spec: &TableSpec,
@@ -251,19 +246,21 @@ impl<'a> Ctx<'a> {
         let mut pred = String::new();
         for needle in &self.short_needles {
             if spec.table == "room_messages" {
-                pred.push_str(
-                    " AND (instr(unicode_lower(rm.searchable_text), ?) > 0 OR instr(unicode_lower(rm.author_name), ?) > 0 OR instr(unicode_lower(rm.author_hex), ?) > 0)",
-                );
+                let p1 = short_needle_col_expr("rm.searchable_text", needle);
+                let p2 = short_needle_col_expr("rm.author_name", needle);
+                let p3 = short_needle_col_expr("rm.author_hex", needle);
+                pred.push_str(&format!(" AND ({p1} OR {p2} OR {p3})"));
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
             } else if fts_col == Some("searchable_text") {
-                pred.push_str(" AND instr(unicode_lower(m.searchable_text), ?) > 0");
+                let p1 = short_needle_col_expr("m.searchable_text", needle);
+                pred.push_str(&format!(" AND {p1}"));
                 params.push(Value::Text(needle.clone()));
             } else {
-                pred.push_str(
-                    " AND (instr(unicode_lower(m.searchable_text), ?) > 0 OR instr(unicode_lower(m.sender_node_name), ?) > 0)",
-                );
+                let p1 = short_needle_col_expr("m.searchable_text", needle);
+                let p2 = short_needle_col_expr("m.sender_node_name", needle);
+                pred.push_str(&format!(" AND ({p1} OR {p2})"));
                 params.push(Value::Text(needle.clone()));
                 params.push(Value::Text(needle.clone()));
             }
@@ -302,6 +299,19 @@ impl<'a> Ctx<'a> {
                 || sl.as_deref().is_some_and(|x| x.contains(t))
                 || hl.as_deref().is_some_and(|h| h.contains(t))
         })
+    }
+}
+
+fn short_needle_col_expr(col: &str, needle: &str) -> String {
+    if needle
+        .chars()
+        .all(|c| c.to_lowercase().eq(c.to_uppercase()))
+    {
+        format!("instr({col}, ?) > 0")
+    } else if needle.is_ascii() && !needle.contains(['k', 's']) {
+        format!("instr(lower({col}), ?) > 0")
+    } else {
+        format!("instr(unicode_lower({col}), ?) > 0")
     }
 }
 
@@ -352,9 +362,9 @@ impl<T> HitCollector<T> {
     fn sort_desc(items: &mut [(T, SortKey)]) {
         items.sort_by(|a, b| {
             b.1.0
-                .total_cmp(&a.1.0)
+                .cmp(&a.1.0)
                 .then_with(|| b.1.1.cmp(&a.1.1))
-                .then_with(|| b.1.2.total_cmp(&a.1.2))
+                .then_with(|| b.1.2.cmp(&a.1.2))
         });
     }
 
@@ -387,41 +397,81 @@ impl<'a> Ctx<'a> {
         mut eval: impl FnMut(RawRow) -> Option<(bool, SortKey, T)>,
     ) -> Result<(), StorageError> {
         let spec = q.spec;
-        let mut scan = |sql: &str,
-                        params: Vec<Value>,
-                        limit: Option<usize>,
-                        is_mecp: bool|
+        let cursor_clause = if spec.table == "room_messages" {
+            " AND (rm.timestamp, rm.created_at_ms, rm.id) < (?, ?, ?)"
+        } else {
+            " AND (m.sort_date_ms, m.timestamp, m.created_at_ms, m.id) < (?, ?, ?, ?)"
+        };
+
+        let mut scan_paged = |join: &str,
+                              pred: &str,
+                              base_params: Vec<Value>,
+                              target_limit: usize,
+                              is_mecp: bool|
          -> Result<(), StorageError> {
-            check_cancel(self.cancel)?;
-            let mut stmt = conn.prepare(sql)?;
-            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
-            let (mut collected, mut idx) = (0usize, 0usize);
-            while let Some(r) = rows.next()? {
-                if idx.is_multiple_of(500) {
-                    check_cancel(self.cancel)?;
-                }
-                idx += 1;
-                let row = (spec.map)(r)?;
-                if out.seen.contains(&row.id) {
-                    continue;
-                }
-                let id = row.id;
-                let Some((matched, key, item)) = eval(row) else {
-                    continue;
+            let batch_limit = clamp_sql_limit(SEARCH_SQL_BATCH_LIMIT);
+            let mut cursor: Option<(SortKey, UuidBytes)> = None;
+            let mut collected = 0usize;
+            loop {
+                check_cancel(self.cancel)?;
+                let mut params = base_params.clone();
+                let cur_pred = if let Some((ck, cid)) = cursor {
+                    if spec.table == "room_messages" {
+                        params.push(Value::Integer(i64::from(ck.1)));
+                        params.push(Value::Integer(ck.2));
+                        params.push(Value::Blob(cid.to_vec()));
+                    } else {
+                        params.push(Value::Integer(ck.0));
+                        params.push(Value::Integer(i64::from(ck.1)));
+                        params.push(Value::Integer(ck.2));
+                        params.push(Value::Blob(cid.to_vec()));
+                    }
+                    cursor_clause
+                } else {
+                    ""
                 };
-                if matched {
-                    if !is_mecp {
+                params.push(Value::Integer(batch_limit));
+                let sql = format!(
+                    "SELECT {} FROM {} {}{join} WHERE {}{pred}{cur_pred} {} LIMIT ?;",
+                    spec.cols, spec.table, spec.alias, q.filter, spec.order
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+                let mut fetched_in_batch = 0usize;
+                let mut last_cursor: Option<(SortKey, UuidBytes)> = None;
+                while let Some(r) = rows.next()? {
+                    fetched_in_batch += 1;
+                    let row = (spec.map)(r)?;
+                    last_cursor = Some((row.key, row.id));
+                    if out.seen.contains(&row.id) {
+                        continue;
+                    }
+                    let id = row.id;
+                    let Some((matched, key, item)) = eval(row) else {
+                        continue;
+                    };
+                    if matched {
+                        if !is_mecp {
+                            out.seen.insert(id);
+                            out.ok.push((item, key));
+                            collected += 1;
+                            if collected >= target_limit {
+                                return Ok(());
+                            }
+                        }
+                    } else if is_mecp {
                         out.seen.insert(id);
-                        out.ok.push((item, key));
+                        out.mecp.push((item, key));
                         collected += 1;
-                        if limit.is_some_and(|l| collected >= l) {
-                            break;
+                        if collected >= target_limit {
+                            return Ok(());
                         }
                     }
-                } else if is_mecp {
-                    out.seen.insert(id);
-                    out.mecp.push((item, key));
                 }
+                if fetched_in_batch < SEARCH_SQL_BATCH_LIMIT || last_cursor.is_none() {
+                    break;
+                }
+                cursor = last_cursor;
             }
             Ok(())
         };
@@ -443,21 +493,11 @@ impl<'a> Ctx<'a> {
         if !self.short_needles.is_empty() {
             match_pred.push_str(&self.short_token_predicates(spec, q.fts_col, &mut reg_params));
         }
-        reg_params.push(Value::Integer(self.sql_scan_limit()));
-        let sql = format!(
-            "SELECT {} FROM {} {}{join} WHERE {}{match_pred} {} LIMIT ?;",
-            spec.cols, spec.table, spec.alias, q.filter, spec.order
-        );
-        scan(&sql, reg_params, Some(self.bounded), false)?;
+        scan_paged(&join, &match_pred, reg_params, self.bounded, false)?;
 
         if self.mecp {
-            let mut p = q.vals;
-            p.push(Value::Integer(clamp_sql_limit(self.bounded.min(MECP_LIM))));
-            let sql = format!(
-                "SELECT {} FROM {} {} WHERE {} AND {}.text LIKE 'MECP/%' {} LIMIT ?;",
-                spec.cols, spec.table, spec.alias, q.filter, spec.alias, spec.order
-            );
-            scan(&sql, p, None, true)?;
+            let mecp_pred = format!(" AND {}.text LIKE 'MECP/%'", spec.alias);
+            scan_paged("", &mecp_pred, q.vals, self.bounded.min(MECP_LIM), true)?;
         }
         Ok(())
     }
@@ -465,15 +505,18 @@ impl<'a> Ctx<'a> {
     fn query_rooms<T>(
         &self,
         conn: &Connection,
+        radio_id: UuidBytes,
         room_ids: &[UuidBytes],
         out: &mut HitCollector<T>,
         mut eval: impl FnMut(RawRow) -> Option<(bool, SortKey, T)>,
     ) -> Result<(), StorageError> {
         out.seen.clear();
-        for chunk in room_ids.chunks(CHUNK_BIND_LIMIT) {
+        for chunk in room_ids.chunks(CHUNK_BIND_LIMIT.saturating_sub(8)) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let filter = format!("rm.room_membership_id IN ({ph})");
-            let vals: Vec<Value> = chunk.iter().map(|id| Value::Blob(id.to_vec())).collect();
+            let filter = format!("rm.room_membership_id IN ({ph}) {ROOM_UNBLOCKED_PRED}");
+            let mut vals: Vec<Value> = Vec::with_capacity(chunk.len() + 1);
+            vals.extend(chunk.iter().map(|id| Value::Blob(id.to_vec())));
+            vals.push(Value::Blob(radio_id.to_vec()));
             self.query_table(
                 conn,
                 TableQuery {
@@ -494,11 +537,7 @@ fn eval_conv(
     ctx: &Ctx<'_>,
     c: RawRow,
     is_dm: bool,
-    blocked: &HashSet<String>,
 ) -> Option<(bool, SortKey, ConversationSearchHit)> {
-    if !c.is_room && !is_dm && c.blocked(blocked) {
-        return None;
-    }
     let keep = c.is_room || !is_dm;
     let sm = if c.is_room {
         c.sender.as_deref()
@@ -523,14 +562,13 @@ impl SqliteStore {
         let Some(ctx) = Ctx::new(raw_query, include_mecp_candidates, limit, cancel)? else {
             return Ok(Vec::new());
         };
-        let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
             ctx.query_table(
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_id IS NULL",
+                    filter: "m.contact_id = ? AND +m.radio_id = ? AND +m.channel_id IS NULL",
                     vals: vec![
                         Value::Blob(contact_id.to_vec()),
                         Value::Blob(radio_id.to_vec()),
@@ -538,7 +576,7 @@ impl SqliteStore {
                     fts_col: Some("searchable_text"),
                 },
                 &mut hits,
-                |r| eval_conv(&ctx, r, true, &empty),
+                |r| eval_conv(&ctx, r, true),
             )?;
             Ok(hits)
         })?;
@@ -571,21 +609,23 @@ impl SqliteStore {
             if !row.is_some_and(|(n, s)| !n.is_empty() || s.iter().any(|&b| b != 0)) {
                 return Ok(HitCollector::default());
             }
-            let blocked = fetch_blocked(tx, radio_id)?;
+            let filter = format!("m.channel_id = ? AND +m.radio_id = ? {CHANNEL_UNBLOCKED_PRED}");
             let mut hits = HitCollector::default();
             ctx.query_table(
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.channel_id = ?1 AND +m.radio_id = ?2",
+                    filter: &filter,
                     vals: vec![
                         Value::Blob(channel_id.to_vec()),
+                        Value::Blob(radio_id.to_vec()),
+                        Value::Blob(radio_id.to_vec()),
                         Value::Blob(radio_id.to_vec()),
                     ],
                     fts_col: None,
                 },
                 &mut hits,
-                |r| eval_conv(&ctx, r, false, &blocked),
+                |r| eval_conv(&ctx, r, false),
             )?;
             Ok(hits)
         })?;
@@ -604,14 +644,13 @@ impl SqliteStore {
         let Some(ctx) = Ctx::new(raw_query, include_mecp_candidates, limit, cancel)? else {
             return Ok(Vec::new());
         };
-        let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
             let sql =
                 "SELECT EXISTS(SELECT 1 FROM room_memberships WHERE id = ?1 AND radio_id = ?2);";
             if query_exists(tx, sql, params![&room_membership_id[..], &radio_id[..]])? {
-                ctx.query_rooms(tx, &[room_membership_id], &mut hits, |r| {
-                    eval_conv(&ctx, r, false, &empty)
+                ctx.query_rooms(tx, radio_id, &[room_membership_id], &mut hits, |r| {
+                    eval_conv(&ctx, r, false)
                 })?;
             }
             Ok(hits)
@@ -648,11 +687,6 @@ impl SqliteStore {
             } else {
                 HashMap::new()
             };
-            let blocked = if channels.is_empty() {
-                HashSet::new()
-            } else {
-                fetch_blocked(tx, radio_id)?
-            };
             let rooms = if include_rooms {
                 fetch_rooms(tx, radio_id)?
             } else {
@@ -664,7 +698,7 @@ impl SqliteStore {
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_id IS NULL",
+                        filter: "m.radio_id = ? AND m.channel_id IS NULL",
                         vals: vec![Value::Blob(radio_id.to_vec())],
                         fts_col: Some("searchable_text"),
                     },
@@ -680,19 +714,22 @@ impl SqliteStore {
                 )?;
             }
             if !channels.is_empty() {
+                let filter =
+                    format!("m.radio_id = ? AND m.channel_id IS NOT NULL {CHANNEL_UNBLOCKED_PRED}");
                 ctx.query_table(
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_id IS NOT NULL",
-                        vals: vec![Value::Blob(radio_id.to_vec())],
+                        filter: &filter,
+                        vals: vec![
+                            Value::Blob(radio_id.to_vec()),
+                            Value::Blob(radio_id.to_vec()),
+                            Value::Blob(radio_id.to_vec()),
+                        ],
                         fts_col: None,
                     },
                     &mut hits,
                     |c| {
-                        if c.blocked(&blocked) {
-                            return None;
-                        }
                         let ch_id = c.ch_id?;
                         let title = channels.get(&ch_id)?;
                         let keep = !c.is_out;
@@ -710,7 +747,7 @@ impl SqliteStore {
             }
             if !rooms.is_empty() {
                 let room_ids: Vec<UuidBytes> = rooms.keys().copied().collect();
-                ctx.query_rooms(tx, &room_ids, &mut hits, |c| {
+                ctx.query_rooms(tx, radio_id, &room_ids, &mut hits, |c| {
                     let sid = c.conv_id?;
                     let title = rooms.get(&sid)?.clone();
                     let matched = ctx.matches(
@@ -728,19 +765,6 @@ impl SqliteStore {
         })?;
         Ok(hits.finish(ctx.bounded))
     }
-}
-
-fn fetch_blocked(conn: &Connection, rid: UuidBytes) -> Result<HashSet<String>, StorageError> {
-    let mut names = HashSet::new();
-    for sql in [
-        "SELECT name FROM blocked_channel_senders WHERE radio_id = ?1;",
-        "SELECT name FROM contacts WHERE radio_id = ?1 AND is_blocked != 0;",
-    ] {
-        names.extend(query_all(conn, sql, [&rid[..]], |r| {
-            Ok(r.get::<_, String>(0)?)
-        })?);
-    }
-    Ok(names)
 }
 
 fn fetch_contacts(

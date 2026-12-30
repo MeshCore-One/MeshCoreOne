@@ -102,7 +102,7 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             Some(erase_ch_id),
             "pending-erase-msg",
             1_700_000_010,
-            1_700_000_010.0,
+            1_700_000_010_000,
             MESSAGE_DIRECTION_INCOMING,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -126,7 +126,7 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             author_name: None,
             text: "room-msg".to_owned(),
             timestamp: 1_700_000_020,
-            created_at: 1_700_000_020.0,
+            created_at_ms: 1_700_000_020_000,
             deduplication_key: "rm-erase-1".to_owned(),
             status: mc1_store::backup::dto::RoomMessageStatus::Outgoing(
                 mc1_store::backup::dto::BroadcastDeliveryStatus::Sent,
@@ -137,6 +137,7 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
             max_retry_attempts: 3,
             failure_seen: false,
             has_inline_media: false,
+            updated_at_ms: 0,
         })
         .unwrap();
 
@@ -270,7 +271,7 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
         path_hash_mode: 0,
     };
     let reg = store
-        .connect_radio(None, &reconnect_info, &caps, 1_700_001_000.0)
+        .connect_radio(None, &reconnect_info, &caps, 1_700_001_000_000)
         .unwrap()
         .device;
     let stored = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
@@ -292,7 +293,7 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
 
     caps.client_repeat = false;
     let _ = store
-        .connect_radio(None, &reconnect_info, &caps, 1_700_001_001.0)
+        .connect_radio(None, &reconnect_info, &caps, 1_700_001_001_000)
         .unwrap();
     let after_no_repeat = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
     assert_eq!(after_no_repeat.auto_add_config, 0b1011);
@@ -389,7 +390,7 @@ fn channel_save_preserves_is_pinned_and_applies_firmware_slot_and_secret_semanti
             Some(ch_id),
             "keep me",
             1_700_000_010,
-            10.0,
+            10_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -563,10 +564,10 @@ fn channel_catalog_secret_identity_slot_moves_duplicates_unslotted_ordering_and_
 
     store.set_channel_pinned(hash_ch.id, true).unwrap();
     store
-        .update_channel_last_message(alpha_ch.id, Some(100.0))
+        .update_channel_last_message(alpha_ch.id, Some(100_000))
         .unwrap();
     store
-        .update_channel_last_message(beta_ch.id, Some(250.0))
+        .update_channel_last_message(beta_ch.id, Some(250_000))
         .unwrap();
     store
         .with_write_tx(|tx| {
@@ -697,7 +698,7 @@ fn channel_catalog_secret_identity_slot_moves_duplicates_unslotted_ordering_and_
                 wire_text: b"Bob: blocked-word",
                 field_sender: Some("Bob"),
                 field_body: "blocked-word",
-                arrived_at: 500.0,
+                arrived_at_ms: 500_000,
                 is_reaction: false,
             },
             Some(&pref),
@@ -762,21 +763,14 @@ fn unassigned_channel_messages_append_drain_clear_reopen_and_cascade() {
             sender_timestamp: 1_700_000_003,
         };
 
-        assert!(matches!(
-            store.append_unassigned_channel_message(rid1, 2, f64::NAN, &text_frame),
-            Err(StorageError::NonFiniteFloat {
-                field: "received_at"
-            })
-        ));
-
         let seq1 = store
-            .append_unassigned_channel_message(rid1, 2, 100.5, &text_frame)
+            .append_unassigned_channel_message(rid1, 2, 100_500, &text_frame)
             .unwrap();
         let seq2 = store
-            .append_unassigned_channel_message(rid1, 2, 101.5, &dgram_frame)
+            .append_unassigned_channel_message(rid1, 2, 101_500, &dgram_frame)
             .unwrap();
         let seq3 = store
-            .append_unassigned_channel_message(rid1, 2, 102.5, &text_no_snr)
+            .append_unassigned_channel_message(rid1, 2, 102_500, &text_no_snr)
             .unwrap();
         assert_eq!((seq1, seq2, seq3), (1, 2, 3));
         assert_eq!(text_frame.snr(), Some(6.0));
@@ -784,10 +778,10 @@ fn unassigned_channel_messages_append_drain_clear_reopen_and_cascade() {
         assert_eq!(text_no_snr.snr(), None);
 
         let _ = store
-            .append_unassigned_channel_message(rid1, 4, 103.0, &text_frame)
+            .append_unassigned_channel_message(rid1, 4, 103_000, &text_frame)
             .unwrap();
         let _ = store
-            .append_unassigned_channel_message(rid2, 2, 104.0, &dgram_frame)
+            .append_unassigned_channel_message(rid2, 2, 104_000, &dgram_frame)
             .unwrap();
         assert_eq!(
             store.fetch_unassigned_channel_slots(rid1).unwrap(),
@@ -805,7 +799,7 @@ fn unassigned_channel_messages_append_drain_clear_reopen_and_cascade() {
 
     let drained = store.drain_unassigned_channel_messages(rid1, 2).unwrap();
     assert_eq!(drained, peeked);
-    assert_eq!(drained[0].received_at, 100.5);
+    assert_eq!(drained[0].received_at_ms, 100_500);
     assert_eq!(
         drained[0].frame,
         UnassignedChannelFrame::Text {
@@ -1050,7 +1044,7 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
                 wire_text: b"Bob: buy spam",
                 field_sender: Some("Bob"),
                 field_body: "buy spam",
-                arrived_at: 100.0,
+                arrived_at_ms: 100_000,
                 is_reaction: false,
             },
             Some(&pref),
@@ -1071,7 +1065,7 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
                 wire_text: b"Bob: clean message",
                 field_sender: Some("Bob"),
                 field_body: "clean message",
-                arrived_at: 101.0,
+                arrived_at_ms: 101_000,
                 is_reaction: false,
             },
             Some(&pref),
@@ -1091,7 +1085,7 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
         .unwrap();
     let sess_id = sess.id;
     store
-        .update_room_membership_login(sess_id, 2, Some(100.0))
+        .update_room_membership_login(sess_id, 2, Some(100_000))
         .unwrap();
     let author_pk = seed_pubkey(0x73, 3);
     let make_post = |id, text: &str, ts, key: &str| RoomMessageDto {
@@ -1101,7 +1095,7 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
             prefix: Some(author_pk[..4].try_into().unwrap()),
         },
         author_name: None,
-        created_at: f64::from(ts),
+        created_at_ms: i64::from(ts) * 1_000,
         deduplication_key: key.to_owned(),
         failure_seen: false,
         has_inline_media: false,
@@ -1113,6 +1107,7 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
         status: mc1_store::backup::dto::RoomMessageStatus::Received,
         text: text.to_owned(),
         timestamp: ts,
+        updated_at_ms: 0,
     };
 
     let admitted = store
@@ -1237,10 +1232,10 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             )
             .unwrap();
         store
-            .update_contact_avatar(c_shared, Some(b"AV-SH"), 10.0)
+            .update_contact_avatar(c_shared, Some(b"AV-SH"), 10_000)
             .unwrap();
         store
-            .update_contact_avatar(c_own, Some(b"AV-OWN"), 11.0)
+            .update_contact_avatar(c_own, Some(b"AV-OWN"), 11_000)
             .unwrap();
         let _ = save_channel(
             &store,
@@ -1259,7 +1254,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             None,
             "hi",
             100,
-            100.0,
+            100_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         );
@@ -1273,7 +1268,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             None,
             "shared",
             101,
-            101.0,
+            101_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         );
@@ -1287,7 +1282,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                 icon_data: None,
                 image_width: None,
                 image_height: None,
-                fetched_at: 100.0,
+                fetched_at_ms: 100_000,
             })
             .unwrap();
         store
@@ -1298,7 +1293,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                 icon_data: None,
                 image_width: None,
                 image_height: None,
-                fetched_at: 100.0,
+                fetched_at_ms: 100_000,
             })
             .unwrap();
         store
@@ -1309,7 +1304,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                 &[1, 2],
                 mc1_store::TraceHashWidth::OneByte,
                 false,
-                100.0,
+                100_000,
                 None,
             )
             .unwrap();
@@ -1319,11 +1314,11 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
         store
             .with_write_tx(|tx| {
                 tx.execute(
-                    "INSERT INTO message_repeats (id, message_id, received_at, path_nodes) VALUES (?1, ?2, 100.0, X'AA');",
+                    "INSERT INTO message_repeats (id, message_id, received_at_ms, path_nodes) VALUES (?1, ?2, 100000, X'AA');",
                     params![&seed_uuid(tag + 4)[..], &msg_id[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, radio_id) VALUES (?1, ?2, '👍', 'Own', 'h', '👍', 100.0, ?3);",
+                    "INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at_ms, radio_id) VALUES (?1, ?2, '👍', 'Own', 'h', '👍', 100000, ?3);",
                     params![&seed_uuid(tag + 5)[..], &msg_id[..], &rid[..]],
                 )?;
                 tx.execute(
@@ -1335,35 +1330,35 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     params![&seed_uuid(tag + 16)[..], &rid[..], &own_pk[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, text, timestamp, created_at, deduplication_key, status) VALUES (100, ?1, ?2, 'remote', X'01020304', 'post', 100, 100.0, 'dk', 'received');",
+                    "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, text, timestamp, created_at_ms, deduplication_key, status) VALUES (100, ?1, ?2, 'remote', X'01020304', 'post', 100, 100000, 'dk', 'received');",
                     params![&seed_uuid(tag + 7)[..], &seed_uuid(tag + 6)[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1, ?2, 100.0, 1, 50, X'5B5D');",
+                    "INSERT INTO trace_path_runs (id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data) VALUES (?1, ?2, 100000, 1, 50, X'5B5D');",
                     params![&seed_uuid(tag + 8)[..], &seed_uuid(tag + 3)[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1, 'Spam', ?2, 100.0);",
+                    "INSERT INTO blocked_channel_senders (id, name, radio_id, blocked_at_ms) VALUES (?1, 'Spam', ?2, 100000);",
                     params![&seed_uuid(tag + 9)[..], &rid[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard, last_advert_timestamp, latitude, longitude, out_path_length, out_path) VALUES (?1, ?2, ?3, 'Disc', 1, 100.0, 100, 0.0, 0.0, 0, X'');",
+                    "INSERT INTO local_discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard_ms, last_advert_timestamp, latitude, longitude, out_path_length, out_path) VALUES (?1, ?2, ?3, 'Disc', 1, 100000, 100, 0.0, 0.0, 0, X'');",
                     params![&seed_uuid(tag + 10)[..], &rid[..], &own_pk[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO rx_log_entries (id, radio_id, received_at, route_type, payload_type, payload_version, path_length, path_nodes, packet_payload, raw_payload, packet_hash, decrypt_status) VALUES (?1, ?2, 100.0, 1, 2, 0, 0, X'', X'01', X'01', 'h', 0);",
+                    "INSERT INTO local_rx_log_entries (id, radio_id, received_at_ms, route_type, payload_type, payload_version, path_length, path_nodes, packet_payload, raw_payload, packet_hash, decrypt_status) VALUES (?1, ?2, 100000, 1, 2, 0, 0, X'', X'01', X'01', 'h', 0);",
                     params![&seed_uuid(tag + 11)[..], &rid[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO pending_sends (id, radio_id, kind, message_id, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at) VALUES (?1, ?2, 'text_send', ?3, ?4, 0, 'hi', 100, 1, 100.0);",
+                    "INSERT INTO local_pending_sends (id, radio_id, kind, message_id, contact_id, is_resend, message_text, message_timestamp, sequence, enqueued_at_ms) VALUES (?1, ?2, 'text_send', ?3, ?4, 0, 'hi', 100, 1, 100000);",
                     params![&seed_uuid(tag + 12)[..], &rid[..], &msg_id[..], &c_own[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO recently_blocked_messages (id, radio_id, sender_timestamp, wire_text, arrived_at, body, match_data) VALUES (?1, ?2, 100, X'6869', 100.0, 'hi', X'7B7D');",
+                    "INSERT INTO local_recently_blocked_messages (id, radio_id, sender_timestamp, wire_text, arrived_at_ms, body, match_data) VALUES (?1, ?2, 100, X'6869', 100000, 'hi', X'7B7D');",
                     params![&seed_uuid(tag + 13)[..], &rid[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id) VALUES (?1, 100.0, ?2, ?3), (?4, 101.0, ?5, NULL);",
+                    "INSERT INTO local_node_status_snapshots (id, timestamp_ms, node_public_key, self_radio_id) VALUES (?1, 100000, ?2, ?3), (?4, 101000, ?5, NULL);",
                     params![&seed_uuid(tag + 14)[..], &own_pk[..], &rid[..], &seed_uuid(tag + 15)[..], &own_pk[..]],
                 )?;
                 Ok(())
@@ -1384,8 +1379,12 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
             .with_read(|c| {
                 let mut total = 0i64;
                 for tbl in [
-                    "radio_endpoints",
+                    "local_radio_state",
+                    "local_radio_ble_endpoints",
+                    "radio_wifi_endpoints",
+                    "radio_key_aliases",
                     "radio_regions",
+                    "radio_channel_slots",
                     "contacts",
                     "channels",
                     "messages",
@@ -1394,11 +1393,14 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     "remote_admin_targets",
                     "saved_trace_paths",
                     "blocked_channel_senders",
-                    "discovered_nodes",
-                    "rx_log_entries",
-                    "pending_sends",
-                    "recently_blocked_messages",
-                    "watchlist_failures",
+                    "local_discovered_nodes",
+                    "local_rx_log_entries",
+                    "local_pending_sends",
+                    "local_recently_blocked_messages",
+                    "local_watchlist_failures",
+                    "local_pending_route_restores",
+                    "local_unassigned_channel_messages",
+                    "local_pending_reactions",
                 ] {
                     total += c.query_row::<i64, _, _>(
                         &format!("SELECT COUNT(*) FROM {tbl} WHERE radio_id = ?1;"),
@@ -1407,7 +1409,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     )?;
                 }
                 total += c.query_row::<i64, _, _>(
-                    "SELECT COUNT(*) FROM node_status_snapshots WHERE self_radio_id = ?1;",
+                    "SELECT COUNT(*) FROM local_node_status_snapshots WHERE self_radio_id = ?1;",
                     [&rid[..]],
                     |r| r.get(0),
                 )?;
@@ -1458,7 +1460,7 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
     let self_snaps_on_ghost: i64 = store
         .with_read(|c| {
             Ok(c.query_row(
-                "SELECT COUNT(*) FROM node_status_snapshots WHERE self_radio_id = ?1;",
+                "SELECT COUNT(*) FROM local_node_status_snapshots WHERE self_radio_id = ?1;",
                 [&ghost_rid[..]],
                 |r| r.get(0),
             )?)
@@ -1629,10 +1631,10 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
         )
         .unwrap();
     store
-        .update_contact_avatar(c_only, Some(b"AV-ONLY"), 10.0)
+        .update_contact_avatar(c_only, Some(b"AV-ONLY"), 10_000)
         .unwrap();
     store
-        .update_contact_avatar(c_sh1, Some(b"AV-SHARED"), 11.0)
+        .update_contact_avatar(c_sh1, Some(b"AV-SHARED"), 11_000)
         .unwrap();
 
     let mut m_only = make_msg(
@@ -1642,7 +1644,7 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
         None,
         "only",
         100,
-        100.0,
+        100_000,
         0,
         mc1_store::backup::dto::MessageStatus::Received,
     );
@@ -1655,7 +1657,7 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
         None,
         "shared",
         101,
-        101.0,
+        101_000,
         0,
         mc1_store::backup::dto::MessageStatus::Received,
     );
@@ -1670,14 +1672,14 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
                 icon_data: None,
                 image_width: None,
                 image_height: None,
-                fetched_at: 100.0,
+                fetched_at_ms: 100_000,
             })
             .unwrap();
     }
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id) VALUES (?1, 100.0, ?2, NULL), (?3, 101.0, ?4, NULL);",
+                "INSERT INTO local_node_status_snapshots (id, timestamp_ms, node_public_key, self_radio_id) VALUES (?1, 100000, ?2, NULL), (?3, 101000, ?4, NULL);",
                 params![&seed_uuid(812)[..], &only_r1_pk[..], &seed_uuid(813)[..], &shared_pk[..]],
             )?;
             Ok(())
@@ -1757,12 +1759,12 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
                 |r| r.get(0),
             )?;
             let only_snap: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM node_status_snapshots WHERE node_public_key = ?1;",
+                "SELECT COUNT(*) FROM local_node_status_snapshots WHERE node_public_key = ?1;",
                 [&only_r1_pk[..]],
                 |r| r.get(0),
             )?;
             let shared_snap: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM node_status_snapshots WHERE node_public_key = ?1;",
+                "SELECT COUNT(*) FROM local_node_status_snapshots WHERE node_public_key = ?1;",
                 [&shared_pk[..]],
                 |r| r.get(0),
             )?;
@@ -1814,7 +1816,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             Some(ble_method.clone()),
             &mk_info(pk_a, "RadioA"),
             &caps,
-            1_000.0,
+            1_000_000,
         )
         .unwrap();
     assert_eq!(out_ble.device.bluetooth_address(), Some(ble_addr));
@@ -1822,6 +1824,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
     assert_eq!(out_ble.previous_radio_id, None);
     assert_eq!(out_ble.previous_public_key, None);
     let rid_a = out_ble.device.radio_id;
+    assert_eq!(rid_a, mc1_store::codec::uuid_v5::derive_radio_id(&pk_a));
 
     let wifi_method_a = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("RadioA-LAN".to_owned()),
@@ -1833,7 +1836,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             Some(wifi_method_a.clone()),
             &mk_info(pk_a, "RadioA-WiFi"),
             &caps,
-            1_005.0,
+            1_005_000,
         )
         .unwrap();
     assert_eq!(out_wifi_switch.device.radio_id, rid_a);
@@ -1853,10 +1856,14 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             Some(wifi_method_b),
             &mk_info(pk_b, "RadioB"),
             &caps,
-            1_010.0,
+            1_010_000,
         )
         .unwrap();
-    assert_eq!(out_wifi_new.device.radio_id[6] >> 4, 4);
+    assert_eq!(out_wifi_new.device.radio_id[6] >> 4, 5);
+    assert_eq!(
+        out_wifi_new.device.radio_id,
+        mc1_store::codec::uuid_v5::derive_radio_id(&pk_b)
+    );
     assert_ne!(out_wifi_new.device.radio_id, rid_a);
 
     let ghost_wifi_rid = seed_uuid(904);
@@ -1880,7 +1887,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             })),
             &mk_info(pk_c, "GhostC-Live"),
             &caps,
-            1_015.0,
+            1_015_000,
         )
         .unwrap();
     assert_eq!(out_wifi_ghost.device.radio_id, ghost_wifi_rid);
@@ -1933,7 +1940,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             }),
             &mk_info(pk_target, "AdoptedName"),
             &caps,
-            1_020.0,
+            1_020_000,
         )
         .unwrap();
     assert_eq!(adopted.device.bluetooth_address(), Some(cur_ble_addr));
@@ -1966,7 +1973,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
             }),
             &mk_info(pk_a, "Collision"),
             &caps,
-            1_025.0,
+            1_025_000,
         )
         .unwrap();
     assert_eq!(displaced_connect.device.radio_id, rid_a);
@@ -1988,7 +1995,7 @@ fn connect_radio_wifi_three_axis_resolution_transport_switch_and_ghost_adoption(
         .begin_radio_erase(displaced_target.radio_id, false)
         .unwrap();
     assert!(matches!(
-        store.connect_radio(None, &mk_info(pk_target, "Blocked"), &caps, 1_030.0),
+        store.connect_radio(None, &mk_info(pk_target, "Blocked"), &caps, 1_030_000),
         Err(StorageError::RadioErasePending)
     ));
 }
@@ -2048,7 +2055,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             Some(ble_ep.clone()),
             &mk_info(pk_1, "Radio1"),
             &caps,
-            2_000.0,
+            2_000_000,
         )
         .unwrap();
     let rid_1 = out_r1.device.radio_id;
@@ -2057,7 +2064,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             Some(r1_wifi.clone()),
             &mk_info(pk_1, "Radio1"),
             &caps,
-            2_005.0,
+            2_005_000,
         )
         .unwrap();
 
@@ -2076,7 +2083,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             None,
             "r1-history",
             2_006,
-            2_006.0,
+            2_006_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -2087,7 +2094,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             Some(r2_wifi.clone()),
             &mk_info(pk_2, "Radio2"),
             &caps,
-            2_010.0,
+            2_010_000,
         )
         .unwrap();
     let rid_2 = out_r2_wifi.device.radio_id;
@@ -2106,7 +2113,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             None,
             "r2-history",
             2_011,
-            2_011.0,
+            2_011_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -2117,7 +2124,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             Some(ble_ep.clone()),
             &mk_info(pk_2, "Radio2-BLE"),
             &caps,
-            2_020.0,
+            2_020_000,
         )
         .unwrap();
     assert_eq!(out_r2_ble.device.radio_id, rid_2);
@@ -2182,7 +2189,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             None,
             "ghost-history",
             2_015,
-            2_015.0,
+            2_015_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -2193,7 +2200,7 @@ fn connect_radio_displaces_conflicting_bluetooth_address_preserving_both_radios_
             Some(ble_ep.clone()),
             &mk_info(pk_ghost, "Ghost-Live"),
             &caps,
-            2_030.0,
+            2_030_000,
         )
         .unwrap();
     assert_eq!(out_ghost_ble.device.radio_id, ghost_rid);
@@ -2306,7 +2313,7 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             pk_1,
             &mk_info(pk_2, "RotatedInPlace", 906_875),
             Some(wifi_ep.clone()),
-            Some(2_000.0),
+            Some(2_000_000),
         )
         .unwrap()
         .expect("in-place rotation succeeds")
@@ -2316,7 +2323,7 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
     assert_eq!(rotated.node_name, "RotatedInPlace");
     assert_eq!(rotated.frequency, 906_875);
     assert_eq!(rotated.pairing_state, PairingState::Paired);
-    assert_eq!(rotated.last_connected, 2_000.0);
+    assert_eq!(rotated.last_connected_ms, 2_000_000);
     assert!(rotated.endpoints.contains(&ble_ep));
     assert!(rotated.endpoints.contains(&wifi_ep));
 
@@ -2345,7 +2352,7 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "DELETE FROM radio_endpoints WHERE radio_id = ?1 AND transport_kind = 'wifi';",
+                "DELETE FROM radio_wifi_endpoints WHERE radio_id = ?1;",
                 [&rid[..]],
             )?;
             Ok(())
@@ -2358,7 +2365,7 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             pk_2,
             &mk_info(pk_g1, "AdoptedGhost1", 915_000),
             None,
-            Some(2_010.0),
+            Some(2_010_000),
         )
         .unwrap()
         .expect("ghost adoption succeeds")
@@ -2386,7 +2393,11 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
     store
         .with_write_tx(|tx| {
             tx.execute(
-                "UPDATE radios SET ocv_preset = 'custom', custom_ocv_array_string = '4150,3600', last_contact_sync = 7777, default_flood_scope_name = '#other' WHERE radio_id = ?1;",
+                "UPDATE radios SET ocv_preset = 'custom', custom_ocv_array_string = '4150,3600', default_flood_scope_name = '#other' WHERE radio_id = ?1;",
+                [&g1_rid[..]],
+            )?;
+            tx.execute(
+                "UPDATE local_radio_state SET last_contact_sync_secs = 7777 WHERE radio_id = ?1;",
                 [&g1_rid[..]],
             )?;
             Ok(())
@@ -2415,7 +2426,7 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             pk_g1,
             &mk_info(pk_g2, "AdoptedGhost2", 915_000),
             None,
-            Some(2_020.0),
+            Some(2_020_000),
         )
         .unwrap()
         .expect("second ghost adoption succeeds")
@@ -2436,7 +2447,9 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
 }
 
 #[test]
-fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio2() {
+fn radio_key_aliases_case_a_key_rotation_vs_case_b_ghost_hardware_replacement() {
+    use mc1_codecs::zc_vcontact_public_key;
+    use mc1_store::codec::uuid_v5::derive_radio_id;
     use meshcore::{DeviceCapabilities, OtherParamsConfig, SelfInfo};
 
     let (_dir, store) = open_temp_store();
@@ -2466,25 +2479,39 @@ fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio
         path_hash_mode: 0,
     };
 
-    let pk_a = seed_pubkey(0xE1, 1);
-    let pk_b = seed_pubkey(0xE2, 2);
+    let pk_old = seed_pubkey(0xE1, 1);
+    let pk_new = seed_pubkey(0xE2, 2);
     let ep_1 = RadioEndpoint::Wifi(WifiEndpoint {
         display_name: Some("Radio1-WiFi".to_owned()),
         host: "10.0.1.10".to_owned(),
         port: 5000,
     });
     let ep_2 = RadioEndpoint::Wifi(WifiEndpoint {
-        display_name: Some("Radio2-WiFi".to_owned()),
-        host: "10.0.1.20".to_owned(),
+        display_name: Some("Radio1-AltWiFi".to_owned()),
+        host: "10.0.1.11".to_owned(),
         port: 5000,
     });
 
     let r1 = store
-        .connect_radio(Some(ep_1.clone()), &mk_info(pk_a, "Radio1"), &caps, 1_000.0)
+        .connect_radio(
+            Some(ep_1.clone()),
+            &mk_info(pk_old, "Radio1"),
+            &caps,
+            1_000_000,
+        )
         .unwrap()
         .device;
     assert_eq!(r1.pairing_state, PairingState::Paired);
     let rid_1 = r1.radio_id;
+    assert_eq!(rid_1, derive_radio_id(&pk_old));
+
+    let vpk_old = zc_vcontact_public_key(&pk_old).unwrap();
+    let (vc_id, _) = store
+        .save_contact_from_frame(
+            rid_1,
+            &make_contact_frame(vpk_old, "Local CLI", ContactType::Chat, 0, 1_000),
+        )
+        .unwrap();
     let (c1_id, _) = store
         .save_contact_from_frame(
             rid_1,
@@ -2500,7 +2527,7 @@ fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio
             None,
             "radio1-partition",
             1_002,
-            1_002.0,
+            1_002_000,
             0,
             mc1_store::backup::dto::MessageStatus::Received,
         ))
@@ -2509,35 +2536,72 @@ fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio
     let rotated = store
         .import_connection_identity(
             rid_1,
-            pk_a,
-            &mk_info(pk_b, "Radio1-Rotated"),
+            pk_old,
+            &mk_info(pk_new, "Radio1-Rotated"),
             None,
-            Some(1_010.0),
+            Some(1_010_000),
         )
         .unwrap()
-        .expect("in-place rotation to PK_B succeeds")
+        .expect("Case A in-place rotation succeeds")
         .device;
     assert_eq!(rotated.radio_id, rid_1);
-    assert_eq!(rotated.public_key, pk_b);
+    assert_eq!(rotated.public_key, pk_new);
 
-    let r2 = store
-        .connect_radio(Some(ep_2.clone()), &mk_info(pk_a, "Radio2"), &caps, 1_020.0)
-        .unwrap()
-        .device;
-    let rid_2 = r2.radio_id;
-    assert_ne!(rid_2, rid_1);
-    assert_eq!(r2.radio_id[6] >> 4, 4);
-    assert_eq!(r2.public_key, pk_a);
-    assert_eq!(r2.endpoints, vec![ep_2]);
-    assert_eq!(r2.pairing_state, PairingState::Paired);
+    let alias_count_a: i64 = store
+        .with_read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM radio_key_aliases WHERE radio_id = ?1 AND public_key IN (?2, ?3) AND recorded_at_ms = 1010000;",
+                params![&rid_1[..], &pk_old[..], &pk_new[..]],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(alias_count_a, 2);
+    assert_eq!(
+        store
+            .fetch_device_by_public_key(&pk_old)
+            .unwrap()
+            .map(|d| d.radio_id),
+        Some(rid_1)
+    );
+    assert_eq!(
+        store
+            .fetch_device_by_public_key(&pk_new)
+            .unwrap()
+            .map(|d| d.radio_id),
+        Some(rid_1)
+    );
 
-    let r1_after = store
-        .fetch_device_by_radio_id(rid_1)
+    let vpk_new = zc_vcontact_public_key(&pk_new).unwrap();
+    let migrated_vc = store
+        .fetch_contact_without_avatar_by_id(vc_id)
         .unwrap()
-        .expect("Radio 1 preserved");
-    assert_eq!(r1_after.public_key, pk_b);
-    assert_eq!(r1_after.endpoints, vec![ep_1]);
-    assert_eq!(r1_after.pairing_state, PairingState::Paired);
+        .unwrap();
+    assert_eq!(migrated_vc.public_key, vpk_new);
+    assert!(migrated_vc.is_virtual_local_cli);
+
+    let reconn_new = store
+        .connect_radio(
+            Some(ep_1.clone()),
+            &mk_info(pk_new, "Radio1-NewKey"),
+            &caps,
+            1_015_000,
+        )
+        .unwrap();
+    assert_eq!(reconn_new.device.radio_id, rid_1);
+    assert_eq!(reconn_new.previous_radio_id, Some(rid_1));
+
+    let reconn_old = store
+        .connect_radio(
+            Some(ep_2.clone()),
+            &mk_info(pk_old, "Radio1-OldKeyAlias"),
+            &caps,
+            1_020_000,
+        )
+        .unwrap();
+    assert_eq!(reconn_old.device.radio_id, rid_1);
+    assert_eq!(reconn_old.previous_radio_id, Some(rid_1));
+    assert_eq!(reconn_old.previous_public_key, Some(pk_new));
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(c1_id)
@@ -2548,6 +2612,131 @@ fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio
     assert_eq!(
         store.fetch_message(m1_id).unwrap().map(|m| m.text),
         Some("radio1-partition".to_owned())
+    );
+
+    let pk_existing = seed_pubkey(0xE5, 5);
+    let rid_existing = derive_radio_id(&pk_existing);
+    store
+        .save_device(&make_device(
+            rid_existing,
+            pk_existing.to_vec(),
+            "ExistingGhost",
+            PairingState::ImportedUnpaired,
+            vec![],
+            vec!["#existing".to_owned()],
+        ))
+        .unwrap();
+    let (c_ex_id, _) = store
+        .save_contact_from_frame(
+            rid_existing,
+            &make_contact_frame(
+                seed_pubkey(0xE6, 6),
+                "ExistingPeer",
+                ContactType::Chat,
+                0,
+                2_000,
+            ),
+        )
+        .unwrap();
+    let m_ex_id = seed_uuid(971);
+    store
+        .save_message(&make_msg(
+            m_ex_id,
+            rid_existing,
+            Some(c_ex_id),
+            None,
+            "existing-history",
+            2_001,
+            2_001_000,
+            0,
+            mc1_store::backup::dto::MessageStatus::Received,
+        ))
+        .unwrap();
+
+    let pk_factory = seed_pubkey(0xE7, 7);
+    let ble_factory = RadioEndpoint::Bluetooth {
+        address: BluetoothAddress::CoreBluetoothUuid(seed_uuid(972)),
+        display_name: Some("FactoryBLE".to_owned()),
+    };
+    let factory_shell = store
+        .connect_radio(
+            Some(ble_factory.clone()),
+            &mk_info(pk_factory, "FactoryShell"),
+            &caps,
+            2_010_000,
+        )
+        .unwrap()
+        .device;
+    let rid_factory = factory_shell.radio_id;
+    assert_eq!(rid_factory, derive_radio_id(&pk_factory));
+    assert_ne!(rid_factory, rid_existing);
+
+    let adopted = store
+        .import_connection_identity(
+            rid_factory,
+            pk_factory,
+            &mk_info(pk_existing, "ReplacementHardware"),
+            None,
+            Some(2_020_000),
+        )
+        .unwrap()
+        .expect("Case B ghost adoption succeeds")
+        .device;
+    assert_eq!(adopted.radio_id, rid_existing);
+    assert_eq!(adopted.public_key, pk_existing);
+    assert_eq!(adopted.pairing_state, PairingState::Paired);
+    assert!(adopted.endpoints.contains(&ble_factory));
+    assert!(
+        store
+            .fetch_device_by_radio_id(rid_factory)
+            .unwrap()
+            .is_none()
+    );
+
+    let factory_alias_count: i64 = store
+        .with_read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM radio_key_aliases WHERE public_key = ?1;",
+                [&pk_factory[..]],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(factory_alias_count, 0);
+    assert!(
+        store
+            .fetch_device_by_public_key(&pk_factory)
+            .unwrap()
+            .is_none()
+    );
+
+    let ep_other_factory = RadioEndpoint::Wifi(WifiEndpoint {
+        display_name: Some("OtherFactory-WiFi".to_owned()),
+        host: "10.0.1.99".to_owned(),
+        port: 5000,
+    });
+    let second_factory = store
+        .connect_radio(
+            Some(ep_other_factory.clone()),
+            &mk_info(pk_factory, "SecondFactory"),
+            &caps,
+            2_030_000,
+        )
+        .unwrap()
+        .device;
+    assert_eq!(second_factory.radio_id, derive_radio_id(&pk_factory));
+    assert_ne!(second_factory.radio_id, rid_existing);
+    assert_eq!(second_factory.endpoints, vec![ep_other_factory]);
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(c_ex_id)
+            .unwrap()
+            .map(|c| c.name),
+        Some("ExistingPeer".to_owned())
+    );
+    assert_eq!(
+        store.fetch_message(m_ex_id).unwrap().map(|m| m.text),
+        Some("existing-history".to_owned())
     );
 }
 
@@ -2606,7 +2795,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wifi_ep.clone()),
             &mk_info(pk_old, "LanRadio"),
             &caps,
-            1_000.0,
+            1_000_000,
         )
         .unwrap()
         .device;
@@ -2622,7 +2811,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wifi_ep.clone()),
             &mk_info(pk_wrong, "WrongKey"),
             &caps,
-            1_005.0,
+            1_005_000,
         )
         .unwrap();
     assert_ne!(wrong_pk_out.device.radio_id, rid);
@@ -2644,7 +2833,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wrong_host_ep),
             &mk_info(pk_new, "WrongHost"),
             &caps,
-            1_010.0,
+            1_010_000,
         )
         .unwrap();
     assert_ne!(wrong_host_out.device.radio_id, rid);
@@ -2660,7 +2849,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wrong_port_ep),
             &mk_info(pk_new, "WrongPort"),
             &caps,
-            1_012.0,
+            1_012_000,
         )
         .unwrap();
     assert_ne!(wrong_port_out.device.radio_id, rid);
@@ -2676,7 +2865,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wifi_ep.clone()),
             &mk_info(pk_new, "LanRadio-NewKey"),
             &caps,
-            1_020.0,
+            1_020_000,
         )
         .unwrap();
     assert_eq!(recovered.device.radio_id, rid);
@@ -2696,7 +2885,7 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
             Some(wifi_ep),
             &mk_info(pk_new, "StillOldKey"),
             &caps,
-            1_030.0,
+            1_030_000,
         )
         .unwrap();
     assert_eq!(rejected_reconn.device.radio_id, rid);

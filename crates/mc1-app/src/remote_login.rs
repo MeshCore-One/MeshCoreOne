@@ -10,6 +10,7 @@ use crate::secret_store::{LoginPasswordSource, RemoteOpId, SecretScope};
 use crate::types::{EngineClock, EngineEffect, RemoteLoginOutcome, SecretString};
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
@@ -648,7 +649,7 @@ impl AppEngine {
         if meta.require_admin && permission_level != ROOM_PERMISSION_ADMIN {
             return self.finish_login_failure(meta, OpError::PermissionDenied, cx.fx);
         }
-        let connected_at = Some(f64::from(cx.clock.unix.0));
+        let connected_at = Some(unix_secs_to_ms(cx.clock.unix.0));
         match meta.scope {
             SecretScope::RoomMember => {
                 self.store.update_room_membership_login(
@@ -1039,7 +1040,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             store
-                .update_remote_admin_target_login(target.id, stored_perm, Some(1.0))
+                .update_remote_admin_target_login(target.id, stored_perm, Some(1_000))
                 .unwrap();
 
             let op_id = RemoteOpId(100 + idx as u64);
@@ -1138,7 +1139,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         store
-            .update_room_membership_login(room.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .update_room_membership_login(room.id, ROOM_PERMISSION_ADMIN, Some(1_000))
             .unwrap();
         let room_op = RemoteOpId(199);
         let mut fx_room = Vec::new();

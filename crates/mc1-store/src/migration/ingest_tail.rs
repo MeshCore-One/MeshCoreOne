@@ -1,4 +1,5 @@
 use crate::backup::dto::{RoomMessageStatus, TraceHashWidth};
+use crate::backup::serde_codecs::secs_f64_to_ms_clamped;
 use crate::backup::wire_v1_v2::{
     WireNodeStatusSnapshotV1V2, WireTelemetrySnapshotEntryV1V2, upcast_legacy_room_post_author,
 };
@@ -28,6 +29,7 @@ impl LocalMigrationWriter {
         );
         self.ingest_each(rows, cancel, &sql, |stmt, row| {
             check_finite(row.created_at, "created_at")?;
+            let created_at_ms = secs_f64_to_ms_clamped(row.created_at);
             let author = upcast_legacy_room_post_author(row.is_from_self, &row.author_key_prefix);
             let author_name = (!author.is_self())
                 .then_some(row.author_name.as_deref())
@@ -47,7 +49,7 @@ impl LocalMigrationWriter {
                 author_name,
                 &row.text,
                 row.timestamp,
-                row.created_at,
+                created_at_ms,
                 &row.deduplication_key,
                 status.as_sql_str(),
                 row.ack_code,
@@ -67,10 +69,11 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date) VALUES (?1,?2,?3,?4,?5,?6,?7) \
-            ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, name=excluded.name, path_bytes=excluded.path_bytes, hash_width=excluded.hash_width, is_auto_return=excluded.is_auto_return, created_date=excluded.created_date;";
+        let sql = "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7) \
+            ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, name=excluded.name, path_bytes=excluded.path_bytes, hash_width=excluded.hash_width, is_auto_return=excluded.is_auto_return, created_at_ms=excluded.created_at_ms;";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.created_date, "created_date")?;
+            let created_at_ms = secs_f64_to_ms_clamped(row.created_date);
             let hash_width = TraceHashWidth::from_i64(row.hash_size)
                 .ok_or(StorageError::InvalidData("invalid trace hash width"))?;
             Ok(stmt.execute(params![
@@ -80,7 +83,7 @@ impl LocalMigrationWriter {
                 &row.path_bytes,
                 hash_width.as_i64(),
                 false,
-                row.created_date
+                created_at_ms
             ])?)
         })
     }
@@ -91,7 +94,7 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT OR IGNORE INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);";
+        let sql = "INSERT OR IGNORE INTO trace_path_runs (id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data, end_snr) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             let Some(parent_id) = row.saved_path_id else {
                 return Ok(0);
@@ -101,11 +104,12 @@ impl LocalMigrationWriter {
             for &hop in &row.hops_snr {
                 check_finite(hop, "hops_snr")?;
             }
+            let run_at_ms = secs_f64_to_ms_clamped(row.date);
             let hops_data = serde_json::to_vec(&row.hops_snr)?;
             Ok(stmt.execute(params![
                 &row.id[..],
                 &parent_id[..],
-                row.date,
+                run_at_ms,
                 row.success,
                 row.round_trip_ms,
                 &hops_data,
@@ -119,14 +123,15 @@ impl LocalMigrationWriter {
         rows: &[BlockedChannelSenderMigrationRow],
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
-        let sql = "INSERT OR REPLACE INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1,?2,?3,?4);";
+        let sql = "INSERT OR REPLACE INTO blocked_channel_senders (id, name, radio_id, blocked_at_ms) VALUES (?1,?2,?3,?4);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.date_blocked, "date_blocked")?;
+            let blocked_at_ms = secs_f64_to_ms_clamped(row.date_blocked);
             Ok(stmt.execute(params![
                 &row.id[..],
                 &row.name,
                 &row.radio_id[..],
-                row.date_blocked
+                blocked_at_ms
             ])?)
         })
     }
@@ -136,7 +141,7 @@ impl LocalMigrationWriter {
         rows: &[NodeStatusSnapshotMigrationRow],
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
-        let sql = "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);";
+        let sql = "INSERT OR REPLACE INTO local_node_status_snapshots (id, timestamp_ms, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.timestamp, "timestamp")?;
             check_opt_finite(row.last_snr, "last_snr")?;
@@ -216,18 +221,19 @@ impl LocalMigrationWriter {
         rows: &[DiscoveredNodeMigrationRow],
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
-        let sql = "INSERT OR REPLACE INTO discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);";
+        let sql = "INSERT OR REPLACE INTO local_discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard_ms, last_advert_timestamp, latitude, longitude, out_path_length, out_path, inbound_hop_count, inbound_hop_advert_timestamp) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.last_heard, "last_heard")?;
             check_finite(row.latitude, "latitude")?;
             check_finite(row.longitude, "longitude")?;
+            let last_heard_ms = secs_f64_to_ms_clamped(row.last_heard);
             Ok(stmt.execute(params![
                 &row.id[..],
                 &row.radio_id[..],
                 &row.public_key,
                 &row.name,
                 row.type_raw_value,
-                row.last_heard,
+                last_heard_ms,
                 row.last_advert_timestamp,
                 row.latitude,
                 row.longitude,

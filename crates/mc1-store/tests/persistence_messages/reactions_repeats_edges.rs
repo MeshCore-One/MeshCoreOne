@@ -2,18 +2,28 @@ use crate::common::persistence_seeds::{
     make_contact_frame, make_device, make_msg as seed_msg, open_temp_store, seed_date, seed_pubkey,
     seed_uuid,
 };
+use mc1_codecs::reactions::{channel_reaction_target_for_transport, generate_message_hash};
 use mc1_store::backup::dto::{
-    BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessageStatus,
+    BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessageStatus, ReactionDto,
+    ReactionStatus, RoomMessageDto, RoomMessageStatus, RoomPostAuthor,
 };
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::diagnostics::{ChannelMessageRegionUpdate, DmMessageRegionUpdate};
-use mc1_store::store::messages::{
-    IncomingCanonicalContext, IncomingPathAdmission, MESSAGE_DIRECTION_INCOMING,
-    MESSAGE_DIRECTION_OUTGOING,
+use mc1_store::store::diagnostics::{
+    ChannelMessageRegionUpdate, DECRYPT_STATUS_SUCCESS, DmMessageRegionUpdate,
 };
-use mc1_store::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
-use meshcore::{ContactType, FLOOD_PATH_LEN_SENTINEL, RouteType};
+use mc1_store::store::messages::{
+    ChannelMessageSaveOutcome, IncomingCanonicalContext, IncomingPathAdmission,
+    MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
+};
+use mc1_store::store::rooms::RoomMembershipPresentation;
+use mc1_store::store::{
+    OutgoingReactionInput, PendingSendDestination, PendingSendDto, PendingSendTarget, RxLogEntryDto,
+};
+use meshcore::{
+    ContactType, FLOOD_PATH_LEN_SENTINEL, PayloadType, RouteType, calculate_packet_hash,
+    encode_hex_lower,
+};
 use std::collections::BTreeSet;
 
 fn seed_channel(
@@ -47,7 +57,7 @@ fn make_msg(
     channel_id: Option<UuidBytes>,
     text: &str,
     ts: u32,
-    epoch: f64,
+    created_at_ms: i64,
 ) -> MessageDto {
     let mut m = seed_msg(
         id,
@@ -56,7 +66,7 @@ fn make_msg(
         channel_id,
         text,
         ts,
-        epoch,
+        created_at_ms,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -205,12 +215,18 @@ fn admit_incoming_path_canonical_context_and_region_route_backfill() {
         )
     );
 
+    let (dm_cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0xAB, 7), "DmPeer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
     let (inc_unk, out_id, dm_unk) = (seed_uuid(706), seed_uuid(707), seed_uuid(708));
     let mut m_out = make_msg(out_id, rid, Some(ch0), "out", 1_703_800_002, seed_date(10));
     m_out.direction = MESSAGE_DIRECTION_OUTGOING;
     m_out.status = MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent);
     let mut m_dm = make_msg(dm_unk, rid, None, "dm", 1_703_800_003, seed_date(11));
-    m_dm.contact_id = Some(seed_uuid(709));
+    m_dm.contact_id = Some(dm_cid);
     m_dm.sender_key_prefix = Some(vec![0xAB, 0xCD]);
     for m in [
         make_msg(inc_unk, rid, Some(ch0), "inc", 1_703_800_001, seed_date(9)),
@@ -539,6 +555,33 @@ fn find_active_outgoing_dm_matches_active_statuses_newest_and_isolates_radio() {
             Some((mid, ts))
         );
     }
+
+    let eqp: Vec<String> = store
+        .with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "EXPLAIN QUERY PLAN SELECT m.id, m.timestamp FROM messages m \
+                 JOIN contacts c ON c.id = m.contact_id AND c.radio_id = m.radio_id \
+                 WHERE m.radio_id = ?1 \
+                   AND m.contact_id IS NOT NULL \
+                   AND m.channel_id IS NULL \
+                   AND m.direction_raw_value = ?2 \
+                   AND m.status IN ('pending', 'sent') \
+                   AND substr(c.public_key, 1, 1) = ?3 \
+                 ORDER BY m.created_at_ms DESC LIMIT 1;",
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![&rid1[..], MESSAGE_DIRECTION_OUTGOING, &[0xAA_u8][..]],
+                |r| r.get::<_, String>(3),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+        .unwrap();
+    assert!(
+        eqp.iter()
+            .any(|d| d.contains("idx_messages_active_outgoing_dm"))
+            && eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "expected idx_messages_active_outgoing_dm without temp B-tree, got {eqp:?}"
+    );
 }
 
 #[test]
@@ -555,13 +598,19 @@ fn admit_sent_echo_allows_multiple_unknown_path_direct_echoes_without_colliding_
             Vec::new(),
         ))
         .unwrap();
+    let (dm_cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x31, 0), "Peer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
 
     let msg_id = seed_uuid(842);
     store
         .save_message(&seed_msg(
             msg_id,
             rid,
-            Some(seed_uuid(843)),
+            Some(dm_cid),
             None,
             "direct dm",
             1_703_950_001,
@@ -575,6 +624,44 @@ fn admit_sent_echo_allows_multiple_unknown_path_direct_echoes_without_colliding_
     let rx2 = seed_uuid(845);
     let rx3 = seed_uuid(846);
     let rx4 = seed_uuid(847);
+    for (idx, rx_id) in [rx1, rx2, rx3, rx4].into_iter().enumerate() {
+        let payload = vec![0x00, 0x31, idx as u8];
+        store
+            .save_rx_log_entry(RxLogEntryDto {
+                id: rx_id,
+                radio_id: rid,
+                received_at_ms: seed_date(2 + idx as i64),
+                snr: Some(5.0),
+                rssi: Some(-70),
+                route_type: i64::from(RouteType::Flood as u8),
+                payload_type: i64::from(PayloadType::TextMessage.as_byte()),
+                payload_version: 0,
+                transport_code: None,
+                path_length: 0,
+                path_nodes: Vec::new(),
+                packet_hash: encode_hex_lower(&calculate_packet_hash(
+                    PayloadType::TextMessage.as_byte(),
+                    0,
+                    &payload,
+                )),
+                raw_payload: payload.clone(),
+                packet_payload: payload,
+                channel_id: None,
+                channel_name: None,
+                decrypt_status: DECRYPT_STATUS_SUCCESS,
+                from_contact_name: None,
+                to_contact_name: None,
+                sender_timestamp: Some(1_703_950_001),
+                region_scope: None,
+                region_scope_matches: Vec::new(),
+                payload_type_bits: i64::from(PayloadType::TextMessage.as_byte()),
+                decoded_text: None,
+                datagram_data_type: None,
+                datagram_data: None,
+                summary: Default::default(),
+            })
+            .unwrap();
+    }
 
     assert_eq!(
         store
@@ -657,13 +744,33 @@ fn admit_sent_echo_allows_multiple_unknown_path_direct_echoes_without_colliding_
         store.fetch_message(msg_id).unwrap().unwrap().heard_repeats,
         3
     );
+
+    let missing_rx = seed_uuid(848);
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                msg_id,
+                1_703_950_001,
+                seed_date(6),
+                &[0x55],
+                1,
+                Some(4.0),
+                Some(-75),
+                Some(missing_rx),
+            )
+            .unwrap(),
+        Some(4)
+    );
+    let repeats = store.fetch_message_repeats(msg_id).unwrap();
+    assert_eq!(repeats.len(), 4);
+    assert_eq!(repeats[0].rx_log_entry_id, Some(rx1));
+    assert_eq!(repeats[3].rx_log_entry_id, None);
 }
 
 #[test]
 fn stage_pending_send_for_retry_clears_repeats_across_statuses_and_reports_flag() {
     let (_dir, store) = open_temp_store();
     let rid = seed_uuid(850);
-    let cid = seed_uuid(851);
     store
         .save_device(&make_device(
             rid,
@@ -674,32 +781,45 @@ fn stage_pending_send_for_retry_clears_repeats_across_statuses_and_reports_flag(
             Vec::new(),
         ))
         .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x41, 0), "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let ch_id = seed_channel(&store, rid, 0, 0x42);
+    let room = store
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
+            radio_id: rid,
+            public_key: seed_pubkey(0x43, 0).to_vec(),
+            name: "RetryRoom".to_owned(),
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
 
-    let make_pending = |pid, mid| PendingSendDto {
+    let make_pending = |pid, target| PendingSendDto {
         id: pid,
         radio_id: rid,
-        target: PendingSendTarget::TextSend {
-            message_id: mid,
-            destination: PendingSendDestination::Direct(cid),
-        },
+        target,
         is_resend: true,
         is_single_attempt: false,
+        is_transmitted: false,
         message_text: String::new(),
         message_timestamp: 0,
         local_node_name: None,
         sequence: 0,
-        enqueued_at: seed_date(10),
+        enqueued_at_ms: seed_date(10),
         attempt_count: Some(0),
         next_wire_attempt: 0,
         ack_codes: None,
-        ack_sent_at: None,
-        ack_deadline: None,
+        ack_sent_at_ms: None,
+        ack_deadline_ms: None,
     };
 
     for (idx, status) in [
         MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
         MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
-        MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
     ]
     .into_iter()
     .enumerate()
@@ -729,33 +849,501 @@ fn stage_pending_send_for_retry_clears_repeats_across_statuses_and_reports_flag(
                     1,
                     Some(3.0),
                     Some(-80),
-                    None
+                    None,
                 )
                 .unwrap(),
             Some(1)
         );
         assert_eq!(store.fetch_message_repeats(mid).unwrap().len(), 1);
 
-        let (_seq, cleared) = store
+        let target = PendingSendTarget::TextSend {
+            message_id: mid,
+            destination: PendingSendDestination::Direct(cid),
+        };
+        let (seq, cleared) = store
             .stage_pending_send_for_retry(
                 mid,
                 None,
-                &make_pending(seed_uuid(870 + idx as u32), mid),
+                &make_pending(seed_uuid(870 + idx as u32), target),
             )
-            .unwrap();
-        assert!(cleared);
+            .unwrap()
+            .expect("retryable DM status must stage");
+        assert!(seq > 0 && cleared);
         assert!(store.fetch_message_repeats(mid).unwrap().is_empty());
-        assert_eq!(store.fetch_message(mid).unwrap().unwrap().heard_repeats, 0);
+        let after_retry = store.fetch_message(mid).unwrap().unwrap();
+        assert_eq!(after_retry.heard_repeats, 0);
+        assert_eq!(
+            after_retry.status,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Pending)
+        );
+        assert_eq!(store.fetch_pending_sends_for_message(mid).unwrap().len(), 1);
 
-        let (_seq2, cleared_again) = store
+        let (seq2, cleared_again) = store
             .stage_pending_send_for_retry(
                 mid,
                 None,
-                &make_pending(seed_uuid(880 + idx as u32), mid),
+                &make_pending(seed_uuid(880 + idx as u32), target),
             )
-            .unwrap();
-        assert!(!cleared_again);
+            .unwrap()
+            .expect("pending DM status must re-stage");
+        assert!(seq2 > seq && !cleared_again);
+        assert_eq!(store.fetch_pending_sends_for_message(mid).unwrap().len(), 1);
     }
+
+    let dm_target_msg = seed_uuid(862);
+    store
+        .save_message(&seed_msg(
+            dm_target_msg,
+            rid,
+            Some(cid),
+            None,
+            "target for reaction",
+            1_703_960_010,
+            seed_date(11),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        ))
+        .unwrap();
+    let dm_target_hash = generate_message_hash("target for reaction", 1_703_960_010);
+    let out_rx_id = seed_uuid(863);
+    let admitted_rx = store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: out_rx_id,
+            radio_id: rid,
+            target_message_id: dm_target_msg,
+            contact_id: Some(cid),
+            channel_id: None,
+            sender_name: "Radio".to_owned(),
+            raw_text: format!("👍\n{dm_target_hash}"),
+            timestamp: 1_703_960_011,
+            created_at_ms: seed_date(12),
+        })
+        .unwrap()
+        .unwrap();
+    store
+        .delete_pending_send(admitted_rx.pending_send.id)
+        .unwrap();
+    store
+        .update_reaction_status(out_rx_id, ReactionStatus::OutgoingFailed)
+        .unwrap();
+    assert!(
+        store
+            .fetch_pending_sends_for_reaction(out_rx_id)
+            .unwrap()
+            .is_empty()
+    );
+    let rx_retry_seq = store
+        .stage_pending_reaction_send_for_retry(
+            out_rx_id,
+            &make_pending(
+                seed_uuid(864),
+                PendingSendTarget::ReactionSend {
+                    reaction_id: out_rx_id,
+                    destination: PendingSendDestination::Direct(cid),
+                },
+            ),
+        )
+        .unwrap()
+        .expect("failed outgoing reaction must stage for retry");
+    assert!(rx_retry_seq > 0);
+    assert_eq!(
+        store.fetch_reaction(out_rx_id).unwrap().unwrap().status,
+        ReactionStatus::OutgoingPending
+    );
+    assert_eq!(
+        store
+            .fetch_pending_sends_for_reaction(out_rx_id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let rm_fail_id = seed_uuid(865);
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            ack_code: None,
+            admitted_seq: 0,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
+            created_at_ms: seed_date(13),
+            deduplication_key: "rm-retry-fail".to_owned(),
+            failure_seen: false,
+            has_inline_media: false,
+            id: rm_fail_id,
+            max_retry_attempts: 3,
+            retry_attempt: 3,
+            room_membership_id: room.id,
+            round_trip_time: None,
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
+            text: "retry room fail".to_owned(),
+            timestamp: 1_703_960_012,
+            updated_at_ms: 0,
+        })
+        .unwrap();
+    let rm_unacked_id = seed_uuid(866);
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            ack_code: None,
+            admitted_seq: 0,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
+            created_at_ms: seed_date(14),
+            deduplication_key: "rm-retry-unacked".to_owned(),
+            failure_seen: false,
+            has_inline_media: false,
+            id: rm_unacked_id,
+            max_retry_attempts: 3,
+            retry_attempt: 1,
+            room_membership_id: room.id,
+            round_trip_time: None,
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+            text: "retry room unacked".to_owned(),
+            timestamp: 1_703_960_013,
+            updated_at_ms: 0,
+        })
+        .unwrap();
+    for (idx, rmid) in [rm_fail_id, rm_unacked_id].into_iter().enumerate() {
+        let rm_seq = store
+            .stage_pending_room_post_for_retry(
+                rmid,
+                &make_pending(
+                    seed_uuid(867 + idx as u32),
+                    PendingSendTarget::RoomPostSend {
+                        room_message_id: rmid,
+                    },
+                ),
+            )
+            .unwrap()
+            .expect("failed or unacked room post must stage");
+        assert!(rm_seq > 0);
+        assert_eq!(
+            store.fetch_room_message(rmid).unwrap().unwrap().status,
+            RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending)
+        );
+        assert_eq!(
+            store
+                .fetch_pending_sends_for_room_message(rmid)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    let positive_queued = store.fetch_pending_sends(rid).unwrap();
+    assert_eq!(
+        positive_queued.len(),
+        5,
+        "positive witness: retryable messages, reaction, and room posts must insert into local_pending_sends"
+    );
+    for ps in positive_queued {
+        store.delete_pending_send(ps.id).unwrap();
+    }
+    assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
+
+    let dm_delivered_id = seed_uuid(910);
+    store
+        .save_message(&seed_msg(
+            dm_delivered_id,
+            rid,
+            Some(cid),
+            None,
+            "delivered dm",
+            1_703_960_100,
+            seed_date(20),
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+        ))
+        .unwrap();
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                dm_delivered_id,
+                1_703_960_100,
+                seed_date(21),
+                &[0xB1],
+                1,
+                Some(4.0),
+                Some(-75),
+                None,
+            )
+            .unwrap(),
+        Some(1)
+    );
+
+    let inc_received_id = seed_uuid(911);
+    let mut inc_msg = seed_msg(
+        inc_received_id,
+        rid,
+        Some(cid),
+        None,
+        "incoming dm",
+        1_703_960_101,
+        seed_date(22),
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    inc_msg.path_nodes = Some(vec![0x01]);
+    inc_msg.path_length = 1;
+    store.save_message(&inc_msg).unwrap();
+    assert_eq!(
+        store
+            .admit_incoming_path(
+                inc_received_id,
+                &[0x02],
+                1,
+                Some(4.0),
+                Some(-76),
+                seed_date(23),
+                None,
+                None,
+            )
+            .unwrap(),
+        IncomingPathAdmission::RecordedExtra(1)
+    );
+
+    let ch_sent_id = seed_uuid(912);
+    store
+        .save_message(&seed_msg(
+            ch_sent_id,
+            rid,
+            None,
+            Some(ch_id),
+            "sent channel",
+            1_703_960_102,
+            seed_date(24),
+            MESSAGE_DIRECTION_OUTGOING,
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
+        ))
+        .unwrap();
+    assert_eq!(
+        store
+            .admit_sent_echo(
+                ch_sent_id,
+                1_703_960_102,
+                seed_date(25),
+                &[0xC1],
+                1,
+                Some(4.0),
+                Some(-77),
+                None,
+            )
+            .unwrap(),
+        Some(1)
+    );
+
+    for (idx, (mid, dest, expected_status)) in [
+        (
+            dm_delivered_id,
+            PendingSendDestination::Direct(cid),
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+        ),
+        (
+            inc_received_id,
+            PendingSendDestination::Direct(cid),
+            MessageStatus::Received,
+        ),
+        (
+            ch_sent_id,
+            PendingSendDestination::Channel(ch_id),
+            MessageStatus::ChannelOutgoing(BroadcastDeliveryStatus::Sent),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            store
+                .stage_pending_send_for_retry(
+                    mid,
+                    Some("mutated text should not apply"),
+                    &make_pending(
+                        seed_uuid(920 + idx as u32),
+                        PendingSendTarget::TextSend {
+                            message_id: mid,
+                            destination: dest,
+                        },
+                    ),
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.fetch_message_repeats(mid).unwrap().len(), 1);
+        let preserved = store.fetch_message(mid).unwrap().unwrap();
+        assert_eq!(preserved.heard_repeats, 1);
+        assert_eq!(preserved.status, expected_status);
+        assert_ne!(preserved.text, "mutated text should not apply");
+    }
+
+    store
+        .update_reaction_status(out_rx_id, ReactionStatus::OutgoingDelivered)
+        .unwrap();
+    let inc_rx_id = seed_uuid(913);
+    store
+        .admit_reaction(&ReactionDto {
+            contact_id: Some(cid),
+            emoji: "🔥".to_owned(),
+            failure_seen: false,
+            id: inc_rx_id,
+            message_hash: dm_target_hash,
+            message_id: dm_target_msg,
+            radio_id: rid,
+            raw_text: "🔥".to_owned(),
+            received_at_ms: seed_date(26),
+            sender_name: "Alice".to_owned(),
+            status: ReactionStatus::Incoming,
+            updated_at_ms: 0,
+        })
+        .unwrap()
+        .unwrap();
+
+    let ch_sent_target = mc1_store::store::reactions::channel_reaction_target(
+        &store.fetch_message(ch_sent_id).unwrap().unwrap(),
+        Some("Radio"),
+    )
+    .unwrap();
+    let ch_rx_id = seed_uuid(914);
+    let ch_admitted_rx = store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: ch_rx_id,
+            radio_id: rid,
+            target_message_id: ch_sent_id,
+            contact_id: None,
+            channel_id: Some(ch_id),
+            sender_name: "Radio".to_owned(),
+            raw_text: format!(
+                "🎉@[{}]\n{}",
+                ch_sent_target.sender_name, ch_sent_target.message_hash
+            ),
+            timestamp: 1_703_960_103,
+            created_at_ms: seed_date(27),
+        })
+        .unwrap()
+        .unwrap();
+    store
+        .delete_pending_send(ch_admitted_rx.pending_send.id)
+        .unwrap();
+    store
+        .update_reaction_status(ch_rx_id, ReactionStatus::OutgoingSent)
+        .unwrap();
+
+    for (idx, (rx_id, dest, expected_rx_status)) in [
+        (
+            out_rx_id,
+            PendingSendDestination::Direct(cid),
+            ReactionStatus::OutgoingDelivered,
+        ),
+        (
+            inc_rx_id,
+            PendingSendDestination::Direct(cid),
+            ReactionStatus::Incoming,
+        ),
+        (
+            ch_rx_id,
+            PendingSendDestination::Channel(ch_id),
+            ReactionStatus::OutgoingSent,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            store
+                .stage_pending_reaction_send_for_retry(
+                    rx_id,
+                    &make_pending(
+                        seed_uuid(930 + idx as u32),
+                        PendingSendTarget::ReactionSend {
+                            reaction_id: rx_id,
+                            destination: dest,
+                        },
+                    ),
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store.fetch_reaction(rx_id).unwrap().unwrap().status,
+            expected_rx_status
+        );
+    }
+
+    let rm_acked_id = seed_uuid(915);
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            ack_code: Some(0xCAFE_BABE),
+            admitted_seq: 0,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
+            created_at_ms: seed_date(28),
+            deduplication_key: "rm-acked-sent".to_owned(),
+            failure_seen: false,
+            has_inline_media: false,
+            id: rm_acked_id,
+            max_retry_attempts: 3,
+            retry_attempt: 1,
+            room_membership_id: room.id,
+            round_trip_time: Some(120),
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+            text: "acked room post".to_owned(),
+            timestamp: 1_703_960_104,
+            updated_at_ms: 0,
+        })
+        .unwrap();
+    let rm_incoming_id = seed_uuid(916);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                ack_code: None,
+                admitted_seq: 0,
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0x11, 0x22, 0x33, 0x44]),
+                },
+                author_name: Some("Peer".to_owned()),
+                created_at_ms: seed_date(29),
+                deduplication_key: "rm-incoming".to_owned(),
+                failure_seen: false,
+                has_inline_media: false,
+                id: rm_incoming_id,
+                max_retry_attempts: 0,
+                retry_attempt: 0,
+                room_membership_id: room.id,
+                round_trip_time: None,
+                status: RoomMessageStatus::Received,
+                text: "incoming room post".to_owned(),
+                timestamp: 1_703_960_105,
+                updated_at_ms: 0,
+            },
+            rid,
+            false,
+            None,
+        )
+        .unwrap();
+
+    for (idx, rmid) in [rm_acked_id, rm_incoming_id].into_iter().enumerate() {
+        assert_eq!(
+            store
+                .stage_pending_room_post_for_retry(
+                    rmid,
+                    &make_pending(
+                        seed_uuid(940 + idx as u32),
+                        PendingSendTarget::RoomPostSend {
+                            room_message_id: rmid,
+                        },
+                    ),
+                )
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        store
+            .fetch_room_message(rm_acked_id)
+            .unwrap()
+            .unwrap()
+            .ack_code,
+        Some(0xCAFE_BABE)
+    );
+    assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
 }
 
 #[test]
@@ -799,7 +1387,24 @@ fn fetch_failed_send_conversation_keys_tracks_unseen_failed_dm_summary() {
         .unwrap();
     let ch_id = store.fetch_channel_by_index(rid1, 0).unwrap().unwrap().id;
 
-    let (c_old, c_new, c_other) = (seed_uuid(895), seed_uuid(896), seed_uuid(897));
+    let (c_old, _) = store
+        .save_contact_from_frame(
+            rid1,
+            &make_contact_frame(seed_pubkey(0x51, 0), "OldPeer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let (c_new, _) = store
+        .save_contact_from_frame(
+            rid1,
+            &make_contact_frame(seed_pubkey(0x52, 0), "NewPeer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let (c_other, _) = store
+        .save_contact_from_frame(
+            rid2,
+            &make_contact_frame(seed_pubkey(0x53, 0), "OtherPeer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
 
     let mut older_dm = seed_msg(
         seed_uuid(900),
@@ -892,4 +1497,326 @@ fn fetch_failed_send_conversation_keys_tracks_unseen_failed_dm_summary() {
     assert_eq!(after_all.newest_failed_dm_repeats_heard, 0);
     assert_eq!(after_all.newest_failed_dm_contact_id, None);
     assert!(after_all.channel_ids.contains(&ch_id));
+}
+
+#[test]
+fn out_of_order_pending_reactions_reconcile_on_message_insert_and_status_upgrades_refresh_summary()
+{
+    use mc1_codecs::media::MessageTransport;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(950);
+    store
+        .save_device(&make_device(
+            rid,
+            seed_pubkey(0x61, 0).to_vec(),
+            "LocalNode",
+            mc1_store::backup::dto::PairingState::Paired,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x62, 0), "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let ch_id = seed_channel(&store, rid, 0, 0x63);
+
+    let future_dm_id = seed_uuid(951);
+    let dm_ts = 1_704_000_100;
+    let dm_hash = generate_message_hash("hello out of order", dm_ts);
+    store
+        .buffer_unmatched_wire_reaction(
+            rid,
+            Some(cid),
+            None,
+            "Alice",
+            "🔥",
+            &dm_hash,
+            &format!("🔥\n{dm_hash}"),
+            seed_date(10),
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .admit_reaction(&ReactionDto {
+                contact_id: Some(cid),
+                emoji: "👍".to_owned(),
+                failure_seen: false,
+                id: seed_uuid(952),
+                message_hash: dm_hash.clone(),
+                message_id: future_dm_id,
+                radio_id: rid,
+                raw_text: format!("👍\n{dm_hash}"),
+                received_at_ms: seed_date(11),
+                sender_name: "LocalNode".to_owned(),
+                status: ReactionStatus::OutgoingFailed,
+                updated_at_ms: 0,
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .admit_reaction(&ReactionDto {
+                contact_id: Some(cid),
+                emoji: "👍".to_owned(),
+                failure_seen: false,
+                id: seed_uuid(952),
+                message_hash: dm_hash.clone(),
+                message_id: future_dm_id,
+                radio_id: rid,
+                raw_text: format!("👍\n{dm_hash}"),
+                received_at_ms: seed_date(12),
+                sender_name: "LocalNode".to_owned(),
+                status: ReactionStatus::OutgoingSent,
+                updated_at_ms: 0,
+            })
+            .unwrap(),
+        None
+    );
+
+    let ch_ts = 1_704_000_200;
+    let ch_target = channel_reaction_target_for_transport(
+        MessageTransport::Text,
+        Some(0),
+        false,
+        "channel announcement",
+        ch_ts,
+        Some(ch_ts),
+        Some("Alice"),
+        Some("LocalNode"),
+    )
+    .unwrap();
+    store
+        .buffer_unmatched_wire_reaction(
+            rid,
+            None,
+            Some(ch_id),
+            "Bob",
+            "🎉",
+            &ch_target.message_hash,
+            &format!("🎉@[Alice]\n{}", ch_target.message_hash),
+            seed_date(13),
+        )
+        .unwrap();
+    store
+        .buffer_unmatched_wire_reaction(
+            rid,
+            None,
+            Some(ch_id),
+            "Carol",
+            "💀",
+            &ch_target.message_hash,
+            &format!("💀@[WrongSender]\n{}", ch_target.message_hash),
+            seed_date(14),
+        )
+        .unwrap();
+
+    let count_pending_reactions = || -> i64 {
+        store
+            .with_read(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM local_pending_reactions WHERE radio_id = ?1;",
+                    [&rid[..]],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+    };
+    assert_eq!(count_pending_reactions(), 4);
+    assert!(store.fetch_reactions(future_dm_id, 10).unwrap().is_empty());
+
+    let mut dm_msg = seed_msg(
+        future_dm_id,
+        rid,
+        Some(cid),
+        None,
+        "hello out of order",
+        dm_ts,
+        seed_date(20),
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    dm_msg.sender_timestamp = Some(dm_ts);
+    store.save_message(&dm_msg).unwrap();
+
+    assert_eq!(count_pending_reactions(), 2);
+    let reconciled_dm = store.fetch_message(future_dm_id).unwrap().unwrap();
+    assert_eq!(reconciled_dm.reaction_summary.as_deref(), Some("🔥:1,👍:1"));
+    assert_eq!(store.fetch_reactions(future_dm_id, 10).unwrap().len(), 2);
+
+    let future_ch_id = seed_uuid(953);
+    let mut ch_msg = seed_msg(
+        future_ch_id,
+        rid,
+        None,
+        Some(ch_id),
+        "channel announcement",
+        ch_ts,
+        seed_date(21),
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    ch_msg.sender_node_name = Some("Alice".to_owned());
+    ch_msg.sender_timestamp = Some(ch_ts);
+    assert_eq!(
+        store.save_received_channel_message(&ch_msg, false).unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
+    let stored_ch_id = store
+        .fetch_channel_message_window(rid, ch_id, None, 10)
+        .unwrap()
+        .messages[0]
+        .id;
+    assert_eq!(
+        store
+            .fetch_message(stored_ch_id)
+            .unwrap()
+            .unwrap()
+            .reaction_summary
+            .as_deref(),
+        Some("🎉:1")
+    );
+    assert_eq!(count_pending_reactions(), 1);
+
+    let upgrade_msg_id = seed_uuid(960);
+    let up_ts = 1_704_000_300;
+    store
+        .save_message(&seed_msg(
+            upgrade_msg_id,
+            rid,
+            Some(cid),
+            None,
+            "status upgrade target",
+            up_ts,
+            seed_date(30),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        ))
+        .unwrap();
+    let up_hash = generate_message_hash("status upgrade target", up_ts);
+
+    let rx_a = seed_uuid(961);
+    store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: rx_a,
+            radio_id: rid,
+            target_message_id: upgrade_msg_id,
+            contact_id: Some(cid),
+            channel_id: None,
+            sender_name: "LocalNode".to_owned(),
+            raw_text: format!("❤️\n{up_hash}"),
+            timestamp: up_ts + 1,
+            created_at_ms: seed_date(31),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(store.has_pending_reaction_send(rx_a).unwrap());
+    assert_eq!(
+        store
+            .fetch_message(upgrade_msg_id)
+            .unwrap()
+            .unwrap()
+            .reaction_summary,
+        None
+    );
+
+    let upgraded_incoming = store
+        .admit_reaction(&ReactionDto {
+            contact_id: Some(cid),
+            emoji: "❤️".to_owned(),
+            failure_seen: false,
+            id: rx_a,
+            message_hash: up_hash.clone(),
+            message_id: upgrade_msg_id,
+            radio_id: rid,
+            raw_text: format!("❤️\n{up_hash}"),
+            received_at_ms: seed_date(32),
+            sender_name: "LocalNode".to_owned(),
+            status: ReactionStatus::Incoming,
+            updated_at_ms: seed_date(32),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(upgraded_incoming.inserted);
+    assert_eq!(upgraded_incoming.summary, "❤️:1");
+    assert!(!store.has_pending_reaction_send(rx_a).unwrap());
+
+    let rx_b = seed_uuid(962);
+    store
+        .admit_outgoing_reaction(&OutgoingReactionInput {
+            id: rx_b,
+            radio_id: rid,
+            target_message_id: upgrade_msg_id,
+            contact_id: Some(cid),
+            channel_id: None,
+            sender_name: "LocalNode".to_owned(),
+            raw_text: format!("🚀\n{up_hash}"),
+            timestamp: up_ts + 2,
+            created_at_ms: seed_date(33),
+        })
+        .unwrap()
+        .unwrap();
+    let failed_upd = store
+        .update_reaction_status(rx_b, ReactionStatus::OutgoingFailed)
+        .unwrap()
+        .unwrap();
+    assert!(failed_upd.updated);
+    assert_eq!(failed_upd.summary.as_deref(), Some("❤️:1"));
+
+    let sent_adm = store
+        .admit_reaction(&ReactionDto {
+            contact_id: Some(cid),
+            emoji: "🚀".to_owned(),
+            failure_seen: false,
+            id: rx_b,
+            message_hash: up_hash.clone(),
+            message_id: upgrade_msg_id,
+            radio_id: rid,
+            raw_text: format!("🚀\n{up_hash}"),
+            received_at_ms: seed_date(34),
+            sender_name: "LocalNode".to_owned(),
+            status: ReactionStatus::OutgoingSent,
+            updated_at_ms: seed_date(34),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(sent_adm.inserted);
+    assert_eq!(sent_adm.summary, "❤️:1,🚀:1");
+    assert!(store.has_pending_reaction_send(rx_b).unwrap());
+
+    let deliv_adm = store
+        .admit_reaction(&ReactionDto {
+            contact_id: Some(cid),
+            emoji: "🚀".to_owned(),
+            failure_seen: false,
+            id: rx_b,
+            message_hash: up_hash,
+            message_id: upgrade_msg_id,
+            radio_id: rid,
+            raw_text: "🚀".to_owned(),
+            received_at_ms: seed_date(35),
+            sender_name: "LocalNode".to_owned(),
+            status: ReactionStatus::OutgoingDelivered,
+            updated_at_ms: seed_date(35),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(deliv_adm.inserted);
+    assert_eq!(deliv_adm.summary, "❤️:1,🚀:1");
+    assert!(!store.has_pending_reaction_send(rx_b).unwrap());
+    assert_eq!(
+        store
+            .fetch_message(upgrade_msg_id)
+            .unwrap()
+            .unwrap()
+            .reaction_summary
+            .as_deref(),
+        Some("❤️:1,🚀:1")
+    );
 }

@@ -2,37 +2,36 @@ use crate::backup::dto::MessageDto;
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, query_all, query_opt};
 use crate::error::StorageError;
+use crate::store::clamp_sql_limit;
 use crate::store::messages::{map_message_row, message_select_no_preview};
 pub use crate::store::reactions::is_hidden_outgoing_reaction;
-use crate::store::{check_finite, check_opt_finite, clamp_sql_limit};
 use rusqlite::{Connection, params};
 
 pub const MAX_INITIAL_PAGE_SIZE: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessagePageCursor {
-    pub sort_date: f64,
+    pub sort_date_ms: i64,
     pub timestamp: u32,
-    pub created_at: f64,
+    pub created_at_ms: i64,
     pub id: UuidBytes,
 }
 
 impl MessagePageCursor {
     pub fn from_message(dto: &MessageDto) -> Self {
         Self {
-            sort_date: dto.sort_date,
+            sort_date_ms: dto.sort_date_ms,
             timestamp: dto.timestamp,
-            created_at: dto.created_at,
+            created_at_ms: dto.created_at_ms,
             id: dto.id,
         }
     }
 
     pub fn is_older_than(&self, other: &Self) -> bool {
-        self.sort_date
-            .total_cmp(&other.sort_date)
+        self.sort_date_ms
+            .cmp(&other.sort_date_ms)
             .then_with(|| self.timestamp.cmp(&other.timestamp))
-            .then_with(|| self.created_at.total_cmp(&other.created_at))
+            .then_with(|| self.created_at_ms.cmp(&other.created_at_ms))
             .then_with(|| self.id.cmp(&other.id))
             .is_lt()
     }
@@ -60,7 +59,6 @@ impl MessagePageCursor {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessageCursorPage {
     pub messages: Vec<MessageDto>,
     pub has_more: bool,
@@ -68,7 +66,6 @@ pub struct MessageCursorPage {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CenteredMessageWindow {
     pub messages: Vec<MessageDto>,
     pub has_more_older: bool,
@@ -78,7 +75,6 @@ pub struct CenteredMessageWindow {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessageWindow {
     pub messages: Vec<MessageDto>,
     pub has_more: bool,
@@ -127,22 +123,22 @@ enum CursorDirection {
 
 const BY_ID_SQL: &str = message_select_no_preview!("WHERE id = ?1 LIMIT 1;");
 const DM_CURSOR_OLDER_SQL: &str = message_select_no_preview!(
-    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND (sort_date, timestamp, created_at, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?7;"
+    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND (sort_date_ms, timestamp, created_at_ms, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?7;"
 );
 const DM_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
-    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND (sort_date, timestamp, created_at, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date ASC, timestamp ASC, created_at ASC, id ASC LIMIT ?7;"
+    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND (sort_date_ms, timestamp, created_at_ms, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC LIMIT ?7;"
 );
 const CHANNEL_CURSOR_OLDER_SQL: &str = message_select_no_preview!(
-    "WHERE channel_id = ?1 AND +radio_id = ?2 AND (sort_date, timestamp, created_at, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?7;"
+    "WHERE channel_id = ?1 AND +radio_id = ?2 AND (sort_date_ms, timestamp, created_at_ms, id) < (?3, ?4, ?5, ?6) ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?7;"
 );
 const CHANNEL_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
-    "WHERE channel_id = ?1 AND +radio_id = ?2 AND (sort_date, timestamp, created_at, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date ASC, timestamp ASC, created_at ASC, id ASC LIMIT ?7;"
+    "WHERE channel_id = ?1 AND +radio_id = ?2 AND (sort_date_ms, timestamp, created_at_ms, id) > (?3, ?4, ?5, ?6) ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC LIMIT ?7;"
 );
 const DM_WINDOW_FOR_RADIO_SQL: &str = message_select_no_preview!(
-    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
 );
 const CHANNEL_WINDOW_SQL: &str = message_select_no_preview!(
-    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
 );
 
 fn fetch_canonical_page(
@@ -152,8 +148,6 @@ fn fetch_canonical_page(
     direction: CursorDirection,
     limit: usize,
 ) -> Result<(Vec<MessageDto>, bool), StorageError> {
-    check_finite(cursor.sort_date, "cursor.sort_date")?;
-    check_finite(cursor.created_at, "cursor.created_at")?;
     let probe = clamp_sql_limit(limit.saturating_add(1));
     let mut rows = match scope {
         WindowScope::Dm {
@@ -169,9 +163,9 @@ fn fetch_canonical_page(
             params![
                 &contact_id[..],
                 &radio_id[..],
-                cursor.sort_date,
+                cursor.sort_date_ms,
                 cursor.timestamp,
-                cursor.created_at,
+                cursor.created_at_ms,
                 &cursor.id[..],
                 probe
             ],
@@ -190,9 +184,9 @@ fn fetch_canonical_page(
             params![
                 &channel_id[..],
                 &radio_id[..],
-                cursor.sort_date,
+                cursor.sort_date_ms,
                 cursor.timestamp,
-                cursor.created_at,
+                cursor.created_at_ms,
                 &cursor.id[..],
                 probe
             ],
@@ -211,16 +205,15 @@ fn fetch_canonical_page(
 
 fn fetch_window(
     store: &SqliteStore,
-    anchor_sort_date: Option<f64>,
+    anchor_sort_date_ms: Option<i64>,
     floor_limit: usize,
-    count_fn: impl FnOnce(&Connection, f64, i64) -> rusqlite::Result<i64>,
+    count_fn: impl FnOnce(&Connection, i64, i64) -> rusqlite::Result<i64>,
     rows_fn: impl FnOnce(&Connection, i64) -> Result<Vec<MessageDto>, StorageError>,
 ) -> Result<MessageWindow, StorageError> {
-    check_opt_finite(anchor_sort_date, "anchor_sort_date")?;
     store.with_read_tx(|tx| {
         let base_limit = floor_limit.min(MAX_INITIAL_PAGE_SIZE);
         let cap = clamp_sql_limit(MAX_INITIAL_PAGE_SIZE);
-        let limit = match anchor_sort_date {
+        let limit = match anchor_sort_date_ms {
             Some(anchor) => base_limit
                 .max(count_fn(tx, anchor, cap)?.max(0) as usize)
                 .min(MAX_INITIAL_PAGE_SIZE),
@@ -302,16 +295,16 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
         contact_id: UuidBytes,
-        anchor_sort_date: Option<f64>,
+        anchor_sort_date_ms: Option<i64>,
         floor_limit: usize,
     ) -> Result<MessageWindow, StorageError> {
         fetch_window(
             self,
-            anchor_sort_date,
+            anchor_sort_date_ms,
             floor_limit,
             |tx, a, cap| {
                 tx.query_row(
-                    "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND sort_date >= ?3 LIMIT ?4);",
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND sort_date_ms >= ?3 LIMIT ?4);",
                     params![&contact_id[..], &radio_id[..], a, cap],
                     |r| r.get(0),
                 )
@@ -331,16 +324,16 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
         channel_id: UuidBytes,
-        anchor_sort_date: Option<f64>,
+        anchor_sort_date_ms: Option<i64>,
         floor_limit: usize,
     ) -> Result<MessageWindow, StorageError> {
         fetch_window(
             self,
-            anchor_sort_date,
+            anchor_sort_date_ms,
             floor_limit,
             |tx, a, cap| {
                 tx.query_row(
-                    "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 AND sort_date >= ?3 LIMIT ?4);",
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 AND sort_date_ms >= ?3 LIMIT ?4);",
                     params![&channel_id[..], &radio_id[..], a, cap],
                     |r| r.get(0),
                 )

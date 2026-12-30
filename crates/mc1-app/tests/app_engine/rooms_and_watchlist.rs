@@ -94,7 +94,7 @@ fn contact_dto(
         last_advert_timestamp: FIXED_EPOCH,
         latitude: 0.0,
         longitude: 0.0,
-        last_modified: FIXED_EPOCH,
+        rf_last_modified_secs: FIXED_EPOCH,
         is_blocked: false,
         is_muted: false,
         is_favorite: is_my,
@@ -103,16 +103,19 @@ fn contact_dto(
         is_virtual_local_cli: false,
         last_heard_timestamp: None,
         my_node_firmware_version: None,
-        last_message_date: None,
+        last_message_date_ms: None,
         unread_count: 0,
         unread_mention_count: 0,
         ocv_preset: None,
         custom_ocv_array_string: None,
         avatar_image_data: None,
-        avatar_updated_at: None,
+        avatar_sha256: None,
+        avatar_updated_at_ms: None,
         has_avatar: false,
         has_unread_reminder: false,
-        last_read_watermark: None,
+        last_read_message_id: None,
+        last_read_sort_date_ms: None,
+        user_updated_at_ms: 0,
     }
 }
 
@@ -256,6 +259,7 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
             clock(6_000, 25),
         )
         .unwrap();
+    store.reset_room_unread_count(sid).unwrap();
     let u0 = unread(&store, sid);
     let _ = rx(
         &mut e,
@@ -606,7 +610,7 @@ fn watchlist_failures_persist_across_reopen_and_reconcile_on_newer_snapshot_and_
             None,
             None,
             None,
-            150.0,
+            150_000,
         )
         .unwrap();
     let after_snap = store2.fetch_watchlist_failures(rid.0).unwrap();

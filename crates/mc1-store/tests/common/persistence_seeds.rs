@@ -17,7 +17,7 @@ pub fn make_msg(
     channel_id: Option<UuidBytes>,
     text: &str,
     timestamp: u32,
-    created_at: f64,
+    created_at_ms: i64,
     direction: i64,
     status: MessageStatus,
 ) -> MessageDto {
@@ -27,7 +27,7 @@ pub fn make_msg(
         channel_id,
         contact_id,
         contains_self_mention: false,
-        created_at,
+        created_at_ms,
         deduplication_key: None,
         direction,
         failure_seen: false,
@@ -42,6 +42,7 @@ pub fn make_msg(
         link_preview_url: None,
         max_retry_attempts: 0,
         media_blob: None,
+        media_sha256: None,
         mention_seen: false,
         path_length: 0,
         path_nodes: None,
@@ -60,16 +61,19 @@ pub fn make_msg(
         sender_node_name: channel_id.map(|_| "Alice".to_owned()),
         sender_timestamp: None,
         snr: None,
-        sort_date: created_at,
+        sort_date_ms: created_at_ms,
         status,
         text: text.to_owned(),
         text_type: 0,
         timestamp,
         timestamp_corrected: false,
         transport_raw_value: None,
+        updated_at_ms: 0,
     }
 }
 
+pub const SENTINEL_RUNTIME_EPOCH_MS: i64 = 1_800_000_000_000;
+pub const BASE_EPOCH_MS: i64 = 1_700_000_000_000;
 pub const SENTINEL_RUNTIME_EPOCH: f64 = 1_800_000_000.0;
 pub const BASE_EPOCH: f64 = 1_700_000_000.0;
 
@@ -94,7 +98,11 @@ pub fn seed_secret(byte: u8) -> Vec<u8> {
     (0u8..16).map(|i| byte.wrapping_add(i)).collect()
 }
 
-pub fn seed_date(offset_secs: i64) -> f64 {
+pub fn seed_date(offset_secs: i64) -> i64 {
+    BASE_EPOCH_MS + (offset_secs * 1_000)
+}
+
+pub fn seed_date_f64(offset_secs: i64) -> f64 {
     BASE_EPOCH + (offset_secs as f64)
 }
 
@@ -140,7 +148,7 @@ pub fn make_device(
         telemetry_mode_loc: 0,
         telemetry_mode_env: 0,
         advert_location_policy: 0,
-        last_connected: seed_date(0),
+        last_connected_ms: seed_date(0),
         last_contact_sync: 0,
         pairing_state,
         ocv_preset: Some("liIon".to_owned()),
@@ -148,6 +156,8 @@ pub fn make_device(
         custom_ocv_array_string: None,
         endpoints,
         known_regions,
+        config_updated_at_ms: 0,
+        user_updated_at_ms: 0,
     }
 }
 
@@ -213,16 +223,16 @@ impl TestNormalizer {
         value.map(|v| self.uuid(v))
     }
 
-    pub fn epoch(&self, ts: f64) -> f64 {
-        if (ts - SENTINEL_RUNTIME_EPOCH).abs() < 5.0 {
-            SENTINEL_RUNTIME_EPOCH
+    pub fn epoch(&self, ts_ms: i64) -> i64 {
+        if (ts_ms - SENTINEL_RUNTIME_EPOCH_MS).abs() < 5_000 {
+            SENTINEL_RUNTIME_EPOCH_MS
         } else {
-            ts
+            ts_ms
         }
     }
 
-    pub fn opt_epoch(&self, ts: Option<f64>) -> Option<f64> {
-        ts.map(|v| self.epoch(v))
+    pub fn opt_epoch(&self, ts_ms: Option<i64>) -> Option<i64> {
+        ts_ms.map(|v| self.epoch(v))
     }
 
     pub fn normalize_embedded_uuids(&self, text: &str) -> String {

@@ -22,6 +22,7 @@ use mc1_store::backup::dto::{
 };
 use mc1_store::channel_slots::canonical_channel_secret;
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::store::messages::{INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING};
 use mc1_store::store::reactions::{OutgoingReactionInput, channel_reaction_target};
 use mc1_store::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
@@ -277,7 +278,7 @@ pub(crate) fn outgoing_message_dto(
     timestamp: u32,
     status: MessageStatus,
 ) -> MessageDto {
-    let ts = f64::from(timestamp);
+    let ts_ms = unix_secs_to_ms(timestamp);
     let has_inline_media = has_inline_media_text(&text);
     MessageDto {
         ack_code: None,
@@ -285,7 +286,7 @@ pub(crate) fn outgoing_message_dto(
         channel_id: None,
         contact_id: None,
         contains_self_mention: false,
-        created_at: ts,
+        created_at_ms: ts_ms,
         deduplication_key: None,
         direction: MESSAGE_DIRECTION_OUTGOING,
         failure_seen: false,
@@ -300,6 +301,7 @@ pub(crate) fn outgoing_message_dto(
         link_preview_url: None,
         max_retry_attempts: 0,
         media_blob: None,
+        media_sha256: None,
         mention_seen: false,
         path_length: 0,
         path_nodes: None,
@@ -318,13 +320,14 @@ pub(crate) fn outgoing_message_dto(
         sender_node_name: None,
         sender_timestamp: None,
         snr: None,
-        sort_date: ts,
+        sort_date_ms: ts_ms,
         status,
         text,
         text_type: 0,
         timestamp,
         timestamp_corrected: false,
         transport_raw_value: Some(MessageTransport::Text.as_i64() as u8),
+        updated_at_ms: 0,
     }
 }
 
@@ -458,7 +461,7 @@ impl AppEngine {
         refreshed_text: Option<&str>,
         now_unix: u32,
         fx: &mut Fx,
-    ) -> AppRes<UuidBytes> {
+    ) -> AppRes<Option<UuidBytes>> {
         let id = mc1_store::codec::uuid_v4::new_uuid_v4()?;
         let pending = PendingSendDto {
             id,
@@ -466,21 +469,29 @@ impl AppEngine {
             target,
             is_resend,
             is_single_attempt,
+            is_transmitted: false,
             message_text: String::new(),
             message_timestamp: 0,
             local_node_name,
             sequence: 0,
-            enqueued_at: f64::from(now_unix),
+            enqueued_at_ms: unix_secs_to_ms(now_unix),
             attempt_count: Some(INITIAL_ATTEMPT_COUNT),
             next_wire_attempt: 0,
             ack_codes: None,
-            ack_sent_at: None,
-            ack_deadline: None,
+            ack_sent_at_ms: None,
+            ack_deadline_ms: None,
         };
         if is_replacement && let Some(message_id) = target.message_id() {
-            let (_, cleared_repeats) =
+            let staged = if is_resend {
                 self.store
-                    .stage_pending_send_for_retry(message_id, refreshed_text, &pending)?;
+                    .stage_pending_send_for_resend(message_id, refreshed_text, &pending)?
+            } else {
+                self.store
+                    .stage_pending_send_for_retry(message_id, refreshed_text, &pending)?
+            };
+            let Some((_, cleared_repeats)) = staged else {
+                return Ok(None);
+            };
             if cleared_repeats {
                 fx.push(EngineEffect::Push(
                     crate::types::PushEvent::HeardRepeatRecorded {
@@ -493,7 +504,7 @@ impl AppEngine {
             self.store
                 .insert_pending_send_assigning_sequence(&pending)?;
         }
-        Ok(id)
+        Ok(Some(id))
     }
 
     fn cancel_and_wake_send_lane(
@@ -609,7 +620,7 @@ impl AppEngine {
                 (target_radio, true, refreshed_text)
             }
         };
-        let pending_id = self.stage_pending_send(
+        let Some(pending_id) = self.stage_pending_send(
             radio_id,
             PendingSendTarget::TextSend {
                 message_id: req.message_id,
@@ -622,7 +633,10 @@ impl AppEngine {
             refreshed_text.as_deref(),
             clock.unix.0,
             fx,
-        )?;
+        )?
+        else {
+            return Ok(());
+        };
         emit_msg_enqueued(fx, true, false);
         let mut replaced_handle = None;
         if let Some(s) = self.session_for_mut(radio_id) {
@@ -775,7 +789,7 @@ impl AppEngine {
                 destination: PendingSendDestination::Channel(req.channel_id),
             }
         };
-        let pending_id = self.stage_pending_send(
+        let Some(pending_id) = self.stage_pending_send(
             radio_id,
             target,
             local_node_name.clone(),
@@ -785,7 +799,10 @@ impl AppEngine {
             is_replacement.then_some(text.as_str()),
             clock.unix.0,
             fx,
-        )?;
+        )?
+        else {
+            return Ok(());
+        };
         emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
         if let Some(s) = self.session_for_mut(radio_id) {
@@ -910,7 +927,7 @@ impl AppEngine {
             msg.deduplication_key = Some(dedup_key);
             self.store.save_message(&msg)?;
         }
-        let pending_id = self.stage_pending_send(
+        let Some(pending_id) = self.stage_pending_send(
             radio_id,
             PendingSendTarget::DatagramSend {
                 message_id: req.message_id,
@@ -923,7 +940,10 @@ impl AppEngine {
             None,
             clock.unix.0,
             fx,
-        )?;
+        )?
+        else {
+            return Ok(());
+        };
         emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
         if let Some(s) = self.session_for_mut(radio_id) {
@@ -1018,7 +1038,7 @@ impl AppEngine {
             sender_name,
             raw_text: wire_text,
             timestamp: clock.unix.0,
-            created_at: f64::from(clock.unix.0),
+            created_at_ms: unix_secs_to_ms(clock.unix.0),
         })?
         else {
             return Ok(());
@@ -1050,6 +1070,12 @@ impl AppEngine {
             .store
             .fetch_reaction(reaction_id)?
             .ok_or(AppEngineError::InvalidState("reaction not found"))?;
+        if reaction.status == ReactionStatus::Incoming
+            || reaction.status == ReactionStatus::OutgoingDelivered
+            || (reaction.contact_id.is_none() && reaction.status == ReactionStatus::OutgoingSent)
+        {
+            return Ok(());
+        }
         if reaction.status != ReactionStatus::OutgoingFailed {
             return Err(AppEngineError::InvalidState(
                 "only failed outgoing reactions can be retried",
@@ -1097,20 +1123,25 @@ impl AppEngine {
             },
             is_resend: true,
             is_single_attempt: is_dm,
+            is_transmitted: false,
             message_text: reaction.raw_text.clone(),
             message_timestamp: clock.unix.0,
             local_node_name: (!is_dm).then(|| reaction.sender_name.clone()),
             sequence: 0,
-            enqueued_at: f64::from(clock.unix.0),
+            enqueued_at_ms: unix_secs_to_ms(clock.unix.0),
             attempt_count: Some(INITIAL_ATTEMPT_COUNT),
             next_wire_attempt: 0,
             ack_codes: None,
-            ack_sent_at: None,
-            ack_deadline: None,
+            ack_sent_at_ms: None,
+            ack_deadline_ms: None,
         };
-        pending.sequence = self
+        let Some(seq) = self
             .store
-            .stage_pending_reaction_send_for_retry(reaction_id, &pending)?;
+            .stage_pending_reaction_send_for_retry(reaction_id, &pending)?
+        else {
+            return Ok(());
+        };
+        pending.sequence = seq;
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::ReactionStatusResolved {
                 radio_id,

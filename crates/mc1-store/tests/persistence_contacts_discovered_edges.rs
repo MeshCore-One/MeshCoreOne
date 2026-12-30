@@ -29,19 +29,23 @@ fn discovered_nodes_cap_stale_received_at_and_clear() {
         pk[0..4].copy_from_slice(&(i as u32).to_be_bytes());
         frames.push((
             make_contact_frame(pk, "N", ContactType::Repeater, 0, i as u32),
-            (i + 10) as f64,
+            ((i + 10) as i64) * 1_000,
         ));
     }
-    let refs: Vec<(&_, f64)> = frames.iter().map(|(f, ts)| (f, *ts)).collect();
+    let refs: Vec<(&_, i64)> = frames.iter().map(|(f, ts)| (f, *ts)).collect();
     store.batch_upsert_discovered_nodes(rid, &refs).unwrap();
     let nodes = store.fetch_discovered_nodes(rid).unwrap();
     assert_eq!(nodes.len(), MAX_DISCOVERED_NODES);
     let stale = store
-        .batch_upsert_discovered_nodes(rid, &[(&frames[1].0, 1.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&frames[1].0, 1_000)])
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(stale.0.last_heard, 11.0);
+    assert_eq!(stale.0.last_heard_ms, 11_000);
+    assert_eq!(
+        stale.0.id,
+        mc1_store::codec::uuid_v5::derive_discovered_node_id(&rid, &frames[1].0.public_key)
+    );
     store
         .delete_discovered_node_by_public_key(rid, &nodes[0].public_key)
         .unwrap();
@@ -170,7 +174,7 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
             None,
             None,
             None,
-            1_700_000_100.0,
+            1_700_000_100_000,
         )
         .unwrap();
     let baseline = store
@@ -189,7 +193,7 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
                 value: 4.15,
             }]),
             None,
-            1_700_000_200.0,
+            1_700_000_200_000,
         )
         .unwrap()
         .expect("self snapshot created");
@@ -232,12 +236,12 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
     store.save_contact_from_frame(rid, &frame_existing).unwrap();
     store.save_contact_from_frame(rid, &frame_fresh).unwrap();
     store
-        .batch_upsert_discovered_nodes(rid, &[(&frame_existing, 10_000.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&frame_existing, 10_000_000)])
         .unwrap();
 
     let before = store.fetch_discovered_nodes(rid).unwrap();
     assert_eq!(before.len(), 1);
-    assert_eq!(before[0].last_heard, 10_000.0);
+    assert_eq!(before[0].last_heard_ms, 10_000_000);
 
     assert!(
         store
@@ -250,7 +254,7 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
         .into_iter()
         .find(|n| n.public_key == pk_existing)
         .unwrap();
-    assert_eq!(after_delayed.last_heard, 10_000.0);
+    assert_eq!(after_delayed.last_heard_ms, 10_000_000);
 
     assert!(
         store
@@ -263,7 +267,7 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
         .into_iter()
         .find(|n| n.public_key == pk_existing)
         .unwrap();
-    assert_eq!(after_future.last_heard, 10_400.0);
+    assert_eq!(after_future.last_heard_ms, 10_400_000);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_public_key(rid, &pk_existing)
@@ -284,7 +288,7 @@ fn touch_contact_heard_is_monotonic_and_future_clamped_on_discovered_nodes() {
         .into_iter()
         .find(|n| n.public_key == pk_fresh)
         .unwrap();
-    assert_eq!(fresh_node.last_heard, 10_500.0);
+    assert_eq!(fresh_node.last_heard_ms, 10_500_000);
 }
 
 #[test]
@@ -404,7 +408,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
         None,
         "peer spamtoken reply",
         1_700_000_100,
-        1_700_000_100.0,
+        1_700_000_100_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -428,7 +432,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
         None,
         "cli spamtoken status ok",
         1_700_000_101,
-        1_700_000_101.0,
+        1_700_000_101_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -452,7 +456,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
         None,
         "uncaptured cli spamtoken ok",
         1_700_000_102,
-        1_700_000_102.0,
+        1_700_000_102_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -559,7 +563,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
         .unwrap()
         .expect("clear preserves vcontact row");
     assert!(survived.is_virtual_local_cli);
-    assert_eq!(survived.last_message_date, None);
+    assert_eq!(survived.last_message_date_ms, None);
 
     assert!(store.delete_device(rid).unwrap().deleted);
     assert!(
@@ -622,7 +626,7 @@ fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserve
     disc_only_frame.latitude_e6 = 45_515_200;
     disc_only_frame.longitude_e6 = -122_678_400;
     let disc_only = store
-        .batch_upsert_discovered_nodes(rid, &[(&disc_only_frame, 1_500.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&disc_only_frame, 1_500_000)])
         .unwrap()
         .pop()
         .unwrap()
@@ -665,7 +669,7 @@ fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserve
     merged_contact_frame.latitude_e6 = 47_606_200;
     merged_contact_frame.longitude_e6 = -122_332_100;
     let merged_disc_dto = store
-        .batch_upsert_discovered_nodes(rid, &[(&merged_contact_frame, 2_000.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&merged_contact_frame, 2_000_000)])
         .unwrap()
         .pop()
         .unwrap()
@@ -692,7 +696,7 @@ fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserve
     newer_contact.latitude_e6 = 1_000_000;
     newer_contact.longitude_e6 = 2_000_000;
     store
-        .batch_upsert_discovered_nodes(rid, &[(&newer_contact, 1_900.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&newer_contact, 1_900_000)])
         .unwrap();
     store
         .set_inbound_hop_count(rid, &merged_contact_newer_pk, 4, Some(600))
@@ -715,7 +719,7 @@ fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserve
     null_contact.latitude_e6 = 51_507_400;
     null_contact.longitude_e6 = -127_800;
     store
-        .batch_upsert_discovered_nodes(rid, &[(&null_contact, 1_800.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&null_contact, 1_800_000)])
         .unwrap();
 
     let vpk = mc1_codecs::zc_vcontact_public_key(&radio_pk).unwrap();
@@ -732,7 +736,7 @@ fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserve
     };
     let (vcontact_id, _) = store.save_contact_from_frame(rid, &vcontact_frame).unwrap();
     store
-        .batch_upsert_discovered_nodes(rid, &[(&vcontact_frame, 3_000.0)])
+        .batch_upsert_discovered_nodes(rid, &[(&vcontact_frame, 3_000_000)])
         .unwrap();
     assert!(
         store

@@ -7,16 +7,17 @@ use mc1_codecs::reactions::{
     channel_reaction_target_for_transport, generate_message_hash, parse_channel_reaction,
 };
 use mc1_store::backup::dto::{
-    DmDeliveryStatus, MessageStatus, NeighborSnapshotEntryDto, ReactionDto, ReactionStatus,
-    RoomMessageStatus, TelemetrySnapshotEntryDto,
+    BlockedChannelSenderDto, DmDeliveryStatus, MessageStatus, NeighborSnapshotEntryDto,
+    ReactionDto, ReactionStatus, RoomMessageStatus, TelemetrySnapshotEntryDto,
 };
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::OutgoingReactionInput;
-use mc1_store::store::diagnostics::SNAPSHOT_RETENTION_SECS;
+use mc1_store::store::contacts::ContactLocalFieldsPatch;
+use mc1_store::store::diagnostics::SNAPSHOT_RETENTION_MS;
 use mc1_store::store::messages::{
     ChannelMessageSaveOutcome, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
 };
+use mc1_store::store::{ContactNicknameUpdate, OutgoingReactionInput};
 use meshcore::ContactType;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -170,7 +171,7 @@ fn typed_message_transport_persists_and_prevents_sender_timestamp_zero_misclassi
         sender_name: "Local".to_owned(),
         raw_text: format!("👍@[Alice]\n{text_hash}"),
         timestamp: 1_700_000_400,
-        created_at: seed_date(400),
+        created_at_ms: seed_date(400),
     };
     let admitted = store
         .admit_outgoing_reaction(&out_rx)
@@ -371,8 +372,6 @@ fn reaction_admission_verifies_ownership_skips_duplicate_rewrite_and_counts_abov
     let (_dir, store) = open_temp_store();
     let rid = seed_uuid(400);
     let other_rid = seed_uuid(401);
-    let cid = seed_uuid(402);
-    let other_cid = seed_uuid(403);
     let msg_id = seed_uuid(404);
     store
         .save_device(&make_device(
@@ -383,6 +382,18 @@ fn reaction_admission_verifies_ownership_skips_duplicate_rewrite_and_counts_abov
             vec![],
             vec![],
         ))
+        .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x41, 0), "Peer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let (other_cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x42, 0), "OtherPeer", ContactType::Chat, 0, 100),
+        )
         .unwrap();
     store
         .save_message(&make_msg(
@@ -398,35 +409,36 @@ fn reaction_admission_verifies_ownership_skips_duplicate_rewrite_and_counts_abov
         ))
         .unwrap();
 
-    let mk_rx = |n: u32, r_id, c_id, sender: &str, emoji: &str, at: f64| ReactionDto {
+    let mk_rx = |n: u32, r_id, c_id, sender: &str, emoji: &str, at_ms: i64| ReactionDto {
         id: seed_uuid(10_000 + n),
         message_id: msg_id,
         emoji: emoji.to_owned(),
         sender_name: sender.to_owned(),
         message_hash: "h1".to_owned(),
         raw_text: emoji.to_owned(),
-        received_at: at,
+        received_at_ms: at_ms,
         contact_id: c_id,
         radio_id: r_id,
         status: ReactionStatus::Incoming,
         failure_seen: false,
+        updated_at_ms: 0,
     };
 
     assert!(
         store
-            .admit_reaction(&mk_rx(1, other_rid, Some(cid), "S1", "👍", 1.0))
+            .admit_reaction(&mk_rx(1, other_rid, Some(cid), "S1", "👍", 1_000))
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .admit_reaction(&mk_rx(2, rid, Some(other_cid), "S1", "👍", 1.0))
+            .admit_reaction(&mk_rx(2, rid, Some(other_cid), "S1", "👍", 1_000))
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .admit_reaction(&mk_rx(3, rid, None, "S1", "👍", 1.0))
+            .admit_reaction(&mk_rx(3, rid, None, "S1", "👍", 1_000))
             .unwrap()
             .is_none()
     );
@@ -439,7 +451,7 @@ fn reaction_admission_verifies_ownership_skips_duplicate_rewrite_and_counts_abov
                 Some(cid),
                 &format!("User{i}"),
                 "👍",
-                10.0 + f64::from(i),
+                (10 + i64::from(i)) * 1_000,
             ))
             .unwrap()
             .unwrap();
@@ -449,7 +461,7 @@ fn reaction_admission_verifies_ownership_skips_duplicate_rewrite_and_counts_abov
     assert_eq!(msg.reaction_summary.as_deref(), Some("👍:115"));
 
     let dup = store
-        .admit_reaction(&mk_rx(999, rid, Some(cid), "User0", "👍", 999.0))
+        .admit_reaction(&mk_rx(999, rid, Some(cid), "User0", "👍", 999_000))
         .unwrap()
         .unwrap();
     assert!(!dup.inserted);
@@ -461,7 +473,7 @@ fn snapshot_cutoffs_reject_future_and_expired_neighbors_and_bound_telemetry_batt
     let (_dir, store) = open_temp_store();
     let rid = seed_uuid(500);
     let pk = seed_pubkey(0x55, 0).to_vec();
-    let now = 1_800_000_000.0;
+    let now_ms: i64 = 1_800_000_000_000;
     let p_expired = vec![0x01; 6];
     let p_valid = vec![0x02; 6];
     let p_recent = vec![0x03; 6];
@@ -473,22 +485,22 @@ fn snapshot_cutoffs_reject_future_and_expired_neighbors_and_bound_telemetry_batt
         snr: 5.0,
     };
 
-    for (ts, nbs) in [
+    for (ts_ms, nbs) in [
         (
-            now - SNAPSHOT_RETENTION_SECS - 100.0,
+            now_ms - SNAPSHOT_RETENTION_MS - 100_000,
             vec![mk_nb(&p_expired)],
         ),
-        (now - 3_600.0, vec![mk_nb(&p_valid)]),
-        (now - 60.0, vec![mk_nb(&p_recent)]),
-        (now + 3_600.0, vec![mk_nb(&p_future)]),
+        (now_ms - 3_600_000, vec![mk_nb(&p_valid)]),
+        (now_ms - 60_000, vec![mk_nb(&p_recent)]),
+        (now_ms + 3_600_000, vec![mk_nb(&p_future)]),
     ] {
         store
-            .record_node_status_snapshot(&pk, None, None, Some(&nbs), None, ts)
+            .record_node_status_snapshot(&pk, None, None, Some(&nbs), None, ts_ms)
             .unwrap();
     }
 
-    let (prev, seen) = store.fetch_neighbor_baseline(&pk, now).unwrap();
-    assert_eq!(prev.unwrap().timestamp, now - 3_600.0);
+    let (prev, seen) = store.fetch_neighbor_baseline(&pk, now_ms).unwrap();
+    assert_eq!(prev.unwrap().timestamp_ms, now_ms - 3_600_000);
     assert_eq!(seen, BTreeSet::from([p_valid]));
 
     let volt = vec![TelemetrySnapshotEntryDto {
@@ -504,22 +516,23 @@ fn snapshot_cutoffs_reject_future_and_expired_neighbors_and_bound_telemetry_batt
         value: 22.5,
     }];
     let good_id = store
-        .record_node_status_snapshot(&pk, None, Some(&volt), None, None, now - 1_200.0)
+        .record_node_status_snapshot(&pk, None, Some(&volt), None, None, now_ms - 1_200_000)
         .unwrap()[0];
     store
-        .record_node_status_snapshot(&pk, None, Some(&temp), None, None, now - 30.0)
+        .record_node_status_snapshot(&pk, None, Some(&temp), None, None, now_ms - 30_000)
         .unwrap();
     seed_radio(&store, 501, rid, 0x55);
     let self_snap_id = store
-        .record_self_telemetry_snapshot(rid, &pk, Some(&volt), None, now - 10.0)
+        .record_self_telemetry_snapshot(rid, &pk, Some(&volt), None, now_ms - 10_000)
         .unwrap();
     assert!(self_snap_id.is_some());
     store
         .with_write_tx(|tx| {
-            tx.execute(
-                "UPDATE node_status_snapshots SET neighbor_snapshots_json = '{not-json' WHERE timestamp = ?1 AND self_radio_id IS NULL;",
-                [now - 30.0],
+            let changed = tx.execute(
+                "UPDATE local_node_status_snapshots SET neighbor_snapshots_json = '{not-json' WHERE timestamp_ms = ?1 AND self_radio_id IS NULL;",
+                [now_ms - 30_000],
             )?;
+            assert_eq!(changed, 1);
             Ok(())
         })
         .unwrap();
@@ -601,7 +614,7 @@ fn orphan_dm_adoption_uses_sender_timestamp_adopts_reactions_and_room_session_do
         .unwrap()
         .unwrap();
     assert_eq!(alice.unread_count, 1);
-    assert_eq!(alice.last_message_date, Some(seed_date(500)));
+    assert_eq!(alice.last_message_date_ms, Some(seed_date(500)));
 
     let sess = store
         .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
@@ -621,7 +634,7 @@ fn orphan_dm_adoption_uses_sender_timestamp_adopts_reactions_and_room_session_do
         .unwrap()
         .unwrap();
     assert_eq!(loaded.last_sync_timestamp, 1_700_000_999);
-    assert_eq!(loaded.last_message_date, None);
+    assert_eq!(loaded.last_message_date_ms, None);
 }
 
 #[test]
@@ -905,6 +918,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         .unwrap();
     assert!(adopted.is_empty());
     assert!(store.fetch_message(seed_uuid(957)).unwrap().is_none());
+    store.clear_contact_unread(cid).unwrap();
 
     let contact_dto = store
         .fetch_contact_without_avatar_by_id(cid)
@@ -942,7 +956,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         DirectMessageAdmission::Saved(Some(c)) => *c,
         other => panic!("expected Saved(Some(contact)), got {other:?}"),
     };
-    assert_eq!(after_newer.last_message_date, Some(seed_date(800)));
+    assert_eq!(after_newer.last_message_date_ms, Some(seed_date(800)));
     assert_eq!(after_newer.unread_count, contact_dto.unread_count + 1);
 
     let (older_adm, older_blocked) = store
@@ -953,14 +967,14 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         DirectMessageAdmission::Saved(Some(c)) => *c,
         other => panic!("expected Saved(Some(contact)), got {other:?}"),
     };
-    assert_eq!(after_older.last_message_date, Some(seed_date(800)));
+    assert_eq!(after_older.last_message_date_ms, Some(seed_date(800)));
     assert_eq!(after_older.unread_count, after_newer.unread_count);
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_id(cid)
             .unwrap()
             .unwrap()
-            .last_message_date,
+            .last_message_date_ms,
         Some(seed_date(800))
     );
 
@@ -976,7 +990,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
-    vis.sort_date = seed_date(950);
+    vis.sort_date_ms = seed_date(950);
     store.save_message(&vis).unwrap();
     let m_top = seed_uuid(961);
     let mut top = make_msg(
@@ -990,7 +1004,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
-    top.sort_date = seed_date(999);
+    top.sort_date_ms = seed_date(999);
     store.save_message(&top).unwrap();
 
     let (deleted, _, _) = store.delete_message_with_parent_recompute(m_top).unwrap();
@@ -1000,7 +1014,7 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
             .fetch_contact_without_avatar_by_id(cid)
             .unwrap()
             .unwrap()
-            .last_message_date,
+            .last_message_date_ms,
         Some(seed_date(950))
     );
 }
@@ -1070,7 +1084,7 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
             None,
             "hi beacon dm",
             1_000,
-            1_000.0,
+            1_000_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
@@ -1083,7 +1097,7 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
             Some(ops_ch_id),
             "hi beacon ch",
             1_000,
-            1_000.0,
+            1_000_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
@@ -1101,7 +1115,7 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                     author_name: Some("Alice".into()),
                     text: "hi beacon room".into(),
                     timestamp: 1_000,
-                    created_at: 1_000.0,
+                    created_at_ms: 1_000_000,
                     deduplication_key: "rm-old".into(),
                     status: RoomMessageStatus::Received,
                     ack_code: None,
@@ -1110,6 +1124,7 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                     max_retry_attempts: 4,
                     failure_seen: false,
                     has_inline_media: false,
+                    updated_at_ms: 0,
                 },
                 rid,
                 false,
@@ -1123,16 +1138,16 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
     store
         .with_write_tx(|tx| {
             let mut m_stmt = tx.prepare(
-                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, path_length, heard_repeats, send_count, retry_attempt, max_retry_attempts, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, region_scope_matches_json, transport_raw_value)
-                 VALUES (?8, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 0, 'received', 0, 0, 0, 1, 0, 4, 0, 0, 0, 0, '[]', 0);",
+                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, region_scope_matches_json, transport_raw_value)
+                 VALUES (?8, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 0, 'received', 0, 0, 0, 1, 0, 4, ?9, 0, 0, 0, 0, '[]', 0);",
             )?;
             let mut r_stmt = tx.prepare(
-                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen)
+                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen)
                  VALUES (?6, ?1, ?2, 'remote', X'01020304', 'Bob', 'only beacon distractor', ?3, ?4, ?5, 'received', 0, 4, 0);",
             )?;
             for i in 0..2_050u32 {
                 let ts = 2_000 + i;
-                let dt = f64::from(ts);
+                let dt_ms = i64::from(ts) * 1_000;
                 let dm_id = seed_uuid(10_000 + i);
                 let ch_id = seed_uuid(20_000 + i);
                 let rm_id = seed_uuid(30_000 + i);
@@ -1144,8 +1159,9 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                     Option::<&[u8]>::None,
                     "only beacon distractor",
                     ts,
-                    dt,
+                    dt_ms,
                     base_seq,
+                    format!("dm-d-{i}"),
                 ])?;
                 m_stmt.execute(rusqlite::params![
                     &ch_id[..],
@@ -1154,14 +1170,15 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                     Some(&ops_ch_id[..]),
                     "only beacon distractor",
                     ts,
-                    dt,
+                    dt_ms,
                     base_seq + 1,
+                    format!("ch-d-{i}"),
                 ])?;
                 r_stmt.execute(rusqlite::params![
                     &rm_id[..],
                     &room.id[..],
                     ts,
-                    dt,
+                    dt_ms,
                     format!("rm-d-{i}"),
                     base_seq + 2,
                 ])?;
@@ -1372,7 +1389,8 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         .fetch_contact_without_avatar_by_id(cid)
         .unwrap()
         .unwrap();
-    assert_eq!(after_read.last_read_watermark, Some(seq1));
+    assert_eq!(after_read.last_read_sort_date_ms, Some(seed_date(100)));
+    assert_eq!(after_read.last_read_message_id, Some(m1_id));
     assert_eq!(after_read.unread_count, 0);
     assert!(!after_read.has_unread_reminder);
     assert!(store.newest_unread_incoming_message(cid).unwrap().is_none());
@@ -1384,8 +1402,11 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         .unwrap()
         .unwrap();
     assert_eq!(
-        after_delete.last_read_watermark,
-        Some(seq1),
+        (
+            after_delete.last_read_sort_date_ms,
+            after_delete.last_read_message_id
+        ),
+        (Some(seed_date(100)), Some(m1_id)),
         "watermark must not regress when message at watermark is deleted"
     );
 
@@ -1431,7 +1452,8 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         .unwrap()
         .unwrap();
     assert_eq!(dm_rem.unread_count, 0);
-    assert_eq!(dm_rem.last_read_watermark, Some(seq2));
+    assert_eq!(dm_rem.last_read_sort_date_ms, Some(seed_date(101)));
+    assert_eq!(dm_rem.last_read_message_id, Some(m2_id));
     assert!(dm_rem.has_unread_reminder);
 
     let ch_m1_id = seed_uuid(1320);
@@ -1458,14 +1480,16 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     assert!(ch_seq1 > seq2);
     store.clear_channel_unread(ch_id).unwrap();
     let ch_read = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
-    assert_eq!(ch_read.last_read_watermark, Some(ch_seq1));
+    assert_eq!(ch_read.last_read_sort_date_ms, Some(seed_date(110)));
+    assert_eq!(ch_read.last_read_message_id, Some(ch_m1_id));
     assert_eq!(ch_read.unread_count, 0);
     assert!(!ch_read.has_unread_reminder);
 
     store.set_channel_read_state(ch_id, false).unwrap();
     let ch_rem = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert_eq!(ch_rem.unread_count, 0);
-    assert_eq!(ch_rem.last_read_watermark, Some(ch_seq1));
+    assert_eq!(ch_rem.last_read_sort_date_ms, Some(seed_date(110)));
+    assert_eq!(ch_rem.last_read_message_id, Some(ch_m1_id));
     assert!(ch_rem.has_unread_reminder);
 
     let rm1_id = seed_uuid(1330);
@@ -1478,7 +1502,7 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
                     prefix: Some([0x11, 0x22, 0x33, 0x44]),
                 },
                 author_name: None,
-                created_at: seed_date(120),
+                created_at_ms: seed_date(120),
                 deduplication_key: "rm-1".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
@@ -1490,24 +1514,28 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
                 status: RoomMessageStatus::Received,
                 text: "room-1".to_owned(),
                 timestamp: 1_700_010_020,
+                updated_at_ms: 0,
             },
             rid,
             true,
             None,
         )
         .unwrap();
-    let rm_seq1 = rm1_adm.saved.unwrap().admitted_seq;
+    let rm1_saved = rm1_adm.saved.unwrap();
+    let rm_seq1 = rm1_saved.admitted_seq;
     assert!(rm_seq1 > ch_seq1);
     store.reset_room_unread_count(room.id).unwrap();
     let rm_read = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
-    assert_eq!(rm_read.last_read_watermark, Some(rm_seq1));
+    assert_eq!(rm_read.last_read_sort_date_ms, Some(1_700_010_020_000));
+    assert_eq!(rm_read.last_read_message_id, Some(rm1_saved.id));
     assert_eq!(rm_read.unread_count, 0);
     assert!(!rm_read.has_unread_reminder);
 
     store.set_room_read_state(room.id, false).unwrap();
     let rm_rem = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(rm_rem.unread_count, 0);
-    assert_eq!(rm_rem.last_read_watermark, Some(rm_seq1));
+    assert_eq!(rm_rem.last_read_sort_date_ms, Some(1_700_010_020_000));
+    assert_eq!(rm_rem.last_read_message_id, Some(rm1_saved.id));
     assert!(rm_rem.has_unread_reminder);
 
     assert_eq!(
@@ -1543,29 +1571,32 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         (
             dm_cleared.unread_count,
             dm_cleared.unread_mention_count,
-            dm_cleared.last_read_watermark,
+            dm_cleared.last_read_sort_date_ms,
+            dm_cleared.last_read_message_id,
             dm_cleared.has_unread_reminder,
         ),
-        (0, 0, None, false)
+        (0, 0, None, None, false)
     );
     let ch_cleared = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert_eq!(
         (
             ch_cleared.unread_count,
             ch_cleared.unread_mention_count,
-            ch_cleared.last_read_watermark,
+            ch_cleared.last_read_sort_date_ms,
+            ch_cleared.last_read_message_id,
             ch_cleared.has_unread_reminder,
         ),
-        (0, 0, None, false)
+        (0, 0, None, None, false)
     );
     let rm_cleared = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(
         (
             rm_cleared.unread_count,
-            rm_cleared.last_read_watermark,
+            rm_cleared.last_read_sort_date_ms,
+            rm_cleared.last_read_message_id,
             rm_cleared.has_unread_reminder,
         ),
-        (0, None, false)
+        (0, None, None, false)
     );
     assert_eq!(
         store.get_total_unread_counts(rid).unwrap(),
@@ -1634,25 +1665,25 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     );
 
     store.clear_channel_unread(ch_id).unwrap();
+    let ch_wm_before = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert_eq!(
-        store
-            .fetch_channel_by_id(ch_id)
-            .unwrap()
-            .unwrap()
-            .last_read_watermark,
-        Some(ch_seq2)
+        (
+            ch_wm_before.last_read_sort_date_ms,
+            ch_wm_before.last_read_message_id
+        ),
+        (Some(seed_date(131)), Some(ch_m2_id))
     );
     store
         .delete_message_with_parent_recompute(ch_m2_id)
         .unwrap();
     store.clear_channel_unread(ch_id).unwrap();
+    let ch_wm_after = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert_eq!(
-        store
-            .fetch_channel_by_id(ch_id)
-            .unwrap()
-            .unwrap()
-            .last_read_watermark,
-        Some(ch_seq2),
+        (
+            ch_wm_after.last_read_sort_date_ms,
+            ch_wm_after.last_read_message_id
+        ),
+        (Some(seed_date(131)), Some(ch_m2_id)),
         "channel watermark must not regress when message at watermark is deleted"
     );
     let ch_m3_id = seed_uuid(1342);
@@ -1696,7 +1727,7 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
                     prefix: Some([0x11, 0x22, 0x33, 0x44]),
                 },
                 author_name: None,
-                created_at: seed_date(133),
+                created_at_ms: seed_date(133),
                 deduplication_key: "rm-after-clear".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
@@ -1708,6 +1739,7 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
                 status: RoomMessageStatus::Received,
                 text: "room-after-clear".to_owned(),
                 timestamp: 1_700_010_033,
+                updated_at_ms: 0,
             },
             rid,
             true,
@@ -1718,5 +1750,608 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     assert!(rm_seq2 > ch_seq3);
     let rm_after_clear = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(rm_after_clear.unread_count, 1);
-    assert_eq!(rm_after_clear.last_read_watermark, None);
+    assert_eq!(rm_after_clear.last_read_sort_date_ms, None);
+    assert_eq!(rm_after_clear.last_read_message_id, None);
+}
+
+#[test]
+fn unified_recompute_keeps_unread_mentions_and_last_message_date_exact_across_deletes_and_mention_marks()
+ {
+    use mc1_store::store::messages::DirectMessageAdmission;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(1400);
+    seed_radio(&store, 1401, rid, 0xB1);
+    let alice_pk = seed_pubkey(0xB2, 0);
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(alice_pk, "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let ch_id = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0xB3; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+
+    let mut contact = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    let admit_dm = |contact: &mut mc1_store::backup::dto::ContactDto,
+                    id_n: u32,
+                    offset_s: i64,
+                    mention: bool,
+                    viewing: bool|
+     -> UuidBytes {
+        let mid = seed_uuid(id_n);
+        let ts = 1_700_020_000 + u32::try_from(offset_s).unwrap();
+        let mut dm = make_msg(
+            mid,
+            rid,
+            Some(cid),
+            None,
+            &format!("dm-{id_n}"),
+            ts,
+            seed_date(offset_s),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        );
+        dm.sender_key_prefix = Some(alice_pk[..6].to_vec());
+        dm.sender_timestamp = Some(ts);
+        dm.contains_self_mention = mention;
+        let (adm, _) = store
+            .admit_direct_message_with_rules(&dm, 0, Some(contact), None, viewing)
+            .unwrap();
+        if let DirectMessageAdmission::Saved(Some(updated)) = adm {
+            *contact = *updated;
+        }
+        mid
+    };
+
+    let _dm1 = admit_dm(&mut contact, 1410, 100, false, true);
+    let dm2 = admit_dm(&mut contact, 1411, 200, true, false);
+    let _dm3 = admit_dm(&mut contact, 1412, 300, false, false);
+    let dm4 = admit_dm(&mut contact, 1413, 400, true, false);
+    assert_eq!(
+        (
+            contact.unread_count,
+            contact.unread_mention_count,
+            contact.last_message_date_ms
+        ),
+        (3, 2, Some(seed_date(400)))
+    );
+
+    store.mark_mention_seen(dm2).unwrap();
+    let c_after_one_mention = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            c_after_one_mention.unread_count,
+            c_after_one_mention.unread_mention_count,
+            c_after_one_mention.last_message_date_ms,
+        ),
+        (3, 1, Some(seed_date(400)))
+    );
+
+    let (del_ids, touched_c, touched_ch) = store.delete_message_with_parent_recompute(dm4).unwrap();
+    assert_eq!((del_ids, touched_c, touched_ch), (vec![dm4], true, false));
+    contact = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            contact.unread_count,
+            contact.unread_mention_count,
+            contact.last_message_date_ms
+        ),
+        (2, 0, Some(seed_date(300)))
+    );
+
+    let dm5 = admit_dm(&mut contact, 1414, 500, true, false);
+    let dm6 = admit_dm(&mut contact, 1415, 600, true, false);
+    assert_eq!(
+        (
+            contact.unread_count,
+            contact.unread_mention_count,
+            contact.last_message_date_ms
+        ),
+        (4, 2, Some(seed_date(600)))
+    );
+    assert_eq!(
+        store.mark_direct_mentions_seen_returning_ids(cid).unwrap(),
+        vec![dm5, dm6]
+    );
+    let c_all_seen = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            c_all_seen.unread_count,
+            c_all_seen.unread_mention_count,
+            c_all_seen.last_message_date_ms
+        ),
+        (4, 0, Some(seed_date(600)))
+    );
+
+    let save_ch = |id_n: u32, offset_s: i64, sender: &str, mention: bool, viewing: bool| {
+        let mid = seed_uuid(id_n);
+        let ts = 1_700_030_000 + u32::try_from(offset_s).unwrap();
+        let mut msg = make_msg(
+            mid,
+            rid,
+            None,
+            Some(ch_id),
+            &format!("ch-{id_n}"),
+            ts,
+            seed_date(offset_s),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        );
+        msg.sender_node_name = Some(sender.to_owned());
+        msg.contains_self_mention = mention;
+        assert_eq!(
+            store.save_received_channel_message(&msg, viewing).unwrap(),
+            ChannelMessageSaveOutcome::Saved
+        );
+        mid
+    };
+
+    let ch1 = save_ch(1420, 100, "Alice", false, true);
+    let ch2 = save_ch(1421, 200, "Bob", true, false);
+    let _ch3 = save_ch(1422, 300, "Spammer", true, false);
+    let ch4 = save_ch(1423, 400, "Alice", true, false);
+    let _ch5 = save_ch(1424, 500, "Spammer", false, false);
+
+    let ch_initial = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_initial.unread_count,
+            ch_initial.unread_mention_count,
+            ch_initial.last_message_date_ms
+        ),
+        (4, 3, Some(seed_date(500)))
+    );
+
+    store.mark_mention_seen(ch2).unwrap();
+    let ch_one_seen = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_one_seen.unread_count,
+            ch_one_seen.unread_mention_count,
+            ch_one_seen.last_message_date_ms
+        ),
+        (4, 2, Some(seed_date(500)))
+    );
+
+    assert_eq!(
+        store
+            .delete_channel_messages_from_sender(rid, "Spammer")
+            .unwrap(),
+        2
+    );
+    let ch_after_sender_del = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_after_sender_del.unread_count,
+            ch_after_sender_del.unread_mention_count,
+            ch_after_sender_del.last_message_date_ms,
+        ),
+        (2, 1, Some(seed_date(400)))
+    );
+
+    assert_eq!(
+        store
+            .mark_channel_mentions_seen_returning_ids(rid, ch_id)
+            .unwrap(),
+        vec![ch4]
+    );
+    let ch_mentions_cleared = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_mentions_cleared.unread_count,
+            ch_mentions_cleared.unread_mention_count,
+            ch_mentions_cleared.last_message_date_ms,
+        ),
+        (2, 0, Some(seed_date(400)))
+    );
+
+    store.delete_message_with_parent_recompute(ch4).unwrap();
+    let ch_after_ch4 = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_after_ch4.unread_count,
+            ch_after_ch4.unread_mention_count,
+            ch_after_ch4.last_message_date_ms,
+        ),
+        (1, 0, Some(seed_date(200)))
+    );
+
+    store.delete_message_with_parent_recompute(ch2).unwrap();
+    store.delete_message_with_parent_recompute(ch1).unwrap();
+    let ch_empty = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_empty.unread_count,
+            ch_empty.unread_mention_count,
+            ch_empty.last_message_date_ms
+        ),
+        (0, 0, None)
+    );
+}
+
+#[test]
+fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_starvation() {
+    use mc1_store::backup::dto::{BroadcastDeliveryStatus, RoomMessageDto, RoomPostAuthor};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(1500);
+    seed_radio(&store, 1501, rid, 0xC1);
+
+    let (alice_id, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0xC2, 0), "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let spam_contact_pk = seed_pubkey(0xC3, 0);
+    let spam_prefix: [u8; 4] = spam_contact_pk[..4].try_into().unwrap();
+    let (spam_contact_id, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(
+                spam_contact_pk,
+                "BlockedContactSpammer",
+                ContactType::Chat,
+                0,
+                100,
+            ),
+        )
+        .unwrap();
+    let ch_id = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0xC4; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+    let room = store
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
+            radio_id: rid,
+            public_key: seed_pubkey(0xC5, 0).to_vec(),
+            name: "CityRoom".to_owned(),
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+
+    let eqp_details = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+        store
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let rows = stmt.query_map(params, |r| r.get::<_, String>(3))?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            })
+            .unwrap()
+    };
+
+    let orphan_eqp = eqp_details(
+        "SELECT id, sender_key_prefix, deduplication_key FROM messages WHERE radio_id = ?1 AND contact_id IS NULL AND channel_id IS NULL AND direction_raw_value = ?2;",
+        &[&&rid[..], &MESSAGE_DIRECTION_INCOMING],
+    );
+    assert!(
+        orphan_eqp
+            .iter()
+            .any(|d| d.contains("idx_messages_orphan_dms"))
+            && orphan_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "expected idx_messages_orphan_dms in EQP, got {orphan_eqp:?}"
+    );
+
+    let active_dm_eqp = eqp_details(
+        "SELECT m.id, m.timestamp FROM messages m JOIN contacts c ON c.id = m.contact_id AND c.radio_id = m.radio_id WHERE m.radio_id = ?1 AND m.contact_id IS NOT NULL AND m.channel_id IS NULL AND m.direction_raw_value = ?2 AND m.status IN ('pending', 'sent') AND substr(c.public_key, 1, 1) = ?3 ORDER BY m.created_at_ms DESC LIMIT 1;",
+        &[&&rid[..], &MESSAGE_DIRECTION_OUTGOING, &&[0xC2_u8][..]],
+    );
+    assert!(
+        active_dm_eqp
+            .iter()
+            .any(|d| d.contains("idx_messages_active_outgoing_dm"))
+            && active_dm_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "expected idx_messages_active_outgoing_dm without temp B-tree, got {active_dm_eqp:?}"
+    );
+
+    for needle in ["你好", "東京", "서울"] {
+        let dm_search_eqp = eqp_details(
+            "SELECT m.id FROM messages m WHERE m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_id IS NULL AND instr(m.searchable_text, ?3) > 0 ORDER BY m.sort_date_ms DESC, m.timestamp DESC, m.created_at_ms DESC, m.id DESC LIMIT 500;",
+            &[&&alice_id[..], &&rid[..], &needle],
+        );
+        assert!(
+            dm_search_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "DM short search EQP used temp B-tree for {needle}: {dm_search_eqp:?}"
+        );
+        let ch_search_eqp = eqp_details(
+            "SELECT m.id FROM messages m WHERE m.channel_id = ?1 AND +m.radio_id = ?2 AND (m.direction_raw_value = 1 OR m.sender_node_name IS NULL OR (m.sender_node_name NOT IN (SELECT name FROM blocked_channel_senders WHERE radio_id = ?3) AND m.sender_node_name NOT IN (SELECT name FROM contacts WHERE radio_id = ?4 AND is_blocked != 0))) AND (instr(m.searchable_text, ?5) > 0 OR instr(m.sender_node_name, ?6) > 0) ORDER BY m.sort_date_ms DESC, m.timestamp DESC, m.created_at_ms DESC, m.id DESC LIMIT 500;",
+            &[
+                &&ch_id[..],
+                &&rid[..],
+                &&rid[..],
+                &&rid[..],
+                &needle,
+                &needle,
+            ],
+        );
+        assert!(
+            ch_search_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "channel short search EQP used temp B-tree for {needle}: {ch_search_eqp:?}"
+        );
+        let rm_search_eqp = eqp_details(
+            "SELECT rm.id FROM room_messages rm WHERE rm.room_membership_id IN (?1) AND (rm.author_kind = 'self_local' OR rm.author_key_prefix IS NULL OR rm.author_key_prefix NOT IN (SELECT substr(c.public_key, 1, 4) FROM contacts c WHERE c.radio_id = ?2 AND c.is_blocked != 0)) AND (instr(rm.searchable_text, ?3) > 0 OR instr(rm.author_name, ?4) > 0 OR instr(rm.author_hex, ?5) > 0) ORDER BY rm.timestamp DESC, rm.created_at_ms DESC, rm.id DESC LIMIT 500;",
+            &[&&room.id[..], &&rid[..], &needle, &needle, &needle],
+        );
+        assert!(
+            rm_search_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "room short search EQP used temp B-tree for {needle}: {rm_search_eqp:?}"
+        );
+    }
+    let ok_ch_eqp = eqp_details(
+        "SELECT m.id FROM messages m WHERE m.channel_id = ?1 AND +m.radio_id = ?2 AND (m.direction_raw_value = 1 OR m.sender_node_name IS NULL OR (m.sender_node_name NOT IN (SELECT name FROM blocked_channel_senders WHERE radio_id = ?3) AND m.sender_node_name NOT IN (SELECT name FROM contacts WHERE radio_id = ?4 AND is_blocked != 0))) AND (instr(unicode_lower(m.searchable_text), ?5) > 0 OR instr(unicode_lower(m.sender_node_name), ?6) > 0) ORDER BY m.sort_date_ms DESC, m.timestamp DESC, m.created_at_ms DESC, m.id DESC LIMIT 500;",
+        &[&&ch_id[..], &&rid[..], &&rid[..], &&rid[..], &"ok", &"ok"],
+    );
+    assert!(
+        ok_ch_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "channel 'ok' search EQP used temp B-tree: {ok_ch_eqp:?}"
+    );
+
+    let terms = ["你好", "東京", "서울", "ok"];
+    let mut expected_dm = Vec::new();
+    let mut expected_ch = Vec::new();
+    let mut expected_rm_remote = Vec::new();
+    let mut expected_rm_self = Vec::new();
+    for (idx, term) in terms.iter().enumerate() {
+        let off = idx as u32;
+        let dm_id = seed_uuid(1510 + off);
+        store
+            .save_message(&make_msg(
+                dm_id,
+                rid,
+                Some(alice_id),
+                None,
+                &format!("legit {term} dm"),
+                1_000 + off,
+                (1_000 + i64::from(off)) * 1_000,
+                MESSAGE_DIRECTION_INCOMING,
+                MessageStatus::Received,
+            ))
+            .unwrap();
+        expected_dm.push(dm_id);
+
+        let ch_legit_id = seed_uuid(1520 + off);
+        let mut ch_msg = make_msg(
+            ch_legit_id,
+            rid,
+            None,
+            Some(ch_id),
+            &format!("legit {term} channel"),
+            1_010 + off,
+            (1_010 + i64::from(off)) * 1_000,
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        );
+        ch_msg.sender_node_name = Some("Alice".to_owned());
+        store.save_message(&ch_msg).unwrap();
+        expected_ch.push(ch_legit_id);
+
+        let rm_remote_id = seed_uuid(1530 + off);
+        let saved_rm = store
+            .insert_received_room_post_with_rules(
+                &RoomMessageDto {
+                    ack_code: None,
+                    admitted_seq: 0,
+                    author: RoomPostAuthor::Remote {
+                        prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+                    },
+                    author_name: Some("Alice".to_owned()),
+                    created_at_ms: (1_020 + i64::from(off)) * 1_000,
+                    deduplication_key: format!("rm-legit-{idx}"),
+                    failure_seen: false,
+                    has_inline_media: false,
+                    id: rm_remote_id,
+                    max_retry_attempts: 0,
+                    retry_attempt: 0,
+                    room_membership_id: room.id,
+                    round_trip_time: None,
+                    status: RoomMessageStatus::Received,
+                    text: format!("legit {term} room"),
+                    timestamp: 1_020 + off,
+                    updated_at_ms: 0,
+                },
+                rid,
+                false,
+                None,
+            )
+            .unwrap()
+            .saved
+            .unwrap();
+        expected_rm_remote.push(saved_rm.id);
+
+        let rm_self_id = seed_uuid(1540 + off);
+        store
+            .insert_outgoing_room_message(&RoomMessageDto {
+                ack_code: Some(1),
+                admitted_seq: 0,
+                author: RoomPostAuthor::SelfLocal,
+                author_name: None,
+                created_at_ms: (1_030 + i64::from(off)) * 1_000,
+                deduplication_key: format!("rm-self-{idx}"),
+                failure_seen: false,
+                has_inline_media: false,
+                id: rm_self_id,
+                max_retry_attempts: 0,
+                retry_attempt: 0,
+                room_membership_id: room.id,
+                round_trip_time: None,
+                status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+                text: format!("self {term} room"),
+                timestamp: 1_030 + off,
+                updated_at_ms: 0,
+            })
+            .unwrap();
+        expected_rm_self.push(rm_self_id);
+    }
+
+    store
+        .with_write_tx(|tx| {
+            let mut ch_stmt = tx.prepare(
+                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length, deduplication_key, sender_node_name)
+                 VALUES (?1, ?2, ?3, NULL, ?4, '你好 東京 서울 ok spam flood', ?5, ?6, ?6, 0, 'received', 0, 0, ?7, ?8);",
+            )?;
+            let mut rm_stmt = tx.prepare(
+                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status)
+                 VALUES (?1, ?2, ?3, 'remote', ?4, 'BlockedContactSpammer', '你好 東京 서울 ok room spam', ?5, ?6, ?7, 'received');",
+            )?;
+            for i in 0..2_100u32 {
+                let ts = 5_000 + i;
+                let dt_ms = i64::from(ts) * 1_000;
+                let seq_base = 1_000 + i64::from(i) * 2;
+                let ch_spam_id = seed_uuid(40_000 + i);
+                let sender = if i % 2 == 0 {
+                    "SpamChannelBot"
+                } else {
+                    "BlockedContactSpammer"
+                };
+                ch_stmt.execute(rusqlite::params![
+                    seq_base,
+                    &ch_spam_id[..],
+                    &rid[..],
+                    &ch_id[..],
+                    ts,
+                    dt_ms,
+                    format!("ch-spam-{i}"),
+                    sender,
+                ])?;
+                let rm_spam_id = seed_uuid(50_000 + i);
+                rm_stmt.execute(rusqlite::params![
+                    seq_base + 1,
+                    &rm_spam_id[..],
+                    &room.id[..],
+                    &spam_prefix[..],
+                    ts,
+                    dt_ms,
+                    format!("rm-spam-{i}"),
+                ])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let pre_block_ch = store
+        .search_channel_messages(rid, ch_id, "你好", false, 5, &cancel)
+        .unwrap();
+    assert_eq!(pre_block_ch.len(), 5);
+    assert!(
+        pre_block_ch.iter().all(|h| h.text.contains("spam flood")),
+        "positive witness: unblocked spam rows must dominate top hits before sender block"
+    );
+    let pre_block_rm = store
+        .search_room_messages(rid, room.id, "東京", false, 5, &cancel)
+        .unwrap();
+    assert_eq!(pre_block_rm.len(), 5);
+    assert!(
+        pre_block_rm.iter().all(|h| h.text.contains("room spam")),
+        "positive witness: unblocked contact room spam must dominate top hits before contact block"
+    );
+
+    store
+        .save_blocked_channel_sender(&BlockedChannelSenderDto {
+            blocked_at_ms: seed_date(500),
+            id: seed_uuid(1590),
+            name: "SpamChannelBot".to_owned(),
+            radio_id: rid,
+        })
+        .unwrap();
+    store
+        .update_contact_local_fields(
+            spam_contact_id,
+            ContactLocalFieldsPatch {
+                nickname: ContactNicknameUpdate::Unchanged,
+                is_blocked: Some(true),
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: None,
+            },
+        )
+        .unwrap();
+
+    for (idx, term) in terms.iter().enumerate() {
+        let dm_hits = store
+            .search_direct_messages(rid, alice_id, term, false, 10, &cancel)
+            .unwrap();
+        assert_eq!(
+            dm_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![expected_dm[idx]],
+            "DM search failed for {term}"
+        );
+
+        let ch_hits = store
+            .search_channel_messages(rid, ch_id, term, false, 10, &cancel)
+            .unwrap();
+        assert_eq!(
+            ch_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![expected_ch[idx]],
+            "channel search starved or leaked blocked spam for {term}"
+        );
+
+        let rm_hits = store
+            .search_room_messages(rid, room.id, term, false, 10, &cancel)
+            .unwrap();
+        assert_eq!(
+            rm_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![expected_rm_self[idx], expected_rm_remote[idx]],
+            "room search starved or leaked blocked contact for {term}"
+        );
+
+        let global_hits = store
+            .search_global_messages(rid, term, true, true, true, false, 10, &cancel)
+            .unwrap();
+        assert_eq!(
+            global_hits.iter().map(|h| h.id).collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                expected_dm[idx],
+                expected_ch[idx],
+                expected_rm_remote[idx],
+                expected_rm_self[idx],
+            ]),
+            "global search starved or leaked blocked spam for {term}"
+        );
+    }
 }

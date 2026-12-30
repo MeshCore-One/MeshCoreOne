@@ -16,6 +16,7 @@ use mc1_codecs::{
 };
 use mc1_store::backup::dto::{ContactDto, MessageDto, MessageStatus};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::{derive_message_id, ms_to_unix_secs_floor, unix_secs_to_ms};
 use mc1_store::store::RxLogEntryDto;
 use mc1_store::store::messages::{
     ChannelMessageSaveOutcome, DirectMessageAdmission, IncomingCanonicalContext,
@@ -128,12 +129,12 @@ pub(crate) fn new_incoming_message_dto(
     radio_id: RadioId,
     text: String,
     ts: (u32, bool, Option<u32>),
-    received: (f64, DeliveryContext),
+    received: (i64, DeliveryContext),
     wire_path_length: u8,
     rx: InboundRxContext,
 ) -> MessageDto {
     let (timestamp, timestamp_corrected, sender_timestamp) = ts;
-    let (received_at, ctx) = received;
+    let (received_at_ms, ctx) = received;
     let mut dto = crate::send_queue::outgoing_message_dto(
         id,
         radio_id,
@@ -141,10 +142,10 @@ pub(crate) fn new_incoming_message_dto(
         timestamp,
         MessageStatus::Received,
     );
-    dto.created_at = received_at;
-    dto.sort_date = match ctx {
-        DeliveryContext::Live => received_at,
-        DeliveryContext::InitialSync { anchor } => f64::from(anchor.0),
+    dto.created_at_ms = received_at_ms;
+    dto.sort_date_ms = match ctx {
+        DeliveryContext::Live => received_at_ms,
+        DeliveryContext::InitialSync { anchor } => unix_secs_to_ms(anchor.0),
     };
     dto.direction = MESSAGE_DIRECTION_INCOMING;
     dto.status = MessageStatus::Received;
@@ -223,7 +224,7 @@ impl AppEngine {
             return Ok(());
         };
         let receive_unix = clock.unix.0;
-        let received_at = f64::from(receive_unix);
+        let received_at_ms = unix_secs_to_ms(receive_unix);
         let (display_ts, corrected, sender_ts) =
             adjust_inbound_timestamp(msg.sender_timestamp_secs, receive_unix);
         let contact_id = contact.as_ref().map(|c| c.id);
@@ -233,17 +234,18 @@ impl AppEngine {
             msg.text_type.as_byte(),
             &msg.text,
         );
+        let msg_id = derive_message_id(&radio_id.0, &dedup_key);
         let rx_entry = self.store.find_dm_rx_log_entry(
             radio_id.0,
             msg.sender_timestamp_secs,
             &msg.sender_public_key_prefix,
         )?;
         let mut dto = new_incoming_message_dto(
-            mc1_store::codec::uuid_v4::new_uuid_v4()?,
+            msg_id,
             radio_id,
             msg.text.clone(),
             (display_ts, corrected, sender_ts),
-            (received_at, ctx),
+            (received_at_ms, ctx),
             msg.path_length,
             rx_entry
                 .as_ref()
@@ -274,16 +276,21 @@ impl AppEngine {
         match admission {
             DirectMessageAdmission::Discarded | DirectMessageAdmission::Replay(_) => Ok(()),
             DirectMessageAdmission::Reaction(c) => {
-                self.process_dm_reaction(radio_id, &c, &msg.text, received_at, fx)
+                self.process_dm_reaction(radio_id, &c, &msg.text, received_at_ms, fx)
             }
             DirectMessageAdmission::Saved(current_contact) => {
                 let is_blocked = current_contact.as_ref().is_some_and(|c| c.is_blocked);
                 if let Some(current) = current_contact {
-                    let hash = generate_message_hash(
-                        &dto.text,
-                        dto.sender_timestamp.unwrap_or(dto.timestamp),
-                    );
-                    self.flush_pending_dm_reactions(radio_id, &current, &hash, dto.id, fx)?;
+                    let ts = dto.sender_timestamp.unwrap_or(dto.timestamp);
+                    let hash = generate_message_hash(&dto.text, ts);
+                    let mco_hash = compute_mco_reaction_hash(ts, None, &dto.text);
+                    self.flush_pending_dm_reactions(
+                        radio_id,
+                        &current,
+                        &[hash.as_str(), mco_hash.as_str()],
+                        dto.id,
+                        fx,
+                    )?;
                 }
                 emit_inbound_committed(
                     fx,
@@ -331,13 +338,13 @@ impl AppEngine {
             self.store.append_unassigned_channel_message(
                 radio_id.0,
                 msg.channel_index,
-                f64::from(clock.unix.0),
+                unix_secs_to_ms(clock.unix.0),
                 &frame,
             )?;
             return Ok(());
         };
         let receive_unix = clock.unix.0;
-        let received_at = f64::from(receive_unix);
+        let received_at_ms = unix_secs_to_ms(receive_unix);
         self.admit_inbound_channel_text_for_channel(
             radio_id,
             channel_id,
@@ -350,7 +357,7 @@ impl AppEngine {
             msg.sender_timestamp_secs,
             ctx,
             receive_unix,
-            received_at,
+            received_at_ms,
             fx,
         )
     }
@@ -373,7 +380,7 @@ impl AppEngine {
             |s| (s.node_name().to_owned(), s.sync.suppress_notifications),
         );
         for row in rows {
-            let receive_unix = row.received_at.clamp(0.0, f64::from(u32::MAX)).trunc() as u32;
+            let receive_unix = ms_to_unix_secs_floor(row.received_at_ms);
             let ctx = DeliveryContext::InitialSync {
                 anchor: UnixSeconds(receive_unix),
             };
@@ -397,7 +404,7 @@ impl AppEngine {
                         sender_timestamp,
                         ctx,
                         receive_unix,
-                        row.received_at,
+                        row.received_at_ms,
                         fx,
                     )?;
                 }
@@ -417,7 +424,7 @@ impl AppEngine {
                         f64::from(snr_quarter_db) / 4.0,
                         ctx,
                         receive_unix,
-                        row.received_at,
+                        row.received_at_ms,
                         fx,
                     )?;
                 }
@@ -440,7 +447,7 @@ impl AppEngine {
         sender_timestamp_secs: u32,
         ctx: DeliveryContext,
         receive_unix: u32,
-        received_at: f64,
+        received_at_ms: i64,
         fx: &mut Fx,
     ) -> AppRes {
         let (sender_opt, body) = parse_channel_sender_and_body(text);
@@ -476,7 +483,7 @@ impl AppEngine {
                     rx_ctx.path_length_override.unwrap_or(path_length),
                     snr,
                     rx_ctx.rssi,
-                    received_at,
+                    received_at_ms,
                     None,
                     Some(&cctx),
                 )?;
@@ -497,7 +504,7 @@ impl AppEngine {
                     wire_text: text.as_bytes(),
                     field_sender: sender_opt,
                     field_body: body,
-                    arrived_at: received_at,
+                    arrived_at_ms: received_at_ms,
                     is_reaction: is_reaction_text(body, false),
                 },
                 self.text_rules_preference.as_ref(),
@@ -515,6 +522,13 @@ impl AppEngine {
                 channel_id,
                 REACTION_CANDIDATE_QUERY_LIMIT,
             )?;
+            let payload = crate::sync_inbound_extras::ReactionPayload {
+                sender_name: reaction_sender.to_owned(),
+                emoji: mco.emoji,
+                message_hash: mco.dart_hash,
+                raw_text: body.to_owned(),
+                received_at_ms,
+            };
             if let Some(target) = candidates.into_iter().find(|c| {
                 if is_reaction_text(&c.text, false) || is_channel_datagram(c) {
                     return false;
@@ -530,21 +544,18 @@ impl AppEngine {
                     c.sender_timestamp.unwrap_or(c.timestamp),
                     sender,
                     &c.text,
-                ) == mco.dart_hash
+                ) == payload.message_hash
             }) {
-                self.admit_channel_reaction(
+                self.admit_channel_reaction(radio_id, channel_id, target.id, payload, fx)?;
+            } else {
+                self.enqueue_pending_channel_reaction(
                     radio_id,
-                    channel_id,
-                    target.id,
-                    crate::sync_inbound_extras::ReactionPayload {
-                        sender_name: reaction_sender.to_owned(),
-                        emoji: mco.emoji,
-                        message_hash: mco.dart_hash,
-                        raw_text: body.to_owned(),
-                        received_at,
+                    crate::sync_inbound_extras::PendingChannelReaction {
+                        channel_id,
+                        target_sender: None,
+                        payload,
                     },
-                    fx,
-                )?;
+                );
             }
             return Ok(());
         }
@@ -564,7 +575,7 @@ impl AppEngine {
                 emoji: parsed.emoji,
                 message_hash: parsed.message_hash,
                 raw_text: body.to_owned(),
-                received_at,
+                received_at_ms,
             };
             if let Some(tid) = tid {
                 self.admit_channel_reaction(radio_id, channel_id, tid, payload, fx)?;
@@ -573,7 +584,7 @@ impl AppEngine {
                     radio_id,
                     crate::sync_inbound_extras::PendingChannelReaction {
                         channel_id,
-                        target_sender: parsed.target_sender,
+                        target_sender: Some(parsed.target_sender),
                         payload,
                     },
                 );
@@ -583,12 +594,13 @@ impl AppEngine {
         let ts = adjust_inbound_timestamp(sender_timestamp_secs, receive_unix);
         let is_own = sender_opt.is_some_and(|s| channel_sender_display_names_match(s, self_name));
         let self_mention = !is_own && contains_self_mention(body, self_name);
+        let msg_id = derive_message_id(&radio_id.0, &dedup_key);
         let mut dto = new_incoming_message_dto(
-            mc1_store::codec::uuid_v4::new_uuid_v4()?,
+            msg_id,
             radio_id,
             body.to_owned(),
             ts,
-            (received_at, ctx),
+            (received_at_ms, ctx),
             path_length,
             rx_ctx,
         );
@@ -610,10 +622,27 @@ impl AppEngine {
         for entry in matching_rx.iter().skip(1) {
             self.admit_rx_entry_path(dto.id, entry, fx)?;
         }
+        let ts_for_hash = dto.sender_timestamp.unwrap_or(dto.timestamp);
+        let mco_hash = compute_mco_reaction_hash(ts_for_hash, sender_opt, &dto.text);
         if let Some(sender) = sender_opt {
-            let hash =
-                generate_message_hash(&dto.text, dto.sender_timestamp.unwrap_or(dto.timestamp));
-            self.flush_pending_channel_reactions(radio_id, channel_id, sender, &hash, dto.id, fx)?;
+            let hash = generate_message_hash(&dto.text, ts_for_hash);
+            self.flush_pending_channel_reactions(
+                radio_id,
+                channel_id,
+                Some(sender),
+                &[hash.as_str(), mco_hash.as_str()],
+                dto.id,
+                fx,
+            )?;
+        } else {
+            self.flush_pending_channel_reactions(
+                radio_id,
+                channel_id,
+                None,
+                &[mco_hash.as_str()],
+                dto.id,
+                fx,
+            )?;
         }
         emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
@@ -632,7 +661,7 @@ impl AppEngine {
             u8::try_from(entry.path_length).unwrap_or(0),
             entry.snr,
             entry.rssi,
-            entry.received_at,
+            entry.received_at_ms,
             Some(entry.id),
             Some(&cctx),
         )?;

@@ -33,11 +33,12 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
         (id(10), id(11), id(16), id(12), id(13), id(14), id(15));
     store
         .with_write_tx(|tx| {
-            tx.execute("INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,'paired')", rusqlite::params![&rid[..], vec![4u8; 32]])?;
-            tx.execute("INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, is_blocked, unread_count) VALUES (?1,?2,?3,'Alice',1,0,255,X'',0,0.0,0.0,0,0,0)", rusqlite::params![&cid[..], &rid[..], vec![5u8; 32]])?;
-            tx.execute("INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, notification_level) VALUES (?1,?2,'Ops',?3,?3,'private',1,0,2)", rusqlite::params![&ch_id[..], &rid[..], vec![0x15u8; 16]])?;
-            tx.execute("INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level) VALUES (?1,?2,?3,'Ops Room',0.0,0.0,1,10.0,0,2)", rusqlite::params![&room_id[..], &rid[..], vec![6u8; 32]])?;
-            let mut ms = tx.prepare("INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, path_length, sender_node_name) VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0,?8)")?;
+            tx.execute("INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,2,2,0,0,0)", rusqlite::params![&rid[..], vec![4u8; 32]])?;
+            tx.execute("INSERT INTO local_radio_state (radio_id, pairing_state, ble_pin, last_connected_ms, last_contact_sync_secs) VALUES (?1,'paired',0,1000,0)", rusqlite::params![&rid[..]])?;
+            tx.execute("INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, is_blocked, unread_count) VALUES (?1,?2,?3,'Alice',1,0,255,X'',0,0.0,0.0,0,0,0)", rusqlite::params![&cid[..], &rid[..], vec![5u8; 32]])?;
+            tx.execute("INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, unread_count, notification_level) VALUES (?1,?2,'Ops',?3,?3,'private',0,2)", rusqlite::params![&ch_id[..], &rid[..], vec![0x15u8; 16]])?;
+            tx.execute("INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level) VALUES (?1,?2,?3,'Ops Room',0.0,0.0,1,10000,0,2)", rusqlite::params![&room_id[..], &rid[..], vec![6u8; 32]])?;
+            let mut ms = tx.prepare("INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length, deduplication_key, sender_node_name) VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0,?8,?9)")?;
             for (mid, c, ch, txt, ts, sn) in [
                 (pure_dm, Some(&cid[..]), None, titled.as_str(), 100u32, None),
                 (mixed_dm, Some(&cid[..]), None, mixed.as_str(), 110, None),
@@ -45,11 +46,11 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
                 (pure_ch, None, Some(&ch_id[..]), titled.as_str(), 200, Some("Ranger")),
                 (mixed_ch, None, Some(&ch_id[..]), mixed.as_str(), 210, Some("Ranger")),
             ] {
-                ms.execute(rusqlite::params![&mid[..], &rid[..], c, ch, txt, ts, f64::from(ts), sn])?;
+                ms.execute(rusqlite::params![&mid[..], &rid[..], c, ch, txt, ts, i64::from(ts) * 1_000, format!("dk-{ts}"), sn])?;
             }
-            let mut rs = tx.prepare("INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen) VALUES (?5,?1,?2,'remote',?3,'Scout',?4,?5,?6,?7,'received',0,0,0)")?;
+            let mut rs = tx.prepare("INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen) VALUES (?5,?1,?2,'remote',?3,'Scout',?4,?5,?6,?7,'received',0,0,0)")?;
             for (mid, txt, ts) in [(pure_rm, titled.as_str(), 300u32), (mixed_rm, mixed.as_str(), 310)] {
-                rs.execute(rusqlite::params![&mid[..], &room_id[..], vec![0xAAu8; 4], txt, ts, f64::from(ts), format!("sq-{ts}")])?;
+                rs.execute(rusqlite::params![&mid[..], &room_id[..], vec![0xAAu8; 4], txt, ts, i64::from(ts) * 1_000, format!("sq-{ts}")])?;
             }
             Ok(())
         })
@@ -142,6 +143,65 @@ fn backup_stage_size_limits_and_orphan_staging_sweep() {
     fs::write(dir.path().join("backup-staging-1.sqlite"), b"orphan").unwrap();
     assert_eq!(sweep_orphan_staging_files(&paths).unwrap(), 2);
     assert!(paths.db_path().exists() && !dir.path().join("custom.staging").exists());
+}
+
+#[test]
+fn staging_flock_guard_protects_active_store_and_sweeps_after_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = dir.path().join("db");
+    let staging_dir = dir.path().join("staging");
+    let paths = StoragePaths::new(&db_dir, &staging_dir);
+
+    let store = SqliteStore::open(paths.clone()).unwrap();
+
+    let local_staging = db_dir.join("mc1.sqlite.staging");
+    let local_staging_wal = db_dir.join("mc1.sqlite.staging-wal");
+    let migration_copy_dir = db_dir.join("mc1-migration-copy-active");
+    let backup_staging = staging_dir.join("backup-staging-active.sqlite");
+    let export_tmp = staging_dir.join("export-active.mc1backup.tmp");
+    let keep_note = staging_dir.join("keep.note");
+
+    fs::write(&local_staging, b"in-flight-local").unwrap();
+    fs::write(&local_staging_wal, b"in-flight-wal").unwrap();
+    fs::create_dir_all(&migration_copy_dir).unwrap();
+    fs::write(migration_copy_dir.join("Store.sqlite"), b"copy").unwrap();
+    fs::write(&backup_staging, b"in-flight-backup").unwrap();
+    fs::write(&export_tmp, b"in-flight-export").unwrap();
+    fs::write(&keep_note, b"keep").unwrap();
+
+    assert_eq!(sweep_orphan_staging_files(&paths).unwrap(), 0);
+    for guarded in [
+        &local_staging,
+        &local_staging_wal,
+        &migration_copy_dir,
+        &backup_staging,
+        &export_tmp,
+    ] {
+        assert!(
+            guarded.exists(),
+            "active store flock must protect {}",
+            guarded.display()
+        );
+    }
+
+    drop(store);
+
+    assert_eq!(sweep_orphan_staging_files(&paths).unwrap(), 5);
+    for swept in [
+        &local_staging,
+        &local_staging_wal,
+        &migration_copy_dir,
+        &backup_staging,
+        &export_tmp,
+    ] {
+        assert!(
+            !swept.exists(),
+            "dropped store must allow sweeping {}",
+            swept.display()
+        );
+    }
+    assert!(paths.db_path().exists());
+    assert!(keep_note.exists());
 }
 
 #[test]

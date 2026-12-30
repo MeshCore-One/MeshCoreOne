@@ -174,16 +174,20 @@ fn multi_workload_ro_pool_saturation_stress() {
                 "INSERT INTO radios (radio_id, public_key, node_name, firmware_version,
                  firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels,
                  frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
-                 latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base,
-                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected,
-                 last_contact_sync, pairing_state)
+                 latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base,
+                 telemetry_mode_loc, telemetry_mode_env, advert_location_policy)
                  VALUES (?1,?2,'StressRadio',14,'1.19','MC','2026',300,8,915000,250000,10,5,20,20,
-                         0.0,0.0,0,0,2,2,0,0,0,100.0,0,'paired');",
+                         0.0,0.0,0,2,2,0,0,0);",
                 params![&rid[..], &[0x11u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count)
-                 VALUES (?1,?2,'Ops',?3,?3,'private',1,0);",
+                "INSERT INTO local_radio_state (radio_id, pairing_state, ble_pin, last_connected_ms, last_contact_sync_secs)
+                 VALUES (?1,'paired',0,100000,0);",
+                params![&rid[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, unread_count)
+                 VALUES (?1,?2,'Ops',?3,?3,'private',0);",
                 params![&id(3, 0)[..], &rid[..], &[0x55u8; 16][..]],
             )?;
             Ok(())
@@ -206,7 +210,7 @@ fn multi_workload_ro_pool_saturation_stress() {
                 let mut ins_c = tx.prepare(
                     "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags,
                      out_path_length, out_path, last_advert_timestamp, latitude, longitude,
-                     last_modified, is_blocked, unread_count)
+                     rf_last_modified_secs, is_blocked, unread_count)
                      VALUES (?1,?2,?3,?4,1,0,255,X'',0,0.0,0.0,0,0,0);",
                 )?;
                 for i in 0u32..256 {
@@ -216,9 +220,9 @@ fn multi_workload_ro_pool_saturation_stress() {
                 }
                 let mut ins_m = tx.prepare(
                     "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp,
-                     created_at, sort_date, direction_raw_value, status, text_type_raw_value,
-                     path_length)
-                     VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0);",
+                     created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value,
+                     path_length, deduplication_key)
+                     VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0,?8);",
                 )?;
                 for i in 0u32..400 {
                     let ts = 1_000 + i;
@@ -234,7 +238,8 @@ fn multi_workload_ro_pool_saturation_stress() {
                         ch,
                         format!("stress beacon dispatch {i}"),
                         ts,
-                        f64::from(ts),
+                        i64::from(ts) * 1_000,
+                        format!("stress-dk-{i}"),
                     ])?;
                 }
                 Ok(())
@@ -249,16 +254,17 @@ fn multi_workload_ro_pool_saturation_stress() {
                         let ts = 2_000 + seq;
                         tx.execute(
                             "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp,
-                             created_at, sort_date, direction_raw_value, status, text_type_raw_value,
-                             path_length)
-                             VALUES (?4,?1,?2,NULL,?6,?3,?4,?5,?5,0,'received',0,0);",
+                             created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value,
+                             path_length, deduplication_key)
+                             VALUES (?4,?1,?2,NULL,?6,?3,?4,?5,?5,0,'received',0,0,?7);",
                             params![
                                 &id(5, seq)[..],
                                 &rid[..],
                                 format!("incremental beacon round {round} msg {j}"),
                                 ts,
-                                f64::from(ts),
+                                i64::from(ts) * 1_000,
                                 &ch_id[..],
+                                format!("stress-inc-{seq}"),
                             ],
                         )?;
                     }

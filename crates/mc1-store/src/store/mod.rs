@@ -9,6 +9,7 @@ pub mod message_window;
 pub mod messages;
 pub mod reactions;
 pub mod rooms;
+pub mod sync_meta;
 pub mod text_rules;
 pub mod watchlist;
 
@@ -35,6 +36,10 @@ pub use diagnostics::NodeStatusSnapshotHistory;
 pub use mc1_codecs::reactions::ReactionSummaryEntry;
 pub use message_window::MAX_INITIAL_PAGE_SIZE;
 pub use reactions::{AdmittedOutgoingReaction, OutgoingReactionInput, ReactionStatusUpdate};
+pub use sync_meta::{
+    EntityTombstoneRow, PendingRouteRestoreRow, PendingSecretOpKind, PendingSecretOpRow,
+    SyncRecordMetaRow,
+};
 pub use text_rules::{ChannelIdTextRulesInput, ChannelTextRulesDecision};
 
 use crate::backup::dto::{BluetoothAddress, ContactDto};
@@ -50,11 +55,15 @@ macro_rules! store_structs {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RxLogEntryDto {
     pub id: UuidBytes,
     pub radio_id: UuidBytes,
-    pub received_at: f64,
+    #[serde(
+        rename = "received_at",
+        alias = "received_at_ms",
+        with = "crate::backup::serde_codecs::ms_as_finite_sec"
+    )]
+    pub received_at_ms: i64,
     pub snr: Option<f64>,
     pub rssi: Option<i64>,
     pub route_type: i64,
@@ -281,15 +290,15 @@ impl PendingSendTarget {
 }
 
 store_structs! {
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct DebugLogEntryDto {
         id: UuidBytes,
-        timestamp: f64, level: i64, subsystem: String,
+        #[serde(rename = "timestamp", alias = "timestamp_ms", with = "crate::backup::serde_codecs::ms_as_finite_sec")]
+        timestamp_ms: i64,
+        level: i64, subsystem: String,
         category: String, message: String,
     }
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct LinkPreviewDataDto {
         url: String, title: Option<String>,
         #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
@@ -297,7 +306,8 @@ store_structs! {
         #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
         icon_data: Option<Vec<u8>>,
         image_width: Option<i64>, image_height: Option<i64>,
-        fetched_at: f64,
+        #[serde(rename = "fetched_at", alias = "fetched_at_ms", with = "crate::backup::serde_codecs::ms_as_finite_sec")]
+        fetched_at_ms: i64,
     }
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -306,20 +316,23 @@ store_structs! {
         bluetooth_address: Option<BluetoothAddress>,
         radio_name: String, is_factory_reset: Option<bool>,
     }
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct PendingSendDto {
         id: UuidBytes,
         radio_id: UuidBytes,
         target: PendingSendTarget,
         is_resend: bool,
-        is_single_attempt: bool, message_text: String, message_timestamp: u32,
-        local_node_name: Option<String>, sequence: i64, enqueued_at: f64,
+        is_single_attempt: bool,
+        #[serde(default)]
+        is_transmitted: bool,
+        message_text: String, message_timestamp: u32,
+        local_node_name: Option<String>, sequence: i64,
+        enqueued_at_ms: i64,
         attempt_count: Option<i64>, next_wire_attempt: u8,
         ack_codes: Option<Vec<Vec<u8>>>,
-        ack_sent_at: Option<f64>, ack_deadline: Option<f64>,
+        ack_sent_at_ms: Option<i64>, ack_deadline_ms: Option<i64>,
     }
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct RecentlyBlockedMessageDto {
         id: UuidBytes,
         radio_id: UuidBytes,
@@ -328,7 +341,7 @@ store_structs! {
         sender_timestamp: u32,
         text_type_raw_value: Option<u8>,
         wire_text: Vec<u8>,
-        arrived_at: f64,
+        arrived_at_ms: i64,
         body: String, sender: Option<String>, conversation_name: Option<String>,
         radio_name: Option<String>, rule_match: Option<TextRuleMatch>,
         contact_id: Option<UuidBytes>,
@@ -455,7 +468,7 @@ pub(crate) fn clamp_sql_limit(value: usize) -> i64 {
 
 pub(crate) fn next_admitted_seq_tx(tx: &rusqlite::Transaction<'_>) -> Result<i64, StorageError> {
     tx.query_row(
-        "INSERT INTO admitted_seq_counter (singleton, high_water) VALUES (1, 1)
+        "INSERT INTO local_admitted_seq_counter (singleton, high_water) VALUES (1, 1)
          ON CONFLICT(singleton) DO UPDATE SET high_water = high_water + 1
          RETURNING high_water;",
         [],

@@ -7,6 +7,7 @@ use crate::sync_inbound::DeliveryContext;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, PrivateKeyBytes};
 use curve25519_dalek::edwards::EdwardsPoint;
 use mc1_codecs::{PublicKey, RadioId};
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{Command, InboundPacket, SelfInfo};
@@ -388,7 +389,7 @@ impl AppEngine {
             source_public_key.0,
             &new_info,
             endpoint,
-            Some(f64::from(cx.clock.unix.0)),
+            Some(unix_secs_to_ms(cx.clock.unix.0)),
         )?;
         let Some(outcome) = updated else {
             return self.fail_identity_switchover(IdentityReceiptFailure::StaleSource, true, cx.fx);

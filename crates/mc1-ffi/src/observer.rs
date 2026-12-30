@@ -3,7 +3,8 @@ use crate::error::{FfiError, lock_unpoisoned};
 use crate::events::FfiDeadlineUpdate;
 use mc1_app::{DirtyScopes, OpCompletion, PushEvent, TransportDirective, mc1_log};
 use mc1_codecs::RadioId;
-use mc1_store::store::RxLogEntryDto;
+use mc1_store::store::RxLogEntryDto as StoreRxLogEntryDto;
+use mc1_store::uniffi_legacy::RxLogEntryDto;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,16 +22,11 @@ pub struct FfiRxPacketPulse {
 }
 
 impl FfiRxPacketPulse {
-    fn from_entry(entry: &RxLogEntryDto) -> Self {
-        let received_at_ms = if entry.received_at.is_finite() {
-            (entry.received_at * 1_000.0).round() as i64
-        } else {
-            0
-        };
+    fn from_entry(entry: &StoreRxLogEntryDto) -> Self {
         Self {
             radio_id: RadioId(entry.radio_id),
             entry_id: entry.id,
-            received_at_ms,
+            received_at_ms: entry.received_at_ms,
         }
     }
 }
@@ -283,7 +279,7 @@ impl DispatcherQueue {
                         self.rx_log_entries.pop_front();
                         self.dirty_scopes |= DirtyScopes::RX_LOG;
                     }
-                    self.rx_log_entries.push_back(*entry);
+                    self.rx_log_entries.push_back(RxLogEntryDto::from(*entry));
                 }
             }
             other if is_coalescible_push_event(&other) => {
@@ -505,13 +501,13 @@ mod tests {
     use super::*;
     use mc1_codecs::RadioId;
     use mc1_store::backup::dto::{DmDeliveryStatus, MessageStatus};
-    use mc1_store::store::RxLogEntryDto;
+    use mc1_store::store::RxLogEntryDto as StoreRxLogEntryDto;
 
-    fn sample_rx_entry(idx: u32) -> RxLogEntryDto {
-        RxLogEntryDto {
+    fn sample_rx_entry(idx: u32) -> StoreRxLogEntryDto {
+        StoreRxLogEntryDto {
             id: [idx as u8; 16],
             radio_id: [1; 16],
-            received_at: f64::from(idx),
+            received_at_ms: i64::from(idx) * 1_000,
             snr: Some(1.0),
             rssi: Some(-80),
             route_type: 1,

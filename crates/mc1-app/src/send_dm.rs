@@ -14,6 +14,7 @@ use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, DmDeliveryStatus, MessageStatus, ReactionStatus, RoomMessageStatus,
 };
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
 use meshcore::{Command, ContactType, ErrorCode, FLOOD_PATH_LEN_SENTINEL, InboundPacket, TextType};
 use tracing::Level;
@@ -566,13 +567,13 @@ impl AppEngine {
             DmCommandStep::RoomRouteRepair => match out {
                 Ok(CommandOutput::Status(status)) => {
                     if let Some(rmid) = dm.room_membership_id() {
-                        let now_secs = f64::from(cx.clock.unix.0);
+                        let now_ms = unix_secs_to_ms(cx.clock.unix.0);
                         if let Some(s) = self.session_mut() {
                             s.rooms
                                 .last_status_poke_mono
                                 .insert(rmid, cx.clock.monotonic);
                         }
-                        self.persist_room_status(rmid, &dm.contact_public_key, &status, now_secs)?;
+                        self.persist_room_status(rmid, &dm.contact_public_key, &status, now_ms)?;
                     }
                     self.submit_dm_attempt(dm, cx)
                 }
@@ -836,7 +837,7 @@ impl AppEngine {
                     out_path_length,
                     out_path,
                     dto.flags,
-                    dto.last_modified,
+                    dto.rf_last_modified_secs,
                 ) {
                     dm.did_repush_contact = true;
                     dm.stage = DmSendStage::InFlight;
@@ -953,7 +954,7 @@ impl AppEngine {
                 let _ = self.store.update_room_activity(
                     room_membership_id,
                     None,
-                    f64::from(cx.clock.unix.0),
+                    unix_secs_to_ms(cx.clock.unix.0),
                 );
                 emit_room_status(
                     cx.fx,
@@ -985,7 +986,7 @@ impl AppEngine {
                     }
                     if let Err(err) = self.store.update_contact_last_message(
                         item.contact_id,
-                        Some(f64::from(cx.clock.unix.0)),
+                        Some(unix_secs_to_ms(cx.clock.unix.0)),
                     ) {
                         mc1_log!(Level::WARN, "failed updating contact last_message_date", pub error = %err);
                     }

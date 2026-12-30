@@ -975,7 +975,7 @@ fn build_test_backup(
             telemetry_mode_loc: 0,
             telemetry_mode_env: 0,
             advert_location_policy: 0,
-            last_connected: f64::from(UNIX),
+            last_connected_ms: i64::from(UNIX) * 1_000,
             last_contact_sync: 0,
             pairing_state: mc1_store::backup::dto::PairingState::Paired,
             ocv_preset: None,
@@ -983,6 +983,8 @@ fn build_test_backup(
             custom_ocv_array_string: None,
             endpoints: vec![],
             known_regions: vec![],
+            config_updated_at_ms: 0,
+            user_updated_at_ms: 0,
         })
         .unwrap();
     if msg_count > 0 {
@@ -1016,7 +1018,7 @@ fn build_test_backup(
                     channel_id: None,
                     contact_id: Some(cid),
                     contains_self_mention: false,
-                    created_at: f64::from(ts),
+                    created_at_ms: i64::from(ts) * 1_000,
                     deduplication_key: Some(format!("lock-dm-{i}")),
                     direction: 0,
                     failure_seen: false,
@@ -1031,6 +1033,7 @@ fn build_test_backup(
                     link_preview_url: None,
                     max_retry_attempts: 0,
                     media_blob: None,
+                    media_sha256: None,
                     mention_seen: false,
                     path_length: 0,
                     path_nodes: None,
@@ -1049,13 +1052,14 @@ fn build_test_backup(
                     sender_node_name: Some("LockPeer".into()),
                     sender_timestamp: Some(ts),
                     snr: None,
-                    sort_date: f64::from(ts),
+                    sort_date_ms: i64::from(ts) * 1_000,
                     status: mc1_store::backup::dto::MessageStatus::Received,
                     text: format!("lock-msg-{i:05}-{pad}"),
                     text_type: 0,
                     timestamp: ts,
                     timestamp_corrected: false,
                     transport_raw_value: Some(0),
+                    updated_at_ms: 0,
                 })
                 .unwrap();
         }

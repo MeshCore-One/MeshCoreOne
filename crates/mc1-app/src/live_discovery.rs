@@ -9,6 +9,7 @@ use crate::sync_contacts::{
 use crate::types::{ADVERT_SYNC_DEBOUNCE_MS, EngineClock, EngineEffect};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{Command, MeshContact};
@@ -126,7 +127,7 @@ impl AppEngine {
         };
         let results = self
             .store
-            .batch_upsert_discovered_nodes(rid.0, &[(&contact, f64::from(clock.unix.0))])?;
+            .batch_upsert_discovered_nodes(rid.0, &[(&contact, unix_secs_to_ms(clock.unix.0))])?;
         if results.is_empty() {
             return Ok(());
         }
@@ -420,10 +421,10 @@ impl AppEngine {
             }
             return Ok(());
         }
-        let discovered_entries: Vec<(&MeshContact, f64)> = fetched
+        let discovered_entries: Vec<(&MeshContact, i64)> = fetched
             .iter()
             .filter(|c| unknown_at_start.contains(&c.public_key))
-            .map(|c| (c, f64::from(clock.unix.0)))
+            .map(|c| (c, unix_secs_to_ms(clock.unix.0)))
             .collect();
         if !discovered_entries.is_empty() {
             let _ = self

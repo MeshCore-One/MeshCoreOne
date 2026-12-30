@@ -764,13 +764,14 @@ pub fn make_test_message_dto(
     status: MessageStatus,
 ) -> MessageDto {
     let f = false;
+    let ts_ms = i64::from(timestamp) * 1_000;
     MessageDto {
         ack_code: None,
         admitted_seq: 0,
         channel_id,
         contact_id,
         contains_self_mention: f,
-        created_at: f64::from(timestamp),
+        created_at_ms: ts_ms,
         deduplication_key: None,
         direction,
         failure_seen: f,
@@ -785,6 +786,7 @@ pub fn make_test_message_dto(
         link_preview_url: None,
         max_retry_attempts: 0,
         media_blob: None,
+        media_sha256: None,
         mention_seen: f,
         path_length: 0,
         path_nodes: None,
@@ -803,13 +805,14 @@ pub fn make_test_message_dto(
         sender_node_name: None,
         sender_timestamp: Some(timestamp),
         snr: None,
-        sort_date: f64::from(timestamp),
+        sort_date_ms: ts_ms,
         status,
         text: text.to_owned(),
         text_type: 0,
         timestamp,
         timestamp_corrected: f,
         transport_raw_value: None,
+        updated_at_ms: 0,
     }
 }
 
@@ -1101,47 +1104,47 @@ pub fn seed_session_dto(
     notification_level: i64,
 ) {
     let (radio_id, public_key, name) = (radio_id.0, pk.to_vec(), name.to_owned());
-    let (last_connected_date, notification_level) = (
-        has_connected_before.then_some(f64::from(FIXED_EPOCH)),
+    let (last_connected_ms, notification_level) = (
+        has_connected_before.then_some(i64::from(FIXED_EPOCH) * 1_000),
         notification_level as u8,
     );
     store
         .with_write_tx(|tx| {
             if role == mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER {
                 tx.execute(
-                    "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date)
+                    "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms)
                      VALUES (?1,?2,?3,?4,0.0,0.0,?5,?6,0,?7,0,NULL)
                      ON CONFLICT(id) DO UPDATE SET
                          radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
                          permission_level_raw_value=excluded.permission_level_raw_value,
-                         last_connected_date=excluded.last_connected_date, notification_level=excluded.notification_level;",
+                         last_connected_ms=excluded.last_connected_ms, notification_level=excluded.notification_level;",
                     (
                         &id[..],
                         &radio_id[..],
                         &public_key,
                         &name,
                         permission_level,
-                        last_connected_date,
+                        last_connected_ms,
                         notification_level,
                     ),
                 )?;
                 if last_sync_timestamp > 0 {
                     tx.execute(
-                        "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+                        "INSERT INTO local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs)
                          VALUES (?1, ?2)
                          ON CONFLICT(room_membership_id) DO UPDATE SET
-                             last_sync_timestamp = excluded.last_sync_timestamp;",
+                             last_sync_timestamp_secs = excluded.last_sync_timestamp_secs;",
                         (&id[..], last_sync_timestamp),
                     )?;
                 }
             } else {
                 tx.execute(
-                    "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date)
+                    "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms)
                      VALUES (?1,?2,?3,?4,?5,0.0,0.0,?6,?7)
                      ON CONFLICT(id) DO UPDATE SET
                          radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
                          role_raw_value=excluded.role_raw_value, permission_level_raw_value=excluded.permission_level_raw_value,
-                         last_connected_date=excluded.last_connected_date;",
+                         last_connected_ms=excluded.last_connected_ms;",
                     (
                         &id[..],
                         &radio_id[..],
@@ -1149,7 +1152,7 @@ pub fn seed_session_dto(
                         &name,
                         role,
                         permission_level,
-                        last_connected_date,
+                        last_connected_ms,
                     ),
                 )?;
             }
@@ -1241,7 +1244,7 @@ pub fn seed_device(radio_id: UuidBytes, pk: [u8; 32], name: &str) -> DeviceDto {
         telemetry_mode_loc: 0,
         telemetry_mode_env: 0,
         advert_location_policy: 0,
-        last_connected: f64::from(FIXED_EPOCH),
+        last_connected_ms: i64::from(FIXED_EPOCH) * 1_000,
         last_contact_sync: 0,
         ocv_preset: Some("liIon".to_owned()),
         custom_ocv_array_string: None,
@@ -1249,6 +1252,8 @@ pub fn seed_device(radio_id: UuidBytes, pk: [u8; 32], name: &str) -> DeviceDto {
         pairing_state: PairingState::Ghost,
         known_regions: Vec::new(),
         applied_radio_preset_id: None,
+        config_updated_at_ms: 0,
+        user_updated_at_ms: 0,
     }
 }
 
@@ -1302,33 +1307,39 @@ pub fn assert_engine_invariants(
                 | PendingSendTarget::DatagramSend { message_id, .. } => {
                     if let Some(m) = store.fetch_message(message_id).expect("msg") {
                         chk(m.radio_id == rid.0, "pending send cross-radio msg");
-                        let bad = r.ack_deadline.is_none()
+                        let bad = r.ack_deadline_ms.is_none()
                             && r.attempt_count.unwrap_or(0) > 0
                             && m.status.is_failed();
                         chk(!bad, "retained attempted row for FAILED");
                     } else {
-                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner pending send");
+                        chk(
+                            r.ack_deadline_ms.is_none(),
+                            "orphaned ACK-owner pending send",
+                        );
                     }
                 }
                 PendingSendTarget::ReactionSend { reaction_id, .. } => {
                     if let Some(rxn) = store.fetch_reaction(reaction_id).expect("reaction") {
                         chk(rxn.radio_id == rid.0, "pending send cross-radio reaction");
-                        let bad = r.ack_deadline.is_none()
+                        let bad = r.ack_deadline_ms.is_none()
                             && r.attempt_count.unwrap_or(0) > 0
                             && rxn.status == ReactionStatus::OutgoingFailed;
                         chk(!bad, "retained attempted row for FAILED reaction");
                     } else {
-                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner reaction send");
+                        chk(
+                            r.ack_deadline_ms.is_none(),
+                            "orphaned ACK-owner reaction send",
+                        );
                     }
                 }
                 PendingSendTarget::RoomPostSend { room_message_id } => {
                     if let Some(rm) = store.fetch_room_message(room_message_id).expect("room msg") {
-                        let bad = r.ack_deadline.is_none()
+                        let bad = r.ack_deadline_ms.is_none()
                             && r.attempt_count.unwrap_or(0) > 0
                             && rm.status.is_failed();
                         chk(!bad, "retained attempted row for FAILED room post");
                     } else {
-                        chk(r.ack_deadline.is_none(), "orphaned ACK-owner room send");
+                        chk(r.ack_deadline_ms.is_none(), "orphaned ACK-owner room send");
                     }
                 }
             }
@@ -1357,7 +1368,7 @@ pub fn assert_engine_invariants(
                 "disconnected radio has connected remote admin target",
             );
             for p in store.fetch_pending_sends(d.radio_id).expect("disc pending") {
-                if p.ack_deadline.is_none() && p.attempt_count.unwrap_or(0) > 0 {
+                if p.ack_deadline_ms.is_none() && p.attempt_count.unwrap_or(0) > 0 {
                     match p.target {
                         PendingSendTarget::TextSend { message_id, .. }
                         | PendingSendTarget::DatagramSend { message_id, .. } => {
@@ -1399,7 +1410,7 @@ pub fn assert_engine_invariants(
     };
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends WHERE (kind = 'datagram_send' OR (kind IN ('text_send', 'reaction_send') AND channel_id IS NOT NULL)) AND ack_deadline IS NOT NULL;",
+            "SELECT COUNT(*) FROM local_pending_sends WHERE (kind = 'datagram_send' OR (kind IN ('text_send', 'reaction_send') AND channel_id IS NOT NULL)) AND ack_deadline_ms IS NOT NULL;",
             &[],
         ) == 0,
         "ch ack_deadline",
@@ -1412,7 +1423,7 @@ pub fn assert_engine_invariants(
             store
                 .with_read(|c| {
                     Ok(c.query_row(
-                        "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE m.status = ?1;",
+                        "SELECT COUNT(*) FROM local_pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE m.status = ?1;",
                         [DmDeliveryStatus::Delivered.as_sql_str()],
                         |r| r.get::<_, i64>(0),
                     )?)
@@ -1423,7 +1434,7 @@ pub fn assert_engine_invariants(
         );
         chk(
             q(
-                "SELECT COUNT(*) FROM pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE r.status_raw_value = ?1;",
+                "SELECT COUNT(*) FROM local_pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE r.status_raw_value = ?1;",
                 &[ReactionStatus::OutgoingDelivered.as_i64()],
             ) == 0,
             "DELIVERED reaction pending_send",
@@ -1432,7 +1443,7 @@ pub fn assert_engine_invariants(
             store
                 .with_read(|c| {
                     Ok(c.query_row(
-                        "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id WHERE rm.status = ?1 AND rm.ack_code IS NOT NULL;",
+                        "SELECT COUNT(*) FROM local_pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id WHERE rm.status = ?1 AND rm.ack_code IS NOT NULL;",
                         [RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent).as_sql_str()],
                         |r| r.get::<_, i64>(0),
                     )?)
@@ -1445,7 +1456,7 @@ pub fn assert_engine_invariants(
             store
                 .with_read(|c| {
                     Ok(c.query_row(
-                        "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE (ps.kind = 'datagram_send' OR (ps.kind = 'text_send' AND ps.channel_id IS NOT NULL)) AND ps.is_resend = 0 AND COALESCE(ps.attempt_count, 0) > 0 AND m.status = ?1;",
+                        "SELECT COUNT(*) FROM local_pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE (ps.kind = 'datagram_send' OR (ps.kind = 'text_send' AND ps.channel_id IS NOT NULL)) AND ps.is_resend = 0 AND COALESCE(ps.attempt_count, 0) > 0 AND m.status = ?1;",
                         [BroadcastDeliveryStatus::Sent.as_sql_str()],
                         |r| r.get::<_, i64>(0),
                     )?)
@@ -1464,21 +1475,21 @@ pub fn assert_engine_invariants(
     );
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE ps.radio_id != m.radio_id;",
+            "SELECT COUNT(*) FROM local_pending_sends ps JOIN messages m ON m.id = ps.message_id WHERE ps.radio_id != m.radio_id;",
             &[],
         ) == 0,
         "pending_sends/messages leak",
     );
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE ps.radio_id != r.radio_id;",
+            "SELECT COUNT(*) FROM local_pending_sends ps JOIN reactions r ON r.id = ps.reaction_id WHERE ps.radio_id != r.radio_id;",
             &[],
         ) == 0,
         "pending_sends/reactions leak",
     );
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id JOIN room_memberships rm2 ON rm2.id = rm.room_membership_id WHERE ps.radio_id != rm2.radio_id;",
+            "SELECT COUNT(*) FROM local_pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id JOIN room_memberships rm2 ON rm2.id = rm.room_membership_id WHERE ps.radio_id != rm2.radio_id;",
             &[],
         ) == 0,
         "pending_sends/room_messages leak",

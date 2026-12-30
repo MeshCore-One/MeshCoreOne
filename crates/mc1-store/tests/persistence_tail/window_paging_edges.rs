@@ -1,17 +1,21 @@
 use crate::common::persistence_seeds::{
-    make_device, make_msg, open_temp_store, seed_pubkey, seed_uuid,
+    make_contact_frame, make_device, make_msg, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };
 use mc1_codecs::reactions::generate_message_hash;
 use mc1_store::backup::dto::{DmDeliveryStatus, MessageStatus};
 use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::store::message_window::{MessagePageCursor, is_hidden_outgoing_reaction};
-use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+use mc1_store::store::messages::{
+    ChannelMessageSaveOutcome, DirectMessageAdmission, MESSAGE_DIRECTION_INCOMING,
+    MESSAGE_DIRECTION_OUTGOING,
+};
+use meshcore::ContactType;
 use std::collections::BTreeSet;
 
 #[test]
 fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_or_dups() {
     let (_dir, store) = open_temp_store();
-    let (rid, cid) = (seed_uuid(1), seed_uuid(2));
+    let rid = seed_uuid(1);
     store
         .save_device(&make_device(
             rid,
@@ -22,8 +26,14 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
             vec![],
         ))
         .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x11, 0), "Peer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
     let mut visible = Vec::new();
-    let mut save = |id, text: &str, ts, created, dir, status, is_vis| {
+    let mut save = |id, text: &str, ts, created_ms, dir, status, is_vis| {
         if is_vis {
             visible.push(id);
         }
@@ -35,7 +45,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
                 None,
                 text,
                 ts,
-                created,
+                created_ms,
                 dir,
                 status,
             ))
@@ -46,16 +56,16 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
             seed_uuid(10 + i),
             &format!("tie-{i}"),
             1000,
-            1000.0,
+            1_000_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
             true,
         );
     }
     for (id, txt, ts, ca) in [
-        (20, "burst-a", 2000, 2005.0),
-        (21, "burst-b", 2001, 2001.0),
-        (22, "burst-c", 2001, 2002.0),
+        (20, "burst-a", 2000, 2_005_000),
+        (21, "burst-b", 2001, 2_001_000),
+        (22, "burst-c", 2001, 2_002_000),
     ] {
         save(
             seed_uuid(id),
@@ -77,7 +87,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         hidden_a,
         &format!("👍\n{hash_a}"),
         3000,
-        3000.0,
+        3_000_000,
         MESSAGE_DIRECTION_OUTGOING,
         MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
         false,
@@ -86,7 +96,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         hidden_b,
         &format!("🔥\n{hash_b}"),
         3001,
-        3001.0,
+        3_001_000,
         MESSAGE_DIRECTION_OUTGOING,
         MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
         false,
@@ -95,7 +105,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         failed_react,
         &format!("🎉\n{hash_a}"),
         3002,
-        3002.0,
+        3_002_000,
         MESSAGE_DIRECTION_OUTGOING,
         MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
         true,
@@ -104,7 +114,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
         tail_id,
         "tail",
         4000,
-        4000.0,
+        4_000_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
         true,
@@ -167,7 +177,7 @@ fn cursor_walk_across_ties_cluster_reorders_and_hidden_reactions_has_zero_gaps_o
 #[test]
 fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     let (_dir, store) = open_temp_store();
-    let (r_a, r_b, c_a, c_b) = (seed_uuid(1), seed_uuid(2), seed_uuid(3), seed_uuid(4));
+    let (r_a, r_b) = (seed_uuid(1), seed_uuid(2));
     store
         .save_device(&make_device(
             r_a,
@@ -188,6 +198,18 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             vec![],
         ))
         .unwrap();
+    let (c_a, _) = store
+        .save_contact_from_frame(
+            r_a,
+            &make_contact_frame(seed_pubkey(0x12, 0), "CA", ContactType::Chat, 0, 10),
+        )
+        .unwrap();
+    let (c_b, _) = store
+        .save_contact_from_frame(
+            r_a,
+            &make_contact_frame(seed_pubkey(0x13, 0), "CB", ContactType::Chat, 0, 10),
+        )
+        .unwrap();
     for ts in 1..=10u32 {
         store
             .save_message(&make_msg(
@@ -197,7 +219,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
                 None,
                 &format!("m{ts}"),
                 ts,
-                f64::from(ts),
+                i64::from(ts) * 1_000,
                 MESSAGE_DIRECTION_INCOMING,
                 MessageStatus::Received,
             ))
@@ -211,7 +233,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             None,
             "wrong-radio",
             5,
-            5.0,
+            5_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
@@ -224,7 +246,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             None,
             "wrong-contact",
             5,
-            5.0,
+            5_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
@@ -271,15 +293,30 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         .id
         .0;
 
+    assert!(
+        store
+            .save_message(&make_msg(
+                seed_uuid(203),
+                r_a,
+                Some(c_a),
+                Some(ra_ch0),
+                "channel-with-contact-id",
+                11,
+                11_000,
+                MESSAGE_DIRECTION_INCOMING,
+                MessageStatus::Received,
+            ))
+            .is_err()
+    );
     store
         .save_message(&make_msg(
             seed_uuid(203),
             r_a,
-            Some(c_a),
+            None,
             Some(ra_ch0),
-            "channel-with-contact-id",
+            "channel-only",
             11,
-            11.0,
+            11_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
@@ -296,7 +333,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
     );
     assert!(w_floor.has_more);
     let w_anchor = store
-        .fetch_dm_message_window(r_a, c_a, Some(4.0), 3)
+        .fetch_dm_message_window(r_a, c_a, Some(4_000), 3)
         .unwrap();
     assert!(w_anchor.has_more && w_anchor.messages.len() == 7);
     let w_all = store.fetch_dm_message_window(r_a, c_a, None, 11).unwrap();
@@ -341,7 +378,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
                 Some(ra_ch2),
                 &format!("c{ts}"),
                 ts * 10,
-                f64::from(ts * 10),
+                i64::from(ts * 10) * 1_000,
                 MESSAGE_DIRECTION_INCOMING,
                 MessageStatus::Received,
             ))
@@ -355,13 +392,13 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
             Some(rb_ch2),
             "other",
             25,
-            25.0,
+            25_000,
             MESSAGE_DIRECTION_INCOMING,
             MessageStatus::Received,
         ))
         .unwrap();
     let ch_win = store
-        .fetch_channel_message_window(r_a, ra_ch2, Some(30.0), 2)
+        .fetch_channel_message_window(r_a, ra_ch2, Some(30_000), 2)
         .unwrap();
     assert_eq!(
         ch_win
@@ -416,7 +453,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         None,
         "dm-ok",
         10,
-        10.0,
+        10_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -427,7 +464,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         None,
         "dm-wrong-radio",
         20,
-        20.0,
+        20_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
@@ -438,11 +475,23 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
         Some(ra_ch0),
         "ch-with-contact",
         30,
-        30.0,
+        30_000,
         MESSAGE_DIRECTION_INCOMING,
         MessageStatus::Received,
     );
-    for msg in [&dm_valid, &dm_wrong_radio, &ch_with_contact] {
+    assert!(store.save_message(&ch_with_contact).is_err());
+    let ch_clean = make_msg(
+        seed_uuid(403),
+        r_a,
+        None,
+        Some(ra_ch0),
+        "ch-clean",
+        30,
+        30_000,
+        MESSAGE_DIRECTION_INCOMING,
+        MessageStatus::Received,
+    );
+    for msg in [&dm_valid, &dm_wrong_radio, &ch_clean] {
         store.save_message(msg).unwrap();
     }
 
@@ -473,7 +522,7 @@ fn message_window_anchor_widening_boundaries_and_channel_isolation() {
 #[test]
 fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window() {
     let (_dir, store) = open_temp_store();
-    let (rid, cid) = (seed_uuid(1), seed_uuid(2));
+    let rid = seed_uuid(1);
     store
         .save_device(&make_device(
             rid,
@@ -484,11 +533,17 @@ fn cursor_pages_stay_canonical_and_post_merge_reorder_matches_assembled_window()
             vec![],
         ))
         .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x14, 0), "Peer", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
     let rows = [
-        (10u32, "early-ts-arrived-late", 100u32, 1003.0f64),
-        (11, "mid-ts-arrived-mid", 101, 1002.0),
-        (12, "late-ts-arrived-early", 102, 1001.0),
-        (13, "anchor-tail", 200, 2000.0),
+        (10u32, "early-ts-arrived-late", 100u32, 1_003_000_i64),
+        (11, "mid-ts-arrived-mid", 101, 1_002_000),
+        (12, "late-ts-arrived-early", 102, 1_001_000),
+        (13, "anchor-tail", 200, 2_000_000),
     ];
     for (id, text, ts, sort) in rows {
         store
@@ -559,7 +614,7 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
     use mc1_store::store::message_window::MAX_INITIAL_PAGE_SIZE;
 
     let (_dir, store) = open_temp_store();
-    let (rid, cid) = (seed_uuid(601), seed_uuid(602));
+    let rid = seed_uuid(601);
     store
         .save_device(&make_device(
             rid,
@@ -569,6 +624,12 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
             vec![],
             vec![],
         ))
+        .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(seed_pubkey(0x62, 0), "Peer", ContactType::Chat, 0, 100),
+        )
         .unwrap();
     let ch_id = store
         .apply_channel_batch_sync_plan(
@@ -597,7 +658,7 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
                 None,
                 &format!("dm-{i}"),
                 i,
-                f64::from(i),
+                i64::from(i) * 1_000,
                 MESSAGE_DIRECTION_INCOMING,
                 MessageStatus::Received,
             ))
@@ -610,7 +671,7 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
                 Some(ch_id),
                 &format!("ch-{i}"),
                 i,
-                f64::from(i),
+                i64::from(i) * 1_000,
                 MESSAGE_DIRECTION_INCOMING,
                 MessageStatus::Received,
             ))
@@ -618,7 +679,7 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
     }
 
     let dm_anchor = store
-        .fetch_dm_message_window(rid, cid, Some(1.0), 50)
+        .fetch_dm_message_window(rid, cid, Some(1_000), 50)
         .unwrap();
     assert_eq!(dm_anchor.messages.len(), MAX_INITIAL_PAGE_SIZE);
     assert!(dm_anchor.has_more);
@@ -630,10 +691,226 @@ fn initial_window_load_caps_at_200_rows_when_more_than_200_unread_exist() {
     assert!(dm_floor.has_more);
 
     let ch_anchor = store
-        .fetch_channel_message_window(rid, ch_id, Some(1.0), 50)
+        .fetch_channel_message_window(rid, ch_id, Some(1_000), 50)
         .unwrap();
     assert_eq!(ch_anchor.messages.len(), MAX_INITIAL_PAGE_SIZE);
     assert!(ch_anchor.has_more);
     assert_eq!(ch_anchor.messages.first().unwrap().timestamp, 51);
     assert_eq!(ch_anchor.messages.last().unwrap().timestamp, 250);
+}
+
+#[test]
+fn window_anchor_and_paging_eqp_stay_aligned_with_unified_conversation_recompute() {
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(1_500);
+    store
+        .save_device(&make_device(
+            rid,
+            seed_pubkey(0x70, 0).to_vec(),
+            "R",
+            mc1_store::backup::dto::PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+    let alice_pk = seed_pubkey(0x71, 0);
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(alice_pk, "Alice", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+    let ch_id = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: mc1_codecs::ChannelSlotIndex(0),
+                    name: "Ops".to_owned(),
+                    secret: meshcore::Secret::new([0x72; 16]),
+                }],
+                deletions: Vec::new(),
+                message_wipes: Vec::new(),
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+
+    let eqp_details = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+        store
+            .with_read(|conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let rows = stmt.query_map(params, |r| r.get::<_, String>(3))?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            })
+            .unwrap()
+    };
+    let dm_eqp = eqp_details(
+        "SELECT id FROM messages WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;",
+        &[&&cid[..], &&rid[..], &50_i64],
+    );
+    assert!(
+        dm_eqp
+            .iter()
+            .any(|d| d.contains("idx_messages_contact_sort"))
+            && dm_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "unexpected DM window EQP: {dm_eqp:?}"
+    );
+    let ch_eqp = eqp_details(
+        "SELECT id FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;",
+        &[&&ch_id[..], &&rid[..], &50_i64],
+    );
+    assert!(
+        ch_eqp
+            .iter()
+            .any(|d| d.contains("idx_messages_channel_sort"))
+            && ch_eqp.iter().all(|d| !d.contains("TEMP B-TREE")),
+        "unexpected channel window EQP: {ch_eqp:?}"
+    );
+
+    let mut contact = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    for i in 1..=6u32 {
+        let mut dm = make_msg(
+            seed_uuid(1_600 + i),
+            rid,
+            Some(cid),
+            None,
+            &format!("dm-{i}"),
+            1_700_000_000 + i,
+            seed_date(i64::from(i) * 10),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        );
+        dm.sender_key_prefix = Some(alice_pk[..6].to_vec());
+        dm.sender_timestamp = Some(1_700_000_000 + i);
+        dm.contains_self_mention = i >= 4;
+        let is_viewing = i <= 2;
+        let (adm, _) = store
+            .admit_direct_message_with_rules(&dm, 0, Some(&contact), None, is_viewing)
+            .unwrap();
+        if let DirectMessageAdmission::Saved(Some(updated)) = adm {
+            contact = *updated;
+        }
+    }
+    assert_eq!(contact.last_read_sort_date_ms, Some(seed_date(20)));
+    assert_eq!(contact.last_read_message_id, Some(seed_uuid(1_602)));
+    assert_eq!(
+        (
+            contact.unread_count,
+            contact.unread_mention_count,
+            contact.last_message_date_ms
+        ),
+        (4, 3, Some(seed_date(60)))
+    );
+
+    store.mark_mention_seen(seed_uuid(1_604)).unwrap();
+    store
+        .delete_message_with_parent_recompute(seed_uuid(1_606))
+        .unwrap();
+    let dm_after_del = store
+        .fetch_contact_without_avatar_by_id(cid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            dm_after_del.unread_count,
+            dm_after_del.unread_mention_count,
+            dm_after_del.last_message_date_ms
+        ),
+        (3, 1, Some(seed_date(50)))
+    );
+    let dm_win = store
+        .fetch_dm_message_window(rid, cid, dm_after_del.last_read_sort_date_ms, 2)
+        .unwrap();
+    assert_eq!(
+        dm_win.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![
+            seed_uuid(1_602),
+            seed_uuid(1_603),
+            seed_uuid(1_604),
+            seed_uuid(1_605),
+        ]
+    );
+    assert_eq!(
+        store.mark_direct_mentions_seen_returning_ids(cid).unwrap(),
+        vec![seed_uuid(1_605)]
+    );
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_id(cid)
+            .unwrap()
+            .unwrap()
+            .unread_mention_count,
+        0
+    );
+
+    for (i, sender, mention) in [
+        (1u32, "Alice", false),
+        (2, "Alice", false),
+        (3, "Bob", true),
+        (4, "SpamBot", true),
+        (5, "Alice", true),
+        (6, "SpamBot", false),
+    ] {
+        let mut ch_msg = make_msg(
+            seed_uuid(1_700 + i),
+            rid,
+            None,
+            Some(ch_id),
+            &format!("ch-{i}"),
+            1_700_000_100 + i,
+            seed_date(i64::from(i) * 10),
+            MESSAGE_DIRECTION_INCOMING,
+            MessageStatus::Received,
+        );
+        ch_msg.sender_node_name = Some(sender.to_owned());
+        ch_msg.contains_self_mention = mention;
+        assert_eq!(
+            store
+                .save_received_channel_message(&ch_msg, i <= 2)
+                .unwrap(),
+            ChannelMessageSaveOutcome::Saved
+        );
+    }
+    assert_eq!(
+        store
+            .delete_channel_messages_from_sender(rid, "SpamBot")
+            .unwrap(),
+        2
+    );
+    let ch_after_spam_del = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            ch_after_spam_del.unread_count,
+            ch_after_spam_del.unread_mention_count,
+            ch_after_spam_del.last_message_date_ms,
+        ),
+        (2, 2, Some(seed_date(50)))
+    );
+    let ch_win = store
+        .fetch_channel_message_window(rid, ch_id, ch_after_spam_del.last_read_sort_date_ms, 1)
+        .unwrap();
+    assert_eq!(
+        ch_win.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![seed_uuid(1_702), seed_uuid(1_703), seed_uuid(1_705)]
+    );
+    assert_eq!(
+        store
+            .mark_channel_mentions_seen_returning_ids(rid, ch_id)
+            .unwrap(),
+        vec![seed_uuid(1_703), seed_uuid(1_705)]
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_id)
+            .unwrap()
+            .unwrap()
+            .unread_mention_count,
+        0
+    );
 }

@@ -1,24 +1,33 @@
 use crate::backup::dto::{ContactDto, ContactNodeType, DiscoveredNodeDto};
-use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
-use crate::db::{SqliteStore, blob_prefix_upper_bound, query_all, query_opt, sql_placeholders};
+use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v5::{derive_contact_id, ms_to_secs_f64, secs_f64_to_ms};
+use crate::db::{
+    SqliteStore, SyncEntityKind, blob_prefix_upper_bound, blob_sha256, opt_blob_sha256,
+    opt_blob_uuid, query_all, query_exists, query_opt, sql_placeholders,
+};
 use crate::error::StorageError;
 use crate::store::{
     BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit, blob_uuid,
-    check_finite, check_opt_finite,
+    channels::advance_read_watermark,
+    check_finite,
     discovered_nodes::{
         DISCOVERED_NODE_SELECT_COLS, enforce_discovered_node_cap_tx, insert_discovered_node_tx,
         map_discovered_node_row,
+    },
+    sync_meta::{
+        clear_tombstone_tx, is_suppressed_by_tombstone_conn, mark_sync_dirty_tx,
+        record_tombstone_tx, sha256_bytes, wall_clock_now_ms,
     },
 };
 use meshcore::{ContactFlags, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(crate) const CONTACT_STAGE_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
+pub(crate) const CONTACT_STAGE_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
 
-const CONTACT_SELECT_COLS_WITH_RADIO: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, r.public_key";
+const CONTACT_SELECT_COLS_WITH_RADIO: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.rf_last_modified_secs, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, r.public_key";
 
-const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, r.public_key, (a.public_key IS NOT NULL), a.updated_at";
+const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.rf_last_modified_secs, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, r.public_key, (a.public_key IS NOT NULL), a.image_sha256, a.updated_at_ms";
 
 pub(crate) fn is_virtual_local_cli_pk(contact_pk: &[u8], radio_pk: Option<&[u8]>) -> bool {
     radio_pk
@@ -28,7 +37,7 @@ pub(crate) fn is_virtual_local_cli_pk(contact_pk: &[u8], radio_pk: Option<&[u8]>
 
 fn map_contact_with_radio_pk_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
     let mut contact = map_contact_row(row)?;
-    let radio_pk: Option<Vec<u8>> = row.get(26)?;
+    let radio_pk: Option<Vec<u8>> = row.get(28)?;
     contact.is_virtual_local_cli =
         is_virtual_local_cli_pk(&contact.public_key, radio_pk.as_deref());
     Ok(contact)
@@ -36,8 +45,9 @@ fn map_contact_with_radio_pk_row(row: &Row<'_>) -> Result<ContactDto, StorageErr
 
 fn map_contact_with_meta_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
     let mut contact = map_contact_with_radio_pk_row(row)?;
-    contact.has_avatar = row.get(27)?;
-    contact.avatar_updated_at = row.get(28)?;
+    contact.has_avatar = row.get(29)?;
+    contact.avatar_sha256 = opt_blob_sha256(row, 30)?;
+    contact.avatar_updated_at_ms = row.get(31)?;
     Ok(contact)
 }
 
@@ -49,14 +59,15 @@ pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError>
         id: u 0, radio_id: u 1, public_key: g 2, name: g 3,
         node_type = ContactNodeType::from_byte(type_raw), flags = flags,
         out_path_length = (out_len as i8) as u8, out_path: g 7, last_advert_timestamp: g 8,
-        latitude: g 9, longitude: g 10, last_modified: g 11,
+        latitude: g 9, longitude: g 10, rf_last_modified_secs: g 11,
         last_heard_timestamp = Some(row.get(12)?), nickname: g 13, is_blocked: g 14,
         is_muted: g 15, is_favorite = (flags & ContactFlags::FAVORITE.0) != 0,
-        is_pinned: g 16, is_virtual_local_cli = false, last_message_date: g 17,
+        is_pinned: g 16, is_virtual_local_cli = false, last_message_date_ms: g 17,
         unread_count: g 18, unread_mention_count: g 19, ocv_preset: g 20,
         custom_ocv_array_string: g 21, is_my_node: g 22, my_node_firmware_version: g 23,
-        last_read_watermark: g 24, has_unread_reminder: g 25,
-        avatar_image_data = None, has_avatar = false, avatar_updated_at = None,
+        user_updated_at_ms: g 24, last_read_sort_date_ms: g 25,
+        last_read_message_id: ou 26, has_unread_reminder: g 27,
+        avatar_image_data = None, avatar_sha256 = None, avatar_updated_at_ms = None, has_avatar = false,
     })
 }
 
@@ -113,7 +124,7 @@ pub(crate) fn query_contact_by_id_opt(
 ) -> Result<Option<ContactDto>, StorageError> {
     let mut found = query_contact_without_avatar_by_id_conn(conn, id)?;
     if let Some(ref mut dto) = found {
-        dto.avatar_image_data = fetch_avatar_by_pk_conn(conn, &dto.public_key)?;
+        hydrate_contact_avatar_conn(conn, dto)?;
     }
     Ok(found)
 }
@@ -123,26 +134,52 @@ fn upsert_contact_from_frame_tx(
     radio_id: &UuidBytes,
     frame: &MeshContact,
     candidate_heard: u32,
-) -> Result<(UuidBytes, bool), StorageError> {
-    let new_id = new_uuid_v4()?;
+) -> Result<(UuidBytes, bool, bool), StorageError> {
+    let derived_id = derive_contact_id(radio_id, &frame.public_key);
+    let existing_id: Option<UuidBytes> = tx
+        .query_row(
+            "SELECT id FROM contacts WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",
+            params![&radio_id[..], &frame.public_key[..]],
+            |r| blob_uuid(r, 0),
+        )
+        .optional()?;
+    if existing_id.is_none()
+        && frame.last_modified_secs > 0
+        && is_suppressed_by_tombstone_conn(
+            tx,
+            SyncEntityKind::Contacts,
+            &derived_id,
+            i64::from(frame.last_modified_secs) * 1_000,
+        )?
+    {
+        return Ok((derived_id, false, true));
+    }
     let fav_bit = ContactFlags::FAVORITE.0;
     let id: UuidBytes = tx.query_row(
-        "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,NULL,0,0,0,NULL,0,0,NULL,NULL,0,NULL)
+        "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, user_updated_at_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,NULL,0,0,0,NULL,0,0,NULL,NULL,0,NULL,0)
          ON CONFLICT(radio_id, public_key) DO UPDATE SET
-             name = excluded.name,
+             name = CASE
+                 WHEN contacts.last_advert_timestamp > 0 AND excluded.last_advert_timestamp > 0 AND excluded.last_advert_timestamp < contacts.last_advert_timestamp
+                 THEN contacts.name ELSE excluded.name END,
              type_raw_value = excluded.type_raw_value,
              flags = (excluded.flags & ?14) | (contacts.flags & ?15),
              out_path_length = excluded.out_path_length,
              out_path = excluded.out_path,
-             last_advert_timestamp = excluded.last_advert_timestamp,
-             latitude = excluded.latitude,
-             longitude = excluded.longitude,
-             last_modified = excluded.last_modified,
+             last_advert_timestamp = CASE
+                 WHEN contacts.last_advert_timestamp > 0 AND excluded.last_advert_timestamp > 0 AND excluded.last_advert_timestamp < contacts.last_advert_timestamp
+                 THEN contacts.last_advert_timestamp ELSE excluded.last_advert_timestamp END,
+             latitude = CASE
+                 WHEN contacts.last_advert_timestamp > 0 AND excluded.last_advert_timestamp > 0 AND excluded.last_advert_timestamp < contacts.last_advert_timestamp
+                 THEN contacts.latitude ELSE excluded.latitude END,
+             longitude = CASE
+                 WHEN contacts.last_advert_timestamp > 0 AND excluded.last_advert_timestamp > 0 AND excluded.last_advert_timestamp < contacts.last_advert_timestamp
+                 THEN contacts.longitude ELSE excluded.longitude END,
+             rf_last_modified_secs = excluded.rf_last_modified_secs,
              last_heard_timestamp = MAX(contacts.last_heard_timestamp, excluded.last_heard_timestamp)
          RETURNING id;",
         params![
-            &new_id[..],
+            &derived_id[..],
             &radio_id[..],
             &frame.public_key[..],
             &frame.advertised_name,
@@ -160,12 +197,13 @@ fn upsert_contact_from_frame_tx(
         ],
         |r| blob_uuid(r, 0),
     )?;
-    Ok((id, id == new_id))
+    clear_tombstone_tx(tx, SyncEntityKind::Contacts, &id)?;
+    mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &id)?;
+    Ok((id, existing_id.is_none(), false))
 }
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PrefixMatch {
     None,
     Unique(ContactDto),
@@ -214,8 +252,8 @@ impl SqliteStore {
     ) -> Result<Vec<ContactDto>, StorageError> {
         query_contacts_meta_list(
             self,
-            "c.radio_id = ?1 AND c.last_message_date IS NOT NULL",
-            "c.last_message_date DESC",
+            "c.radio_id = ?1 AND c.last_message_date_ms IS NOT NULL",
+            "c.last_message_date_ms DESC",
             [&radio_id[..]],
         )
     }
@@ -331,7 +369,10 @@ impl SqliteStore {
         radio_id: UuidBytes,
         frame: &MeshContact,
     ) -> Result<(UuidBytes, bool), StorageError> {
-        self.with_write_tx(|tx| upsert_contact_from_frame_tx(tx, &radio_id, frame, 0))
+        self.with_write_tx(|tx| {
+            let (id, is_new, _) = upsert_contact_from_frame_tx(tx, &radio_id, frame, 0)?;
+            Ok((id, is_new))
+        })
     }
 
     pub fn batch_save_contacts_from_frames(
@@ -345,6 +386,7 @@ impl SqliteStore {
         }
         self.with_write_tx(|tx| {
             let upper = reference_unix_secs + ADVERT_FUTURE_TOLERANCE_SECS;
+            let mut saved = 0usize;
             for frame in frames {
                 let adv = frame.last_advertisement_secs;
                 let heard = if adv >= ADVERT_MIN_PLAUSIBLE_TS && f64::from(adv) <= upper {
@@ -352,9 +394,12 @@ impl SqliteStore {
                 } else {
                     0
                 };
-                upsert_contact_from_frame_tx(tx, &radio_id, frame, heard)?;
+                let (_, _, suppressed) = upsert_contact_from_frame_tx(tx, &radio_id, frame, heard)?;
+                if !suppressed {
+                    saved += 1;
+                }
             }
-            Ok(frames.len())
+            Ok(saved)
         })
     }
 
@@ -460,8 +505,9 @@ impl SqliteStore {
                 Some((p, c)) => (p.map(ToOwned::to_owned), c.map(ToOwned::to_owned)),
                 None => (current.ocv_preset, current.custom_ocv_array_string),
             };
+            let now_ms = wall_clock_now_ms();
             tx.execute(
-                "UPDATE contacts SET nickname = ?2, is_blocked = ?3, unread_count = ?4, flags = ?5, is_pinned = ?6, is_muted = ?7, ocv_preset = ?8, custom_ocv_array_string = ?9 WHERE id = ?1;",
+                "UPDATE contacts SET nickname = ?2, is_blocked = ?3, unread_count = ?4, flags = ?5, is_pinned = ?6, is_muted = ?7, ocv_preset = ?8, custom_ocv_array_string = ?9, user_updated_at_ms = MAX(user_updated_at_ms, ?10) WHERE id = ?1;",
                 params![
                     &contact_id[..],
                     new_nick.as_deref(),
@@ -472,11 +518,13 @@ impl SqliteStore {
                     is_muted.unwrap_or(current.is_muted),
                     new_ocv_preset.as_deref(),
                     new_ocv_custom.as_deref(),
+                    now_ms,
                 ],
             )?;
             if block_transition == BlockTransition::Blocked {
                 mark_contact_read_tx(tx, &contact_id)?;
             }
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &contact_id)?;
             Ok(ContactPreferenceCommit {
                 contact: contact_or_not_found!(tx, contact_id)?,
                 block_transition,
@@ -511,10 +559,12 @@ impl SqliteStore {
                     flags & !bit
                 };
             }
+            let now_ms = wall_clock_now_ms();
             tx.execute(
-                "UPDATE contacts SET flags = ?2 WHERE id = ?1;",
-                params![&contact_id[..], flags],
+                "UPDATE contacts SET flags = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&contact_id[..], flags, now_ms],
             )?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &contact_id)?;
             contact_or_not_found!(tx, contact_id)
         })
     }
@@ -540,10 +590,12 @@ impl SqliteStore {
             } else {
                 current.flags & !bit
             };
+            let now_ms = wall_clock_now_ms();
             tx.execute(
-                "UPDATE contacts SET flags = ?2 WHERE id = ?1;",
-                params![&contact_id[..], flags],
+                "UPDATE contacts SET flags = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&contact_id[..], flags, now_ms],
             )?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &contact_id)?;
             contact_or_not_found!(tx, contact_id)
         })
     }
@@ -574,6 +626,7 @@ impl SqliteStore {
                 params![&radio_id[..], public_key],
                 |r| blob_uuid(r, 0),
             )?;
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &id)?;
             query_contact_by_id_opt(tx, &id)
         })
     }
@@ -623,13 +676,14 @@ impl SqliteStore {
         let stamp = clamp_heard_ts(at_epoch_secs, now_secs);
         let now_clamp = now_secs.max(0.0) + f64::from(FUTURE_CLOCK_TOLERANCE_SECS);
         let heard_secs = at_epoch_secs.clamp(0.0, now_clamp);
+        let heard_ms = secs_f64_to_ms(heard_secs, "at_epoch_secs")?;
         tx.execute(
             "UPDATE contacts SET last_heard_timestamp = ?2 WHERE id = ?1;",
             params![&c.id[..], c.prev_heard.max(stamp)],
         )?;
         let node_updated = tx.execute(
-            "UPDATE discovered_nodes SET last_heard = MAX(last_heard, MIN(?3, ?4)) WHERE radio_id = ?1 AND public_key = ?2;",
-            params![&radio_id[..], public_key, at_epoch_secs.max(0.0), now_clamp],
+            "UPDATE local_discovered_nodes SET last_heard_ms = MAX(last_heard_ms, ?3) WHERE radio_id = ?1 AND public_key = ?2;",
+            params![&radio_id[..], public_key, heard_ms],
         )?;
         if node_updated == 0 && public_key.len() == 32 {
             let mut pk_arr = [0u8; 32];
@@ -649,7 +703,7 @@ impl SqliteStore {
             if pending.is_some() {
                 drained_pk = Some(public_key.to_vec());
             }
-            insert_discovered_node_tx(&tx, &radio_id, &frame, heard_secs, pending)?;
+            insert_discovered_node_tx(&tx, &radio_id, &frame, heard_ms, pending)?;
             enforce_discovered_node_cap_tx(&tx, &radio_id)?;
         }
         tx.commit()?;
@@ -664,19 +718,52 @@ fn delete_contact_cascade_tx(
     tx: &Transaction<'_>,
     contact_id: &UuidBytes,
     include_recently_blocked: bool,
+    deleted_at_ms: i64,
 ) -> Result<(), StorageError> {
+    let messages = query_all(
+        tx,
+        "SELECT id, radio_id FROM messages WHERE contact_id = ?1;",
+        [&contact_id[..]],
+        |r| Ok((blob_uuid(r, 0)?, blob_uuid(r, 1)?)),
+    )?;
+    for (mid, rid) in &messages {
+        record_tombstone_tx(tx, SyncEntityKind::Messages, mid, Some(rid), deleted_at_ms)?;
+    }
     tx.execute(
         "DELETE FROM messages WHERE contact_id = ?1;",
         [&contact_id[..]],
     )?;
     if include_recently_blocked {
         tx.execute(
-            "DELETE FROM recently_blocked_messages WHERE contact_id = ?1;",
+            "DELETE FROM local_recently_blocked_messages WHERE contact_id = ?1;",
             [&contact_id[..]],
         )?;
         tx.execute(
-            "DELETE FROM watchlist_failures WHERE contact_id = ?1;",
+            "DELETE FROM local_watchlist_failures WHERE contact_id = ?1;",
             [&contact_id[..]],
+        )?;
+    }
+    Ok(())
+}
+
+fn reap_orphan_remote_snapshots_for_pk_tx(
+    tx: &Transaction<'_>,
+    public_key: &[u8],
+) -> Result<(), StorageError> {
+    if public_key.is_empty() {
+        return Ok(());
+    }
+    let still_referenced = query_exists(
+        tx,
+        "SELECT EXISTS(SELECT 1 FROM contacts WHERE public_key = ?1)
+             OR EXISTS(SELECT 1 FROM room_memberships WHERE public_key = ?1)
+             OR EXISTS(SELECT 1 FROM remote_admin_targets WHERE public_key = ?1);",
+        [public_key],
+    )?;
+    if !still_referenced {
+        tx.execute(
+            "DELETE FROM local_node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL;",
+            [public_key],
         )?;
     }
     Ok(())
@@ -686,37 +773,169 @@ pub(crate) fn mark_contact_read_tx(
     tx: &Transaction<'_>,
     contact_id: &UuidBytes,
 ) -> Result<usize, StorageError> {
-    let max_seq: Option<i64> = tx.query_row(
-        "SELECT MAX(admitted_seq) FROM messages WHERE contact_id = ?1 AND contact_id IS NOT NULL;",
+    let Some((cur_sort, cur_id)) = tx
+        .query_row(
+            "SELECT last_read_sort_date_ms, last_read_message_id FROM contacts WHERE id = ?1 LIMIT 1;",
+            [&contact_id[..]],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, opt_blob_uuid(r, 1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(0);
+    };
+    let newest: Option<(i64, UuidBytes)> = tx
+        .query_row(
+            "SELECT sort_date_ms, id FROM messages
+             WHERE contact_id = ?1 AND channel_id IS NULL
+             ORDER BY sort_date_ms DESC, id DESC
+             LIMIT 1;",
+            [&contact_id[..]],
+            |r| Ok((r.get(0)?, blob_uuid(r, 1)?)),
+        )
+        .optional()?;
+    let (next_sort, next_id) = advance_read_watermark(cur_sort, cur_id, newest);
+    tx.execute(
+        "UPDATE messages
+         SET mention_seen = 1
+         WHERE contact_id = ?1 AND channel_id IS NULL AND contains_self_mention = 1 AND mention_seen = 0;",
         [&contact_id[..]],
-        |r| r.get(0),
     )?;
     let changed = tx.execute(
         "UPDATE contacts
          SET unread_count = 0,
              unread_mention_count = 0,
              has_unread_reminder = 0,
-             last_read_watermark = CASE
-                 WHEN ?2 IS NULL THEN last_read_watermark
-                 WHEN last_read_watermark IS NULL THEN ?2
-                 ELSE MAX(last_read_watermark, ?2)
-             END
+             last_read_sort_date_ms = ?2,
+             last_read_message_id = ?3
          WHERE id = ?1;",
-        params![&contact_id[..], max_seq],
+        params![
+            &contact_id[..],
+            next_sort,
+            next_id.as_ref().map(|id| &id[..]),
+        ],
     )?;
     Ok(changed)
+}
+
+pub(crate) fn recompute_contact_conversation_stats_tx(
+    tx: &Transaction<'_>,
+    contact_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    let Some((is_blocked, wm_sort, wm_id)) = tx
+        .query_row(
+            "SELECT is_blocked, last_read_sort_date_ms, last_read_message_id
+             FROM contacts WHERE id = ?1 LIMIT 1;",
+            [&contact_id[..]],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? != 0,
+                    r.get::<_, Option<i64>>(1)?,
+                    opt_blob_uuid(r, 2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+
+    let mut last_message_date_ms: Option<i64> = None;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sort_date_ms, payload_kind, text
+             FROM messages
+             WHERE contact_id = ?1 AND channel_id IS NULL
+             ORDER BY sort_date_ms DESC, id DESC;",
+        )?;
+        let mut rows = stmt.query([&contact_id[..]])?;
+        while let Some(r) = rows.next()? {
+            let sort_ms: i64 = r.get(0)?;
+            let kind: String = r.get(1)?;
+            let text: String = r.get(2)?;
+            if kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, true) {
+                continue;
+            }
+            last_message_date_ms = Some(sort_ms);
+            break;
+        }
+    }
+
+    let mut unread_count = 0i64;
+    let mut unread_mention_count = 0i64;
+    if !is_blocked {
+        let mut tally = |rows: &mut rusqlite::Rows<'_>| -> Result<(), StorageError> {
+            while let Some(r) = rows.next()? {
+                let kind: String = r.get(0)?;
+                let text: String = r.get(1)?;
+                let self_mention: i64 = r.get(2)?;
+                let mention_seen: i64 = r.get(3)?;
+                if !(kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, true)) {
+                    unread_count += 1;
+                }
+                if self_mention != 0 && mention_seen == 0 {
+                    unread_mention_count += 1;
+                }
+            }
+            Ok(())
+        };
+        match (wm_sort, wm_id) {
+            (Some(ws), Some(wid)) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0
+                       AND (sort_date_ms > ?2 OR (sort_date_ms = ?2 AND id > ?3));",
+                )?;
+                let mut rows = stmt.query(params![&contact_id[..], ws, &wid[..]])?;
+                tally(&mut rows)?;
+            }
+            (Some(ws), None) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0
+                       AND sort_date_ms > ?2;",
+                )?;
+                let mut rows = stmt.query(params![&contact_id[..], ws])?;
+                tally(&mut rows)?;
+            }
+            (None, _) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0;",
+                )?;
+                let mut rows = stmt.query([&contact_id[..]])?;
+                tally(&mut rows)?;
+            }
+        }
+    }
+
+    tx.execute(
+        "UPDATE contacts
+         SET last_message_date_ms = ?2,
+             unread_count = ?3,
+             unread_mention_count = ?4
+         WHERE id = ?1;",
+        params![
+            &contact_id[..],
+            last_message_date_ms,
+            unread_count,
+            unread_mention_count,
+        ],
+    )?;
+    Ok(())
 }
 
 impl SqliteStore {
     pub fn update_contact_last_message(
         &self,
         contact_id: UuidBytes,
-        date: Option<f64>,
+        date_ms: Option<i64>,
     ) -> Result<(), StorageError> {
-        check_opt_finite(date, "last_message_date")?;
         let _ = self.exec_write(
-            "UPDATE contacts SET last_message_date = ?2 WHERE id = ?1;",
-            params![&contact_id[..], date],
+            "UPDATE contacts SET last_message_date_ms = ?2 WHERE id = ?1;",
+            params![&contact_id[..], date_ms],
         )?;
         Ok(())
     }
@@ -738,14 +957,16 @@ impl SqliteStore {
 
     pub fn clear_direct_conversation(&self, contact_id: UuidBytes) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
-            delete_contact_cascade_tx(tx, &contact_id, false)?;
+            let now_ms = wall_clock_now_ms();
+            delete_contact_cascade_tx(tx, &contact_id, false, now_ms)?;
             tx.execute(
                 "UPDATE contacts
                  SET unread_count = 0,
                      unread_mention_count = 0,
-                     last_read_watermark = NULL,
+                     last_read_sort_date_ms = NULL,
+                     last_read_message_id = NULL,
                      has_unread_reminder = 0,
-                     last_message_date = NULL
+                     last_message_date_ms = NULL
                  WHERE id = ?1;",
                 [&contact_id[..]],
             )?;
@@ -765,29 +986,33 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             let meta = query_opt(
                 tx,
-                "SELECT c.public_key, c.is_my_node, c.is_blocked, r.public_key
+                "SELECT c.radio_id, c.public_key, c.is_my_node, c.is_blocked, r.public_key
                  FROM contacts c
                  LEFT JOIN radios r ON r.radio_id = c.radio_id
                  WHERE c.id = ?1 LIMIT 1;",
                 [&id[..]],
                 |r| {
                     Ok((
-                        r.get::<_, Vec<u8>>(0)?,
-                        r.get::<_, bool>(1)?,
+                        blob_uuid(r, 0)?,
+                        r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, bool>(2)?,
-                        r.get::<_, Option<Vec<u8>>>(3)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 },
             )?;
-            let Some((pk, was_my_node, was_blocked, radio_pk)) = meta else {
+            let Some((radio_id, pk, was_my_node, was_blocked, radio_pk)) = meta else {
                 return Ok((false, false));
             };
             if is_virtual_local_cli_pk(&pk, radio_pk.as_deref()) {
                 return Err(StorageError::VirtualLocalCliNotAllowed);
             }
-            delete_contact_cascade_tx(tx, &id, true)?;
+            let now_ms = wall_clock_now_ms();
+            delete_contact_cascade_tx(tx, &id, true, now_ms)?;
             tx.execute("DELETE FROM contacts WHERE id = ?1;", [&id[..]])?;
+            record_tombstone_tx(tx, SyncEntityKind::Contacts, &id, Some(&radio_id), now_ms)?;
             reap_orphan_avatar_for_contact_tx(tx, &pk, &id)?;
+            reap_orphan_remote_snapshots_for_pk_tx(tx, &pk)?;
             Ok((was_my_node, was_blocked))
         })
     }
@@ -811,6 +1036,7 @@ impl SqliteStore {
             let vcontact_pk = radio_pk
                 .as_deref()
                 .and_then(mc1_codecs::zc_vcontact_public_key);
+            let now_ms = wall_clock_now_ms();
             let mut deleted_ids = Vec::new();
             let mut deleted_keys = BTreeSet::new();
             for pk in public_keys {
@@ -826,13 +1052,23 @@ impl SqliteStore {
                 else {
                     continue;
                 };
-                delete_contact_cascade_tx(tx, &contact_id, true)?;
+                delete_contact_cascade_tx(tx, &contact_id, true, now_ms)?;
                 tx.execute("DELETE FROM contacts WHERE id = ?1;", [&contact_id[..]])?;
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::Contacts,
+                    &contact_id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
                 deleted_ids.push(contact_id);
                 deleted_keys.insert(pk.clone());
             }
             if !deleted_ids.is_empty() {
                 reap_orphan_avatars_for_radio_tx(tx, &deleted_keys, &radio_id)?;
+                for pk in &deleted_keys {
+                    reap_orphan_remote_snapshots_for_pk_tx(tx, pk)?;
+                }
             }
             Ok(deleted_ids)
         })
@@ -843,11 +1079,17 @@ impl SqliteStore {
         contact_id: UuidBytes,
         is_pinned: bool,
     ) -> Result<(), StorageError> {
-        self.exec_write_checked(
-            "UPDATE contacts SET is_pinned = ?2 WHERE id = ?1;",
-            params![&contact_id[..], is_pinned],
-            StorageError::ContactNotFound,
-        )
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let changed = tx.execute(
+                "UPDATE contacts SET is_pinned = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&contact_id[..], is_pinned, now_ms],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::ContactNotFound);
+            }
+            mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &contact_id)
+        })
     }
 }
 
@@ -855,37 +1097,64 @@ pub(crate) fn normalized_avatar_data(data: Option<&[u8]>) -> Option<&[u8]> {
     data.filter(|bytes| !bytes.is_empty())
 }
 
-pub(crate) fn fetch_avatar_by_pk_conn(
+fn hydrate_contact_avatar_conn(
     conn: &Connection,
-    public_key: &[u8],
-) -> Result<Option<Vec<u8>>, StorageError> {
-    if public_key.is_empty() {
-        return Ok(None);
+    dto: &mut ContactDto,
+) -> Result<(), StorageError> {
+    if dto.public_key.is_empty() {
+        dto.avatar_image_data = None;
+        dto.avatar_sha256 = None;
+        dto.avatar_updated_at_ms = None;
+        dto.has_avatar = false;
+        return Ok(());
     }
-    let found: Option<Vec<u8>> = conn
+    let row: Option<([u8; 32], i64, Vec<u8>)> = conn
         .query_row(
-            "SELECT image_data FROM contact_avatars WHERE public_key = ?1 LIMIT 1;",
-            [public_key],
-            |r| r.get(0),
+            "SELECT image_sha256, updated_at_ms, image_data FROM contact_avatars WHERE public_key = ?1 LIMIT 1;",
+            [dto.public_key.as_slice()],
+            |r| Ok((blob_sha256(r, 0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(found.filter(|v| !v.is_empty()))
+    if let Some((sha, updated_at_ms, data)) = row
+        && !data.is_empty()
+    {
+        dto.avatar_image_data = Some(data);
+        dto.avatar_sha256 = Some(sha);
+        dto.avatar_updated_at_ms = Some(updated_at_ms);
+        dto.has_avatar = true;
+    } else {
+        dto.avatar_image_data = None;
+        dto.avatar_sha256 = None;
+        dto.avatar_updated_at_ms = None;
+        dto.has_avatar = false;
+    }
+    Ok(())
 }
 
 pub(crate) fn upsert_contact_avatar_tx(
     tx: &Transaction<'_>,
     public_key: &[u8],
     image_data: &[u8],
-    updated_at: f64,
+    updated_at_ms: i64,
 ) -> Result<(), StorageError> {
-    if public_key.is_empty() || image_data.is_empty() {
+    if public_key.len() != 32 || image_data.is_empty() {
         return Ok(());
     }
-    tx.execute(
-        "INSERT OR REPLACE INTO contact_avatars (public_key, image_data, updated_at)
-         VALUES (?1, ?2, ?3);",
-        params![public_key, image_data, updated_at],
+    let image_sha256 = sha256_bytes(image_data);
+    let changed = tx.execute(
+        "INSERT INTO contact_avatars (public_key, image_sha256, updated_at_ms, image_data)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(public_key) DO UPDATE SET
+             image_sha256 = excluded.image_sha256,
+             updated_at_ms = excluded.updated_at_ms,
+             image_data = excluded.image_data
+         WHERE excluded.updated_at_ms >= contact_avatars.updated_at_ms;",
+        params![public_key, &image_sha256[..], updated_at_ms, image_data],
     )?;
+    if changed > 0 {
+        clear_tombstone_tx(tx, SyncEntityKind::ContactAvatars, public_key)?;
+        mark_sync_dirty_tx(tx, SyncEntityKind::ContactAvatars, public_key)?;
+    }
     Ok(())
 }
 
@@ -930,12 +1199,12 @@ pub(crate) fn reap_orphan_avatars_for_radio_tx(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactAvatarRow {
     pub public_key: Vec<u8>,
+    pub image_sha256: [u8; 32],
     pub image_data: Vec<u8>,
-    pub updated_at: f64,
+    pub updated_at_ms: i64,
 }
 
 impl SqliteStore {
@@ -957,18 +1226,30 @@ impl SqliteStore {
             let mut out = Vec::new();
             for chunk in unique_pks.chunks(CHUNK_BIND_LIMIT) {
                 let sql = format!(
-                    "SELECT public_key, updated_at, image_data FROM contact_avatars WHERE public_key IN ({});",
+                    "SELECT public_key, image_sha256, updated_at_ms, image_data FROM contact_avatars WHERE public_key IN ({});",
                     sql_placeholders(chunk.len(), 1)
                 );
                 let values: Vec<Value> = chunk.iter().map(|pk| Value::Blob(pk.to_vec())).collect();
-                for (public_key, updated_at, image_data) in query_all(
+                for (public_key, image_sha256, updated_at_ms, image_data) in query_all(
                     conn,
                     &sql,
                     rusqlite::params_from_iter(values),
-                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, f64>(1)?, r.get::<_, Vec<u8>>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            blob_sha256(r, 1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, Vec<u8>>(3)?,
+                        ))
+                    },
                 )? {
                     if !image_data.is_empty() {
-                        out.push(ContactAvatarRow { public_key, image_data, updated_at });
+                        out.push(ContactAvatarRow {
+                            public_key,
+                            image_sha256,
+                            image_data,
+                            updated_at_ms,
+                        });
                     }
                 }
             }
@@ -980,23 +1261,31 @@ impl SqliteStore {
         &self,
         contact_id: UuidBytes,
         image_data: Option<&[u8]>,
-        updated_at: f64,
+        updated_at_ms: i64,
     ) -> Result<ContactDto, StorageError> {
         self.with_write_tx(|tx| {
             let mut contact = contact_or_not_found!(tx, contact_id)?;
             if let Some(bytes) = normalized_avatar_data(image_data) {
-                upsert_contact_avatar_tx(tx, &contact.public_key, bytes, updated_at)?;
-                contact.avatar_image_data = Some(bytes.to_vec());
-                contact.has_avatar = true;
-                contact.avatar_updated_at = Some(updated_at);
+                upsert_contact_avatar_tx(tx, &contact.public_key, bytes, updated_at_ms)?;
+                hydrate_contact_avatar_conn(tx, &mut contact)?;
             } else if !contact.public_key.is_empty() {
-                tx.execute(
+                let deleted = tx.execute(
                     "DELETE FROM contact_avatars WHERE public_key = ?1;",
                     [contact.public_key.as_slice()],
                 )?;
+                if deleted > 0 {
+                    record_tombstone_tx(
+                        tx,
+                        SyncEntityKind::ContactAvatars,
+                        &contact.public_key,
+                        None,
+                        updated_at_ms,
+                    )?;
+                }
                 contact.avatar_image_data = None;
+                contact.avatar_sha256 = None;
+                contact.avatar_updated_at_ms = None;
                 contact.has_avatar = false;
-                contact.avatar_updated_at = None;
             }
             Ok(contact)
         })
@@ -1106,13 +1395,14 @@ fn contact_last_heard(contact: &ContactDto) -> Option<f64> {
         .last_heard_timestamp
         .unwrap_or(0)
         .max(contact.last_advert_timestamp)
-        .max(contact.last_modified);
+        .max(contact.rf_last_modified_secs);
     (ts > 0).then(|| f64::from(ts))
 }
 
 fn discovered_last_heard(node: &DiscoveredNodeDto) -> Option<f64> {
-    let heard = node.last_heard.max(f64::from(node.last_advert_timestamp));
-    (heard > 0.0 && heard.is_finite()).then_some(heard)
+    let adv_ms = i64::from(node.last_advert_timestamp) * 1_000;
+    let heard_ms = node.last_heard_ms.max(adv_ms);
+    (heard_ms > 0).then(|| ms_to_secs_f64(heard_ms))
 }
 
 fn freshest_coordinate(
@@ -1129,13 +1419,13 @@ fn freshest_coordinate(
             } else if contact.last_advert_timestamp > discovered.last_advert_timestamp {
                 Some(c)
             } else {
-                let contact_heard = f64::from(
+                let contact_heard_ms = i64::from(
                     contact
                         .last_heard_timestamp
                         .unwrap_or(0)
-                        .max(contact.last_modified),
-                );
-                if discovered.last_heard > contact_heard {
+                        .max(contact.rf_last_modified_secs),
+                ) * 1_000;
+                if discovered.last_heard_ms > contact_heard_ms {
                     Some(d)
                 } else {
                     Some(c)
@@ -1362,7 +1652,7 @@ impl SqliteStore {
                 map_contact_with_radio_pk_row,
             )?;
             let discovered_sql = format!(
-                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1;"
+                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes WHERE radio_id = ?1;"
             );
             let discovered = query_all(
                 tx,
@@ -1405,7 +1695,7 @@ impl SqliteStore {
                 map_contact_with_radio_pk_row,
             )?;
             let discovered_sql = format!(
-                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;"
+                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;"
             );
             let discovered = query_opt(
                 tx,
@@ -1444,7 +1734,7 @@ impl SqliteStore {
                      WHERE c.radio_id = ?1 AND c.public_key >= ?2 AND c.public_key < ?3;"
                 );
                 let d_sql = format!(
-                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes
+                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes
                      WHERE radio_id = ?1 AND public_key >= ?2 AND public_key < ?3;"
                 );
                 (
@@ -1467,7 +1757,7 @@ impl SqliteStore {
                      WHERE c.radio_id = ?1 AND c.public_key >= ?2;"
                 );
                 let d_sql = format!(
-                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes
+                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM local_discovered_nodes
                      WHERE radio_id = ?1 AND public_key >= ?2;"
                 );
                 (

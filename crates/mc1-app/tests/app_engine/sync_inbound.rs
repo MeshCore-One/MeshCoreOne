@@ -319,12 +319,12 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
     let pub_ch_id = store.fetch_channel_by_index(rid, 0).unwrap().unwrap().id;
     let pkt = test_encrypt_group_data(&secret, MCO_IMAGE_APP_DATA_TYPE, &dg);
     let pt = i64::from(PayloadType::GroupData.as_byte());
-    let save_rx = |id: UuidBytes, path: Vec<u8>, ts: f64| {
+    let save_rx = |id: UuidBytes, path: Vec<u8>, ts_ms: i64| {
         store
             .save_rx_log_entry(RxLogEntryDto {
                 id,
                 radio_id: rid,
-                received_at: ts,
+                received_at_ms: ts_ms,
                 snr: Some(5.0),
                 rssi: Some(-80),
                 route_type: i64::from(RouteType::Flood as u8),
@@ -356,7 +356,11 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
             })
             .unwrap();
     };
-    save_rx(seed_uuid(6101), vec![0xAA], f64::from(FIXED_EPOCH + 11));
+    save_rx(
+        seed_uuid(6101),
+        vec![0xAA],
+        i64::from(FIXED_EPOCH + 11) * 1_000,
+    );
     let fx2 = rx(&mut engine, g, frame.clone(), clock(3_000, 12));
     assert!(!committed(&fx2));
     assert_eq!(
@@ -367,7 +371,7 @@ fn repeated_channel_datagram_within_dedup_window_still_harvests_paths() {
     save_rx(
         seed_uuid(6102),
         vec![0xBB, 0xCC],
-        f64::from(FIXED_EPOCH + 13),
+        i64::from(FIXED_EPOCH + 13) * 1_000,
     );
     let fx3 = rx(&mut engine, g, frame, clock(5_000, 14));
     assert!(!committed(&fx3));
@@ -581,7 +585,11 @@ fn duplicate_mco_image_and_clockless_mesh_seq_return_duplicate_harvest_paths_and
 
 #[test]
 fn inbound_messages_use_received_status_and_normalized_channel_sender_matching() {
+    use mc1_codecs::reactions::compute_mco_reaction_hash;
     use mc1_store::backup::dto::{BlockedChannelSenderDto, MessageStatus, RoomMessageStatus};
+    use mc1_store::codec::uuid_v5::{
+        derive_message_id, derive_reaction_id, derive_room_message_id,
+    };
 
     let mut fx = setup();
     let radio_id = fx.engine.active().unwrap().radio_id().unwrap().0;
@@ -592,7 +600,6 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         .unwrap()
         .id;
 
-    // Inbound DM gets MessageStatus::Received and positive admitted_seq.
     let alice_pfx: [u8; 6] = fx
         .store
         .fetch_contact_without_avatar_by_id(fx.alice_id)
@@ -607,7 +614,15 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         contact_message_frame(alice_pfx, 0, 0x00, FIXED_EPOCH + 100, None, "hello dm"),
         clock(200, 100),
     );
-    assert!(committed(&fx_dm));
+    let dm_event_id = fx_dm
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .unwrap();
     let dm = fx
         .store
         .fetch_dm_message_window(radio_id, fx.alice_id, None, 10)
@@ -617,15 +632,27 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         .unwrap();
     assert_eq!(dm.status, MessageStatus::Received);
     assert!(dm.admitted_seq > 0);
+    assert_eq!(dm_event_id, dm.id);
+    assert_eq!(
+        dm.id,
+        derive_message_id(&radio_id, dm.deduplication_key.as_deref().unwrap())
+    );
 
-    // Inbound channel message gets MessageStatus::Received; case-different own-name does not self-mention.
     let fx_own = rx(
         &mut fx.engine,
         fx.g,
         channel_message_frame(1, 0, 0, FIXED_EPOCH + 101, "  RADIO : ping @[Radio]"),
         clock(210, 101),
     );
-    assert!(committed(&fx_own));
+    let ch_event_id = fx_own
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .unwrap();
     let ch_msg = fx
         .store
         .fetch_channel_message_window(radio_id, ch_id, None, 10)
@@ -636,14 +663,18 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
     assert_eq!(ch_msg.status, MessageStatus::Received);
     assert!(ch_msg.admitted_seq > dm.admitted_seq);
     assert!(!ch_msg.contains_self_mention);
+    assert_eq!(ch_event_id, ch_msg.id);
+    assert_eq!(
+        ch_msg.id,
+        derive_message_id(&radio_id, ch_msg.deduplication_key.as_deref().unwrap())
+    );
 
-    // Blocked channel sender matches case- and whitespace-insensitively via ChannelSenderDisplayName.
     fx.store
         .save_blocked_channel_sender(&BlockedChannelSenderDto {
             id: seed_uuid(9191),
             radio_id,
             name: "SpamBot".into(),
-            date_blocked: f64::from(FIXED_EPOCH),
+            blocked_at_ms: i64::from(FIXED_EPOCH) * 1_000,
         })
         .unwrap();
     let _ = fx
@@ -658,10 +689,9 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
     );
     assert!(!committed(&fx_blocked));
 
-    // Inbound room message from another author gets RoomMessageStatus::Received.
     let room_pfx: [u8; 6] = fx.room_pk[..6].try_into().unwrap();
     let other_author: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD];
-    let _ = rx(
+    let fx_room = rx(
         &mut fx.engine,
         fx.g,
         contact_message_frame(
@@ -674,6 +704,15 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         ),
         clock(230, 104),
     );
+    let room_event_id = fx_room
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::RoomMessageCommitted { message_id, .. }) => {
+                Some(*message_id)
+            }
+            _ => None,
+        })
+        .unwrap();
     let room_msg = fx
         .store
         .fetch_room_messages_for_radio(radio_id, fx.room_id, Some(10), None)
@@ -682,6 +721,55 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         .unwrap();
     assert_eq!(room_msg.status, RoomMessageStatus::Received);
     assert!(room_msg.admitted_seq > ch_msg.admitted_seq);
+    assert_eq!(room_event_id, room_msg.id);
+    assert_eq!(
+        room_msg.id,
+        derive_room_message_id(&fx.room_id, &room_msg.deduplication_key)
+    );
+
+    let delayed_ts = FIXED_EPOCH + 106;
+    let mco_wire = format!(
+        "r:{}:00",
+        compute_mco_reaction_hash(delayed_ts, None, "delayed mco")
+    );
+    let fx_early_mco = rx(
+        &mut fx.engine,
+        fx.g,
+        contact_message_frame(alice_pfx, 0, 0x00, FIXED_EPOCH + 105, None, &mco_wire),
+        clock(240, 105),
+    );
+    assert!(!fx_early_mco.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(mc1_app::PushEvent::ReactionCommitted { .. })
+    )));
+    let fx_delayed_dm = rx(
+        &mut fx.engine,
+        fx.g,
+        contact_message_frame(alice_pfx, 0, 0x00, delayed_ts, None, "delayed mco"),
+        clock(250, 106),
+    );
+    let delayed_dm_id = fx_delayed_dm
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(fx_delayed_dm.iter().any(|e| matches!(
+        e,
+        EngineEffect::Push(mc1_app::PushEvent::ReactionCommitted {
+            message_id,
+            ..
+        }) if *message_id == delayed_dm_id
+    )));
+    let rxns = fx.store.fetch_reactions(delayed_dm_id, 10).unwrap();
+    assert_eq!(rxns.len(), 1);
+    assert_eq!(
+        rxns[0].id,
+        derive_reaction_id(&delayed_dm_id, "Alice", &rxns[0].emoji)
+    );
 }
 
 #[test]
@@ -721,7 +809,13 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
     store.set_channel_read_state(ch_id, false).unwrap();
     let before = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert!(before.has_unread_reminder);
-    assert_eq!(before.last_read_watermark, None);
+    assert_eq!(
+        store
+            .resolve_legacy_channel_read_watermark(&before)
+            .unwrap(),
+        None
+    );
+    assert_eq!(before.last_read_message_id, None);
     assert_eq!(before.unread_count, 0);
 
     let _ = engine
@@ -749,7 +843,13 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
         .unwrap();
     assert!(txt_msg.contains_self_mention);
     let after_txt = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
-    assert_eq!(after_txt.last_read_watermark, Some(txt_msg.admitted_seq));
+    assert_eq!(
+        store
+            .resolve_legacy_channel_read_watermark(&after_txt)
+            .unwrap(),
+        Some(txt_msg.admitted_seq)
+    );
+    assert_eq!(after_txt.last_read_message_id, Some(txt_msg.id));
     assert!(!after_txt.has_unread_reminder);
     assert_eq!(after_txt.unread_count, 0);
     assert_eq!(after_txt.unread_mention_count, 0);
@@ -783,7 +883,13 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
     let dg_msg = store.fetch_message(dg_id).unwrap().unwrap();
     assert!(dg_msg.admitted_seq > txt_msg.admitted_seq);
     let after_dg = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
-    assert_eq!(after_dg.last_read_watermark, Some(dg_msg.admitted_seq));
+    assert_eq!(
+        store
+            .resolve_legacy_channel_read_watermark(&after_dg)
+            .unwrap(),
+        Some(dg_msg.admitted_seq)
+    );
+    assert_eq!(after_dg.last_read_message_id, Some(dg_msg.id));
     assert!(!after_dg.has_unread_reminder);
     assert_eq!(after_dg.unread_count, 0);
     assert_eq!(after_dg.unread_mention_count, 0);
@@ -817,7 +923,13 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
     let unread_msg = store.fetch_message(unread_id).unwrap().unwrap();
     assert!(unread_msg.admitted_seq > dg_msg.admitted_seq);
     let after_unread = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
-    assert_eq!(after_unread.last_read_watermark, Some(dg_msg.admitted_seq));
+    assert_eq!(
+        store
+            .resolve_legacy_channel_read_watermark(&after_unread)
+            .unwrap(),
+        Some(dg_msg.admitted_seq)
+    );
+    assert_eq!(after_unread.last_read_message_id, Some(dg_msg.id));
     assert_eq!(after_unread.unread_count, 1);
     assert_eq!(after_unread.unread_mention_count, 1);
 
@@ -852,8 +964,8 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
         channel_id: Some(peer_ch_id),
         text: "Carol: from backup".into(),
         timestamp: FIXED_EPOCH + 40,
-        created_at: f64::from(FIXED_EPOCH + 40),
-        sort_date: f64::from(FIXED_EPOCH + 40),
+        created_at_ms: i64::from(FIXED_EPOCH + 40) * 1_000,
+        sort_date_ms: i64::from(FIXED_EPOCH + 40) * 1_000,
         direction: MESSAGE_DIRECTION_INCOMING,
         status: MessageStatus::Received,
         text_type: 0,
@@ -888,8 +1000,10 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
         transport_raw_value: Some(0),
         payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
         media_blob: None,
+        media_sha256: None,
         has_wire_send_time: true,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
     assert_eq!(
         peer_store
@@ -918,7 +1032,9 @@ fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_sur
     let after_merge = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     let dg_after_merge = store.fetch_message(dg_id).unwrap().unwrap();
     assert_eq!(
-        after_merge.last_read_watermark,
+        store
+            .resolve_legacy_channel_read_watermark(&after_merge)
+            .unwrap(),
         Some(dg_after_merge.admitted_seq)
     );
     assert_eq!(after_merge.unread_count, 2);

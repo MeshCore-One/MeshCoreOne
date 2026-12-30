@@ -3,32 +3,37 @@ use crate::channel_slots::{
     ChannelBatchSyncPlan, ChannelKind, ChannelSlotUpsert, FloodScope, PersistedChannelSlot,
     RadioChannelSlotBinding, canonical_channel_secret,
 };
-use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
-use crate::db::{SqliteStore, query_all, query_opt};
+use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v5::derive_channel_id;
+use crate::db::{SqliteStore, SyncEntityKind, opt_blob_uuid, query_all, query_opt};
 use crate::error::StorageError;
+use crate::store::blob_uuid;
 use crate::store::diagnostics::DECRYPT_STATUS_NO_MATCHING_KEY;
-use crate::store::{blob_uuid, check_finite, check_opt_finite};
+use crate::store::sync_meta::{
+    clear_tombstone_tx, mark_sync_dirty_tx, record_tombstone_tx, wall_clock_now_ms,
+};
 use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::ChannelSecret;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-pub(crate) const CHANNEL_STAGE_COLS: &str = "id, radio_id, name, secret, canonical_secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope";
+pub(crate) const CHANNEL_STAGE_COLS: &str = "id, radio_id, name, secret, canonical_secret, kind, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope";
 
-pub(crate) const CHANNEL_EXPORT_SELECT_COLS: &str = "id, radio_id, name, secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, last_read_watermark, has_unread_reminder, NULL";
+pub(crate) const CHANNEL_EXPORT_SELECT_COLS: &str = "id, radio_id, name, secret, kind, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder, NULL";
 
-const CHANNEL_JOIN_SELECT_COLS: &str = "c.id, c.radio_id, c.name, c.secret, c.kind, c.is_enabled, c.last_message_date, c.unread_count, c.unread_mention_count, c.notification_level, c.is_pinned, c.flood_scope, c.last_read_watermark, c.has_unread_reminder, MIN(rcs.slot_index)";
+const CHANNEL_JOIN_SELECT_COLS: &str = "c.id, c.radio_id, c.name, c.secret, c.kind, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.notification_level, c.is_pinned, c.flood_scope, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, MIN(rcs.slot_index)";
 
 pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
     let kind_raw: String = row.get(4)?;
     let kind = ChannelKind::from_sql_str(&kind_raw)?;
-    let scope_raw: String = row.get(11)?;
+    let scope_raw: String = row.get(10)?;
     let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
-    let slot_index: Option<u8> = row.get(14)?;
+    let slot_index: Option<u8> = row.get(15)?;
     crate::db::row_dto!(row => ChannelDto {
         id: u 0, radio_id: u 1, name: g 2, secret: g 3, kind = kind,
-        is_enabled: g 5, last_message_date: g 6, unread_count: g 7, unread_mention_count: g 8,
-        notification_level: g 9, is_pinned: g 10, flood_scope = flood_scope,
-        last_read_watermark: g 12, has_unread_reminder: g 13,
+        last_message_date_ms: g 5, unread_count: g 6, unread_mention_count: g 7,
+        notification_level: g 8, is_pinned: g 9, flood_scope = flood_scope,
+        user_updated_at_ms: g 11, last_read_sort_date_ms: g 12,
+        last_read_message_id: ou 13, has_unread_reminder: g 14,
         slot_index = slot_index,
     })
 }
@@ -38,6 +43,16 @@ pub(crate) fn delete_messages_for_channel_tx(
     radio_id: &UuidBytes,
     channel_id: &UuidBytes,
 ) -> Result<(), StorageError> {
+    let now_ms = wall_clock_now_ms();
+    let msg_ids = query_all(
+        tx,
+        "SELECT id FROM messages WHERE channel_id = ?1 AND radio_id = ?2;",
+        params![&channel_id[..], &radio_id[..]],
+        |r| Ok(blob_uuid(r, 0)?),
+    )?;
+    for mid in &msg_ids {
+        record_tombstone_tx(tx, SyncEntityKind::Messages, mid, Some(radio_id), now_ms)?;
+    }
     tx.execute(
         "DELETE FROM messages WHERE channel_id = ?1 AND radio_id = ?2;",
         params![&channel_id[..], &radio_id[..]],
@@ -76,7 +91,7 @@ impl SqliteStore {
              ORDER BY
                  CASE WHEN MIN(rcs.slot_index) IS NULL THEN 1 ELSE 0 END ASC,
                  MIN(rcs.slot_index) ASC,
-                 c.last_message_date DESC,
+                 c.last_message_date_ms DESC,
                  c.name ASC,
                  c.id ASC;"
         );
@@ -217,21 +232,20 @@ fn upsert_channel_by_secret_tx(
 ) -> Result<UuidBytes, StorageError> {
     let canon = canonical_channel_secret(secret);
     let kind = ChannelKind::classify(name, canon);
-    let new_id = new_uuid_v4()?;
+    let derived_id = derive_channel_id(radio_id, canon);
     let resolved_id: UuidBytes = tx.query_row(
         "INSERT INTO channels (
             id, radio_id, name, secret, canonical_secret, kind,
-            is_enabled, last_message_date, unread_count, unread_mention_count,
-            notification_level, is_pinned, flood_scope
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, NULL, 0, 0, ?7, 0, 'inherit')
+            last_message_date_ms, unread_count, unread_mention_count,
+            notification_level, is_pinned, flood_scope, user_updated_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0, 0, ?7, 0, 'inherit', 0)
         ON CONFLICT(radio_id, canonical_secret) DO UPDATE SET
             name = excluded.name,
             secret = excluded.secret,
-            kind = excluded.kind,
-            is_enabled = 1
+            kind = excluded.kind
         RETURNING id;",
         params![
-            &new_id[..],
+            &derived_id[..],
             &radio_id[..],
             name,
             canon,
@@ -241,6 +255,8 @@ fn upsert_channel_by_secret_tx(
         ],
         |r| blob_uuid(r, 0),
     )?;
+    clear_tombstone_tx(tx, SyncEntityKind::Channels, &resolved_id)?;
+    mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &resolved_id)?;
     Ok(resolved_id)
 }
 
@@ -250,11 +266,14 @@ fn bind_radio_channel_slot_tx(
     slot_index: u8,
     channel_id: &UuidBytes,
 ) -> Result<(), StorageError> {
+    let now_ms = wall_clock_now_ms();
     tx.execute(
-        "INSERT INTO radio_channel_slots (radio_id, slot_index, channel_id)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(radio_id, slot_index) DO UPDATE SET channel_id = excluded.channel_id;",
-        params![&radio_id[..], slot_index, &channel_id[..]],
+        "INSERT INTO radio_channel_slots (radio_id, slot_index, channel_id, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(radio_id, slot_index) DO UPDATE SET
+             channel_id = excluded.channel_id,
+             updated_at_ms = MAX(radio_channel_slots.updated_at_ms, excluded.updated_at_ms);",
+        params![&radio_id[..], slot_index, &channel_id[..], now_ms],
     )?;
     Ok(())
 }
@@ -307,10 +326,12 @@ impl SqliteStore {
                             let kind = ChannelKind::classify(name, canon);
                             tx.execute(
                                 "UPDATE channels
-                                 SET name = ?2, canonical_secret = COALESCE(canonical_secret, ?3), kind = ?4, is_enabled = 1
+                                 SET name = ?2, canonical_secret = COALESCE(canonical_secret, ?3), kind = ?4
                                  WHERE id = ?1 AND radio_id = ?5;",
                                 params![&id.0[..], name, canon, kind.as_sql_str(), &radio_id[..]],
                             )?;
+                            clear_tombstone_tx(tx, SyncEntityKind::Channels, &id.0)?;
+                            mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &id.0)?;
                             bind_radio_channel_slot_tx(tx, &radio_id, slot.0, &id.0)?;
                         }
                     }
@@ -348,17 +369,17 @@ impl UnassignedChannelFrame {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnassignedChannelMessage {
     pub radio_id: UuidBytes,
     pub slot_index: u8,
     pub arrival_seq: i64,
-    pub received_at: f64,
+    pub received_at_ms: i64,
     pub frame: UnassignedChannelFrame,
 }
 
-const UNASSIGNED_CHANNEL_SELECT_SQL: &str = "SELECT radio_id, slot_index, arrival_seq, frame_kind, txt_type, data_type, text, payload_bytes, path_len, snr_quarter_db, sender_timestamp, received_at
-     FROM unassigned_channel_messages
+const UNASSIGNED_CHANNEL_SELECT_SQL: &str = "SELECT radio_id, slot_index, arrival_seq, frame_kind, txt_type, data_type, text, payload_bytes, path_len, snr_quarter_db, sender_timestamp, received_at_ms
+     FROM local_unassigned_channel_messages
      WHERE radio_id = ?1 AND slot_index = ?2
      ORDER BY arrival_seq ASC;";
 
@@ -401,7 +422,7 @@ fn map_unassigned_channel_message_row(
         radio_id: blob_uuid(row, 0)?,
         slot_index: row.get(1)?,
         arrival_seq: row.get(2)?,
-        received_at: row.get(11)?,
+        received_at_ms: row.get(11)?,
         frame,
     })
 }
@@ -411,14 +432,13 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
         slot_index: u8,
-        received_at: f64,
+        received_at_ms: i64,
         frame: &UnassignedChannelFrame,
     ) -> Result<i64, StorageError> {
-        check_finite(received_at, "received_at")?;
         self.with_write_tx(|tx| {
             let next_seq: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(arrival_seq), 0) + 1
-                 FROM unassigned_channel_messages
+                 FROM local_unassigned_channel_messages
                  WHERE radio_id = ?1 AND slot_index = ?2;",
                 params![&radio_id[..], slot_index],
                 |r| r.get(0),
@@ -432,10 +452,10 @@ impl SqliteStore {
                     sender_timestamp,
                 } => {
                     tx.execute(
-                        "INSERT INTO unassigned_channel_messages (
+                        "INSERT INTO local_unassigned_channel_messages (
                             radio_id, slot_index, arrival_seq, frame_kind,
                             txt_type, data_type, text, payload_bytes,
-                            path_len, snr_quarter_db, sender_timestamp, received_at
+                            path_len, snr_quarter_db, sender_timestamp, received_at_ms
                         ) VALUES (?1, ?2, ?3, 'text', ?4, NULL, ?5, NULL, ?6, ?7, ?8, ?9);",
                         params![
                             &radio_id[..],
@@ -446,7 +466,7 @@ impl SqliteStore {
                             path_len,
                             snr_quarter_db,
                             sender_timestamp,
-                            received_at,
+                            received_at_ms,
                         ],
                     )?;
                 }
@@ -457,10 +477,10 @@ impl SqliteStore {
                     snr_quarter_db,
                 } => {
                     tx.execute(
-                        "INSERT INTO unassigned_channel_messages (
+                        "INSERT INTO local_unassigned_channel_messages (
                             radio_id, slot_index, arrival_seq, frame_kind,
                             txt_type, data_type, text, payload_bytes,
-                            path_len, snr_quarter_db, sender_timestamp, received_at
+                            path_len, snr_quarter_db, sender_timestamp, received_at_ms
                         ) VALUES (?1, ?2, ?3, 'group_data', NULL, ?4, NULL, ?5, ?6, ?7, NULL, ?8);",
                         params![
                             &radio_id[..],
@@ -470,7 +490,7 @@ impl SqliteStore {
                             payload_bytes,
                             path_len,
                             snr_quarter_db,
-                            received_at,
+                            received_at_ms,
                         ],
                     )?;
                 }
@@ -508,7 +528,7 @@ impl SqliteStore {
             )?;
             if !rows.is_empty() {
                 tx.execute(
-                    "DELETE FROM unassigned_channel_messages
+                    "DELETE FROM local_unassigned_channel_messages
                      WHERE radio_id = ?1 AND slot_index = ?2;",
                     params![&radio_id[..], slot_index],
                 )?;
@@ -523,7 +543,7 @@ impl SqliteStore {
         slot_index: u8,
     ) -> Result<usize, StorageError> {
         self.exec_write(
-            "DELETE FROM unassigned_channel_messages WHERE radio_id = ?1 AND slot_index = ?2;",
+            "DELETE FROM local_unassigned_channel_messages WHERE radio_id = ?1 AND slot_index = ?2;",
             params![&radio_id[..], slot_index],
         )
     }
@@ -536,7 +556,7 @@ impl SqliteStore {
             query_all(
                 conn,
                 "SELECT DISTINCT slot_index
-                 FROM unassigned_channel_messages
+                 FROM local_unassigned_channel_messages
                  WHERE radio_id = ?1
                  ORDER BY slot_index ASC;",
                 [&radio_id[..]],
@@ -549,14 +569,33 @@ impl SqliteStore {
 impl SqliteStore {
     pub fn delete_channel(&self, channel_id: UuidBytes) -> Result<bool, StorageError> {
         self.with_write_tx(|tx| {
-            tx.execute(
-                "DELETE FROM recently_blocked_messages
-                 WHERE conversation_id = ?1
-                   AND radio_id = (SELECT radio_id FROM channels WHERE id = ?1);",
+            let Some(radio_id) = tx
+                .query_row(
+                    "SELECT radio_id FROM channels WHERE id = ?1 LIMIT 1;",
+                    [&channel_id[..]],
+                    |r| blob_uuid(r, 0),
+                )
+                .optional()?
+            else {
+                return Ok(false);
+            };
+            let now_ms = wall_clock_now_ms();
+            let msg_ids = query_all(
+                tx,
+                "SELECT id FROM messages WHERE channel_id = ?1;",
                 [&channel_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?;
+            for mid in &msg_ids {
+                record_tombstone_tx(tx, SyncEntityKind::Messages, mid, Some(&radio_id), now_ms)?;
+            }
+            tx.execute(
+                "DELETE FROM local_recently_blocked_messages
+                 WHERE conversation_id = ?1 AND radio_id = ?2;",
+                params![&channel_id[..], &radio_id[..]],
             )?;
             tx.execute(
-                "UPDATE rx_log_entries
+                "UPDATE local_rx_log_entries
                  SET channel_id = NULL,
                      channel_name = NULL,
                      sender_timestamp = NULL,
@@ -568,6 +607,15 @@ impl SqliteStore {
                 params![&channel_id[..], DECRYPT_STATUS_NO_MATCHING_KEY],
             )?;
             let deleted = tx.execute("DELETE FROM channels WHERE id = ?1;", [&channel_id[..]])?;
+            if deleted > 0 {
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::Channels,
+                    &channel_id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
+            }
             Ok(deleted > 0)
         })
     }
@@ -583,9 +631,10 @@ impl SqliteStore {
                 "UPDATE channels
                  SET unread_count = 0,
                      unread_mention_count = 0,
-                     last_read_watermark = NULL,
+                     last_read_sort_date_ms = NULL,
+                     last_read_message_id = NULL,
                      has_unread_reminder = 0,
-                     last_message_date = NULL
+                     last_message_date_ms = NULL
                  WHERE id = ?1 AND radio_id = ?2;",
                 params![&channel_id[..], &radio_id[..]],
             )?;
@@ -596,12 +645,11 @@ impl SqliteStore {
     pub fn update_channel_last_message(
         &self,
         channel_id: UuidBytes,
-        date: Option<f64>,
+        date_ms: Option<i64>,
     ) -> Result<(), StorageError> {
-        check_opt_finite(date, "last_message_date")?;
         let _ = self.exec_write(
-            "UPDATE channels SET last_message_date = ?2 WHERE id = ?1;",
-            params![&channel_id[..], date],
+            "UPDATE channels SET last_message_date_ms = ?2 WHERE id = ?1;",
+            params![&channel_id[..], date_ms],
         )?;
         Ok(())
     }
@@ -621,11 +669,17 @@ impl SqliteStore {
         if level > NOTIFICATION_LEVEL_ALL {
             return Err(StorageError::InvalidData("invalid notification level"));
         }
-        self.exec_write_checked(
-            "UPDATE channels SET notification_level = ?2 WHERE id = ?1;",
-            params![&channel_id[..], level],
-            StorageError::ChannelNotFound,
-        )
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let changed = tx.execute(
+                "UPDATE channels SET notification_level = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&channel_id[..], level, now_ms],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::ChannelNotFound);
+            }
+            mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &channel_id)
+        })
     }
 
     pub fn set_channel_pinned(
@@ -633,11 +687,17 @@ impl SqliteStore {
         channel_id: UuidBytes,
         is_pinned: bool,
     ) -> Result<(), StorageError> {
-        self.exec_write_checked(
-            "UPDATE channels SET is_pinned = ?2 WHERE id = ?1;",
-            params![&channel_id[..], is_pinned],
-            StorageError::ChannelNotFound,
-        )
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let changed = tx.execute(
+                "UPDATE channels SET is_pinned = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&channel_id[..], is_pinned, now_ms],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::ChannelNotFound);
+            }
+            mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &channel_id)
+        })
     }
 
     pub fn set_channel_flood_scope(
@@ -646,11 +706,35 @@ impl SqliteStore {
         scope: FloodScope,
     ) -> Result<(), StorageError> {
         let encoded = scope.to_sql_string();
-        self.exec_write_checked(
-            "UPDATE channels SET flood_scope = ?2 WHERE id = ?1;",
-            params![&channel_id[..], encoded],
-            StorageError::ChannelNotFound,
-        )
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let changed = tx.execute(
+                "UPDATE channels SET flood_scope = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                params![&channel_id[..], encoded, now_ms],
+            )?;
+            if changed == 0 {
+                return Err(StorageError::ChannelNotFound);
+            }
+            mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &channel_id)
+        })
+    }
+}
+
+pub(crate) fn advance_read_watermark(
+    cur_sort: Option<i64>,
+    cur_id: Option<UuidBytes>,
+    newest: Option<(i64, UuidBytes)>,
+) -> (Option<i64>, Option<UuidBytes>) {
+    match (cur_sort, newest) {
+        (_, None) => (cur_sort, cur_id),
+        (None, Some((ns, nid))) => (Some(ns), Some(nid)),
+        (Some(cs), Some((ns, nid))) => {
+            if ns > cs || (ns == cs && cur_id.is_none_or(|cid| nid > cid)) {
+                (Some(ns), Some(nid))
+            } else {
+                (Some(cs), cur_id)
+            }
+        }
     }
 }
 
@@ -658,23 +742,151 @@ pub(crate) fn mark_channel_read_tx(
     tx: &Transaction<'_>,
     channel_id: &UuidBytes,
 ) -> Result<usize, StorageError> {
-    let max_seq: Option<i64> = tx.query_row(
-        "SELECT MAX(admitted_seq) FROM messages WHERE channel_id = ?1 AND channel_id IS NOT NULL;",
+    let Some((cur_sort, cur_id)) = tx
+        .query_row(
+            "SELECT last_read_sort_date_ms, last_read_message_id FROM channels WHERE id = ?1 LIMIT 1;",
+            [&channel_id[..]],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, opt_blob_uuid(r, 1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(0);
+    };
+    let newest: Option<(i64, UuidBytes)> = tx
+        .query_row(
+            "SELECT sort_date_ms, id FROM messages
+             WHERE channel_id = ?1
+             ORDER BY sort_date_ms DESC, id DESC
+             LIMIT 1;",
+            [&channel_id[..]],
+            |r| Ok((r.get(0)?, blob_uuid(r, 1)?)),
+        )
+        .optional()?;
+    let (next_sort, next_id) = advance_read_watermark(cur_sort, cur_id, newest);
+    tx.execute(
+        "UPDATE messages
+         SET mention_seen = 1
+         WHERE channel_id = ?1 AND contains_self_mention = 1 AND mention_seen = 0;",
         [&channel_id[..]],
-        |r| r.get(0),
     )?;
     let changed = tx.execute(
         "UPDATE channels
          SET unread_count = 0,
              unread_mention_count = 0,
              has_unread_reminder = 0,
-             last_read_watermark = CASE
-                 WHEN ?2 IS NULL THEN last_read_watermark
-                 WHEN last_read_watermark IS NULL THEN ?2
-                 ELSE MAX(last_read_watermark, ?2)
-             END
+             last_read_sort_date_ms = ?2,
+             last_read_message_id = ?3
          WHERE id = ?1;",
-        params![&channel_id[..], max_seq],
+        params![
+            &channel_id[..],
+            next_sort,
+            next_id.as_ref().map(|id| &id[..]),
+        ],
     )?;
     Ok(changed)
+}
+
+pub(crate) fn recompute_channel_conversation_stats_tx(
+    tx: &Transaction<'_>,
+    radio_id: &UuidBytes,
+    channel_id: &UuidBytes,
+) -> Result<(), StorageError> {
+    let Some((wm_sort, wm_id)) = tx
+        .query_row(
+            "SELECT last_read_sort_date_ms, last_read_message_id
+             FROM channels WHERE id = ?1 AND radio_id = ?2 LIMIT 1;",
+            params![&channel_id[..], &radio_id[..]],
+            |r| Ok((r.get::<_, Option<i64>>(0)?, opt_blob_uuid(r, 1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+
+    let mut last_message_date_ms: Option<i64> = None;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sort_date_ms, direction_raw_value, payload_kind, text
+             FROM messages
+             WHERE channel_id = ?1 AND radio_id = ?2
+             ORDER BY sort_date_ms DESC, id DESC;",
+        )?;
+        let mut rows = stmt.query(params![&channel_id[..], &radio_id[..]])?;
+        while let Some(r) = rows.next()? {
+            let sort_ms: i64 = r.get(0)?;
+            let dir: i64 = r.get(1)?;
+            let kind: String = r.get(2)?;
+            let text: String = r.get(3)?;
+            if dir == 1 && kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, false) {
+                continue;
+            }
+            last_message_date_ms = Some(sort_ms);
+            break;
+        }
+    }
+
+    let mut unread_count = 0i64;
+    let mut unread_mention_count = 0i64;
+    let mut tally = |rows: &mut rusqlite::Rows<'_>| -> Result<(), StorageError> {
+        while let Some(r) = rows.next()? {
+            let kind: String = r.get(0)?;
+            let text: String = r.get(1)?;
+            let self_mention: i64 = r.get(2)?;
+            let mention_seen: i64 = r.get(3)?;
+            if !(kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, false)) {
+                unread_count += 1;
+            }
+            if self_mention != 0 && mention_seen == 0 {
+                unread_mention_count += 1;
+            }
+        }
+        Ok(())
+    };
+    match (wm_sort, wm_id) {
+        (Some(ws), Some(wid)) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM messages
+                 WHERE channel_id = ?1 AND radio_id = ?2 AND direction_raw_value = 0
+                   AND (sort_date_ms > ?3 OR (sort_date_ms = ?3 AND id > ?4));",
+            )?;
+            let mut rows = stmt.query(params![&channel_id[..], &radio_id[..], ws, &wid[..]])?;
+            tally(&mut rows)?;
+        }
+        (Some(ws), None) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM messages
+                 WHERE channel_id = ?1 AND radio_id = ?2 AND direction_raw_value = 0
+                   AND sort_date_ms > ?3;",
+            )?;
+            let mut rows = stmt.query(params![&channel_id[..], &radio_id[..], ws])?;
+            tally(&mut rows)?;
+        }
+        (None, _) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM messages
+                 WHERE channel_id = ?1 AND radio_id = ?2 AND direction_raw_value = 0;",
+            )?;
+            let mut rows = stmt.query(params![&channel_id[..], &radio_id[..]])?;
+            tally(&mut rows)?;
+        }
+    }
+
+    tx.execute(
+        "UPDATE channels
+         SET last_message_date_ms = ?3,
+             unread_count = ?4,
+             unread_mention_count = ?5
+         WHERE id = ?1 AND radio_id = ?2;",
+        params![
+            &channel_id[..],
+            &radio_id[..],
+            last_message_date_ms,
+            unread_count,
+            unread_mention_count,
+        ],
+    )?;
+    Ok(())
 }

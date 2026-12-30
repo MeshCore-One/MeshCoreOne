@@ -82,7 +82,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
         author_name: None,
         text: "ViewingNow".into(),
         timestamp: 1_700_000_050,
-        created_at: seed_date(50),
+        created_at_ms: seed_date(50),
         deduplication_key: room_message_dedup_key(
             1_700_000_050,
             &[0xAA, 0xBB, 0xCC, 0xDD],
@@ -95,6 +95,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
         max_retry_attempts: 0,
         failure_seen: false,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
     assert!(
         store
@@ -145,9 +146,9 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
             .is_none()
     );
 
-    let (node_pk, now) = (seed_pubkey(0xC4, 0), 1_700_010_000.0);
+    let (node_pk, now_ms) = (seed_pubkey(0xC4, 0), 1_700_010_000_000_i64);
     let (p1, p2, p3) = (vec![1, 2, 3, 4], vec![5, 6, 7, 8], vec![9, 10, 11, 12]);
-    let rec = |up: Option<u32>, nb: Option<&[u8]>, ts| {
+    let rec = |up: Option<u32>, nb: Option<&[u8]>, ts_ms: i64| {
         let m = up.map(|u| NodeStatusMetrics {
             uptime_seconds: Some(u),
             ..NodeStatusMetrics::default()
@@ -160,20 +161,20 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
             }]
         });
         store
-            .record_node_status_snapshot(&node_pk, m.as_ref(), None, nbs.as_deref(), None, ts)
+            .record_node_status_snapshot(&node_pk, m.as_ref(), None, nbs.as_deref(), None, ts_ms)
             .unwrap()
     };
-    let ids_old = rec(Some(1000), Some(&p1), now - 3600.0);
-    let _ = rec(Some(2200), None, now - 2400.0);
-    let ids_nb = rec(None, Some(&p2), now - 1800.0);
-    let ids_rec = rec(Some(4540), Some(&p3), now - 60.0);
+    let ids_old = rec(Some(1000), Some(&p1), now_ms - 3_600_000);
+    let _ = rec(Some(2200), None, now_ms - 2_400_000);
+    let ids_nb = rec(None, Some(&p2), now_ms - 1_800_000);
+    let ids_rec = rec(Some(4540), Some(&p3), now_ms - 60_000);
     let id_nb = ids_nb[0];
     let id_rec_status = ids_rec[0];
     let id_rec_nb = ids_rec[1];
     assert_ne!(ids_old[0], id_nb);
     assert_eq!(
         store
-            .fetch_status_baseline(&node_pk, now)
+            .fetch_status_baseline(&node_pk, now_ms)
             .unwrap()
             .unwrap()
             .uptime_seconds,
@@ -181,19 +182,19 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     );
     assert_eq!(
         store
-            .fetch_status_baseline(&node_pk, (now - 60.0) + 900.0)
+            .fetch_status_baseline(&node_pk, (now_ms - 60_000) + 900_000)
             .unwrap()
             .unwrap()
             .id,
         id_rec_status
     );
-    let (prev_nb, seen) = store.fetch_neighbor_baseline(&node_pk, now).unwrap();
+    let (prev_nb, seen) = store.fetch_neighbor_baseline(&node_pk, now_ms).unwrap();
     assert_eq!(
         (prev_nb.unwrap().id, seen),
         (id_nb, BTreeSet::from([p1.clone(), p2.clone()]))
     );
     let (prev_b, seen_b) = store
-        .fetch_neighbor_baseline(&node_pk, (now - 60.0) + 900.0)
+        .fetch_neighbor_baseline(&node_pk, (now_ms - 60_000) + 900_000)
         .unwrap();
     assert_eq!(
         (prev_b.unwrap().id, seen_b),
@@ -220,7 +221,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
         .unwrap();
     store.update_watchlist_membership(rep_id, r2, true).unwrap();
     store
-        .update_contact_avatar(rep_id, Some(&[0xFF, 0xD8, 0xFF, 0xE0]), now)
+        .update_contact_avatar(rep_id, Some(&[0xFF, 0xD8, 0xFF, 0xE0]), now_ms)
         .unwrap();
     assert!(
         store
@@ -289,7 +290,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     let dup_sess_id = seed_uuid(95_050);
     let dup_insert = store.with_write_tx(|tx| {
         tx.execute(
-            "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned) VALUES (?1, ?2, ?3, 'ZetaDupRoom', 0.0, 0.0, 1, NULL, 0, 2, 0);",
+            "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned) VALUES (?1, ?2, ?3, 'ZetaDupRoom', 0.0, 0.0, 1, NULL, 0, 2, 0);",
             params![&dup_sess_id[..], &r1[..], &room_pk],
         )?;
         Ok(())
@@ -307,7 +308,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
         author_name: None,
         text: text.into(),
         timestamp: ts,
-        created_at: seed_date(ts as i64),
+        created_at_ms: seed_date(i64::from(ts)),
         deduplication_key: dedup.into(),
         status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: None,
@@ -316,6 +317,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
         max_retry_attempts: 0,
         failure_seen: false,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
 
     store
@@ -377,7 +379,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 author_name: None,
                 text: "from-r1".into(),
                 timestamp: 1_700_000_100,
-                created_at: seed_date(100),
+                created_at_ms: seed_date(100),
                 deduplication_key: "room-r1-author".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -386,6 +388,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 max_retry_attempts: 0,
                 failure_seen: false,
                 has_inline_media: false,
+                updated_at_ms: 0,
             },
             r1,
             false,
@@ -410,7 +413,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 author_name: None,
                 text: "from-r2-prefix".into(),
                 timestamp: 1_700_000_101,
-                created_at: seed_date(101),
+                created_at_ms: seed_date(101),
                 deduplication_key: "room-r2-author".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -419,6 +422,7 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
                 max_retry_attempts: 0,
                 failure_seen: false,
                 has_inline_media: false,
+                updated_at_ms: 0,
             },
             r1,
             false,
@@ -477,7 +481,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
         Some(sess.id)
     );
 
-    let mk_post = |n: u32, text: &str, created_at: f64| RoomMessageDto {
+    let mk_post = |n: u32, text: &str, created_at_ms: i64| RoomMessageDto {
         admitted_seq: 0,
         id: seed_uuid(n),
         room_membership_id: sess.id,
@@ -485,7 +489,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
         author_name: None,
         text: text.into(),
         timestamp: 1_700_000_100,
-        created_at,
+        created_at_ms,
         deduplication_key: "same-4b-hash".into(),
         status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: Some(0x1122_3344),
@@ -494,6 +498,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
         max_retry_attempts: 3,
         failure_seen: false,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
     let p1 = mk_post(96_100, "first post", seed_date(500));
     let p2 = mk_post(96_101, "colliding post", seed_date(400));
@@ -525,7 +530,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
         .update_room_activity(sess.id, Some(1_700_000_700), seed_date(700))
         .unwrap();
     let loaded_sess = store.fetch_room_membership_by_id(sess.id).unwrap().unwrap();
-    assert_eq!(loaded_sess.last_message_date, Some(seed_date(900)));
+    assert_eq!(loaded_sess.last_message_date_ms, Some(seed_date(900)));
     assert_eq!(loaded_sess.last_sync_timestamp, 1_700_000_900);
     let mut inbound = mk_post(96_102, "inbound skewed clock", seed_date(950));
     inbound.author = RoomPostAuthor::Remote {
@@ -572,7 +577,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
             &[0x01, 0x02],
             mc1_store::TraceHashWidth::OneByte,
             false,
-            100.0,
+            100_000,
             None,
         )
         .unwrap();
@@ -583,7 +588,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
                 tp_id,
                 &TracePathRunDto {
                     id: seed_uuid(97_000 + i),
-                    date: 1_000.0 + f64::from(i),
+                    run_at_ms: (1_000 + i64::from(i)) * 1_000,
                     success: true,
                     round_trip_ms: 50 + i64::from(i),
                     hops_snr: vec![5.0],
@@ -594,12 +599,12 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     }
     let tp = store.fetch_saved_trace_path(tp_id).unwrap().unwrap();
     assert_eq!(tp.runs.len(), MAX_TRACE_PATH_RUNS_PER_PATH);
-    assert_eq!(tp.runs[0].date, 1_005.0);
+    assert_eq!(tp.runs[0].run_at_ms, 1_005_000);
     assert_eq!(tp.runs[0].end_snr, None);
     assert_eq!(tp.runs[1].end_snr, Some(-4.25));
     assert_eq!(
-        tp.runs.last().unwrap().date,
-        1_000.0 + f64::from(MAX_TRACE_PATH_RUNS_PER_PATH as u32 + 4)
+        tp.runs.last().unwrap().run_at_ms,
+        (1_000 + i64::from(MAX_TRACE_PATH_RUNS_PER_PATH as u32 + 4)) * 1_000
     );
     assert_eq!(tp.runs.last().unwrap().end_snr, Some(-4.25));
     assert!(
@@ -608,7 +613,7 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
                 tp_id,
                 &TracePathRunDto {
                     id: seed_uuid(98_999),
-                    date: 2_000.0,
+                    run_at_ms: 2_000_000,
                     success: true,
                     round_trip_ms: 50,
                     hops_snr: vec![5.0],
@@ -635,7 +640,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             None,
             None,
-            0.0,
+            0,
         )
         .unwrap()[0];
 
@@ -650,7 +655,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             None,
             None,
-            1_000.0,
+            1_000_000,
         )
         .unwrap()[0];
     assert_ne!(prior_id, poll_id);
@@ -666,7 +671,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             None,
             None,
-            1_120.0,
+            1_120_000,
         )
         .unwrap()[0];
     assert_eq!(interactive_id, poll_id);
@@ -676,12 +681,12 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
         .unwrap()
         .unwrap();
     assert_eq!(latest.id, poll_id);
-    assert_eq!(latest.timestamp, 1_000.0);
+    assert_eq!(latest.timestamp_ms, 1_000_000);
     assert_eq!(latest.battery_millivolts, Some(4_050));
     assert_eq!(latest.uptime_seconds, Some(180));
 
     let baseline = store
-        .fetch_status_baseline(&node_pk, 1_120.0)
+        .fetch_status_baseline(&node_pk, 1_120_000)
         .unwrap()
         .unwrap();
     assert_eq!(baseline.id, prior_id);
@@ -699,7 +704,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             None,
             None,
-            1_180.0,
+            1_180_000,
         )
         .unwrap()[0];
     assert_eq!(partial_id, poll_id);
@@ -709,9 +714,9 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
         .unwrap();
     assert_eq!(after_partial.battery_millivolts, Some(4_100));
     assert_eq!(after_partial.uptime_seconds, Some(180));
-    assert_eq!(after_partial.timestamp, 1_000.0);
+    assert_eq!(after_partial.timestamp_ms, 1_000_000);
 
-    let rec = |pk: &[u8; 32], mv: u16, up: Option<u32>, loc, ts: f64| {
+    let rec = |pk: &[u8; 32], mv: u16, up: Option<u32>, loc, ts_ms: i64| {
         store
             .record_node_status_snapshot(
                 pk,
@@ -723,23 +728,23 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
                 None,
                 None,
                 loc,
-                ts,
+                ts_ms,
             )
             .unwrap()
     };
 
     let keepalive_pk = seed_pubkey(0xE8, 0);
-    let ka_prior = rec(&keepalive_pk, 3_600, Some(10), None, 0.0)[0];
-    let ka_anchor = rec(&keepalive_pk, 3_700, Some(100), None, 1_000.0)[0];
+    let ka_prior = rec(&keepalive_pk, 3_600, Some(10), None, 0)[0];
+    let ka_anchor = rec(&keepalive_pk, 3_700, Some(100), None, 1_000_000)[0];
     for step in 1u8..=9 {
-        let ts = 1_000.0 + f64::from(step) * 90.0;
+        let ts_ms = 1_000_000 + i64::from(step) * 90_000;
         assert_eq!(
             rec(
                 &keepalive_pk,
                 3_700 + u16::from(step) * 10,
                 Some(100 + u32::from(step) * 90),
                 None,
-                ts,
+                ts_ms,
             )[0],
             ka_anchor
         );
@@ -748,32 +753,35 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
                 .fetch_latest_node_status_snapshot(&keepalive_pk)
                 .unwrap()
                 .unwrap()
-                .timestamp,
-            1_000.0
+                .timestamp_ms,
+            1_000_000
         );
         assert_eq!(
             store
-                .fetch_status_baseline(&keepalive_pk, ts)
+                .fetch_status_baseline(&keepalive_pk, ts_ms)
                 .unwrap()
                 .unwrap()
                 .id,
             ka_prior
         );
     }
-    let ka_rolled = rec(&keepalive_pk, 3_900, Some(1_000), None, 1_900.0)[0];
+    let ka_rolled = rec(&keepalive_pk, 3_900, Some(1_000), None, 1_900_000)[0];
     assert_ne!(ka_rolled, ka_anchor);
     let ka_latest = store
         .fetch_latest_node_status_snapshot(&keepalive_pk)
         .unwrap()
         .unwrap();
-    assert_eq!((ka_latest.id, ka_latest.timestamp), (ka_rolled, 1_900.0));
+    assert_eq!(
+        (ka_latest.id, ka_latest.timestamp_ms),
+        (ka_rolled, 1_900_000)
+    );
     let ka_baseline = store
-        .fetch_status_baseline(&keepalive_pk, 1_900.0)
+        .fetch_status_baseline(&keepalive_pk, 1_900_000)
         .unwrap()
         .unwrap();
     assert_eq!(
-        (ka_baseline.id, ka_baseline.timestamp),
-        (ka_anchor, 1_000.0)
+        (ka_baseline.id, ka_baseline.timestamp_ms),
+        (ka_anchor, 1_000_000)
     );
 
     let gps_pk = seed_pubkey(0xE9, 0);
@@ -782,14 +790,14 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
         3_800,
         None,
         Some((37.7749, -122.4194, Some(15.0))),
-        2_000.0,
+        2_000_000,
     );
     let gps2 = rec(
         &gps_pk,
         3_850,
         None,
         Some((37.7800, -122.4100, Some(22.5))),
-        2_120.0,
+        2_120_000,
     );
     assert_eq!(gps1.len(), 2);
     assert_eq!(gps2.len(), 2);
@@ -805,24 +813,36 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
     assert_eq!(
         (
             loc_rows[0].id,
-            loc_rows[0].timestamp,
+            loc_rows[0].timestamp_ms,
             loc_rows[0].latitude,
             loc_rows[0].longitude,
             loc_rows[0].altitude
         ),
-        (gps1[1], 2_000.0, Some(37.7749), Some(-122.4194), Some(15.0))
+        (
+            gps1[1],
+            2_000_000,
+            Some(37.7749),
+            Some(-122.4194),
+            Some(15.0)
+        )
     );
     assert_eq!(
         (
             loc_rows[1].id,
-            loc_rows[1].timestamp,
+            loc_rows[1].timestamp_ms,
             loc_rows[1].latitude,
             loc_rows[1].longitude,
             loc_rows[1].altitude
         ),
-        (gps2[1], 2_120.0, Some(37.7800), Some(-122.4100), Some(22.5))
+        (
+            gps2[1],
+            2_120_000,
+            Some(37.7800),
+            Some(-122.4100),
+            Some(22.5)
+        )
     );
-    assert_eq!(rec(&gps_pk, 3_900, None, None, 2_200.0), vec![gps1[0]]);
+    assert_eq!(rec(&gps_pk, 3_900, None, None, 2_200_000), vec![gps1[0]]);
     let status_latest = store
         .fetch_latest_node_status_snapshot_by_kind(
             &gps_pk,
@@ -832,11 +852,11 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
         .unwrap();
     assert_eq!(
         (
-            status_latest.timestamp,
+            status_latest.timestamp_ms,
             status_latest.battery_millivolts,
             status_latest.latitude
         ),
-        (2_000.0, Some(3_900), None)
+        (2_000_000, Some(3_900), None)
     );
 }
 
@@ -873,7 +893,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             None,
             None,
             None,
-            1_000.0,
+            1_000_000,
         )
         .unwrap()[0];
     let t1 = store
@@ -896,7 +916,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             ]),
             None,
             None,
-            1_050.0,
+            1_050_000,
         )
         .unwrap()[0];
     let n1 = store
@@ -910,7 +930,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
                 snr: 4.0,
             }]),
             None,
-            1_100.0,
+            1_100_000,
         )
         .unwrap()[0];
     let l1 = store
@@ -920,7 +940,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             None,
             None,
             Some((37.1, -122.1, Some(10.0))),
-            1_110.0,
+            1_110_000,
         )
         .unwrap()[0];
     let l2 = store
@@ -930,7 +950,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             None,
             None,
             Some((37.2, -122.2, Some(20.0))),
-            1_120.0,
+            1_120_000,
         )
         .unwrap()[0];
 
@@ -949,7 +969,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             None,
             None,
             None,
-            1_200.0,
+            1_200_000,
         )
         .unwrap()[0];
     assert_eq!(s1_upd, s1);
@@ -966,7 +986,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             }]),
             None,
             None,
-            1_250.0,
+            1_250_000,
         )
         .unwrap()[0];
     assert_eq!(t1_upd, t1);
@@ -982,7 +1002,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
                 snr: 6.0,
             }]),
             None,
-            1_300.0,
+            1_300_000,
         )
         .unwrap()[0];
     assert_eq!(n1_upd, n1);
@@ -994,11 +1014,11 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
     assert_eq!(
         (
             latest_status.id,
-            latest_status.timestamp,
+            latest_status.timestamp_ms,
             latest_status.battery_millivolts,
             latest_status.uptime_seconds
         ),
-        (s1, 1_000.0, Some(3_850), Some(100))
+        (s1, 1_000_000, Some(3_850), Some(100))
     );
     let latest_tel = store
         .fetch_latest_node_status_snapshot_by_kind(&pk, SnapshotSampleKind::Telemetry)
@@ -1007,10 +1027,10 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
     assert_eq!(
         (
             latest_tel.id,
-            latest_tel.timestamp,
+            latest_tel.timestamp_ms,
             latest_tel.battery_millivolts
         ),
-        (t1, 1_050.0, None)
+        (t1, 1_050_000, None)
     );
     let latest_nb = store
         .fetch_latest_node_status_snapshot_by_kind(&pk, SnapshotSampleKind::Neighbors)
@@ -1019,12 +1039,12 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
     assert_eq!(
         (
             latest_nb.id,
-            latest_nb.timestamp,
+            latest_nb.timestamp_ms,
             latest_nb.neighbor_snapshots.as_ref().unwrap()[0]
                 .public_key_prefix
                 .as_slice()
         ),
-        (n1, 1_100.0, &[0xCC, 0xDD][..])
+        (n1, 1_100_000, &[0xCC, 0xDD][..])
     );
 
     let t2 = store
@@ -1039,7 +1059,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
             }]),
             None,
             None,
-            1_950.0,
+            1_950_000,
         )
         .unwrap()[0];
     assert_ne!(t2, t1);
@@ -1062,7 +1082,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
                 value: 4.10,
             }]),
             Some((40.0, -105.0, None)),
-            1_000.0,
+            1_000_000,
         )
         .unwrap()
         .unwrap();
@@ -1078,7 +1098,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
                 value: 4.08,
             }]),
             Some((40.1, -105.1, None)),
-            1_100.0,
+            1_100_000,
         )
         .unwrap()
         .unwrap();
@@ -1090,12 +1110,12 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
         .unwrap();
     assert!(!empty_hist.has_any_history && empty_hist.snapshots.is_empty());
     let empty_since = store
-        .fetch_node_status_snapshot_history(&empty_pk, Some(500.0))
+        .fetch_node_status_snapshot_history(&empty_pk, Some(500_000))
         .unwrap();
     assert!(!empty_since.has_any_history && empty_since.snapshots.is_empty());
 
     let self_only_remote = store
-        .fetch_node_status_snapshot_history(&self_only_pk, Some(500.0))
+        .fetch_node_status_snapshot_history(&self_only_pk, Some(500_000))
         .unwrap();
     assert!(!self_only_remote.has_any_history && self_only_remote.snapshots.is_empty());
 
@@ -1104,7 +1124,7 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
     assert_eq!(full_hist.snapshots.len(), 6);
 
     let window_hist = store
-        .fetch_node_status_snapshot_history(&pk, Some(1_115.0))
+        .fetch_node_status_snapshot_history(&pk, Some(1_115_000))
         .unwrap();
     assert!(window_hist.has_any_history);
     assert_eq!(
@@ -1117,16 +1137,21 @@ fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
     );
 
     let older_only_hist = store
-        .fetch_node_status_snapshot_history(&pk, Some(5_000.0))
+        .fetch_node_status_snapshot_history(&pk, Some(5_000_000))
         .unwrap();
     assert!(older_only_hist.has_any_history);
     assert!(older_only_hist.snapshots.is_empty());
 
     assert!(matches!(
-        store.fetch_node_status_snapshot_history(&pk, Some(f64::NAN)),
-        Err(StorageError::NonFiniteFloat {
-            field: "since_secs"
-        })
+        store.record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            None,
+            Some((f64::NAN, -122.0, None)),
+            1_000_000,
+        ),
+        Err(StorageError::NonFiniteFloat { field: "latitude" })
     ));
 }
 
@@ -1165,7 +1190,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         })
         .unwrap();
     store
-        .update_room_membership_login(room.id, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_010.0))
+        .update_room_membership_login(room.id, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_010_000))
         .unwrap();
     store
         .set_room_notification_level(room.id, NOTIFICATION_LEVEL_MUTED)
@@ -1184,7 +1209,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
 
     let room_loaded = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(room_loaded.permission_level, ROOM_PERMISSION_READ_WRITE);
-    assert_eq!(room_loaded.last_connected_date, Some(1_700_000_010.0));
+    assert_eq!(room_loaded.last_connected_ms, Some(1_700_000_010_000));
     assert_eq!(room_loaded.notification_level, NOTIFICATION_LEVEL_MUTED);
     assert!(room_loaded.is_pinned);
     assert_eq!(room_loaded.last_sync_timestamp, 1_700_000_400);
@@ -1203,7 +1228,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         .update_remote_admin_target_login(
             room_admin.id,
             ROOM_PERMISSION_ADMIN,
-            Some(1_700_000_050.0),
+            Some(1_700_000_050_000),
         )
         .unwrap();
     let rep_target = store
@@ -1239,14 +1264,14 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
             .fetch_remote_admin_targets_by_ids(rid, &[room_admin.id, sensor_target.id])
             .unwrap()
             .into_iter()
-            .map(|t| (t.id, t.role, t.permission_level, t.last_connected_date))
+            .map(|t| (t.id, t.role, t.permission_level, t.last_connected_ms))
             .collect::<Vec<_>>(),
         vec![
             (
                 room_admin.id,
                 REMOTE_NODE_ROLE_ROOM_SERVER,
                 ROOM_PERMISSION_ADMIN,
-                Some(1_700_000_050.0),
+                Some(1_700_000_050_000),
             ),
             (sensor_target.id, REMOTE_NODE_ROLE_SENSOR, 0, None),
         ]
@@ -1269,7 +1294,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         author_name: Some("Me".into()),
         text: "bad self".into(),
         timestamp: 1_700_000_500,
-        created_at: 1_700_000_500.0,
+        created_at_ms: 1_700_000_500_000,
         deduplication_key: "dk-bad-self".into(),
         status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: None,
@@ -1278,6 +1303,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         max_retry_attempts: 0,
         failure_seen: false,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
     assert!(store.insert_outgoing_room_message(&self_bad).is_err());
 
@@ -1291,7 +1317,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         author_name: None,
         text: "bad zero prefix".into(),
         timestamp: 1_700_000_501,
-        created_at: 1_700_000_501.0,
+        created_at_ms: 1_700_000_501_000,
         deduplication_key: "dk-bad-zero".into(),
         status: RoomMessageStatus::Received,
         ack_code: None,
@@ -1300,6 +1326,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
         max_retry_attempts: 0,
         failure_seen: false,
         has_inline_media: false,
+        updated_at_ms: 0,
     };
     assert!(
         store
@@ -1317,7 +1344,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
             author_name: None,
             text: "local post".into(),
             timestamp: 1_700_000_510,
-            created_at: 1_700_000_510.0,
+            created_at_ms: 1_700_000_510_000,
             deduplication_key: "dk-self".into(),
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
             ack_code: Some(0xABCD_1234),
@@ -1326,6 +1353,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
             max_retry_attempts: 3,
             failure_seen: false,
             has_inline_media: false,
+            updated_at_ms: 0,
         })
         .unwrap();
     let signed_id = seed_uuid(97_111);
@@ -1341,7 +1369,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
                 author_name: None,
                 text: "signed remote".into(),
                 timestamp: 1_700_000_520,
-                created_at: 1_700_000_520.0,
+                created_at_ms: 1_700_000_520_000,
                 deduplication_key: "dk-signed".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -1350,6 +1378,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
                 max_retry_attempts: 0,
                 failure_seen: false,
                 has_inline_media: false,
+                updated_at_ms: 0,
             },
             rid,
             true,
@@ -1367,7 +1396,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
                 author_name: None,
                 text: "unsigned remote".into(),
                 timestamp: 1_700_000_530,
-                created_at: 1_700_000_530.0,
+                created_at_ms: 1_700_000_530_000,
                 deduplication_key: "dk-unsigned".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -1376,6 +1405,7 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
                 max_retry_attempts: 0,
                 failure_seen: false,
                 has_inline_media: false,
+                updated_at_ms: 0,
             },
             rid,
             true,
@@ -1493,7 +1523,7 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
             &[0xAA, 0xBB, 0xAA],
             TraceHashWidth::OneByte,
             false,
-            100.0,
+            100_000,
             None,
         )
         .unwrap();
@@ -1504,7 +1534,7 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
             &[0x11, 0x22, 0x33, 0x44, 0x11, 0x22],
             TraceHashWidth::TwoByte,
             true,
-            200.0,
+            200_000,
             None,
         )
         .unwrap();
@@ -1515,7 +1545,7 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
             &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
             TraceHashWidth::FourByte,
             true,
-            300.0,
+            300_000,
             None,
         )
         .unwrap();
@@ -1529,7 +1559,7 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
             ],
             TraceHashWidth::EightByte,
             false,
-            350.0,
+            350_000,
             None,
         )
         .unwrap();
@@ -1561,8 +1591,8 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
 
     let invalid_insert = store.with_write_tx(|tx| {
         tx.execute(
-            "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date)
-             VALUES (?1, ?2, 'InvalidWidth', X'010203', 3, 0, 400.0);",
+            "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms)
+             VALUES (?1, ?2, 'InvalidWidth', X'010203', 3, 0, 400000);",
             rusqlite::params![&seed_uuid(99_101)[..], &rid[..]],
         )?;
         Ok(())

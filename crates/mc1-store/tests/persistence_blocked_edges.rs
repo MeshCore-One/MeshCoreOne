@@ -32,10 +32,16 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
         id: seed_uuid(90),
         name: "Bad".into(),
         radio_id: rid,
-        date_blocked: 10.0,
+        blocked_at_ms: 10_000,
     };
     store.save_blocked_channel_sender(&sender).unwrap();
-    assert_eq!(store.fetch_blocked_channel_senders(rid).unwrap().len(), 1);
+    let saved_senders = store.fetch_blocked_channel_senders(rid).unwrap();
+    assert_eq!(saved_senders.len(), 1);
+    assert_eq!(
+        saved_senders[0].id,
+        mc1_store::codec::uuid_v5::derive_blocked_channel_sender_id(&rid, "Bad")
+    );
+    assert_eq!(saved_senders[0].blocked_at_ms, 10_000);
     store.delete_blocked_channel_sender(rid, "Bad").unwrap();
     assert!(store.fetch_blocked_channel_senders(rid).unwrap().is_empty());
 
@@ -59,15 +65,15 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
     store.with_write_tx(|tx| {
         let (m1, r1, r2, dm) = (seed_uuid(91), seed_uuid(92), seed_uuid(93), seed_uuid(94));
         tx.execute(
-            "INSERT INTO messages (admitted_seq,id,radio_id,channel_id,text,timestamp,created_at,sort_date,direction_raw_value,status,text_type_raw_value,path_length,sender_node_name)
-             VALUES (1,?1,?2,?4,'spam',1,1,1,0,'received',0,0,'SpamSender'),
-                    (2,?3,?2,NULL,'keepdm',4,4,4,0,'received',0,0,'SpamSender');",
+            "INSERT INTO messages (admitted_seq,id,radio_id,channel_id,text,timestamp,created_at_ms,sort_date_ms,direction_raw_value,status,text_type_raw_value,path_length,deduplication_key,sender_node_name)
+             VALUES (1,?1,?2,?4,'spam',1,1000,1000,0,'received',0,0,'dk-spam-ch','SpamSender'),
+                    (2,?3,?2,NULL,'keepdm',4,4000,4000,0,'received',0,0,'dk-keep-dm','SpamSender');",
             params![&m1[..], &rid[..], &dm[..], &ch_id[..]],
         )?;
         tx.execute(
-            "INSERT INTO reactions (id,message_id,emoji,sender_name,message_hash,raw_text,received_at,radio_id,status_raw_value,failure_seen)
-             VALUES (?1,?3,'👍','Me','h1','r1',2.0,?4,2,0),
-                    (?2,?3,'🔥','Me2','h1','r2',3.0,?4,0,0);",
+            "INSERT INTO reactions (id,message_id,emoji,sender_name,message_hash,raw_text,received_at_ms,radio_id,status_raw_value,failure_seen)
+             VALUES (?1,?3,'👍','Me','h1','r1',2000,?4,2,0),
+                    (?2,?3,'🔥','Me2','h1','r2',3000,?4,0,0);",
             params![&r1[..], &r2[..], &m1[..], &rid[..]],
         )?;
         Ok(())
@@ -109,7 +115,7 @@ fn blocked_senders_cascade_and_recently_blocked_tie_break_cap() {
                     wire_text: text.as_bytes(),
                     field_sender: Some("Spam"),
                     field_body: &text,
-                    arrived_at: 500.0 + f64::from(i),
+                    arrived_at_ms: 500_000 + i64::from(i) * 1_000,
                     is_reaction: false,
                 },
                 Some(&pref),

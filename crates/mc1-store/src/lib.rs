@@ -29,6 +29,8 @@ pub mod log;
 pub mod migration;
 pub mod store;
 pub mod text_rules;
+#[cfg(feature = "uniffi")]
+pub mod uniffi_legacy;
 
 pub use tracing as __tracing;
 

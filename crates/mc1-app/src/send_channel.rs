@@ -23,6 +23,7 @@ use mc1_store::backup::dto::{
 };
 use mc1_store::channel_slots::canonical_channel_secret;
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
 use meshcore::{Command, ErrorCode, FloodScopeKey, derive_scope_key};
 use tracing::Level;
@@ -552,7 +553,7 @@ impl AppEngine {
                 }
                 let _ = self.store.update_channel_last_message(
                     ch.item.channel_id,
-                    Some(f64::from(cx.clock.unix.0)),
+                    Some(unix_secs_to_ms(cx.clock.unix.0)),
                 );
                 if let Some(status_update) = status_update
                     && status_update.updated

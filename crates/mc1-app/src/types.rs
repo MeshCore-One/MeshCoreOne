@@ -230,7 +230,7 @@ pub(crate) const INBOUND_FUTURE_TIMESTAMP_TOLERANCE_SECS: u32 = 300;
 pub(crate) const INBOUND_PAST_TIMESTAMP_TOLERANCE_SECS: u32 = 15_552_000;
 pub(crate) const PENDING_REACTIONS_CAP: usize = 100;
 pub(crate) const REACTION_CANDIDATE_QUERY_LIMIT: usize = 200;
-pub(crate) const DATAGRAM_RX_CORRELATION_WINDOW_SECS: f64 = 300.0;
+pub(crate) const DATAGRAM_RX_CORRELATION_WINDOW_MS: i64 = 300_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
