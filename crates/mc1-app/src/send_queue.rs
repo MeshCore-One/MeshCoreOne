@@ -92,7 +92,7 @@ pub(crate) struct QueuedChannelItem {
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedRoomSend {
     pub(crate) pending_send_id: Option<UuidBytes>,
-    pub(crate) session_id: UuidBytes,
+    pub(crate) room_membership_id: UuidBytes,
     pub(crate) message_id: UuidBytes,
     pub(crate) text: String,
     pub(crate) wire_timestamp: u32,
@@ -123,7 +123,7 @@ pub enum SendPurgeFilter {
         channel_id: UuidBytes,
     },
     RoomConversation {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
 }
 
@@ -315,9 +315,7 @@ pub(crate) fn outgoing_message_dto(
         path_nodes: None,
         payload_kind: MessagePayloadKind::Text,
         radio_id: radio_id.0,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1221,14 +1219,19 @@ impl AppEngine {
     }
 
     pub(crate) fn purge_sends_into(&mut self, filter: SendPurgeFilter, cx: &mut Cx) -> AppRes {
-        if let SendPurgeFilter::RoomConversation { session_id } = filter {
+        if let SendPurgeFilter::RoomConversation { room_membership_id } = filter {
             let had_active = self.active.as_ref().is_some_and(|a| {
                 a.send_queue
                     .active_dms
                     .values()
-                    .any(|dm| dm.room_session_id() == Some(session_id))
+                    .any(|dm| dm.room_membership_id() == Some(room_membership_id))
             });
-            let _ = self.drain_room_sends(Some(session_id), false, Some((cx.clock, cx.sq)), cx.fx);
+            let _ = self.drain_room_sends(
+                Some(room_membership_id),
+                false,
+                Some((cx.clock, cx.sq)),
+                cx.fx,
+            );
             if had_active {
                 self.pump_unacked_sends(cx)?;
             }
@@ -1360,7 +1363,7 @@ impl AppEngine {
 
     pub(crate) fn drain_room_sends(
         &mut self,
-        filter_sid: Option<UuidBytes>,
+        filter_mid: Option<UuidBytes>,
         emit_failed: bool,
         mut live_cancel: Option<(EngineClock, &mut Lq)>,
         fx: &mut Fx,
@@ -1368,9 +1371,13 @@ impl AppEngine {
         let Some((active, queued)) = self.active.as_mut().map(|a| {
             let mut removed = Vec::new();
             a.send_queue.room_queue.retain(|item| {
-                let drop = filter_sid.is_none_or(|s| item.session_id == s);
+                let drop = filter_mid.is_none_or(|s| item.room_membership_id == s);
                 if drop {
-                    removed.push((item.session_id, item.message_id, item.pending_send_id));
+                    removed.push((
+                        item.room_membership_id,
+                        item.message_id,
+                        item.pending_send_id,
+                    ));
                 }
                 !drop
             });
@@ -1379,8 +1386,8 @@ impl AppEngine {
                 .active_dms
                 .iter()
                 .filter_map(|(&mid, dm)| {
-                    dm.room_session_id()
-                        .filter(|s| filter_sid.is_none_or(|f| *s == f))
+                    dm.room_membership_id()
+                        .filter(|s| filter_mid.is_none_or(|f| *s == f))
                         .map(|_| mid)
                 })
                 .collect();
@@ -1399,8 +1406,8 @@ impl AppEngine {
             {
                 self.cancel_session_handle_into(h, *clock, queue);
             }
-            if let Some(sid) = dm.room_session_id() {
-                out.push((sid, dm.message_id, dm.pending_send_id()));
+            if let Some(rmid) = dm.room_membership_id() {
+                out.push((rmid, dm.message_id, dm.pending_send_id()));
             }
         }
         out.into_iter()

@@ -7,7 +7,7 @@ use crate::secret_store::RemoteOpId;
 use crate::types::{AccessListEntry, EngineClock, EngineEffect, RemoteAdminOutput};
 use crate::watchlist::WATCHLIST_SELF_TELEMETRY_CHANNEL;
 use mc1_codecs::{PublicKey, RadioId};
-use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
+use mc1_store::backup::dto::{LppSensorType, NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::NodeStatusMetrics;
 use meshcore::lpp::{LppDataPoint, LppValue, decode_lpp};
@@ -253,8 +253,9 @@ type TelemetrySnapshotParts = (
 
 pub(crate) fn lpp_points_to_snapshot_entries(points: &[LppDataPoint]) -> TelemetrySnapshotParts {
     let (mut entries, mut location) = (Vec::new(), None);
+    let mut seen_temp_channels = BTreeSet::new();
     for pt in points {
-        let (channel, entry_type) = (i64::from(pt.channel), pt.sensor_type.name().to_owned());
+        let channel = i64::from(pt.channel);
         let val = match pt.value {
             LppValue::Digital(v) => Some(if v { 1.0 } else { 0.0 }),
             LppValue::Integer(v) => Some(v as f64),
@@ -277,9 +278,12 @@ pub(crate) fn lpp_points_to_snapshot_entries(points: &[LppDataPoint]) -> Telemet
             LppValue::Vector3 { .. } | LppValue::Rgb { .. } | LppValue::Polyline(_) => None,
         };
         if let Some(value) = val {
+            let is_mcu_temperature =
+                pt.sensor_type == LppSensorType::Temperature && !seen_temp_channels.insert(channel);
             entries.push(TelemetrySnapshotEntryDto {
                 channel,
-                entry_type,
+                is_mcu_temperature,
+                sensor_type: pt.sensor_type,
                 value,
             });
         }
@@ -508,7 +512,7 @@ impl AppEngine {
                             let (entries, location) = lpp_points_to_snapshot_entries(&points);
                             let has_battery = entries.iter().any(|e| {
                                 e.channel == WATCHLIST_SELF_TELEMETRY_CHANNEL
-                                    && e.entry_type == "Voltage"
+                                    && e.sensor_type == LppSensorType::Voltage
                             });
                             let slice = (!entries.is_empty()).then_some(entries.as_slice());
                             if slice.is_some() || location.is_some() {
@@ -835,5 +839,47 @@ impl AppEngine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lpp_points_to_snapshot_entries_marks_second_same_channel_temperature_as_mcu() {
+        let points = vec![
+            LppDataPoint {
+                channel: 1,
+                sensor_type: LppSensorType::Voltage,
+                value: LppValue::Float(3.85),
+            },
+            LppDataPoint {
+                channel: 1,
+                sensor_type: LppSensorType::Temperature,
+                value: LppValue::Float(21.5),
+            },
+            LppDataPoint {
+                channel: 1,
+                sensor_type: LppSensorType::Temperature,
+                value: LppValue::Float(34.2),
+            },
+            LppDataPoint {
+                channel: 2,
+                sensor_type: LppSensorType::Temperature,
+                value: LppValue::Float(18.0),
+            },
+        ];
+        let (entries, location) = lpp_points_to_snapshot_entries(&points);
+        assert!(location.is_none());
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].sensor_type, LppSensorType::Voltage);
+        assert!(!entries[0].is_mcu_temperature);
+        assert_eq!(entries[1].sensor_type, LppSensorType::Temperature);
+        assert!(!entries[1].is_mcu_temperature);
+        assert_eq!(entries[2].sensor_type, LppSensorType::Temperature);
+        assert!(entries[2].is_mcu_temperature);
+        assert_eq!(entries[3].channel, 2);
+        assert!(!entries[3].is_mcu_temperature);
     }
 }

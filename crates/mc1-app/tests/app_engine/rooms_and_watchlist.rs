@@ -64,13 +64,13 @@ fn start_wl(
         .unwrap()
 }
 fn unread(s: &SqliteStore, sid: UuidBytes) -> i64 {
-    s.fetch_remote_node_session_by_id(sid)
+    s.fetch_room_membership_by_id(sid)
         .unwrap()
         .unwrap()
         .unread_count
 }
 fn room_conn(e: &AppEngine, sid: UuidBytes) -> bool {
-    e.is_session_connected(sid)
+    e.is_room_membership_connected(sid)
 }
 fn contact_dto(
     id: UuidBytes,
@@ -172,7 +172,7 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         clock(2_000, 10),
     );
     assert!(e1.iter().any(
-        |x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::RoomConnectionRecovered { session_id }) if *session_id == sid)
+        |x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::RoomConnectionRecovered { room_membership_id }) if *room_membership_id == sid)
     ));
     let m1 = e1
         .iter()
@@ -185,8 +185,12 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         .expect("saved room row");
     let row1 = store.fetch_room_message(m1).unwrap().unwrap();
     assert_eq!(row1.text, "hello from alice");
+    assert_eq!(
+        row1.author,
+        mc1_store::backup::dto::RoomPostAuthor::Remote { prefix: Some(aa) }
+    );
     assert_eq!(row1.author_name.as_deref(), Some("Alice"));
-    assert!(!row1.is_from_self);
+    assert!(!row1.is_from_self());
     assert_eq!(unread(&store, sid), 1);
 
     let e2 = rx(
@@ -195,16 +199,26 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         contact_message_frame(rp, 1, 0x02, FIXED_EPOCH + 20, Some(sa), "my echo"),
         clock(3_000, 20),
     );
-    assert!(e2.iter().any(|x| matches!(
-        x,
-        EngineEffect::Push(mc1_app::PushEvent::RoomMessageCommitted {
-            is_from_self: true,
-            ..
+    let m2 = e2
+        .iter()
+        .find_map(|x| match x {
+            EngineEffect::Push(mc1_app::PushEvent::RoomMessageCommitted {
+                message_id,
+                is_from_self: true,
+                ..
+            }) => Some(*message_id),
+            _ => None,
         })
-    )));
+        .expect("saved self room echo");
+    let row2 = store.fetch_room_message(m2).unwrap().unwrap();
+    assert_eq!(
+        row2.author,
+        mc1_store::backup::dto::RoomPostAuthor::SelfLocal
+    );
+    assert_eq!(row2.author_name, None);
     assert_eq!(unread(&store, sid), 1);
 
-    e.mark_session_disconnected(sid);
+    e.mark_room_membership_disconnected(sid);
     assert!(!room_conn(&e, sid));
     let e3 = rx(
         &mut e,
@@ -213,7 +227,7 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         clock(4_000, 21),
     );
     assert!(e3.iter().any(
-        |x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::RoomConnectionRecovered { session_id }) if *session_id == sid)
+        |x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::RoomConnectionRecovered { room_membership_id }) if *room_membership_id == sid)
     ));
     assert_eq!(
         store
@@ -230,14 +244,14 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
         contact_message_frame(rp, 1, 0x02, FIXED_EPOCH + 15, Some(aa), "older note"),
         clock(5_000, 22),
     );
-    let ss = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
+    let ss = store.fetch_room_membership_by_id(sid).unwrap().unwrap();
     assert_eq!(ss.last_sync_timestamp, FIXED_EPOCH + 20);
     assert_eq!(ss.unread_count, 2);
 
     let _ = e
         .step(
-            EngineInput::SetActiveRoomSession {
-                session_id: Some(sid),
+            EngineInput::SetActiveRoomMembership {
+                room_membership_id: Some(sid),
             },
             clock(6_000, 25),
         )
@@ -384,7 +398,11 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
     );
 
     secrets.set_locked(false);
-    secrets.insert(PublicKey(r1), "repsecret");
+    secrets.insert(
+        mc1_app::SecretScope::RemoteAdmin,
+        PublicKey(r1),
+        "repsecret",
+    );
     store.update_watchlist_membership(c2, rid.0, false).unwrap();
     let esl = start_wl(&mut e, WatchlistRefreshScope::FailedOnly, clock(3_000, 20));
     ack_writes(&mut e, &esl, clock(3_050, 20));
@@ -458,7 +476,11 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
     store.update_watchlist_membership(c1, rid.0, false).unwrap();
     store.update_watchlist_membership(c2, rid.0, true).unwrap();
     store.update_watchlist_membership(cc, rid.0, false).unwrap();
-    secrets.insert(PublicKey(r2), "topsecret");
+    secrets.insert(
+        mc1_app::SecretScope::RemoteAdmin,
+        PublicKey(r2),
+        "topsecret",
+    );
     let login_fx = start_wl(&mut e, WatchlistRefreshScope::All, clock(5_000, 40));
     assert!(
         login_fx.iter().any(|x| matches!(
@@ -515,7 +537,8 @@ fn watchlist_refresh_preemption_device_locked_and_erase() {
             .fetch_contacts_without_avatars(rid.0)
             .unwrap()
             .is_empty()
-            && store.fetch_remote_node_sessions(rid.0).unwrap().is_empty()
+            && store.fetch_room_memberships(rid.0).unwrap().is_empty()
+            && store.fetch_remote_admin_targets(rid.0).unwrap().is_empty()
             && store
                 .fetch_devices()
                 .unwrap()
@@ -674,7 +697,11 @@ fn watchlist_status_timeout_empty_lpp_and_companion_telemetry_timeout() {
     let self_pk = seed_pubkey(0x51);
     let (rep_pk, comp_empty_pk, comp_to_pk) =
         (seed_pubkey(0x61), seed_pubkey(0x62), seed_pubkey(0x63));
-    secrets.insert(PublicKey(rep_pk), "adminpw");
+    secrets.insert(
+        mc1_app::SecretScope::RemoteAdmin,
+        PublicKey(rep_pk),
+        "adminpw",
+    );
     let contacts = [
         mesh_contact_for(rep_pk, "SilentRep", ContactType::Repeater, 1, vec![0x11], 1),
         mesh_contact_for(

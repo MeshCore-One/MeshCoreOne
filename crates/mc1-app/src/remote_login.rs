@@ -6,14 +6,14 @@ use crate::link_types::{MeshRequestPriority, SessionError};
 use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::remote_ops::LookupFailure;
 use crate::remote_parsers::{resolve_permission_level, validate_remote_password_length};
-use crate::secret_store::{LoginPasswordSource, RemoteOpId};
+use crate::secret_store::{LoginPasswordSource, RemoteOpId, SecretScope};
 use crate::types::{EngineClock, EngineEffect, RemoteLoginOutcome, SecretString};
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_ADMIN,
-    RoomSessionPresentation,
+    RemoteAdminTargetPresentation, RoomMembershipPresentation,
 };
 use meshcore::{Command, ErrorCode, FLOOD_PATH_LEN_SENTINEL, LoginInfo};
 use tracing::Level;
@@ -27,22 +27,34 @@ pub(crate) struct RemoteLoginRequest {
 }
 
 pub(crate) enum RemoteLoginTarget {
-    PublicKey {
+    AdminPublicKey {
         public_key: PublicKey,
         role: u8,
         name: String,
         require_admin: bool,
         priority: MeshRequestPriority,
     },
-    Contact {
+    SensorContact {
         contact_id: UuidBytes,
-        role: u8,
         require_admin: bool,
     },
-    Session {
-        session_id: UuidBytes,
-        expected_role: u8,
+    JoinRoomContact {
+        contact_id: UuidBytes,
     },
+    ReconnectRoomMembership {
+        room_membership_id: UuidBytes,
+    },
+}
+
+impl RemoteLoginTarget {
+    pub(crate) const fn scope(&self) -> SecretScope {
+        match self {
+            Self::AdminPublicKey { .. } | Self::SensorContact { .. } => SecretScope::RemoteAdmin,
+            Self::JoinRoomContact { .. } | Self::ReconnectRoomMembership { .. } => {
+                SecretScope::RoomMember
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +148,8 @@ pub(crate) enum LoginDriverStep {
 
 pub(crate) struct LoginMeta {
     pub(crate) op_id: RemoteOpId,
-    pub(crate) session_id: UuidBytes,
+    pub(crate) scope: SecretScope,
+    pub(crate) record_id: UuidBytes,
     pub(crate) role: u8,
     pub(crate) persistence: LoginPasswordPersistence,
     pub(crate) require_admin: bool,
@@ -156,17 +169,29 @@ impl ActiveLoginOp {
 pub(crate) fn emit_login_done(
     fx: &mut Fx,
     op_id: RemoteOpId,
-    session_id: Option<UuidBytes>,
+    scope: SecretScope,
+    record_id: Option<UuidBytes>,
     result: Result<RemoteLoginOutcome, OpError>,
 ) -> AppRes {
     push_ok(
         fx,
         EngineEffect::Op(crate::types::OpCompletion::RemoteLoginCompleted {
             op_id,
-            session_id,
+            scope,
+            record_id,
             result,
         }),
     )
+}
+
+struct ResolvedLoginTarget {
+    radio_id: RadioId,
+    public_key: PublicKey,
+    scope: SecretScope,
+    record_id: UuidBytes,
+    role: u8,
+    require_admin: bool,
+    priority: MeshRequestPriority,
 }
 
 impl AppEngine {
@@ -326,86 +351,114 @@ impl AppEngine {
     fn resolve_login_target(
         &self,
         target: RemoteLoginTarget,
-    ) -> Result<(RadioId, PublicKey, UuidBytes, u8, bool, MeshRequestPriority), LookupFailure> {
+    ) -> Result<ResolvedLoginTarget, LookupFailure> {
         let storage_err = |e| LookupFailure::Fatal(AppEngineError::Storage(e));
-        let (rid, pk, name, role, latitude, longitude, require_admin, priority) = match target {
-            RemoteLoginTarget::Session {
-                session_id,
-                expected_role,
-            } => {
-                let (rid, s) = self.require_active_session(session_id)?;
-                if s.role != expected_role {
-                    return Err(LookupFailure::Op(OpError::InvalidResponse));
-                }
-                let pk = <[u8; 32]>::try_from(s.public_key.as_slice())
+        match target {
+            RemoteLoginTarget::ReconnectRoomMembership { room_membership_id } => {
+                let (radio_id, membership) =
+                    self.require_active_room_membership(room_membership_id)?;
+                let public_key = <[u8; 32]>::try_from(membership.public_key.as_slice())
                     .map(PublicKey)
                     .map_err(|_| LookupFailure::Op(OpError::SessionNotFound))?;
-                return Ok((
-                    rid,
-                    pk,
-                    s.id,
-                    s.role,
-                    false,
-                    MeshRequestPriority::Interactive,
-                ));
+                Ok(ResolvedLoginTarget {
+                    radio_id,
+                    public_key,
+                    scope: SecretScope::RoomMember,
+                    record_id: membership.id,
+                    role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                })
             }
-            RemoteLoginTarget::PublicKey {
+            RemoteLoginTarget::JoinRoomContact { contact_id } => {
+                let (radio_id, c) = self.require_active_contact(contact_id)?;
+                let public_key = <[u8; 32]>::try_from(c.public_key.as_slice())
+                    .map(PublicKey)
+                    .map_err(|_| LookupFailure::Op(OpError::ContactNotFound))?;
+                let membership = self
+                    .store
+                    .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                        radio_id: radio_id.0,
+                        public_key: public_key.0.to_vec(),
+                        name: c.name,
+                        latitude: c.latitude,
+                        longitude: c.longitude,
+                    })
+                    .map_err(storage_err)?;
+                Ok(ResolvedLoginTarget {
+                    radio_id,
+                    public_key,
+                    scope: SecretScope::RoomMember,
+                    record_id: membership.id,
+                    role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                })
+            }
+            RemoteLoginTarget::AdminPublicKey {
                 public_key,
                 role,
                 name,
                 require_admin,
                 priority,
             } => {
-                let rid = self.require_ready_radio_id().map_err(LookupFailure::Op)?;
-                let (lat, lon) = self
+                let radio_id = self.require_ready_radio_id().map_err(LookupFailure::Op)?;
+                let (latitude, longitude) = self
                     .store
-                    .fetch_contact_without_avatar_by_public_key(rid.0, &public_key.0)
+                    .fetch_contact_without_avatar_by_public_key(radio_id.0, &public_key.0)
                     .map_err(storage_err)?
                     .map_or((0.0, 0.0), |c| (c.latitude, c.longitude));
-                (
-                    rid,
+                let target = self
+                    .store
+                    .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                        radio_id: radio_id.0,
+                        public_key: public_key.0.to_vec(),
+                        name,
+                        role,
+                        latitude,
+                        longitude,
+                    })
+                    .map_err(storage_err)?;
+                Ok(ResolvedLoginTarget {
+                    radio_id,
                     public_key,
-                    name,
+                    scope: SecretScope::RemoteAdmin,
+                    record_id: target.id,
                     role,
-                    lat,
-                    lon,
                     require_admin,
                     priority,
-                )
+                })
             }
-            RemoteLoginTarget::Contact {
+            RemoteLoginTarget::SensorContact {
                 contact_id,
-                role,
                 require_admin,
             } => {
-                let (rid, c) = self.require_active_contact(contact_id)?;
-                let pk = <[u8; 32]>::try_from(c.public_key.as_slice())
+                let (radio_id, c) = self.require_active_contact(contact_id)?;
+                let public_key = <[u8; 32]>::try_from(c.public_key.as_slice())
                     .map(PublicKey)
                     .map_err(|_| LookupFailure::Op(OpError::ContactNotFound))?;
-                (
-                    rid,
-                    pk,
-                    c.name,
-                    role,
-                    c.latitude,
-                    c.longitude,
+                let target = self
+                    .store
+                    .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                        radio_id: radio_id.0,
+                        public_key: public_key.0.to_vec(),
+                        name: c.name,
+                        role: REMOTE_NODE_ROLE_SENSOR,
+                        latitude: c.latitude,
+                        longitude: c.longitude,
+                    })
+                    .map_err(storage_err)?;
+                Ok(ResolvedLoginTarget {
+                    radio_id,
+                    public_key,
+                    scope: SecretScope::RemoteAdmin,
+                    record_id: target.id,
+                    role: REMOTE_NODE_ROLE_SENSOR,
                     require_admin,
-                    MeshRequestPriority::Interactive,
-                )
+                    priority: MeshRequestPriority::Interactive,
+                })
             }
-        };
-        let s = self
-            .store
-            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
-                radio_id: rid.0,
-                public_key: pk.0.to_vec(),
-                name,
-                role,
-                latitude,
-                longitude,
-            })
-            .map_err(storage_err)?;
-        Ok((rid, pk, s.id, role, require_admin, priority))
+        }
     }
 
     pub(crate) fn handle_remote_login(
@@ -421,36 +474,39 @@ impl AppEngine {
             persistence,
             use_flood_override,
         } = req;
-        let fallback_sid = match &target {
-            RemoteLoginTarget::Session { session_id, .. } => Some(*session_id),
+        let fallback_scope = target.scope();
+        let fallback_id = match &target {
+            RemoteLoginTarget::ReconnectRoomMembership { room_membership_id } => {
+                Some(*room_membership_id)
+            }
             _ => None,
         };
         if self.has_active_op(op_id) {
-            return emit_login_done(fx, op_id, fallback_sid, Err(OpError::Busy));
+            return emit_login_done(fx, op_id, fallback_scope, fallback_id, Err(OpError::Busy));
         }
-        let (rid, public_key, session_id, role, require_admin, priority) =
-            match self.resolve_login_target(target) {
-                Ok(v) => v,
-                Err(e) => {
-                    return e.handle(|err| {
-                        let _ = emit_login_done(fx, op_id, fallback_sid, Err(err));
-                    });
-                }
-            };
+        let resolved = match self.resolve_login_target(target) {
+            Ok(v) => v,
+            Err(e) => {
+                return e.handle(|err| {
+                    let _ = emit_login_done(fx, op_id, fallback_scope, fallback_id, Err(err));
+                });
+            }
+        };
         let mut driver = LoginExchangeDriver::new(
             LoginOwner::Remote(op_id),
-            rid,
-            public_key,
-            priority,
+            resolved.radio_id,
+            resolved.public_key,
+            resolved.priority,
             SecretString::new(""),
         );
         driver.use_flood_override = use_flood_override;
         let meta = LoginMeta {
             op_id,
-            session_id,
-            role,
+            scope: resolved.scope,
+            record_id: resolved.record_id,
+            role: resolved.role,
             persistence,
-            require_admin,
+            require_admin: resolved.require_admin,
         };
         self.start_login_for_session(meta, driver, password, clock, fx)
     }
@@ -464,12 +520,12 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         self.with_sq(clock, fx, |this, cx| {
-            this.purge_matching_logins(meta.session_id, OpError::Cancelled, false, cx)?;
+            this.purge_matching_logins(meta.scope, meta.record_id, OpError::Cancelled, false, cx)?;
             let secret = match password {
                 LoginPasswordSource::Explicit(secret) => secret,
                 LoginPasswordSource::StoredOrEmpty | LoginPasswordSource::StoredRequired => {
                     let require_stored = matches!(password, LoginPasswordSource::StoredRequired);
-                    match this.secret_store.load_secret(driver.public_key) {
+                    match this.secret_store.load_secret(meta.scope, driver.public_key) {
                         Ok(Some(s)) => s,
                         Ok(None) if require_stored => {
                             return this.finish_login_failure(
@@ -582,42 +638,65 @@ impl AppEngine {
         if meta.require_admin && permission_level != ROOM_PERMISSION_ADMIN {
             return self.finish_login_failure(meta, OpError::PermissionDenied, cx.fx);
         }
-        self.store.update_remote_node_session_login(
-            meta.session_id,
-            permission_level,
-            Some(f64::from(cx.clock.unix.0)),
-        )?;
-        if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER {
-            let ts = self.effective_room_wire_now(cx.clock);
-            self.advance_room_wire_ts(public_key, ts);
+        let connected_at = Some(f64::from(cx.clock.unix.0));
+        match meta.scope {
+            SecretScope::RoomMember => {
+                self.store.update_room_membership_login(
+                    meta.record_id,
+                    permission_level,
+                    connected_at,
+                )?;
+                let ts = self.effective_room_wire_now(cx.clock);
+                self.advance_room_wire_ts(public_key, ts);
+                self.mark_room_membership_connected(meta.record_id);
+            }
+            SecretScope::RemoteAdmin => {
+                self.store.update_remote_admin_target_login(
+                    meta.record_id,
+                    permission_level,
+                    connected_at,
+                )?;
+                if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER {
+                    let ts = self.effective_room_wire_now(cx.clock);
+                    self.advance_room_wire_ts(public_key, ts);
+                }
+                self.mark_remote_admin_target_connected(meta.record_id);
+            }
         }
-        self.mark_session_connected(meta.session_id);
         match meta.persistence {
             LoginPasswordPersistence::StoreOrDelete { remember: true } => {
                 if let Some(secret) = password.take() {
-                    self.save_secret(public_key, &secret);
+                    self.save_secret(meta.scope, public_key, &secret);
                 }
             }
             LoginPasswordPersistence::StoreOrDelete { remember: false } => {
-                self.delete_secret(public_key);
+                self.delete_secret(meta.scope, public_key);
             }
             _ => {}
         }
-        let session_id = meta.session_id;
-        cx.fx.push(EngineEffect::Push(
-            crate::types::PushEvent::RemoteSessionUpdated {
-                session_id,
+        let record_id = meta.record_id;
+        let push = match meta.scope {
+            SecretScope::RoomMember => crate::types::PushEvent::RoomMembershipUpdated {
+                room_membership_id: record_id,
                 is_connected: true,
                 permission_level,
             },
-        ));
+            SecretScope::RemoteAdmin => crate::types::PushEvent::RemoteAdminTargetUpdated {
+                target_id: record_id,
+                is_connected: true,
+                permission_level,
+            },
+        };
+        cx.fx.push(EngineEffect::Push(push));
         self.clear_watchlist_failure_for_public_key(radio_id, public_key, cx.fx)?;
         emit_login_done(
             cx.fx,
             meta.op_id,
-            Some(session_id),
+            meta.scope,
+            Some(record_id),
             Ok(RemoteLoginOutcome {
-                session_id,
+                id: record_id,
+                scope: meta.scope,
                 is_admin: info.is_admin(),
                 permission_level,
                 acl_permissions: info.permissions,
@@ -627,23 +706,23 @@ impl AppEngine {
     }
 
     fn finish_login_failure(&mut self, meta: LoginMeta, err: OpError, fx: &mut Fx) -> AppRes {
-        if meta.role == REMOTE_NODE_ROLE_SENSOR {
-            self.mark_sensor_disconnected(meta.session_id, fx)?;
+        if meta.scope == SecretScope::RemoteAdmin && meta.role == REMOTE_NODE_ROLE_SENSOR {
+            self.mark_sensor_disconnected(meta.record_id, fx)?;
         }
-        emit_login_done(fx, meta.op_id, Some(meta.session_id), Err(err))
+        emit_login_done(fx, meta.op_id, meta.scope, Some(meta.record_id), Err(err))
     }
 
     pub(crate) fn handle_logout_remote_node(
         &mut self,
-        session_id: UuidBytes,
+        target_id: UuidBytes,
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (_, session) = match self.require_active_session(session_id) {
+        let (_, target) = match self.require_active_remote_admin_target(target_id) {
             Ok(p) => p,
             Err(e) => return e.handle(|_| {}),
         };
-        let Ok(destination) = <[u8; 32]>::try_from(session.public_key.as_slice()) else {
+        let Ok(destination) = <[u8; 32]>::try_from(target.public_key.as_slice()) else {
             return Ok(());
         };
         if let Some(active) = self.active.as_mut() {
@@ -652,13 +731,19 @@ impl AppEngine {
                 .clear_peer_cli_state(destination[..6].try_into().unwrap_or([0u8; 6]));
         }
         self.with_sq(clock, fx, |this, cx| {
-            this.purge_matching_logins(session_id, OpError::Cancelled, false, cx)?;
-            this.mark_session_disconnected(session_id);
+            this.purge_matching_logins(
+                SecretScope::RemoteAdmin,
+                target_id,
+                OpError::Cancelled,
+                false,
+                cx,
+            )?;
+            this.mark_remote_admin_target_disconnected(target_id);
             cx.fx.push(EngineEffect::Push(
-                crate::types::PushEvent::RemoteSessionUpdated {
-                    session_id,
+                crate::types::PushEvent::RemoteAdminTargetUpdated {
+                    target_id,
                     is_connected: false,
-                    permission_level: session.permission_level,
+                    permission_level: target.permission_level,
                 },
             ));
             if let Err(err) = this.enqueue_command_into(
@@ -673,17 +758,17 @@ impl AppEngine {
         })
     }
 
-    pub(crate) fn handle_remove_remote_node_session(
+    pub(crate) fn handle_remove_remote_admin_target(
         &mut self,
-        session_id: UuidBytes,
+        target_id: UuidBytes,
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        if let Err(e) = self.require_active_session(session_id) {
+        if let Err(e) = self.require_active_remote_admin_target(target_id) {
             return e.handle(|_| {});
         }
         self.with_sq(clock, fx, |this, cx| {
-            this.remove_remote_node_session_internal(session_id, cx)
+            this.remove_remote_admin_target_internal(target_id, cx)
         })
     }
 }
@@ -753,26 +838,35 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     pub(crate) struct MemSecretStore(
-        std::sync::Mutex<std::collections::BTreeMap<PublicKey, SecretString>>,
+        std::sync::Mutex<std::collections::BTreeMap<(SecretScope, PublicKey), SecretString>>,
     );
 
     impl crate::SecretStore for MemSecretStore {
         fn load_secret(
             &self,
+            scope: SecretScope,
             public_key: PublicKey,
         ) -> Result<Option<SecretString>, crate::SecretStoreError> {
-            Ok(self.0.lock().unwrap().get(&public_key).cloned())
+            Ok(self.0.lock().unwrap().get(&(scope, public_key)).cloned())
         }
         fn save_secret(
             &self,
+            scope: SecretScope,
             public_key: PublicKey,
             secret: &SecretString,
         ) -> Result<(), crate::SecretStoreError> {
-            self.0.lock().unwrap().insert(public_key, secret.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .insert((scope, public_key), secret.clone());
             Ok(())
         }
-        fn delete_secret(&self, public_key: PublicKey) -> Result<(), crate::SecretStoreError> {
-            self.0.lock().unwrap().remove(&public_key);
+        fn delete_secret(
+            &self,
+            scope: SecretScope,
+            public_key: PublicKey,
+        ) -> Result<(), crate::SecretStoreError> {
+            self.0.lock().unwrap().remove(&(scope, public_key));
             Ok(())
         }
     }
@@ -907,8 +1001,8 @@ pub(crate) mod tests {
         let mut ms = 1_000u64;
         for (idx, (seed, role, stored_perm, reply_perm)) in cases.into_iter().enumerate() {
             let peer_pk = pk(seed);
-            let session = store
-                .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            let target = store
+                .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
                     radio_id: rid.0,
                     public_key: peer_pk.to_vec(),
                     name: format!("Node-{idx}"),
@@ -918,7 +1012,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             store
-                .update_remote_node_session_login(session.id, stored_perm, Some(1.0))
+                .update_remote_admin_target_login(target.id, stored_perm, Some(1.0))
                 .unwrap();
 
             let op_id = RemoteOpId(100 + idx as u64);
@@ -926,9 +1020,12 @@ pub(crate) mod tests {
             e.handle_remote_login(
                 RemoteLoginRequest {
                     op_id,
-                    target: RemoteLoginTarget::Session {
-                        session_id: session.id,
-                        expected_role: role,
+                    target: RemoteLoginTarget::AdminPublicKey {
+                        public_key: PublicKey(peer_pk),
+                        role,
+                        name: format!("Node-{idx}"),
+                        require_admin: false,
+                        priority: MeshRequestPriority::Interactive,
                     },
                     password: LoginPasswordSource::StoredOrEmpty,
                     persistence: LoginPasswordPersistence::PreserveStored,
@@ -996,12 +1093,84 @@ pub(crate) mod tests {
                 "case {idx} should reconnect cleanly and accept downgraded ACL: {outcome:?}"
             );
             let persisted = store
-                .fetch_remote_node_session_by_id(session.id)
+                .fetch_remote_admin_target_by_id(target.id)
                 .unwrap()
                 .unwrap();
             assert_eq!(persisted.permission_level, ROOM_PERMISSION_GUEST);
             ms += 100;
         }
+
+        let room_pk = pk(0x46);
+        let room = store
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id: rid.0,
+                public_key: room_pk.to_vec(),
+                name: "RoomDown".to_owned(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_room_membership_login(room.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .unwrap();
+        let room_op = RemoteOpId(199);
+        let mut fx_room = Vec::new();
+        e.handle_remote_login(
+            RemoteLoginRequest {
+                op_id: room_op,
+                target: RemoteLoginTarget::ReconnectRoomMembership {
+                    room_membership_id: room.id,
+                },
+                password: LoginPasswordSource::StoredOrEmpty,
+                persistence: LoginPasswordPersistence::PreserveStored,
+                use_flood_override: false,
+            },
+            clk(ms),
+            &mut fx_room,
+        )
+        .unwrap();
+        ack_writes(&mut e, &fx_room, ms + 5);
+        let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
+        sent.extend_from_slice(&2_000u32.to_le_bytes());
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: sent,
+            },
+            clk(ms + 10),
+        )
+        .unwrap();
+        let mut login = vec![ResponseCode::LoginSuccess.as_byte(), 0];
+        login.extend_from_slice(&room_pk[..6]);
+        login.extend_from_slice(&0u32.to_le_bytes());
+        login.extend_from_slice(&[0, 1]);
+        let done_room = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: login,
+                },
+                clk(ms + 20),
+            )
+            .unwrap();
+        assert!(done_room.iter().any(|x| matches!(
+            x,
+            EngineEffect::Op(crate::types::OpCompletion::RemoteLoginCompleted {
+                op_id: id,
+                scope: SecretScope::RoomMember,
+                result: Ok(o),
+                ..
+            }) if *id == room_op && o.permission_level == ROOM_PERMISSION_GUEST
+        )));
+        assert_eq!(
+            store
+                .fetch_room_membership_by_id(room.id)
+                .unwrap()
+                .unwrap()
+                .permission_level,
+            ROOM_PERMISSION_GUEST
+        );
+        ms += 100;
 
         let admin_pk = pk(0x45);
         let op_id = RemoteOpId(200);
@@ -1009,7 +1178,7 @@ pub(crate) mod tests {
         e.handle_remote_login(
             RemoteLoginRequest {
                 op_id,
-                target: RemoteLoginTarget::PublicKey {
+                target: RemoteLoginTarget::AdminPublicKey {
                     public_key: PublicKey(admin_pk),
                     role: REMOTE_NODE_ROLE_REPEATER,
                     name: "AdminOnly".to_owned(),
@@ -1081,7 +1250,7 @@ pub(crate) mod tests {
         e.handle_remote_login(
             RemoteLoginRequest {
                 op_id,
-                target: RemoteLoginTarget::PublicKey {
+                target: RemoteLoginTarget::AdminPublicKey {
                     public_key: PublicKey(peer_pk),
                     role: REMOTE_NODE_ROLE_REPEATER,
                     name: "DirectRepeater".to_owned(),

@@ -16,7 +16,9 @@ const EXPECTED_TABLES: &[&str] = &[
     "messages",
     "message_repeats",
     "reactions",
-    "remote_node_sessions",
+    "room_memberships",
+    "remote_admin_targets",
+    "room_sync_cursors",
     "room_messages",
     "saved_trace_paths",
     "trace_path_runs",
@@ -131,12 +133,18 @@ fn schema_constraints_cascades_and_partial_index() {
                 (&[0x32u8; 16][..], &shared_radio[..], &[0u8; 16][..]),
             )?;
             tx.execute(
-                "INSERT INTO remote_node_sessions (
-                    id, radio_id, public_key, name, role_raw_value, latitude,
-                    longitude, permission_level_raw_value, unread_count,
-                    neighbor_count, last_sync_timestamp
-                ) VALUES (?1, ?2, ?3, 'Room', 3, 0.0, 0.0, 0, 0, 0, 0);",
+                "INSERT INTO room_memberships (
+                    id, radio_id, public_key, name, latitude,
+                    longitude, permission_level_raw_value, unread_count
+                ) VALUES (?1, ?2, ?3, 'Room', 0.0, 0.0, 0, 0);",
                 (&[0x33u8; 16][..], &shared_radio[..], &[0x42u8; 32][..]),
+            )?;
+            tx.execute(
+                "INSERT INTO remote_admin_targets (
+                    id, radio_id, public_key, name, role_raw_value, latitude,
+                    longitude, permission_level_raw_value
+                ) VALUES (?1, ?2, ?3, 'Repeater', 2, 0.0, 0.0, 2);",
+                (&[0x34u8; 16][..], &shared_radio[..], &[0x43u8; 32][..]),
             )?;
 
             let msg_id = [0x51u8; 16];
@@ -240,10 +248,9 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
                 params![&ch_id[..], &rid[..], &[0x55u8; 16][..]],
             )?;
             tx.execute(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value,
-                 latitude, longitude, permission_level_raw_value, unread_count,
-                 neighbor_count, last_sync_timestamp)
-                 VALUES (?1,?2,?3,'OpsRoom',3,0.0,0.0,1,0,0,50);",
+                "INSERT INTO room_memberships (id, radio_id, public_key, name,
+                 latitude, longitude, permission_level_raw_value, unread_count)
+                 VALUES (?1,?2,?3,'OpsRoom',0.0,0.0,1,0);",
                 params![&s_id[..], &rid[..], &[0xBBu8; 32][..]],
             )?;
             for (seq, (mid, cid, ch, txt, ts, sender)) in [
@@ -278,8 +285,8 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
                 params![&u16_id(60)[..], &rid[..], &m_dm[..], &c_id[..]],
             )?;
             tx.execute(
-                "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status)
-                 VALUES (4,?1,?2,X'DEADBEEF',NULL,'Room beacon status',200,200.0,0,'k-keep','received');",
+                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status)
+                 VALUES (4,?1,?2,'remote',X'DEADBEEF',NULL,'Room beacon status',200,200.0,'k-keep','received');",
                 params![&rm_id[..], &s_id[..]],
             )?;
             Ok(())
@@ -342,10 +349,7 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
     store
         .with_write_tx(|tx| {
             tx.execute("DELETE FROM messages WHERE id = ?1;", [&m_dm[..]])?;
-            tx.execute(
-                "DELETE FROM remote_node_sessions WHERE id = ?1;",
-                [&s_id[..]],
-            )?;
+            tx.execute("DELETE FROM room_memberships WHERE id = ?1;", [&s_id[..]])?;
             Ok(())
         })
         .unwrap();
@@ -781,7 +785,7 @@ fn dm_region_probe_and_rx_log_dm_find_use_leading_channel_id_indexes() {
 
             let rx_dm_plan = eqp(
                 RX_LOG_FIND_DM_SQL,
-                params![&rid[..], 1_700_000_000i64, 2i64],
+                params![&rid[..], 1_700_000_000i64, 2i64, &[0xA0u8][..]],
             );
             assert!(
                 rx_dm_plan
@@ -792,6 +796,182 @@ fn dm_region_probe_and_rx_log_dm_find_use_leading_channel_id_indexes() {
             Ok(())
         })
         .expect("explain query plans");
+}
+
+#[test]
+fn node_status_snapshot_queries_use_sample_kind_and_latest_battery_indexes() {
+    use mc1_store::backup::dto::{
+        LppSensorType, NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto,
+    };
+    use mc1_store::store::NodeStatusMetrics;
+    use mc1_store::store::diagnostics::{
+        SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
+        SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL, SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL,
+        SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL, SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL,
+        SNAPSHOT_PREV_NEIGHBOR_SQL, SNAPSHOT_PREV_STATUS_SQL,
+    };
+    use rusqlite::params;
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let pk = [0x5A; 32];
+    let now = 1_750_000_000.0;
+
+    let status_old = store
+        .record_node_status_snapshot(
+            &pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(3_750),
+                uptime_seconds: Some(1_000),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            now - 3_600.0,
+        )
+        .unwrap();
+    assert_eq!(status_old.len(), 1);
+    let nb_old = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            Some(&[NeighborSnapshotEntryDto {
+                public_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+                seconds_ago: 10,
+                snr: 5.0,
+            }]),
+            None,
+            now - 2_400.0,
+        )
+        .unwrap();
+    assert_eq!(nb_old.len(), 1);
+    let tel_batt = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            Some(&[TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 3.96,
+            }]),
+            None,
+            Some((37.7, -122.4, Some(10.0))),
+            now - 1_200.0,
+        )
+        .unwrap();
+    assert_eq!(tel_batt.len(), 2);
+
+    assert_eq!(
+        store.fetch_status_baseline(&pk, now).unwrap().unwrap().id,
+        status_old[0]
+    );
+    assert_eq!(
+        store
+            .fetch_neighbor_baseline(&pk, now)
+            .unwrap()
+            .0
+            .unwrap()
+            .id,
+        nb_old[0]
+    );
+    assert_eq!(
+        store
+            .fetch_latest_battery_snapshots(&[pk.to_vec()])
+            .unwrap()[&pk.to_vec()]
+            .id,
+        tel_batt[0]
+    );
+    assert_eq!(
+        store
+            .fetch_latest_telemetry_battery_snapshots(&[pk.to_vec()])
+            .unwrap()[&pk.to_vec()]
+            .id,
+        tel_batt[0]
+    );
+
+    store
+        .with_read(|conn| {
+            let eqp = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+                let mut stmt = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .expect("prepare EQP");
+                stmt.query_map(p, |r| r.get::<_, String>(3))
+                    .expect("query EQP")
+                    .map(|res| res.expect("detail"))
+                    .collect()
+            };
+
+            for (label, sql, args) in [
+                (
+                    "SNAPSHOT_PREV_STATUS_SQL",
+                    SNAPSHOT_PREV_STATUS_SQL,
+                    params![&pk[..], now],
+                ),
+                (
+                    "SNAPSHOT_PREV_NEIGHBOR_SQL",
+                    SNAPSHOT_PREV_NEIGHBOR_SQL,
+                    params![&pk[..], now, now - 86_400.0],
+                ),
+                (
+                    "SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL",
+                    SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL,
+                    params![&pk[..], now, now - 86_400.0, 512i64],
+                ),
+                (
+                    "SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL",
+                    SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL,
+                    params![&pk[..], "telemetry"],
+                ),
+                (
+                    "SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL",
+                    SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
+                    params![&pk[..], "status", now - 900.0],
+                ),
+                (
+                    "SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL",
+                    SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL,
+                    params![&pk[..], "neighbors", now],
+                ),
+            ] {
+                let plan = eqp(sql, args);
+                assert!(
+                    plan.iter().any(|d| d.contains("idx_node_status_pk_kind_ts")),
+                    "expected {label} to use idx_node_status_pk_kind_ts, got: {plan:?}"
+                );
+            }
+
+            for (label, sql) in [
+                ("SNAPSHOT_LATEST_BATTERY_SQL", SNAPSHOT_LATEST_BATTERY_SQL),
+                (
+                    "SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL",
+                    SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL,
+                ),
+            ] {
+                let plan = eqp(sql, params![&pk[..]]);
+                assert!(
+                    plan.iter()
+                        .any(|d| d.contains("idx_node_status_latest_battery")),
+                    "expected {label} to use idx_node_status_latest_battery, got: {plan:?}"
+                );
+            }
+
+            let watchlist_reconcile_plan = eqp(
+                "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND timestamp > ?2);",
+                params![&pk[..], now - 2_000.0],
+            );
+            assert!(
+                watchlist_reconcile_plan
+                    .iter()
+                    .any(|d| d.contains("idx_node_status_latest_battery")),
+                "expected watchlist battery reconciliation EXISTS to use idx_node_status_latest_battery, got: {watchlist_reconcile_plan:?}"
+            );
+
+            Ok(())
+        })
+        .expect("snapshot explain query plans");
 }
 
 #[test]
@@ -1047,7 +1227,7 @@ fn delete_channel_cascades_children_scrubs_rx_log_and_redecrypts_on_rejoin() {
         .unwrap();
 
     let restored = store
-        .find_rx_log_entry(rid, Some(rejoined_ch_id), expected_ts)
+        .find_channel_rx_log_entry(rid, rejoined_ch_id, expected_ts)
         .unwrap()
         .expect("redecrypted rx log entry");
     assert_eq!(restored.id, rx_id);
@@ -1104,12 +1284,13 @@ fn seed_channel(
 #[test]
 fn polymorphic_pending_sends_check_constraints_and_cascades() {
     use mc1_codecs::reactions::generate_message_hash;
+    use mc1_store::backup::dto::RoomPostAuthor;
     use mc1_store::backup::dto::{
         BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
         ReactionStatus, RoomMessageDto, RoomMessageStatus,
     };
     use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
     use mc1_store::store::{
         OutgoingReactionInput, PendingSendDestination, PendingSendDto, PendingSendTarget,
     };
@@ -1154,9 +1335,7 @@ fn polymorphic_pending_sends_check_constraints_and_cascades() {
         path_nodes: None,
         payload_kind: kind,
         radio_id: rid,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1216,11 +1395,10 @@ fn polymorphic_pending_sends_check_constraints_and_cascades() {
         .unwrap();
 
     let sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: vec![0x77; 32],
             name: "OpsRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -1230,18 +1408,17 @@ fn polymorphic_pending_sends_check_constraints_and_cascades() {
         .insert_outgoing_room_message(&RoomMessageDto {
             ack_code: None,
             admitted_seq: 0,
-            author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
-            author_name: Some("Me".to_owned()),
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
             created_at: 1_700_000_200.0,
             deduplication_key: "rm-out-1".to_owned(),
             failure_seen: false,
             has_inline_media: false,
             id: rm_id,
-            is_from_self: true,
             max_retry_attempts: 3,
             retry_attempt: 0,
+            room_membership_id: sess.id,
             round_trip_time: None,
-            session_id: sess.id,
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
             text: "room out".to_owned(),
             timestamp: 1_700_000_200,
@@ -1377,7 +1554,7 @@ fn polymorphic_pending_sends_check_constraints_and_cascades() {
         .unwrap();
     assert!(!store.has_pending_send(dg_msg_id).unwrap());
 
-    let _ = store.delete_remote_node_session(sess.id).unwrap();
+    let _ = store.delete_room_membership(sess.id).unwrap();
     assert!(!store.has_pending_room_post_send(rm_id).unwrap());
     assert!(store.fetch_pending_sends(rid).unwrap().is_empty());
 }
@@ -1482,9 +1659,7 @@ fn reaction_partial_indexes_explain_query_plan_and_delivery_status_transitions()
         path_nodes: None,
         payload_kind: MessagePayloadKind::Text,
         radio_id: rid,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1670,6 +1845,7 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
     use mc1_codecs::{
         channel_datagram_dedup_key, channel_text_dedup_key, direct_message_dedup_key,
     };
+    use mc1_store::backup::dto::RoomPostAuthor;
     use mc1_store::backup::dto::{
         BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
         RoomMessageDto, RoomMessageStatus,
@@ -1677,7 +1853,7 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
     use mc1_store::store::messages::{
         DirectMessageAdmission, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
     };
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
     use mc1_store::store::{
         TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKey, TextRulesKind,
         TextRulesPreference, TextRulesSelection,
@@ -1725,9 +1901,7 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
         path_nodes: None,
         payload_kind: MessagePayloadKind::Text,
         radio_id: rid,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1879,11 +2053,10 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
     assert!(matches!(adm, DirectMessageAdmission::Replay(saved) if saved.id == legacy_saved.id));
 
     let sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: vec![0x88; 32],
             name: "AlertRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -1894,18 +2067,19 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0x01, 0x02, 0x03, 0x04]),
+                },
                 author_name: Some("Ranger".to_owned()),
                 created_at: 1_700_002_100.0,
                 deduplication_key: "rm-mecp".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: rm_mecp_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: sess.id,
                 round_trip_time: None,
-                session_id: sess.id,
                 status: RoomMessageStatus::Received,
                 text: "MECP/1/W01 north pass".to_owned(),
                 timestamp: 1_700_002_100,
@@ -1921,18 +2095,19 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0x01, 0x02, 0x03, 0x04]),
+                },
                 author_name: Some("Ranger".to_owned()),
                 created_at: 1_700_002_101.0,
                 deduplication_key: "rm-inline".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: rm_inline_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: sess.id,
                 round_trip_time: None,
-                session_id: sess.id,
                 status: RoomMessageStatus::Received,
                 text: "im3:ABCD".to_owned(),
                 timestamp: 1_700_002_101,
@@ -2075,12 +2250,13 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
 #[test]
 fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_split_delivery_status()
  {
+    use mc1_store::backup::dto::RoomPostAuthor;
     use mc1_store::backup::dto::{
         BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
         RoomMessageDto, RoomMessageStatus,
     };
     use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
     use rusqlite::params;
 
     let dir = tempdir().unwrap();
@@ -2096,11 +2272,10 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
         })
         .unwrap();
     let sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: vec![0x99; 32],
             name: "OpsRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -2116,8 +2291,8 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
             "idx_messages_channel_admitted_seq",
         ),
         (
-            "SELECT MAX(admitted_seq) FROM room_messages WHERE session_id = X'00';",
-            "idx_room_messages_session_admitted_seq",
+            "SELECT MAX(admitted_seq) FROM room_messages WHERE room_membership_id = X'00';",
+            "idx_room_messages_membership_admitted_seq",
         ),
     ] {
         let (plan, opcodes) = store
@@ -2178,14 +2353,13 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
            AND notification_level != 0
            AND (unread_count > 0 OR unread_mention_count > 0 OR has_unread_reminder != 0);",
         "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
-         FROM remote_node_sessions
+         FROM room_memberships
          WHERE radio_id = X'00'
            AND notification_level != 0
-           AND (unread_count > 0 OR has_unread_reminder != 0)
-           AND role_raw_value = 3;",
+           AND (unread_count > 0 OR has_unread_reminder != 0);",
         "UPDATE contacts SET has_unread_reminder = 1 WHERE id = X'00';",
         "UPDATE channels SET has_unread_reminder = 1 WHERE id = X'00';",
-        "UPDATE remote_node_sessions SET has_unread_reminder = 1 WHERE id = X'00';",
+        "UPDATE room_memberships SET has_unread_reminder = 1 WHERE id = X'00';",
     ] {
         let (plan, opened_pages) = store
             .with_read(|conn| {
@@ -2247,25 +2421,28 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
                     ch.is_some()
                 );
             }
-            for (idx, &(from_self, status)) in [
-                (0i64, "delivered"),
-                (0, "sent"),
-                (0, "pending"),
-                (1, "delivered"),
-                (1, "received"),
+            for (idx, &(author_kind, prefix, author_name, status)) in [
+                ("remote", Some(&[0x01u8, 0x02, 0x03, 0x04][..]), None, "delivered"),
+                ("remote", Some(&[0x01u8, 0x02, 0x03, 0x04][..]), None, "sent"),
+                ("remote", Some(&[0x01u8, 0x02, 0x03, 0x04][..]), None, "pending"),
+                ("remote", Some(&[0x00u8, 0x00, 0x00, 0x00][..]), None, "received"),
+                ("self_local", None, None, "delivered"),
+                ("self_local", None, None, "received"),
+                ("self_local", Some(&[0x01u8, 0x02, 0x03, 0x04][..]), None, "sent"),
+                ("self_local", None, Some("Me"), "sent"),
             ]
             .iter()
             .enumerate()
             {
                 let rmid = u16_id(1330 + idx as u32);
                 let err = tx.execute(
-                    "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status)
-                     VALUES (?1, ?2, ?3, X'01020304', 'bad', 100, 100.0, ?4, 'dk', ?5);",
-                    params![(idx + 10) as i64, &rmid[..], &sess.id[..], from_self, status],
+                    "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'bad', 100, 100.0, 'dk', ?7);",
+                    params![(idx + 10) as i64, &rmid[..], &sess.id[..], author_kind, prefix, author_name, status],
                 );
                 assert!(
                     err.is_err(),
-                    "SQLite CHECK must reject room is_from_self={from_self} status={status}"
+                    "SQLite CHECK must reject room author_kind={author_kind} prefix={prefix:?} author_name={author_name:?} status={status}"
                 );
             }
             Ok(())
@@ -2298,9 +2475,7 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
         path_nodes: None,
         payload_kind: MessagePayloadKind::Text,
         radio_id: rid,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -2417,18 +2592,19 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+                },
                 author_name: Some("Peer".to_owned()),
                 created_at: 1_700_003_100.0,
                 deduplication_key: "rm-in".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: room_in_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: sess.id,
                 round_trip_time: None,
-                session_id: sess.id,
                 status: RoomMessageStatus::Received,
                 text: "room in".to_owned(),
                 timestamp: 1_700_003_100,
@@ -2447,18 +2623,17 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
         .insert_outgoing_room_message(&RoomMessageDto {
             ack_code: None,
             admitted_seq: 0,
-            author_key_prefix: vec![0x01, 0x02, 0x03, 0x04],
-            author_name: Some("Me".to_owned()),
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
             created_at: 1_700_003_200.0,
             deduplication_key: "rm-out".to_owned(),
             failure_seen: false,
             has_inline_media: false,
             id: room_out_id,
-            is_from_self: true,
             max_retry_attempts: 3,
             retry_attempt: 0,
+            room_membership_id: sess.id,
             round_trip_time: None,
-            session_id: sess.id,
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Pending),
             text: "room out".to_owned(),
             timestamp: 1_700_003_200,

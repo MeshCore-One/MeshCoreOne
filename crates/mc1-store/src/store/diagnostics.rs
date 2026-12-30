@@ -1,6 +1,6 @@
 use crate::backup::dto::{
-    NeighborSnapshotEntryDto, NodeStatusSnapshotDto, SavedTracePathDto, TelemetrySnapshotEntryDto,
-    TracePathRunDto,
+    LppSensorType, NeighborSnapshotEntryDto, NodeStatusSnapshotDto, SavedTracePathDto,
+    SnapshotSampleKind, TelemetrySnapshotEntryDto, TracePathRunDto,
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, query_all, query_exists, query_opt};
@@ -92,7 +92,7 @@ pub(crate) const RX_LOG_FIND_CHANNEL_SQL: &str = rx_log_sql!(
     "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at DESC LIMIT 1;"
 );
 pub const RX_LOG_FIND_DM_SQL: &str = rx_log_sql!(
-    "WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND payload_type = ?3 ORDER BY received_at DESC LIMIT 1;"
+    "WHERE channel_id IS NULL AND radio_id = ?1 AND sender_timestamp = ?2 AND payload_type = ?3 AND LENGTH(packet_payload) >= 2 AND SUBSTR(packet_payload, 2, 1) = ?4 ORDER BY received_at DESC LIMIT 1;"
 );
 pub(crate) const RX_LOG_FETCH_CHANNEL_STS_SQL: &str = rx_log_sql!(
     "WHERE channel_id = ?1 AND radio_id = ?2 AND sender_timestamp = ?3 ORDER BY received_at ASC;"
@@ -250,30 +250,41 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn find_rx_log_entry(
+    pub fn find_channel_rx_log_entry(
         &self,
         radio_id: UuidBytes,
-        channel_id: Option<UuidBytes>,
+        channel_id: UuidBytes,
         sender_timestamp: u32,
     ) -> Result<Option<RxLogEntryDto>, StorageError> {
         let ts_i64 = i64::from(sender_timestamp);
         self.with_read(|conn| {
-            if let Some(ch_id) = channel_id {
-                query_opt(
-                    conn,
-                    RX_LOG_FIND_CHANNEL_SQL,
-                    params![&ch_id[..], &radio_id[..], ts_i64],
-                    map_rx_log_row,
-                )
-            } else {
-                let text_type = i64::from(PayloadType::TextMessage.as_byte());
-                query_opt(
-                    conn,
-                    RX_LOG_FIND_DM_SQL,
-                    params![&radio_id[..], ts_i64, text_type],
-                    map_rx_log_row,
-                )
-            }
+            query_opt(
+                conn,
+                RX_LOG_FIND_CHANNEL_SQL,
+                params![&channel_id[..], &radio_id[..], ts_i64],
+                map_rx_log_row,
+            )
+        })
+    }
+
+    pub fn find_dm_rx_log_entry(
+        &self,
+        radio_id: UuidBytes,
+        sender_timestamp: u32,
+        sender_prefix: &[u8],
+    ) -> Result<Option<RxLogEntryDto>, StorageError> {
+        let Some(&prefix_byte) = sender_prefix.first() else {
+            return Ok(None);
+        };
+        let ts_i64 = i64::from(sender_timestamp);
+        let text_type = i64::from(PayloadType::TextMessage.as_byte());
+        self.with_read(|conn| {
+            query_opt(
+                conn,
+                RX_LOG_FIND_DM_SQL,
+                params![&radio_id[..], ts_i64, text_type, &[prefix_byte][..]],
+                map_rx_log_row,
+            )
         })
     }
 
@@ -895,16 +906,20 @@ impl SqliteStore {
 }
 
 pub const SNAPSHOT_MIN_INTERVAL_SECS: f64 = 15.0 * 60.0;
-pub(crate) const TELEMETRY_BATTERY_SCAN_LIMIT: i64 = 128;
 const SELF_TELEMETRY_CHANNEL: i64 = 1;
 const MILLIVOLTS_PER_VOLT: f64 = 1000.0;
 
-pub(crate) fn telemetry_battery_millivolts(
-    entries: Option<&[TelemetrySnapshotEntryDto]>,
-) -> Option<u16> {
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct NodeStatusSnapshotHistory {
+    pub snapshots: Vec<NodeStatusSnapshotDto>,
+    pub has_any_history: bool,
+}
+
+pub fn telemetry_battery_millivolts(entries: Option<&[TelemetrySnapshotEntryDto]>) -> Option<u16> {
     let entry = entries?
         .iter()
-        .find(|e| e.channel == SELF_TELEMETRY_CHANNEL && e.entry_type == "Voltage")?;
+        .find(|e| e.channel == SELF_TELEMETRY_CHANNEL && e.sensor_type == LppSensorType::Voltage)?;
     let mv = (entry.value * MILLIVOLTS_PER_VOLT).round();
     if !mv.is_finite() || mv < 0.0 || mv > f64::from(u16::MAX) {
         return None;
@@ -914,14 +929,14 @@ pub(crate) fn telemetry_battery_millivolts(
 
 macro_rules! snapshot_select_cols {
     () => {
-        "id, timestamp, node_public_key, self_radio_id, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude"
+        "id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude"
     };
 }
 pub(crate) const SNAPSHOT_SELECT_COLS: &str = snapshot_select_cols!();
 
 macro_rules! snapshot_sql {
-    ($name:ident, $tail:literal) => {
-        pub(crate) const $name: &str = concat!(
+    ($vis:vis $name:ident, $tail:literal) => {
+        $vis const $name: &str = concat!(
             "SELECT ",
             snapshot_select_cols!(),
             " FROM node_status_snapshots ",
@@ -931,107 +946,93 @@ macro_rules! snapshot_sql {
 }
 
 snapshot_sql!(
-    SNAPSHOT_LATEST_REMOTE_SQL,
+    pub(crate) SNAPSHOT_LATEST_REMOTE_SQL,
     "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp DESC LIMIT 1;"
 );
 snapshot_sql!(
-    SNAPSHOT_LATEST_REMOTE_SINCE_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp >= ?2 ORDER BY timestamp DESC LIMIT 1;"
+    pub SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL,
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL ORDER BY timestamp DESC LIMIT 1;"
 );
 snapshot_sql!(
-    SNAPSHOT_LATEST_SELF_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id = ?2 ORDER BY timestamp DESC LIMIT 1;"
+    pub SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp >= ?3 ORDER BY timestamp DESC LIMIT 1;"
 );
 snapshot_sql!(
-    SNAPSHOT_LATEST_SELF_SINCE_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id = ?2 AND timestamp >= ?3 ORDER BY timestamp DESC LIMIT 1;"
+    pub(crate) SNAPSHOT_LATEST_SELF_BY_KIND_SINCE_SQL,
+    "WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id = ?3 AND timestamp >= ?4 ORDER BY timestamp DESC LIMIT 1;"
 );
 snapshot_sql!(
-    SNAPSHOT_BY_PK_SQL,
+    pub(crate) SNAPSHOT_BY_PK_SQL,
     "WHERE node_public_key = ?1 AND self_radio_id IS NULL ORDER BY timestamp ASC;"
 );
 snapshot_sql!(
-    SNAPSHOT_BY_PK_SINCE_SQL,
+    pub(crate) SNAPSHOT_BY_PK_SINCE_SQL,
     "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp >= ?2 ORDER BY timestamp ASC;"
 );
 snapshot_sql!(
-    SNAPSHOT_SELF_BY_PK_SQL,
+    pub(crate) SNAPSHOT_SELF_BY_PK_SQL,
     "WHERE node_public_key = ?1 AND self_radio_id = ?2 ORDER BY timestamp ASC;"
 );
 snapshot_sql!(
-    SNAPSHOT_LATEST_BATTERY_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
-);
-snapshot_sql!(SNAPSHOT_BY_ID_SQL, "WHERE id = ?1 LIMIT 1;");
-snapshot_sql!(
-    SNAPSHOT_PREV_STATUS_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp < ?2 AND uptime_seconds IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+    pub SNAPSHOT_LATEST_BATTERY_SQL,
+    "INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
 );
 snapshot_sql!(
-    SNAPSHOT_PREV_NEIGHBOR_SQL,
-    "WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+    pub SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL,
+    "INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' ORDER BY timestamp DESC LIMIT 1;"
 );
-pub(crate) const SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL: &str = "SELECT id, telemetry_entries_json FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND telemetry_entries_json IS NOT NULL ORDER BY timestamp DESC LIMIT ?2;";
-pub(crate) const SNAPSHOT_LATEST_REMOTE_TS_SQL: &str = "SELECT timestamp FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp <= ?2 ORDER BY timestamp DESC LIMIT 1;";
-pub(crate) const SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL: &str = "SELECT neighbor_snapshots_json FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT ?4;";
+snapshot_sql!(
+    pub SNAPSHOT_PREV_STATUS_SQL,
+    "WHERE node_public_key = ?1 AND sample_kind = 'status' AND self_radio_id IS NULL AND timestamp < ?2 AND uptime_seconds IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+);
+snapshot_sql!(
+    pub SNAPSHOT_PREV_NEIGHBOR_SQL,
+    "WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT 1;"
+);
+pub const SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL: &str = "SELECT timestamp FROM node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = ?2 AND self_radio_id IS NULL AND timestamp <= ?3 ORDER BY timestamp DESC LIMIT 1;";
+pub const SNAPSHOT_OLDER_NEIGHBOR_JSON_SQL: &str = "SELECT neighbor_snapshots_json FROM node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = 'neighbors' AND self_radio_id IS NULL AND timestamp < ?2 AND timestamp >= ?3 AND neighbor_snapshots_json IS NOT NULL ORDER BY timestamp DESC LIMIT ?4;";
+pub(crate) const SNAPSHOT_HAS_ANY_REMOTE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL);";
 
 pub(crate) fn map_snapshot_row(row: &Row<'_>) -> Result<NodeStatusSnapshotDto, StorageError> {
-    let (nb_json, tel_json): (Option<String>, Option<String>) = (row.get(21)?, row.get(22)?);
+    let sample_kind_raw: String = row.get(4)?;
+    let sample_kind = SnapshotSampleKind::from_sql_str(&sample_kind_raw)?;
+    let (nb_json, tel_json): (Option<String>, Option<String>) = (row.get(22)?, row.get(23)?);
     crate::db::row_dto!(row => NodeStatusSnapshotDto {
         id: u 0, timestamp: g 1, node_public_key: g 2, self_radio_id: ou 3,
-        battery_millivolts: g 4, last_snr: g 5, last_rssi: g 6, noise_floor: g 7,
-        uptime_seconds: g 8, rx_airtime_seconds: g 9, packets_sent: g 10, packets_received: g 11,
-        receive_errors: g 12, sent_direct: g 13, sent_flood: g 14, received_direct: g 15,
-        received_flood: g 16, direct_duplicates: g 17, flood_duplicates: g 18, posted_count: g 19,
-        post_push_count: g 20,
+        sample_kind = sample_kind,
+        battery_millivolts: g 5, last_snr: g 6, last_rssi: g 7, noise_floor: g 8,
+        uptime_seconds: g 9, rx_airtime_seconds: g 10, packets_sent: g 11, packets_received: g 12,
+        receive_errors: g 13, sent_direct: g 14, sent_flood: g 15, received_direct: g 16,
+        received_flood: g 17, direct_duplicates: g 18, flood_duplicates: g 19, posted_count: g 20,
+        post_push_count: g 21,
         neighbor_snapshots = nb_json.map(|s| serde_json::from_str(&s)).transpose()?,
         telemetry_entries = tel_json.map(|s| serde_json::from_str(&s)).transpose()?,
-        latitude: g 23, longitude: g 24, altitude: g 25,
+        latitude: g 24, longitude: g 25, altitude: g 26,
     })
 }
 
-pub(crate) fn latest_snapshot_conn(
+fn latest_snapshot_by_kind_since_conn(
     conn: &Connection,
     node_public_key: &[u8],
     self_radio_id: Option<&UuidBytes>,
-    since: Option<f64>,
+    sample_kind: SnapshotSampleKind,
+    since: f64,
 ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
-    match (self_radio_id, since) {
-        (None, None) => query_opt(
+    let kind_sql = sample_kind.as_sql_str();
+    match self_radio_id {
+        None => query_opt(
             conn,
-            SNAPSHOT_LATEST_REMOTE_SQL,
-            [node_public_key],
+            SNAPSHOT_LATEST_REMOTE_BY_KIND_SINCE_SQL,
+            params![node_public_key, kind_sql, since],
             map_snapshot_row,
         ),
-        (None, Some(s)) => query_opt(
+        Some(rid) => query_opt(
             conn,
-            SNAPSHOT_LATEST_REMOTE_SINCE_SQL,
-            params![node_public_key, s],
-            map_snapshot_row,
-        ),
-        (Some(rid), None) => query_opt(
-            conn,
-            SNAPSHOT_LATEST_SELF_SQL,
-            params![node_public_key, &rid[..]],
-            map_snapshot_row,
-        ),
-        (Some(rid), Some(s)) => query_opt(
-            conn,
-            SNAPSHOT_LATEST_SELF_SINCE_SQL,
-            params![node_public_key, &rid[..], s],
+            SNAPSHOT_LATEST_SELF_BY_KIND_SINCE_SQL,
+            params![node_public_key, kind_sql, &rid[..], since],
             map_snapshot_row,
         ),
     }
-}
-
-pub(crate) struct SnapshotInsertParams<'a> {
-    pub captured_at: f64,
-    pub node_public_key: &'a [u8],
-    pub self_radio_id: Option<UuidBytes>,
-    pub status: Option<&'a NodeStatusMetrics>,
-    pub telemetry: Option<&'a [TelemetrySnapshotEntryDto]>,
-    pub neighbors: Option<&'a [NeighborSnapshotEntryDto]>,
-    pub location: Option<(f64, f64, Option<f64>)>,
 }
 
 fn apply_status_metrics(dto: &mut NodeStatusSnapshotDto, status: &NodeStatusMetrics) {
@@ -1058,12 +1059,13 @@ fn apply_status_metrics(dto: &mut NodeStatusSnapshotDto, status: &NodeStatusMetr
 }
 
 macro_rules! snapshot_params {
-    ($s:expr, $nb:expr, $tel:expr) => {
+    ($s:expr, $kind:expr, $nb:expr, $tel:expr) => {
         params![
             &$s.id[..],
             $s.timestamp,
             &$s.node_public_key,
             $s.self_radio_id.as_ref().map(|b| &b[..]),
+            $kind,
             $s.battery_millivolts,
             $s.last_snr,
             $s.last_rssi,
@@ -1091,73 +1093,82 @@ macro_rules! snapshot_params {
 }
 pub(crate) use snapshot_params;
 
-pub(crate) fn insert_or_enrich_snapshot_tx(
+enum SnapshotModalityPayload<'a> {
+    Status(&'a NodeStatusMetrics),
+    Telemetry(&'a [TelemetrySnapshotEntryDto]),
+    Neighbors(&'a [NeighborSnapshotEntryDto]),
+    LocationFix {
+        latitude: f64,
+        longitude: f64,
+        altitude: Option<f64>,
+    },
+}
+
+impl SnapshotModalityPayload<'_> {
+    const fn sample_kind(&self) -> SnapshotSampleKind {
+        match self {
+            Self::Status(_) => SnapshotSampleKind::Status,
+            Self::Telemetry(_) => SnapshotSampleKind::Telemetry,
+            Self::Neighbors(_) => SnapshotSampleKind::Neighbors,
+            Self::LocationFix { .. } => SnapshotSampleKind::LocationFix,
+        }
+    }
+}
+
+fn upsert_modality_snapshot_tx(
     tx: &Transaction<'_>,
-    latest: Option<NodeStatusSnapshotDto>,
-    input: SnapshotInsertParams<'_>,
-) -> Result<NodeStatusSnapshotDto, StorageError> {
-    check_finite(input.captured_at, "captured_at")?;
-    if let Some(status) = input.status {
-        check_opt_finite(status.last_snr, "last_snr")?;
-    }
-    for entry in input.telemetry.into_iter().flatten() {
-        check_finite(entry.value, "telemetry.value")?;
-    }
-    for entry in input.neighbors.into_iter().flatten() {
-        check_finite(entry.snr, "neighbor.snr")?;
-    }
-    if let Some((lat, lon, alt)) = input.location {
-        check_finite(lat, "latitude")?;
-        check_finite(lon, "longitude")?;
-        check_opt_finite(alt, "altitude")?;
-    }
-    let split_for_location =
-        input.location.is_some() && latest.as_ref().is_some_and(|l| l.latitude.is_some());
-    let dto = if !split_for_location
-        && let Some(mut cur) = latest
-        && (input.captured_at - cur.timestamp) < SNAPSHOT_MIN_INTERVAL_SECS
-    {
-        if let Some(status) = input.status {
-            apply_status_metrics(&mut cur, status);
-        }
-        if let Some(tel) = input.telemetry {
-            let keeps_existing_battery = telemetry_battery_millivolts(Some(tel)).is_none()
-                && telemetry_battery_millivolts(cur.telemetry_entries.as_deref()).is_some();
-            if !keeps_existing_battery {
-                cur.telemetry_entries = Some(tel.to_vec());
-            }
-        }
-        if let Some(neighbors) = input.neighbors {
-            cur.neighbor_snapshots = Some(neighbors.to_vec());
-        }
-        if let Some((lat, lon, alt)) = input.location
-            && cur.latitude.is_none()
-        {
-            cur.latitude = Some(lat);
-            cur.longitude = Some(lon);
-            cur.altitude = alt;
-        }
-        cur
+    node_public_key: &[u8],
+    self_radio_id: Option<UuidBytes>,
+    captured_at: f64,
+    payload: SnapshotModalityPayload<'_>,
+) -> Result<UuidBytes, StorageError> {
+    let sample_kind = payload.sample_kind();
+    let active = if sample_kind == SnapshotSampleKind::LocationFix {
+        None
     } else {
-        let mut created = NodeStatusSnapshotDto {
-            id: new_uuid_v4()?,
-            timestamp: input.captured_at,
-            node_public_key: input.node_public_key.to_vec(),
-            self_radio_id: input.self_radio_id,
-            ..Default::default()
-        };
-        created.neighbor_snapshots = input.neighbors.map(ToOwned::to_owned);
-        created.telemetry_entries = input.telemetry.map(ToOwned::to_owned);
-        if let Some((lat, lon, alt)) = input.location {
-            created.latitude = Some(lat);
-            created.longitude = Some(lon);
-            created.altitude = alt;
-        }
-        if let Some(status) = input.status {
-            apply_status_metrics(&mut created, status);
-        }
-        created
+        latest_snapshot_by_kind_since_conn(
+            tx,
+            node_public_key,
+            self_radio_id.as_ref(),
+            sample_kind,
+            captured_at - SNAPSHOT_MIN_INTERVAL_SECS,
+        )?
+        .filter(|cur| (captured_at - cur.timestamp) < SNAPSHOT_MIN_INTERVAL_SECS)
     };
+
+    let mut dto = match active {
+        Some(cur) => cur,
+        None => NodeStatusSnapshotDto {
+            id: new_uuid_v4()?,
+            timestamp: captured_at,
+            node_public_key: node_public_key.to_vec(),
+            self_radio_id,
+            sample_kind,
+            ..Default::default()
+        },
+    };
+
+    match payload {
+        SnapshotModalityPayload::Status(status) => {
+            apply_status_metrics(&mut dto, status);
+        }
+        SnapshotModalityPayload::Telemetry(entries) => {
+            dto.telemetry_entries = Some(entries.to_vec());
+            dto.battery_millivolts = telemetry_battery_millivolts(Some(entries));
+        }
+        SnapshotModalityPayload::Neighbors(entries) => {
+            dto.neighbor_snapshots = Some(entries.to_vec());
+        }
+        SnapshotModalityPayload::LocationFix {
+            latitude,
+            longitude,
+            altitude,
+        } => {
+            dto.latitude = Some(latitude);
+            dto.longitude = Some(longitude);
+            dto.altitude = altitude;
+        }
+    }
 
     let nb_json = dto
         .neighbor_snapshots
@@ -1170,10 +1181,40 @@ pub(crate) fn insert_or_enrich_snapshot_tx(
         .map(serde_json::to_string)
         .transpose()?;
     tx.execute(
-        "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);",
-        snapshot_params!(dto, nb_json.as_deref(), tel_json.as_deref()),
+        "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);",
+        snapshot_params!(
+            dto,
+            dto.sample_kind.as_sql_str(),
+            nb_json.as_deref(),
+            tel_json.as_deref()
+        ),
     )?;
-    Ok(dto)
+    Ok(dto.id)
+}
+
+fn validate_snapshot_inputs(
+    captured_at: f64,
+    status: Option<&NodeStatusMetrics>,
+    telemetry: Option<&[TelemetrySnapshotEntryDto]>,
+    neighbors: Option<&[NeighborSnapshotEntryDto]>,
+    location: Option<(f64, f64, Option<f64>)>,
+) -> Result<(), StorageError> {
+    check_finite(captured_at, "captured_at")?;
+    if let Some(status) = status {
+        check_opt_finite(status.last_snr, "last_snr")?;
+    }
+    for entry in telemetry.into_iter().flatten() {
+        check_finite(entry.value, "telemetry.value")?;
+    }
+    for entry in neighbors.into_iter().flatten() {
+        check_finite(entry.snr, "neighbor.snr")?;
+    }
+    if let Some((lat, lon, alt)) = location {
+        check_finite(lat, "latitude")?;
+        check_finite(lon, "longitude")?;
+        check_opt_finite(alt, "altitude")?;
+    }
+    Ok(())
 }
 
 pub const SNAPSHOT_RETENTION_SECS: f64 = 31_536_000.0;
@@ -1182,12 +1223,13 @@ const NEIGHBOR_BASELINE_HISTORY_LIMIT: i64 = 512;
 fn baseline_cutoff_conn(
     conn: &Connection,
     node_public_key: &[u8],
+    sample_kind: SnapshotSampleKind,
     now_secs: f64,
 ) -> Result<f64, StorageError> {
     let latest_ts: Option<f64> = conn
         .query_row(
-            SNAPSHOT_LATEST_REMOTE_TS_SQL,
-            params![node_public_key, now_secs],
+            SNAPSHOT_LATEST_REMOTE_BY_KIND_TS_SQL,
+            params![node_public_key, sample_kind.as_sql_str(), now_secs],
             |r| r.get(0),
         )
         .optional()?;
@@ -1202,7 +1244,29 @@ impl SqliteStore {
         &self,
         node_public_key: &[u8],
     ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
-        self.with_read(|conn| latest_snapshot_conn(conn, node_public_key, None, None))
+        self.with_read(|conn| {
+            query_opt(
+                conn,
+                SNAPSHOT_LATEST_REMOTE_SQL,
+                [node_public_key],
+                map_snapshot_row,
+            )
+        })
+    }
+
+    pub fn fetch_latest_node_status_snapshot_by_kind(
+        &self,
+        node_public_key: &[u8],
+        sample_kind: SnapshotSampleKind,
+    ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
+        self.with_read(|conn| {
+            query_opt(
+                conn,
+                SNAPSHOT_LATEST_REMOTE_BY_KIND_SQL,
+                params![node_public_key, sample_kind.as_sql_str()],
+                map_snapshot_row,
+            )
+        })
     }
 
     pub fn fetch_status_baseline(
@@ -1212,7 +1276,8 @@ impl SqliteStore {
     ) -> Result<Option<NodeStatusSnapshotDto>, StorageError> {
         check_finite(now_secs, "now_secs")?;
         self.with_read_tx(|tx| {
-            let cutoff = baseline_cutoff_conn(tx, node_public_key, now_secs)?;
+            let cutoff =
+                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Status, now_secs)?;
             query_opt(
                 tx,
                 SNAPSHOT_PREV_STATUS_SQL,
@@ -1230,7 +1295,8 @@ impl SqliteStore {
         check_finite(now_secs, "now_secs")?;
         let retention_floor = now_secs - SNAPSHOT_RETENTION_SECS;
         self.with_read_tx(|tx| {
-            let cutoff = baseline_cutoff_conn(tx, node_public_key, now_secs)?;
+            let cutoff =
+                baseline_cutoff_conn(tx, node_public_key, SnapshotSampleKind::Neighbors, now_secs)?;
             let Some(previous) = query_opt(
                 tx,
                 SNAPSHOT_PREV_NEIGHBOR_SQL,
@@ -1264,26 +1330,44 @@ impl SqliteStore {
         })
     }
 
+    pub fn fetch_node_status_snapshot_history(
+        &self,
+        node_public_key: &[u8],
+        since_secs: Option<f64>,
+    ) -> Result<NodeStatusSnapshotHistory, StorageError> {
+        check_opt_finite(since_secs, "since_secs")?;
+        self.with_read_tx(|tx| {
+            let snapshots = match since_secs {
+                Some(cutoff) => query_all(
+                    tx,
+                    SNAPSHOT_BY_PK_SINCE_SQL,
+                    params![node_public_key, cutoff],
+                    map_snapshot_row,
+                )?,
+                None => query_all(tx, SNAPSHOT_BY_PK_SQL, [node_public_key], map_snapshot_row)?,
+            };
+            let has_any_history = if !snapshots.is_empty() {
+                true
+            } else if since_secs.is_some() {
+                query_exists(tx, SNAPSHOT_HAS_ANY_REMOTE_SQL, [node_public_key])?
+            } else {
+                false
+            };
+            Ok(NodeStatusSnapshotHistory {
+                snapshots,
+                has_any_history,
+            })
+        })
+    }
+
     pub fn fetch_node_status_snapshots(
         &self,
         node_public_key: &[u8],
         since: Option<f64>,
     ) -> Result<Vec<NodeStatusSnapshotDto>, StorageError> {
-        check_opt_finite(since, "since")?;
-        self.with_read(|conn| match since {
-            Some(cutoff) => query_all(
-                conn,
-                SNAPSHOT_BY_PK_SINCE_SQL,
-                params![node_public_key, cutoff],
-                map_snapshot_row,
-            ),
-            None => query_all(
-                conn,
-                SNAPSHOT_BY_PK_SQL,
-                [node_public_key],
-                map_snapshot_row,
-            ),
-        })
+        Ok(self
+            .fetch_node_status_snapshot_history(node_public_key, since)?
+            .snapshots)
     }
 
     pub fn fetch_self_telemetry_snapshots(
@@ -1310,29 +1394,51 @@ impl SqliteStore {
         neighbors: Option<&[NeighborSnapshotEntryDto]>,
         location: Option<(f64, f64, Option<f64>)>,
         captured_at: f64,
-    ) -> Result<UuidBytes, StorageError> {
-        check_finite(captured_at, "captured_at")?;
+    ) -> Result<Vec<UuidBytes>, StorageError> {
+        validate_snapshot_inputs(captured_at, status, telemetry, neighbors, location)?;
         self.with_write_tx(|tx| {
-            let latest = latest_snapshot_conn(
-                tx,
-                node_public_key,
-                None,
-                Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
-            )?;
-            let dto = insert_or_enrich_snapshot_tx(
-                tx,
-                latest,
-                SnapshotInsertParams {
-                    captured_at,
+            let mut ids = Vec::new();
+            if let Some(metrics) = status {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
                     node_public_key,
-                    self_radio_id: None,
-                    status,
-                    telemetry,
-                    neighbors,
-                    location,
-                },
-            )?;
-            Ok(dto.id)
+                    None,
+                    captured_at,
+                    SnapshotModalityPayload::Status(metrics),
+                )?);
+            }
+            if let Some(entries) = telemetry {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
+                    node_public_key,
+                    None,
+                    captured_at,
+                    SnapshotModalityPayload::Telemetry(entries),
+                )?);
+            }
+            if let Some(entries) = neighbors {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
+                    node_public_key,
+                    None,
+                    captured_at,
+                    SnapshotModalityPayload::Neighbors(entries),
+                )?);
+            }
+            if let Some((latitude, longitude, altitude)) = location {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
+                    node_public_key,
+                    None,
+                    captured_at,
+                    SnapshotModalityPayload::LocationFix {
+                        latitude,
+                        longitude,
+                        altitude,
+                    },
+                )?);
+            }
+            Ok(ids)
         })
     }
 
@@ -1343,8 +1449,8 @@ impl SqliteStore {
         telemetry: Option<&[TelemetrySnapshotEntryDto]>,
         location: Option<(f64, f64, Option<f64>)>,
         captured_at: f64,
-    ) -> Result<Option<UuidBytes>, StorageError> {
-        check_finite(captured_at, "captured_at")?;
+    ) -> Result<Option<Vec<UuidBytes>>, StorageError> {
+        validate_snapshot_inputs(captured_at, None, telemetry, None, location)?;
         self.with_write_tx(|tx| {
             let stored_pk: Option<Vec<u8>> = tx
                 .query_row(
@@ -1359,27 +1465,33 @@ impl SqliteStore {
             if stored_pk.as_slice() != node_public_key {
                 return Ok(None);
             }
-
-            let latest = latest_snapshot_conn(
-                tx,
-                node_public_key,
-                Some(&radio_id),
-                Some(captured_at - SNAPSHOT_MIN_INTERVAL_SECS),
-            )?;
-            let dto = insert_or_enrich_snapshot_tx(
-                tx,
-                if location.is_some() { None } else { latest },
-                SnapshotInsertParams {
-                    captured_at,
+            if telemetry.is_none() && location.is_none() {
+                return Ok(None);
+            }
+            let mut ids = Vec::new();
+            if let Some(entries) = telemetry {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
                     node_public_key,
-                    self_radio_id: Some(radio_id),
-                    status: None,
-                    telemetry,
-                    neighbors: None,
-                    location,
-                },
-            )?;
-            Ok(Some(dto.id))
+                    Some(radio_id),
+                    captured_at,
+                    SnapshotModalityPayload::Telemetry(entries),
+                )?);
+            }
+            if let Some((latitude, longitude, altitude)) = location {
+                ids.push(upsert_modality_snapshot_tx(
+                    tx,
+                    node_public_key,
+                    Some(radio_id),
+                    captured_at,
+                    SnapshotModalityPayload::LocationFix {
+                        latitude,
+                        longitude,
+                        altitude,
+                    },
+                )?);
+            }
+            Ok(Some(ids))
         })
     }
 

@@ -4,11 +4,12 @@ use crate::common::persistence_seeds::{
 use mc1_codecs::room_message_dedup_key;
 use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, NeighborSnapshotEntryDto, RoomMessageDto, RoomMessageStatus,
+    RoomPostAuthor,
 };
-use mc1_store::store::NodeStatusMetrics;
 use mc1_store::store::rooms::{
-    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation,
+    REMOTE_NODE_ROLE_REPEATER, RemoteAdminTargetPresentation, RoomMembershipPresentation,
 };
+use mc1_store::store::{NodeStatusMetrics, OrphanedSecret, SecretScope};
 use meshcore::ContactType;
 use std::collections::BTreeSet;
 
@@ -35,9 +36,20 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     store.save_device(&d1).unwrap();
     store.save_device(&d2).unwrap();
 
-    let mk_sess = |radio_id, pk: &Vec<u8>, name: &str, role| {
+    let mk_room = |radio_id, pk: &Vec<u8>, name: &str| {
         store
-            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id,
+                public_key: pk.clone(),
+                name: name.into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap()
+    };
+    let mk_admin = |radio_id, pk: &Vec<u8>, name: &str, role| {
+        store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
                 radio_id,
                 public_key: pk.clone(),
                 name: name.into(),
@@ -50,29 +62,27 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     let shared_pk = seed_pubkey(0xA1, 0).to_vec();
     let mut rep_pk = shared_pk.clone();
     rep_pk[31] ^= 0xFF;
-    let rep_r1 = mk_sess(r1, &rep_pk, "RepPrefix", REMOTE_NODE_ROLE_REPEATER);
-    let room_r1 = mk_sess(r1, &shared_pk, "OpsRoom", REMOTE_NODE_ROLE_ROOM_SERVER);
-    let room_r2 = mk_sess(r2, &shared_pk, "OpsRoom", REMOTE_NODE_ROLE_ROOM_SERVER);
+    let rep_r1 = mk_admin(r1, &rep_pk, "RepPrefix", REMOTE_NODE_ROLE_REPEATER);
+    let room_r1 = mk_room(r1, &shared_pk, "OpsRoom");
+    let room_r2 = mk_room(r2, &shared_pk, "OpsRoom");
 
     let found = store
-        .fetch_room_session_for_radio_by_prefix(r1, &shared_pk[..6])
+        .fetch_room_membership_by_prefix(r1, &shared_pk[..6])
         .unwrap()
         .unwrap();
-    assert_eq!(
-        (found.id, found.role),
-        (room_r1.id, REMOTE_NODE_ROLE_ROOM_SERVER)
-    );
+    assert_eq!(found.id, room_r1.id);
 
     let post = RoomMessageDto {
         admitted_seq: 0,
         id: seed_uuid(91_090),
-        session_id: room_r1.id,
-        author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+        room_membership_id: room_r1.id,
+        author: RoomPostAuthor::Remote {
+            prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+        },
         author_name: None,
         text: "ViewingNow".into(),
         timestamp: 1_700_000_050,
         created_at: seed_date(50),
-        is_from_self: false,
         deduplication_key: room_message_dedup_key(
             1_700_000_050,
             &[0xAA, 0xBB, 0xCC, 0xDD],
@@ -95,30 +105,42 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_by_id(room_r1.id)
+            .fetch_room_membership_by_id(room_r1.id)
             .unwrap()
             .unwrap()
             .unread_count,
         0
     );
-    assert_eq!(store.delete_remote_node_session(room_r1.id).unwrap(), None);
+    assert_eq!(store.delete_room_membership(room_r1.id).unwrap(), None);
     assert_eq!(
-        store.delete_remote_node_session(room_r2.id).unwrap(),
-        Some(shared_pk.clone())
+        store.delete_room_membership(room_r2.id).unwrap(),
+        Some(OrphanedSecret {
+            scope: SecretScope::RoomMember,
+            public_key: shared_pk.clone(),
+        })
     );
-    assert_eq!(store.delete_remote_node_session(room_r2.id).unwrap(), None);
+    assert_eq!(store.delete_room_membership(room_r2.id).unwrap(), None);
 
     let (r1_only, r1_shared) = (seed_pubkey(0xB2, 0).to_vec(), seed_pubkey(0xB3, 0).to_vec());
-    let _ = mk_sess(r1, &r1_only, "OnlyR1", REMOTE_NODE_ROLE_REPEATER);
-    let _ = mk_sess(r1, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
-    let _ = mk_sess(r2, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
+    let _ = mk_admin(r1, &r1_only, "OnlyR1", REMOTE_NODE_ROLE_REPEATER);
+    let _ = mk_admin(r1, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
+    let _ = mk_admin(r2, &r1_shared, "Shared", REMOTE_NODE_ROLE_REPEATER);
     let _ = store.begin_radio_erase(r1, false).unwrap();
-    let mut expected_orphaned = vec![rep_pk, r1_only];
+    let mut expected_orphaned = vec![
+        OrphanedSecret {
+            scope: SecretScope::RemoteAdmin,
+            public_key: rep_pk,
+        },
+        OrphanedSecret {
+            scope: SecretScope::RemoteAdmin,
+            public_key: r1_only,
+        },
+    ];
     expected_orphaned.sort();
     assert_eq!(store.complete_radio_erase(r1).unwrap(), expected_orphaned);
     assert!(
         store
-            .fetch_remote_node_session_by_id(rep_r1.id)
+            .fetch_remote_admin_target_by_id(rep_r1.id)
             .unwrap()
             .is_none()
     );
@@ -141,11 +163,14 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
             .record_node_status_snapshot(&node_pk, m.as_ref(), None, nbs.as_deref(), None, ts)
             .unwrap()
     };
-    let id_old = rec(Some(1000), Some(&p1), now - 3600.0);
+    let ids_old = rec(Some(1000), Some(&p1), now - 3600.0);
     let _ = rec(Some(2200), None, now - 2400.0);
-    let id_nb = rec(None, Some(&p2), now - 1800.0);
-    let id_rec = rec(Some(4540), Some(&p3), now - 60.0);
-    assert_ne!(id_old, id_nb);
+    let ids_nb = rec(None, Some(&p2), now - 1800.0);
+    let ids_rec = rec(Some(4540), Some(&p3), now - 60.0);
+    let id_nb = ids_nb[0];
+    let id_rec_status = ids_rec[0];
+    let id_rec_nb = ids_rec[1];
+    assert_ne!(ids_old[0], id_nb);
     assert_eq!(
         store
             .fetch_status_baseline(&node_pk, now)
@@ -160,7 +185,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
             .unwrap()
             .unwrap()
             .id,
-        id_rec
+        id_rec_status
     );
     let (prev_nb, seen) = store.fetch_neighbor_baseline(&node_pk, now).unwrap();
     assert_eq!(
@@ -172,7 +197,7 @@ fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
         .unwrap();
     assert_eq!(
         (prev_b.unwrap().id, seen_b),
-        (id_rec, BTreeSet::from([p1, p2, p3]))
+        (id_rec_nb, BTreeSet::from([p1, p2, p3]))
     );
 
     let (rep_id, _) = store
@@ -252,11 +277,10 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
 
     let room_pk = seed_pubkey(0xE1, 0).to_vec();
     let keep_sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: r1,
             public_key: room_pk.clone(),
             name: "AlphaRoom".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -265,26 +289,25 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
     let dup_sess_id = seed_uuid(95_050);
     let dup_insert = store.with_write_tx(|tx| {
         tx.execute(
-            "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, neighbor_count, last_sync_timestamp) VALUES (?1, ?2, ?3, 'ZetaDupRoom', 3, 0.0, 0.0, 1, NULL, 0, 2, 0, 0, 0);",
+            "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned) VALUES (?1, ?2, ?3, 'ZetaDupRoom', 0.0, 0.0, 1, NULL, 0, 2, 0);",
             params![&dup_sess_id[..], &r1[..], &room_pk],
         )?;
         Ok(())
     });
     assert!(
         dup_insert.is_err(),
-        "UNIQUE(radio_id, public_key) must reject duplicate session"
+        "UNIQUE(radio_id, public_key) must reject duplicate room membership"
     );
 
-    let mk_post = |id: u32, session_id, dedup: &str, text: &str, ts: u32| RoomMessageDto {
+    let mk_post = |id: u32, room_membership_id, dedup: &str, text: &str, ts: u32| RoomMessageDto {
         admitted_seq: 0,
         id: seed_uuid(id),
-        session_id,
-        author_key_prefix: vec![0x10, 0x20, 0x30, 0x40],
-        author_name: Some("Peer".into()),
+        room_membership_id,
+        author: RoomPostAuthor::SelfLocal,
+        author_name: None,
         text: text.into(),
         timestamp: ts,
         created_at: seed_date(ts as i64),
-        is_from_self: true,
         deduplication_key: dedup.into(),
         status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: None,
@@ -309,11 +332,10 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
         .unwrap();
 
     let kept = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: r1,
             public_key: room_pk.clone(),
             name: "AlphaRoomUpdated".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -348,13 +370,14 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
             &RoomMessageDto {
                 admitted_seq: 0,
                 id: seed_uuid(95_201),
-                session_id: keep_sess.id,
-                author_key_prefix: pk_r1[..4].to_vec(),
+                room_membership_id: keep_sess.id,
+                author: RoomPostAuthor::Remote {
+                    prefix: Some(pk_r1[..4].try_into().unwrap()),
+                },
                 author_name: None,
                 text: "from-r1".into(),
                 timestamp: 1_700_000_100,
                 created_at: seed_date(100),
-                is_from_self: false,
                 deduplication_key: "room-r1-author".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -380,13 +403,14 @@ fn duplicate_room_sessions_reparent_messages_and_author_lookup_stays_radio_scope
             &RoomMessageDto {
                 admitted_seq: 0,
                 id: seed_uuid(95_202),
-                session_id: keep_sess.id,
-                author_key_prefix: pk_r2[..4].to_vec(),
+                room_membership_id: keep_sess.id,
+                author: RoomPostAuthor::Remote {
+                    prefix: Some(pk_r2[..4].try_into().unwrap()),
+                },
                 author_name: None,
                 text: "from-r2-prefix".into(),
                 timestamp: 1_700_000_101,
                 created_at: seed_date(101),
-                is_from_self: false,
                 deduplication_key: "room-r2-author".into(),
                 status: RoomMessageStatus::Received,
                 ack_code: None,
@@ -430,11 +454,10 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     let mut room_pk = seed_pubkey(0x82, 0);
     room_pk[0..4].copy_from_slice(&[0x4A, 0x5B, 0x6C, 0x7D]);
     let sess = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: room_pk.to_vec(),
             name: "CollisionRoom".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -442,13 +465,13 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
 
     assert!(
         store
-            .fetch_room_session_for_radio_by_prefix(rid, &[])
+            .fetch_room_membership_by_prefix(rid, &[])
             .unwrap()
             .is_none()
     );
     assert_eq!(
         store
-            .fetch_room_session_for_radio_by_prefix(rid, &[0x4A, 0x5B])
+            .fetch_room_membership_by_prefix(rid, &[0x4A, 0x5B])
             .unwrap()
             .map(|s| s.id),
         Some(sess.id)
@@ -457,13 +480,12 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     let mk_post = |n: u32, text: &str, created_at: f64| RoomMessageDto {
         admitted_seq: 0,
         id: seed_uuid(n),
-        session_id: sess.id,
-        author_key_prefix: vec![1, 2, 3, 4],
-        author_name: Some("Alice".into()),
+        room_membership_id: sess.id,
+        author: RoomPostAuthor::SelfLocal,
+        author_name: None,
         text: text.into(),
         timestamp: 1_700_000_100,
         created_at,
-        is_from_self: true,
         deduplication_key: "same-4b-hash".into(),
         status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
         ack_code: Some(0x1122_3344),
@@ -502,21 +524,17 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
     store
         .update_room_activity(sess.id, Some(1_700_000_700), seed_date(700))
         .unwrap();
-    assert_eq!(
-        store
-            .fetch_remote_node_session_by_id(sess.id)
-            .unwrap()
-            .unwrap()
-            .last_message_date,
-        Some(seed_date(900))
-    );
+    let loaded_sess = store.fetch_room_membership_by_id(sess.id).unwrap().unwrap();
+    assert_eq!(loaded_sess.last_message_date, Some(seed_date(900)));
+    assert_eq!(loaded_sess.last_sync_timestamp, 1_700_000_900);
     let mut inbound = mk_post(96_102, "inbound skewed clock", seed_date(950));
-    inbound.is_from_self = false;
+    inbound.author = RoomPostAuthor::Remote {
+        prefix: Some([9, 8, 7, 6]),
+    };
     inbound.status = RoomMessageStatus::Received;
     inbound.ack_code = None;
     inbound.round_trip_time = None;
     inbound.timestamp = 1_700_000_999;
-    inbound.author_key_prefix = vec![9, 8, 7, 6];
     inbound.deduplication_key = "inbound-skewed".into();
     let admission = store
         .insert_received_room_post_with_rules(&inbound, rid, false, None)
@@ -610,7 +628,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             0.0,
         )
-        .unwrap();
+        .unwrap()[0];
 
     let poll_id = store
         .record_node_status_snapshot(
@@ -625,7 +643,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             1_000.0,
         )
-        .unwrap();
+        .unwrap()[0];
     assert_ne!(prior_id, poll_id);
 
     let interactive_id = store
@@ -641,7 +659,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             1_120.0,
         )
-        .unwrap();
+        .unwrap()[0];
     assert_eq!(interactive_id, poll_id);
 
     let latest = store
@@ -674,7 +692,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             None,
             1_180.0,
         )
-        .unwrap();
+        .unwrap()[0];
     assert_eq!(partial_id, poll_id);
     let after_partial = store
         .fetch_latest_node_status_snapshot(&node_pk)
@@ -702,8 +720,8 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
     };
 
     let keepalive_pk = seed_pubkey(0xE8, 0);
-    let ka_prior = rec(&keepalive_pk, 3_600, Some(10), None, 0.0);
-    let ka_anchor = rec(&keepalive_pk, 3_700, Some(100), None, 1_000.0);
+    let ka_prior = rec(&keepalive_pk, 3_600, Some(10), None, 0.0)[0];
+    let ka_anchor = rec(&keepalive_pk, 3_700, Some(100), None, 1_000.0)[0];
     for step in 1u8..=9 {
         let ts = 1_000.0 + f64::from(step) * 90.0;
         assert_eq!(
@@ -713,7 +731,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
                 Some(100 + u32::from(step) * 90),
                 None,
                 ts,
-            ),
+            )[0],
             ka_anchor
         );
         assert_eq!(
@@ -733,7 +751,7 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
             ka_prior
         );
     }
-    let ka_rolled = rec(&keepalive_pk, 3_900, Some(1_000), None, 1_900.0);
+    let ka_rolled = rec(&keepalive_pk, 3_900, Some(1_000), None, 1_900.0)[0];
     assert_ne!(ka_rolled, ka_anchor);
     let ka_latest = store
         .fetch_latest_node_status_snapshot(&keepalive_pk)
@@ -764,48 +782,654 @@ fn active_snapshot_bucket_overwrites_status_metrics_leaving_prior_baseline_untou
         Some((37.7800, -122.4100, Some(22.5))),
         2_120.0,
     );
-    assert_ne!(gps2, gps1);
+    assert_eq!(gps1.len(), 2);
+    assert_eq!(gps2.len(), 2);
+    assert_eq!(gps2[0], gps1[0]);
+    assert_ne!(gps2[1], gps1[1]);
     let gps_rows = store.fetch_node_status_snapshots(&gps_pk, None).unwrap();
-    assert_eq!(gps_rows.len(), 2);
+    assert_eq!(gps_rows.len(), 3);
+    let loc_rows: Vec<_> = gps_rows
+        .iter()
+        .filter(|r| r.sample_kind == mc1_store::backup::dto::SnapshotSampleKind::LocationFix)
+        .collect();
+    assert_eq!(loc_rows.len(), 2);
     assert_eq!(
         (
-            gps_rows[0].id,
-            gps_rows[0].timestamp,
-            gps_rows[0].latitude,
-            gps_rows[0].longitude,
-            gps_rows[0].altitude
+            loc_rows[0].id,
+            loc_rows[0].timestamp,
+            loc_rows[0].latitude,
+            loc_rows[0].longitude,
+            loc_rows[0].altitude
         ),
-        (gps1, 2_000.0, Some(37.7749), Some(-122.4194), Some(15.0))
+        (gps1[1], 2_000.0, Some(37.7749), Some(-122.4194), Some(15.0))
     );
     assert_eq!(
         (
-            gps_rows[1].id,
-            gps_rows[1].timestamp,
-            gps_rows[1].latitude,
-            gps_rows[1].longitude,
-            gps_rows[1].altitude
+            loc_rows[1].id,
+            loc_rows[1].timestamp,
+            loc_rows[1].latitude,
+            loc_rows[1].longitude,
+            loc_rows[1].altitude
         ),
-        (gps2, 2_120.0, Some(37.7800), Some(-122.4100), Some(22.5))
+        (gps2[1], 2_120.0, Some(37.7800), Some(-122.4100), Some(22.5))
     );
-    assert_eq!(rec(&gps_pk, 3_900, None, None, 2_200.0), gps2);
-    let gps_latest = store
-        .fetch_latest_node_status_snapshot(&gps_pk)
+    assert_eq!(rec(&gps_pk, 3_900, None, None, 2_200.0), vec![gps1[0]]);
+    let status_latest = store
+        .fetch_latest_node_status_snapshot_by_kind(
+            &gps_pk,
+            mc1_store::backup::dto::SnapshotSampleKind::Status,
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
         (
-            gps_latest.timestamp,
-            gps_latest.battery_millivolts,
-            gps_latest.latitude,
-            gps_latest.longitude,
-            gps_latest.altitude
+            status_latest.timestamp,
+            status_latest.battery_millivolts,
+            status_latest.latitude
         ),
-        (
-            2_120.0,
-            Some(3_900),
-            Some(37.7800),
-            Some(-122.4100),
-            Some(22.5)
+        (2_000.0, Some(3_900), None)
+    );
+}
+
+#[test]
+fn modality_isolated_bucketing_append_only_location_and_single_tx_history() {
+    use mc1_store::backup::dto::{LppSensorType, SnapshotSampleKind, TelemetrySnapshotEntryDto};
+    use mc1_store::error::StorageError;
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(99_100);
+    let pk = seed_pubkey(0xF1, 0);
+    let self_only_pk = seed_pubkey(0xF2, 0);
+    let empty_pk = seed_pubkey(0xF3, 0);
+
+    store
+        .save_device(&make_device(
+            rid,
+            self_only_pk.to_vec(),
+            "SelfRadio",
+            mc1_store::backup::dto::PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+
+    let s1 = store
+        .record_node_status_snapshot(
+            &pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(3_800),
+                uptime_seconds: Some(100),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            1_000.0,
         )
+        .unwrap()[0];
+    let t1 = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            Some(&[
+                TelemetrySnapshotEntryDto {
+                    channel: 1,
+                    is_mcu_temperature: false,
+                    sensor_type: LppSensorType::Voltage,
+                    value: 3.91,
+                },
+                TelemetrySnapshotEntryDto {
+                    channel: 2,
+                    is_mcu_temperature: false,
+                    sensor_type: LppSensorType::Voltage,
+                    value: 5.0,
+                },
+            ]),
+            None,
+            None,
+            1_050.0,
+        )
+        .unwrap()[0];
+    let n1 = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            Some(&[NeighborSnapshotEntryDto {
+                public_key_prefix: vec![0xAA, 0xBB],
+                seconds_ago: 5,
+                snr: 4.0,
+            }]),
+            None,
+            1_100.0,
+        )
+        .unwrap()[0];
+    let l1 = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            None,
+            Some((37.1, -122.1, Some(10.0))),
+            1_110.0,
+        )
+        .unwrap()[0];
+    let l2 = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            None,
+            Some((37.2, -122.2, Some(20.0))),
+            1_120.0,
+        )
+        .unwrap()[0];
+
+    assert_ne!(s1, t1);
+    assert_ne!(t1, n1);
+    assert_ne!(n1, l1);
+    assert_ne!(l1, l2);
+
+    let s1_upd = store
+        .record_node_status_snapshot(
+            &pk,
+            Some(&NodeStatusMetrics {
+                battery_millivolts: Some(3_850),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            1_200.0,
+        )
+        .unwrap()[0];
+    assert_eq!(s1_upd, s1);
+
+    let t1_upd = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            Some(&[TelemetrySnapshotEntryDto {
+                channel: 2,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 4.9,
+            }]),
+            None,
+            None,
+            1_250.0,
+        )
+        .unwrap()[0];
+    assert_eq!(t1_upd, t1);
+
+    let n1_upd = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            None,
+            Some(&[NeighborSnapshotEntryDto {
+                public_key_prefix: vec![0xCC, 0xDD],
+                seconds_ago: 2,
+                snr: 6.0,
+            }]),
+            None,
+            1_300.0,
+        )
+        .unwrap()[0];
+    assert_eq!(n1_upd, n1);
+
+    let latest_status = store
+        .fetch_latest_node_status_snapshot_by_kind(&pk, SnapshotSampleKind::Status)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            latest_status.id,
+            latest_status.timestamp,
+            latest_status.battery_millivolts,
+            latest_status.uptime_seconds
+        ),
+        (s1, 1_000.0, Some(3_850), Some(100))
+    );
+    let latest_tel = store
+        .fetch_latest_node_status_snapshot_by_kind(&pk, SnapshotSampleKind::Telemetry)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            latest_tel.id,
+            latest_tel.timestamp,
+            latest_tel.battery_millivolts
+        ),
+        (t1, 1_050.0, None)
+    );
+    let latest_nb = store
+        .fetch_latest_node_status_snapshot_by_kind(&pk, SnapshotSampleKind::Neighbors)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            latest_nb.id,
+            latest_nb.timestamp,
+            latest_nb.neighbor_snapshots.as_ref().unwrap()[0]
+                .public_key_prefix
+                .as_slice()
+        ),
+        (n1, 1_100.0, &[0xCC, 0xDD][..])
+    );
+
+    let t2 = store
+        .record_node_status_snapshot(
+            &pk,
+            None,
+            Some(&[TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 4.02,
+            }]),
+            None,
+            None,
+            1_950.0,
+        )
+        .unwrap()[0];
+    assert_ne!(t2, t1);
+    assert_eq!(
+        store
+            .fetch_latest_telemetry_battery_snapshots(&[pk.to_vec()])
+            .unwrap()[&pk.to_vec()]
+            .battery_millivolts,
+        Some(4_020)
+    );
+
+    let self_ids = store
+        .record_self_telemetry_snapshot(
+            rid,
+            &self_only_pk,
+            Some(&[TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 4.10,
+            }]),
+            Some((40.0, -105.0, None)),
+            1_000.0,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(self_ids.len(), 2);
+    let self_ids_2 = store
+        .record_self_telemetry_snapshot(
+            rid,
+            &self_only_pk,
+            Some(&[TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 4.08,
+            }]),
+            Some((40.1, -105.1, None)),
+            1_100.0,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(self_ids_2[0], self_ids[0]);
+    assert_ne!(self_ids_2[1], self_ids[1]);
+
+    let empty_hist = store
+        .fetch_node_status_snapshot_history(&empty_pk, None)
+        .unwrap();
+    assert!(!empty_hist.has_any_history && empty_hist.snapshots.is_empty());
+    let empty_since = store
+        .fetch_node_status_snapshot_history(&empty_pk, Some(500.0))
+        .unwrap();
+    assert!(!empty_since.has_any_history && empty_since.snapshots.is_empty());
+
+    let self_only_remote = store
+        .fetch_node_status_snapshot_history(&self_only_pk, Some(500.0))
+        .unwrap();
+    assert!(!self_only_remote.has_any_history && self_only_remote.snapshots.is_empty());
+
+    let full_hist = store.fetch_node_status_snapshot_history(&pk, None).unwrap();
+    assert!(full_hist.has_any_history);
+    assert_eq!(full_hist.snapshots.len(), 6);
+
+    let window_hist = store
+        .fetch_node_status_snapshot_history(&pk, Some(1_115.0))
+        .unwrap();
+    assert!(window_hist.has_any_history);
+    assert_eq!(
+        window_hist
+            .snapshots
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![l2, t2]
+    );
+
+    let older_only_hist = store
+        .fetch_node_status_snapshot_history(&pk, Some(5_000.0))
+        .unwrap();
+    assert!(older_only_hist.has_any_history);
+    assert!(older_only_hist.snapshots.is_empty());
+
+    assert!(matches!(
+        store.fetch_node_status_snapshot_history(&pk, Some(f64::NAN)),
+        Err(StorageError::NonFiniteFloat {
+            field: "since_secs"
+        })
+    ));
+}
+
+#[test]
+fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readbacks() {
+    use mc1_store::backup::dto::NOTIFICATION_LEVEL_MUTED;
+    use mc1_store::store::rooms::{
+        REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_ADMIN,
+        ROOM_PERMISSION_READ_WRITE,
+    };
+
+    let (_dir, store) = open_temp_store();
+    let rid = seed_uuid(97_001);
+    store
+        .save_device(&make_device(
+            rid,
+            seed_pubkey(0x91, 0).to_vec(),
+            "Radio",
+            mc1_store::backup::dto::PairingState::Paired,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
+
+    let dual_pk = seed_pubkey(0x92, 0).to_vec();
+    let rep_pk = seed_pubkey(0x93, 0).to_vec();
+    let sensor_pk = seed_pubkey(0x94, 0).to_vec();
+
+    let room = store
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
+            radio_id: rid,
+            public_key: dual_pk.clone(),
+            name: "SummitRoom".into(),
+            latitude: 37.77,
+            longitude: -122.41,
+        })
+        .unwrap();
+    store
+        .update_room_membership_login(room.id, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_010.0))
+        .unwrap();
+    store
+        .set_room_notification_level(room.id, NOTIFICATION_LEVEL_MUTED)
+        .unwrap();
+    store.set_room_pinned(room.id, true).unwrap();
+    store
+        .update_room_sync_cursor(room.id, 1_700_000_400)
+        .unwrap();
+    store
+        .update_room_sync_cursor(room.id, 1_700_000_200)
+        .unwrap();
+    assert_eq!(
+        store.fetch_room_sync_cursor(room.id).unwrap(),
+        1_700_000_400
+    );
+
+    let room_loaded = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
+    assert_eq!(room_loaded.permission_level, ROOM_PERMISSION_READ_WRITE);
+    assert_eq!(room_loaded.last_connected_date, Some(1_700_000_010.0));
+    assert_eq!(room_loaded.notification_level, NOTIFICATION_LEVEL_MUTED);
+    assert!(room_loaded.is_pinned);
+    assert_eq!(room_loaded.last_sync_timestamp, 1_700_000_400);
+
+    let room_admin = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid,
+            public_key: dual_pk.clone(),
+            name: "SummitRoom".into(),
+            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            latitude: 37.77,
+            longitude: -122.41,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(
+            room_admin.id,
+            ROOM_PERMISSION_ADMIN,
+            Some(1_700_000_050.0),
+        )
+        .unwrap();
+    let rep_target = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid,
+            public_key: rep_pk.clone(),
+            name: "RidgeRepeater".into(),
+            role: REMOTE_NODE_ROLE_REPEATER,
+            latitude: 38.0,
+            longitude: -122.0,
+        })
+        .unwrap();
+    let sensor_target = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid,
+            public_key: sensor_pk.clone(),
+            name: "WeatherSensor".into(),
+            role: REMOTE_NODE_ROLE_SENSOR,
+            latitude: 38.5,
+            longitude: -122.5,
+        })
+        .unwrap();
+    assert_eq!(store.fetch_remote_admin_targets(rid).unwrap().len(), 3);
+    assert_eq!(
+        store
+            .fetch_remote_admin_target_by_prefix(rid, &rep_pk[..6])
+            .unwrap()
+            .map(|t| (t.id, t.role)),
+        Some((rep_target.id, REMOTE_NODE_ROLE_REPEATER))
+    );
+    assert_eq!(
+        store
+            .fetch_remote_admin_targets_by_ids(rid, &[room_admin.id, sensor_target.id])
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.id, t.role, t.permission_level, t.last_connected_date))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                room_admin.id,
+                REMOTE_NODE_ROLE_ROOM_SERVER,
+                ROOM_PERMISSION_ADMIN,
+                Some(1_700_000_050.0),
+            ),
+            (sensor_target.id, REMOTE_NODE_ROLE_SENSOR, 0, None),
+        ]
+    );
+
+    let bob_pk = seed_pubkey(0x95, 0);
+    let bob_prefix: [u8; 4] = bob_pk[..4].try_into().unwrap();
+    store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(bob_pk, "Bob", ContactType::Chat, 0, 100),
+        )
+        .unwrap();
+
+    let self_bad = RoomMessageDto {
+        admitted_seq: 0,
+        id: seed_uuid(97_100),
+        room_membership_id: room.id,
+        author: RoomPostAuthor::SelfLocal,
+        author_name: Some("Me".into()),
+        text: "bad self".into(),
+        timestamp: 1_700_000_500,
+        created_at: 1_700_000_500.0,
+        deduplication_key: "dk-bad-self".into(),
+        status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+        ack_code: None,
+        round_trip_time: None,
+        retry_attempt: 0,
+        max_retry_attempts: 0,
+        failure_seen: false,
+        has_inline_media: false,
+    };
+    assert!(store.insert_outgoing_room_message(&self_bad).is_err());
+
+    let zero_prefix_bad = RoomMessageDto {
+        admitted_seq: 0,
+        id: seed_uuid(97_101),
+        room_membership_id: room.id,
+        author: RoomPostAuthor::Remote {
+            prefix: Some([0; 4]),
+        },
+        author_name: None,
+        text: "bad zero prefix".into(),
+        timestamp: 1_700_000_501,
+        created_at: 1_700_000_501.0,
+        deduplication_key: "dk-bad-zero".into(),
+        status: RoomMessageStatus::Received,
+        ack_code: None,
+        round_trip_time: None,
+        retry_attempt: 0,
+        max_retry_attempts: 0,
+        failure_seen: false,
+        has_inline_media: false,
+    };
+    assert!(
+        store
+            .insert_received_room_post_with_rules(&zero_prefix_bad, rid, false, None)
+            .is_err()
+    );
+
+    let self_id = seed_uuid(97_110);
+    store
+        .insert_outgoing_room_message(&RoomMessageDto {
+            admitted_seq: 0,
+            id: self_id,
+            room_membership_id: room.id,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
+            text: "local post".into(),
+            timestamp: 1_700_000_510,
+            created_at: 1_700_000_510.0,
+            deduplication_key: "dk-self".into(),
+            status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+            ack_code: Some(0xABCD_1234),
+            round_trip_time: Some(90),
+            retry_attempt: 0,
+            max_retry_attempts: 3,
+            failure_seen: false,
+            has_inline_media: false,
+        })
+        .unwrap();
+    let signed_id = seed_uuid(97_111);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                admitted_seq: 0,
+                id: signed_id,
+                room_membership_id: room.id,
+                author: RoomPostAuthor::Remote {
+                    prefix: Some(bob_prefix),
+                },
+                author_name: None,
+                text: "signed remote".into(),
+                timestamp: 1_700_000_520,
+                created_at: 1_700_000_520.0,
+                deduplication_key: "dk-signed".into(),
+                status: RoomMessageStatus::Received,
+                ack_code: None,
+                round_trip_time: None,
+                retry_attempt: 0,
+                max_retry_attempts: 0,
+                failure_seen: false,
+                has_inline_media: false,
+            },
+            rid,
+            true,
+            None,
+        )
+        .unwrap();
+    let unsigned_id = seed_uuid(97_112);
+    store
+        .insert_received_room_post_with_rules(
+            &RoomMessageDto {
+                admitted_seq: 0,
+                id: unsigned_id,
+                room_membership_id: room.id,
+                author: RoomPostAuthor::Remote { prefix: None },
+                author_name: None,
+                text: "unsigned remote".into(),
+                timestamp: 1_700_000_530,
+                created_at: 1_700_000_530.0,
+                deduplication_key: "dk-unsigned".into(),
+                status: RoomMessageStatus::Received,
+                ack_code: None,
+                round_trip_time: None,
+                retry_attempt: 0,
+                max_retry_attempts: 0,
+                failure_seen: false,
+                has_inline_media: false,
+            },
+            rid,
+            true,
+            None,
+        )
+        .unwrap();
+
+    let got_self = store.fetch_room_message(self_id).unwrap().unwrap();
+    assert_eq!(got_self.author, RoomPostAuthor::SelfLocal);
+    assert_eq!(got_self.author_name, None);
+    let got_signed = store.fetch_room_message(signed_id).unwrap().unwrap();
+    assert_eq!(
+        got_signed.author,
+        RoomPostAuthor::Remote {
+            prefix: Some(bob_prefix),
+        }
+    );
+    assert_eq!(got_signed.author_name.as_deref(), Some("Bob"));
+    let got_unsigned = store.fetch_room_message(unsigned_id).unwrap().unwrap();
+    assert_eq!(got_unsigned.author, RoomPostAuthor::Remote { prefix: None });
+    assert_eq!(got_unsigned.author_name, None);
+
+    assert_eq!(
+        store.fetch_room_sync_cursor(room.id).unwrap(),
+        1_700_000_530
+    );
+    store.clear_room_conversation(room.id).unwrap();
+    assert!(
+        store
+            .fetch_room_messages_for_radio(rid, room.id, None, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.fetch_room_sync_cursor(room.id).unwrap(),
+        1_700_000_530
+    );
+
+    assert!(
+        store
+            .fetch_remote_admin_target_by_public_key(rid, &dual_pk)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store.delete_room_membership(room.id).unwrap(),
+        Some(OrphanedSecret {
+            scope: SecretScope::RoomMember,
+            public_key: dual_pk.clone(),
+        })
+    );
+    assert_eq!(store.fetch_room_sync_cursor(room.id).unwrap(), 0);
+    assert!(
+        store
+            .fetch_remote_admin_target_by_id(room_admin.id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store.delete_remote_admin_target(room_admin.id).unwrap(),
+        Some(OrphanedSecret {
+            scope: SecretScope::RemoteAdmin,
+            public_key: dual_pk,
+        })
     );
 }

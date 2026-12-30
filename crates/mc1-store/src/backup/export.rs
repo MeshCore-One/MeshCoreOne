@@ -16,7 +16,10 @@ use crate::store::{
         map_message_repeat_row, map_message_row as store_map_message_row, message_select_no_preview,
     },
     reactions::{REACTION_SELECT_COLS, map_reaction_row},
-    rooms::{SESSION_SELECT_COLS, map_room_message_row, map_session_row},
+    rooms::{
+        REMOTE_ADMIN_TARGET_SELECT_COLS, ROOM_MEMBERSHIP_EXPORT_SELECT_COLS,
+        map_remote_admin_target_row, map_room_membership_row, map_room_message_row,
+    },
     text_rules::{BLOCKED_SENDER_SELECT_COLS, map_blocked_sender_row},
 };
 use flate2::{Compression, write::DeflateEncoder};
@@ -32,7 +35,7 @@ use std::sync::{
 
 pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key;";
 pub(crate) const SELECT_MESSAGE_REPEATS: &str = "SELECT mr.id, mr.message_id, mr.received_at, mr.path_nodes, mr.path_length, mr.snr, mr.rssi, mr.rx_log_entry_id FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id);";
-pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.admitted_seq, rm.id, rm.session_id, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.is_from_self, rm.deduplication_key, rm.status, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen, rm.has_inline_media FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);";
+pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.admitted_seq, rm.id, rm.room_membership_id, rm.author_kind, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.deduplication_key, rm.status, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen, rm.has_inline_media FROM room_messages rm WHERE EXISTS (SELECT 1 FROM room_memberships m WHERE m.id = rm.room_membership_id);";
 pub(crate) const SELECT_SAVED_TRACE_PATHS: &str =
     "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths;";
 pub(crate) const SELECT_TRACE_PATH_RUNS: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date ASC, id ASC;";
@@ -118,9 +121,10 @@ pub(crate) fn query_version_and_manifest(
             reaction_count: count_sql(
                 "SELECT COUNT(*) FROM reactions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);",
             )?,
-            remote_node_session_count: count("remote_node_sessions")?,
+            remote_admin_target_count: count("remote_admin_targets")?,
+            room_membership_count: count("room_memberships")?,
             room_message_count: count_sql(
-                "SELECT COUNT(*) FROM room_messages rm WHERE EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = rm.session_id);",
+                "SELECT COUNT(*) FROM room_messages rm WHERE EXISTS (SELECT 1 FROM room_memberships m WHERE m.id = rm.room_membership_id);",
             )?,
             saved_trace_path_count: count("saved_trace_paths")?,
         },
@@ -298,7 +302,10 @@ fn write_envelope<W: Write>(
     let reactions_sql = format!(
         "SELECT {REACTION_SELECT_COLS} FROM reactions WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);"
     );
-    let sessions_sql = format!("SELECT {SESSION_SELECT_COLS} FROM remote_node_sessions;");
+    let admin_targets_sql =
+        format!("SELECT {REMOTE_ADMIN_TARGET_SELECT_COLS} FROM remote_admin_targets;");
+    let room_memberships_sql =
+        format!("SELECT {ROOM_MEMBERSHIP_EXPORT_SELECT_COLS} FROM room_memberships;");
     let blocked_sql = format!("SELECT {BLOCKED_SENDER_SELECT_COLS} FROM blocked_channel_senders;");
 
     let mut first = true;
@@ -361,7 +368,16 @@ fn write_envelope<W: Write>(
     );
     emit_table!("nodeStatusSnapshots", &snapshots_sql, map_snapshot_row);
     emit_table!("reactions", &reactions_sql, map_reaction_row);
-    emit_table!("remoteNodeSessions", &sessions_sql, map_session_row);
+    emit_table!(
+        "remoteAdminTargets",
+        &admin_targets_sql,
+        map_remote_admin_target_row
+    );
+    emit_table!(
+        "roomMemberships",
+        &room_memberships_sql,
+        map_room_membership_row
+    );
     emit_table!("roomMessages", SELECT_ROOM_MESSAGES, map_room_message_row);
     write_key(w, "savedTracePaths")?;
     let mut run_stmt = tx.prepare(SELECT_TRACE_PATH_RUNS)?;

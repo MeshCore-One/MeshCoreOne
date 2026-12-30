@@ -2,14 +2,15 @@ use crate::backup::{
     UnlinkGuard, VfsStagingCleanup,
     dto::{
         BackupManifest, BlockedChannelSenderDto, ChannelDto, ContactDto, DeviceDto,
-        DiscoveredNodeDto, MessageDto, MessagePayloadKind, MessageRepeatDto, NodeStatusSnapshotDto,
-        ReactionDto, RemoteNodeSessionDto, RoomMessageDto, SavedTracePathDto,
+        DiscoveredNodeDto, MessagePayloadKind, MessageRepeatDto, NodeStatusSnapshotDto,
+        ReactionDto, RemoteAdminTargetDto, RoomMembershipDto, RoomMessageDto, SavedTracePathDto,
     },
     preferences::BackupUserDefaultsDto,
     serde_codecs::deserialize_finite_number,
     wire_v1_v2::{
-        StagedChannelWire, StagedDeviceWire, StagedMessageWire, StagedReactionWire,
-        StagedRoomMessageWire, StagedSessionWire, upcast_legacy_media_fields,
+        StagedChannelWire, StagedDeviceWire, StagedManifestWire, StagedMessageWire,
+        StagedNodeStatusSnapshotWire, StagedReactionWire, StagedRoomMessageWire,
+        StagedV1V2SessionWire, upcast_legacy_media_fields,
     },
 };
 use crate::channel_slots::canonical_channel_secret;
@@ -27,7 +28,7 @@ use crate::store::{
         compute_text_searchable_override, resolve_message_dto_transport,
     },
     reactions::REACTION_SELECT_COLS,
-    rooms::{ROOM_MESSAGE_STAGE_COLS, SESSION_STAGE_COLS},
+    rooms::{REMOTE_ADMIN_TARGET_STAGE_COLS, ROOM_MEMBERSHIP_STAGE_COLS, ROOM_MESSAGE_STAGE_COLS},
     text_rules::BLOCKED_SENDER_SELECT_COLS,
 };
 use flate2::bufread::DeflateDecoder;
@@ -224,11 +225,12 @@ pub(crate) fn insert_staged_channel(
 
 pub(crate) fn insert_staged_message(
     stmt: &mut Statement<'_>,
-    m: &MessageDto,
-    legacy_is_read: Option<bool>,
-    legacy_channel_index: Option<u8>,
-    explicit_has_wire_send_time: bool,
+    wire: &StagedMessageWire,
 ) -> Result<(), BackupError> {
+    let m = &wire.dto;
+    let legacy_is_read = wire.legacy_is_read;
+    let legacy_channel_index = wire.legacy_channel_index;
+    let explicit_has_wire_send_time = wire.saw_explicit_has_wire_send_time;
     let matches_json = serde_json::to_string(&m.region_scope_matches)?;
     let transport = if m.payload_kind != MessagePayloadKind::Text {
         m.payload_kind.to_transport()
@@ -296,8 +298,8 @@ pub(crate) fn insert_staged_message(
         m.timestamp_corrected,
         m.sender_timestamp,
         m.reaction_summary.as_deref(),
-        m.reaction_target_message_id.as_ref().map(|b| &b[..]),
-        m.reaction_sender_name.as_deref(),
+        wire.reaction_target_message_id.as_ref().map(|b| &b[..]),
+        wire.reaction_sender_name.as_deref(),
         m.route_type.map(i64::from),
         m.region_scope.as_deref(),
         &matches_json,
@@ -343,17 +345,19 @@ pub(crate) fn insert_staged_reaction(
     Ok(())
 }
 
-pub(crate) fn insert_session(
+pub(crate) fn insert_room_membership(
     stmt: &mut Statement<'_>,
-    s: &RemoteNodeSessionDto,
+    m: &RoomMembershipDto,
 ) -> Result<(), BackupError> {
-    stmt.execute(crate::store::rooms::session_params!(
-        s,
-        s.role,
-        s.permission_level,
-        s.unread_count,
-        s.notification_level
-    ))?;
+    stmt.execute(crate::store::rooms::room_membership_stage_params!(m))?;
+    Ok(())
+}
+
+pub(crate) fn insert_remote_admin_target(
+    stmt: &mut Statement<'_>,
+    t: &RemoteAdminTargetDto,
+) -> Result<(), BackupError> {
+    stmt.execute(crate::store::rooms::remote_admin_target_stage_params!(t))?;
     Ok(())
 }
 
@@ -423,6 +427,7 @@ pub(crate) fn insert_node_snapshot(
         .transpose()?;
     stmt.execute(crate::store::diagnostics::snapshot_params!(
         s,
+        s.sample_kind.as_sql_str(),
         neighbors_json.as_deref(),
         telemetry_json.as_deref()
     ))?;
@@ -439,7 +444,7 @@ pub(crate) fn insert_discovered_node(
 
 struct SeqSeed<'s, 'a, 'c, T, F> {
     ctx: &'s mut SeedContext<'a, 'c>,
-    count_field: fn(&mut BackupManifest) -> &mut u64,
+    count_field: Option<fn(&mut BackupManifest) -> &mut u64>,
     insert: F,
     _marker: PhantomData<T>,
 }
@@ -479,7 +484,9 @@ where
             }
             rows += 1;
         }
-        *(self.count_field)(&mut self.ctx.observed) = rows as u64;
+        if let Some(count_field) = self.count_field {
+            *count_field(&mut self.ctx.observed) = rows as u64;
+        }
         Ok(())
     }
 }
@@ -499,7 +506,7 @@ fn stage_seq<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
     })?;
     map.next_value_seed(SeqSeed {
         ctx,
-        count_field,
+        count_field: Some(count_field),
         insert: |item: &T| insert(&mut stmt, item),
         _marker: PhantomData,
     })
@@ -507,7 +514,7 @@ fn stage_seq<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
 
 pub(crate) const CANCEL_POLL_INTERVAL: usize = 500;
 
-const REQUIRED_TOP_LEVEL_KEYS: [&str; 16] = [
+const COMMON_REQUIRED_TOP_LEVEL_KEYS: [&str; 15] = [
     "version",
     "exportDate",
     "appVersion",
@@ -520,17 +527,20 @@ const REQUIRED_TOP_LEVEL_KEYS: [&str; 16] = [
     "messageRepeats",
     "reactions",
     "roomMessages",
-    "remoteNodeSessions",
     "savedTracePaths",
     "blockedChannelSenders",
     "nodeStatusSnapshots",
 ];
 
+const V1_V2_SESSION_KEYS: [&str; 1] = ["remoteNodeSessions"];
+const V3_SESSION_KEYS: [&str; 2] = ["roomMemberships", "remoteAdminTargets"];
 const OPTIONAL_TOP_LEVEL_KEYS: [&str; 2] = ["discoveredNodes", "userDefaults"];
 
 fn known_top_level_key(key: &str) -> Option<&'static str> {
-    REQUIRED_TOP_LEVEL_KEYS
+    COMMON_REQUIRED_TOP_LEVEL_KEYS
         .into_iter()
+        .chain(V1_V2_SESSION_KEYS)
+        .chain(V3_SESSION_KEYS)
         .chain(OPTIONAL_TOP_LEVEL_KEYS)
         .find(|&k| k == key)
 }
@@ -543,7 +553,6 @@ pub(crate) struct SeedContext<'a, 'c> {
     pub version: Option<i64>,
     pub saw_v1_v2_device: bool,
     pub saw_v3_device: bool,
-    pub saw_v1_v2_session: bool,
     pub saw_v1_v2_channel: bool,
     pub saw_v3_channel: bool,
     pub saw_v1_v2_message: bool,
@@ -551,11 +560,14 @@ pub(crate) struct SeedContext<'a, 'c> {
     pub saw_v1_v2_reaction: bool,
     pub saw_v1_v2_room_message: bool,
     pub saw_v3_room_message: bool,
+    pub saw_v1_v2_snapshot: bool,
+    pub saw_v3_snapshot: bool,
     pub export_date: Option<f64>,
     pub app_version: Option<String>,
     pub app_build: Option<String>,
-    pub manifest: Option<BackupManifest>,
+    pub manifest: Option<StagedManifestWire>,
     pub observed: BackupManifest,
+    pub observed_v1_v2_session_count: u64,
     pub user_defaults: Option<BackupUserDefaultsDto>,
 }
 
@@ -642,7 +654,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     let (mut saw_v1_v2, mut saw_v3) = (false, false);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.device_count,
+                        count_field: Some(|m| &mut m.device_count),
                         insert: |item: &StagedDeviceWire| {
                             if item.is_v1_v2() {
                                 saw_v1_v2 = true;
@@ -674,7 +686,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     let (mut saw_v1_v2, mut saw_v3) = (false, false);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.channel_count,
+                        count_field: Some(|m| &mut m.channel_count),
                         insert: |item: &StagedChannelWire| {
                             if item.saw_v1_v2 {
                                 saw_v1_v2 = true;
@@ -697,17 +709,11 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     let (mut saw_v1_v2, mut saw_v3) = (false, false);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.message_count,
+                        count_field: Some(|m| &mut m.message_count),
                         insert: |item: &StagedMessageWire| {
                             saw_v1_v2 |= item.saw_v1_v2;
                             saw_v3 |= item.saw_v3_message;
-                            insert_staged_message(
-                                &mut stmt,
-                                &item.dto,
-                                item.legacy_is_read,
-                                item.legacy_channel_index,
-                                item.saw_explicit_has_wire_send_time,
-                            )
+                            insert_staged_message(&mut stmt, item)
                         },
                         _marker: PhantomData,
                     })?;
@@ -730,7 +736,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     let mut saw_v1_v2 = false;
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.reaction_count,
+                        count_field: Some(|m| &mut m.reaction_count),
                         insert: |item: &StagedReactionWire| {
                             saw_v1_v2 |= item.saw_v1_v2;
                             insert_staged_reaction(&mut stmt, &item.dto, item.legacy_channel_index)
@@ -748,7 +754,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     let (mut saw_v1_v2, mut saw_v3) = (false, false);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.room_message_count,
+                        count_field: Some(|m| &mut m.room_message_count),
                         insert: |item: &StagedRoomMessageWire| {
                             saw_v1_v2 |= item.saw_v1_v2;
                             saw_v3 |= item.saw_v3;
@@ -760,23 +766,51 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     self.saw_v3_room_message |= saw_v3;
                 }
                 "remoteNodeSessions" => {
-                    let sql = insert_sql("remote_node_sessions", SESSION_STAGE_COLS);
-                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                    let room_sql = insert_sql("room_memberships", ROOM_MEMBERSHIP_STAGE_COLS);
+                    let admin_sql =
+                        insert_sql("remote_admin_targets", REMOTE_ADMIN_TARGET_STAGE_COLS);
+                    let mut room_stmt = self.tx.prepare(&room_sql).map_err(|e| {
                         self.set_abort(e.into());
                         A::Error::custom("staging prepare failed")
                     })?;
-                    let mut saw_legacy = false;
+                    let mut admin_stmt = self.tx.prepare(&admin_sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut raw_count, mut room_count, mut admin_count) = (0u64, 0u64, 0u64);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.remote_node_session_count,
-                        insert: |item: &StagedSessionWire| {
-                            saw_legacy |= item.saw_legacy_fields;
-                            insert_session(&mut stmt, &item.dto)
+                        count_field: None,
+                        insert: |item: &StagedV1V2SessionWire| {
+                            raw_count += 1;
+                            if let Some(ref room) = item.upcast.room_membership {
+                                insert_room_membership(&mut room_stmt, room)?;
+                                room_count += 1;
+                            }
+                            if let Some(ref admin) = item.upcast.remote_admin_target {
+                                insert_remote_admin_target(&mut admin_stmt, admin)?;
+                                admin_count += 1;
+                            }
+                            Ok(())
                         },
                         _marker: PhantomData,
                     })?;
-                    self.saw_v1_v2_session |= saw_legacy;
+                    self.observed_v1_v2_session_count = raw_count;
+                    self.observed.room_membership_count += room_count;
+                    self.observed.remote_admin_target_count += admin_count;
                 }
+                "roomMemberships" => seq_arm!(
+                    "room_memberships",
+                    ROOM_MEMBERSHIP_STAGE_COLS,
+                    room_membership_count,
+                    insert_room_membership
+                ),
+                "remoteAdminTargets" => seq_arm!(
+                    "remote_admin_targets",
+                    REMOTE_ADMIN_TARGET_STAGE_COLS,
+                    remote_admin_target_count,
+                    insert_remote_admin_target
+                ),
                 "savedTracePaths" => {
                     let path_sql = insert_sql("saved_trace_paths", STAGING_TRACE_PATH_COLS);
                     let run_sql = insert_sql("trace_path_runs", STAGING_TRACE_RUN_COLS);
@@ -790,7 +824,7 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     })?;
                     map.next_value_seed(SeqSeed {
                         ctx: self,
-                        count_field: |m| &mut m.saved_trace_path_count,
+                        count_field: Some(|m| &mut m.saved_trace_path_count),
                         insert: |item: &SavedTracePathDto| {
                             insert_trace_path(&mut path_stmt, &mut run_stmt, item)
                         },
@@ -803,12 +837,29 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     blocked_channel_sender_count,
                     insert_blocked_sender
                 ),
-                "nodeStatusSnapshots" => seq_arm!(
-                    "node_status_snapshots",
-                    SNAPSHOT_SELECT_COLS,
-                    node_status_snapshot_count,
-                    insert_node_snapshot
-                ),
+                "nodeStatusSnapshots" => {
+                    let sql = insert_sql("node_status_snapshots", SNAPSHOT_SELECT_COLS);
+                    let mut stmt = self.tx.prepare(&sql).map_err(|e| {
+                        self.set_abort(e.into());
+                        A::Error::custom("staging prepare failed")
+                    })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
+                    map.next_value_seed(SeqSeed {
+                        ctx: self,
+                        count_field: Some(|m| &mut m.node_status_snapshot_count),
+                        insert: |item: &StagedNodeStatusSnapshotWire| {
+                            saw_v1_v2 |= item.saw_v1_v2;
+                            saw_v3 |= item.saw_v3;
+                            for snap in &item.rows {
+                                insert_node_snapshot(&mut stmt, snap)?;
+                            }
+                            Ok(())
+                        },
+                        _marker: PhantomData,
+                    })?;
+                    self.saw_v1_v2_snapshot |= saw_v1_v2;
+                    self.saw_v3_snapshot |= saw_v3;
+                }
                 "discoveredNodes" => seq_arm!(
                     "discovered_nodes",
                     DISCOVERED_NODE_SELECT_COLS,
@@ -934,7 +985,6 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         version: None,
         saw_v1_v2_device: false,
         saw_v3_device: false,
-        saw_v1_v2_session: false,
         saw_v1_v2_channel: false,
         saw_v3_channel: false,
         saw_v1_v2_message: false,
@@ -942,11 +992,14 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         saw_v1_v2_reaction: false,
         saw_v1_v2_room_message: false,
         saw_v3_room_message: false,
+        saw_v1_v2_snapshot: false,
+        saw_v3_snapshot: false,
         export_date: None,
         app_version: None,
         app_build: None,
         manifest: None,
         observed: BackupManifest::default(),
+        observed_v1_v2_session_count: 0,
         user_defaults: None,
     };
 
@@ -1016,32 +1069,62 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         }
     }
 
-    if !REQUIRED_TOP_LEVEL_KEYS
+    if !COMMON_REQUIRED_TOP_LEVEL_KEYS
         .iter()
         .all(|k| ctx.seen_keys.contains(k))
     {
         return Err(BackupError::InvalidFile);
     }
     let version = ctx.version.ok_or(BackupError::InvalidFile)?;
+    let saw_v1_v2_session_key = V1_V2_SESSION_KEYS.iter().any(|k| ctx.seen_keys.contains(k));
+    let saw_any_v3_session_key = V3_SESSION_KEYS.iter().any(|k| ctx.seen_keys.contains(k));
+    let saw_all_v3_session_keys = V3_SESSION_KEYS.iter().all(|k| ctx.seen_keys.contains(k));
     if (version <= 2
-        && (ctx.saw_v3_device
+        && (!saw_v1_v2_session_key
+            || saw_any_v3_session_key
+            || ctx.saw_v3_device
             || ctx.saw_v3_channel
             || ctx.saw_v3_message
-            || ctx.saw_v3_room_message))
+            || ctx.saw_v3_room_message
+            || ctx.saw_v3_snapshot))
         || (version >= 3
-            && (ctx.saw_v1_v2_device
-                || ctx.saw_v1_v2_session
+            && (!saw_all_v3_session_keys
+                || saw_v1_v2_session_key
+                || ctx.saw_v1_v2_device
                 || ctx.saw_v1_v2_channel
                 || ctx.saw_v1_v2_message
                 || ctx.saw_v1_v2_reaction
-                || ctx.saw_v1_v2_room_message))
+                || ctx.saw_v1_v2_room_message
+                || ctx.saw_v1_v2_snapshot))
     {
         return Err(BackupError::InvalidFile);
     }
-    let manifest = ctx.manifest.ok_or(BackupError::InvalidFile)?;
-    if manifest != ctx.observed {
-        return Err(BackupError::CorruptedManifest);
-    }
+    let manifest = match (version, ctx.manifest.ok_or(BackupError::InvalidFile)?) {
+        (
+            v,
+            StagedManifestWire::V1V2 {
+                mut manifest,
+                remote_node_session_count,
+            },
+        ) if v <= 2 => {
+            if remote_node_session_count != ctx.observed_v1_v2_session_count {
+                return Err(BackupError::CorruptedManifest);
+            }
+            manifest.room_membership_count = ctx.observed.room_membership_count;
+            manifest.remote_admin_target_count = ctx.observed.remote_admin_target_count;
+            if manifest != ctx.observed {
+                return Err(BackupError::CorruptedManifest);
+            }
+            manifest
+        }
+        (v, StagedManifestWire::V3(manifest)) if v >= 3 => {
+            if manifest != ctx.observed {
+                return Err(BackupError::CorruptedManifest);
+            }
+            manifest
+        }
+        _ => return Err(BackupError::InvalidFile),
+    };
 
     let (export_date, app_version, app_build, user_defaults) = (
         ctx.export_date.ok_or(BackupError::InvalidFile)?,

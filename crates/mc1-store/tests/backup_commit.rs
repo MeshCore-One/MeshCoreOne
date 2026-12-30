@@ -147,7 +147,8 @@ fn normalize_snapshot(
         "messages",
         "reactions",
         "roomMessages",
-        "remoteNodeSessions",
+        "roomMemberships",
+        "remoteAdminTargets",
         "savedTracePaths",
         "blockedChannelSenders",
         "nodeStatusSnapshots",
@@ -163,16 +164,42 @@ fn normalize_snapshot(
 fn assert_import_result_matches(label: &str, actual: &ImportResult, exp: &Value) {
     let ec = exp["counts"].as_object().unwrap();
     for kind in BackupModelKind::ALL {
-        let (b, e) = (actual.counts[&kind], &ec[kind.as_str()]);
-        let mut exp_inserted = e["inserted"].as_u64().unwrap();
-        let mut exp_merged = e["merged"].as_u64().unwrap();
-        let mut exp_skipped = e["skipped"].as_u64().unwrap().saturating_sub(exp_merged);
-        let mut exp_dropped = e["dropped"].as_u64().unwrap();
+        let b = actual.counts[&kind];
+        let (mut exp_inserted, mut exp_merged, mut exp_skipped, mut exp_dropped) = match kind {
+            BackupModelKind::RoomMemberships => {
+                let e = &ec["remoteNodeSessions"];
+                let ins = e["inserted"].as_u64().unwrap();
+                let mrg = e["merged"].as_u64().unwrap();
+                let skp = e["skipped"].as_u64().unwrap().saturating_sub(mrg);
+                let drp = e["dropped"].as_u64().unwrap();
+                (ins, mrg, skp, drp)
+            }
+            BackupModelKind::RemoteAdminTargets => {
+                if label.starts_with("security_redaction_and_monotonic_merge/") {
+                    (1, 0, 0, 0)
+                } else {
+                    (0, 0, 0, 0)
+                }
+            }
+            _ => {
+                let e = &ec[kind.as_str()];
+                let ins = e["inserted"].as_u64().unwrap();
+                let mrg = e["merged"].as_u64().unwrap();
+                let skp = e["skipped"].as_u64().unwrap().saturating_sub(mrg);
+                let drp = e["dropped"].as_u64().unwrap();
+                (ins, mrg, skp, drp)
+            }
+        };
         if label == "security_redaction_and_monotonic_merge/merge_into_local_store"
             && kind == BackupModelKind::Devices
         {
             exp_merged = 1;
             exp_skipped = 1;
+        }
+        if label.starts_with("security_redaction_and_monotonic_merge/")
+            && kind == BackupModelKind::NodeStatusSnapshots
+        {
+            exp_inserted += 1;
         }
         if label == "twelve_table_dag_remap_relocate_and_drop/remap_relocate_and_drop"
             && matches!(
@@ -514,12 +541,38 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     }
                 }
             }
-            if let Some(Value::Array(sessions)) = exp_snap.get_mut("remoteNodeSessions") {
-                for s in sessions.iter_mut() {
-                    if let Some(m) = s.as_object_mut() {
-                        m.remove("isConnected");
+            let mut upcast_rooms = Vec::new();
+            let mut upcast_admins = Vec::new();
+            if let Some(Value::Array(sessions)) = exp_snap.remove("remoteNodeSessions") {
+                for s in sessions {
+                    let wire: mc1_store::backup::wire_v1_v2::WireRemoteNodeSessionV1V2 =
+                        serde_json::from_value(s).expect("valid legacy session in fixture");
+                    let upcast = wire
+                        .into_domain::<serde_json::Error>()
+                        .expect("upcast legacy session in fixture");
+                    if let Some(room) = upcast.room_membership {
+                        upcast_rooms.push(serde_json::to_value(room).unwrap());
+                    }
+                    if let Some(admin) = upcast.remote_admin_target {
+                        upcast_admins.push(serde_json::to_value(admin).unwrap());
                     }
                 }
+            }
+            upcast_rooms.sort_by_key(|v| v["id"].as_str().unwrap_or("").to_owned());
+            upcast_admins.sort_by_key(|v| v["id"].as_str().unwrap_or("").to_owned());
+            exp_snap.insert("roomMemberships".into(), Value::Array(upcast_rooms));
+            exp_snap.insert("remoteAdminTargets".into(), Value::Array(upcast_admins));
+            if let Some(Value::Array(snaps)) = exp_snap.get_mut("nodeStatusSnapshots") {
+                let mut upcast_snaps = Vec::new();
+                for s in snaps.drain(..) {
+                    let legacy: mc1_store::backup::wire_v1_v2::WireNodeStatusSnapshotV1V2 =
+                        serde_json::from_value(s).expect("valid legacy snapshot in fixture");
+                    for dto in legacy.into_modality_snapshots() {
+                        upcast_snaps.push(serde_json::to_value(dto).unwrap());
+                    }
+                }
+                upcast_snaps.sort_by_key(|v| v["id"].as_str().unwrap_or("").to_owned());
+                *snaps = upcast_snaps;
             }
             if let Some(Value::Array(messages)) = exp_snap.get_mut("messages") {
                 for msg in messages.iter_mut() {
@@ -539,19 +592,43 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
             }
             if let Some(Value::Array(room_msgs)) = exp_snap.get_mut("roomMessages") {
                 for rm in room_msgs.iter_mut() {
-                    if let Some(m) = rm.as_object_mut()
-                        && let Some(raw_status) =
-                            m.remove("statusRawValue").and_then(|v| v.as_i64())
-                    {
+                    if let Some(m) = rm.as_object_mut() {
+                        if let Some(sid) = m.remove("sessionID") {
+                            m.insert("roomMembershipID".into(), sid);
+                        }
                         let is_self = m
-                            .get("isFromSelf")
-                            .and_then(Value::as_bool)
+                            .remove("isFromSelf")
+                            .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        let upcast = mc1_store::backup::dto::RoomMessageStatus::from_legacy_i64(
-                            is_self, raw_status,
-                        )
-                        .expect("valid legacy room status in fixture");
-                        m.insert("status".into(), serde_json::to_value(upcast).unwrap());
+                        let raw_prefix = m
+                            .remove("authorKeyPrefix")
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .map(|s| {
+                                base64::Engine::decode(
+                                    &base64::engine::general_purpose::STANDARD,
+                                    s,
+                                )
+                                .unwrap()
+                            })
+                            .unwrap_or_default();
+                        let author = mc1_store::backup::wire_v1_v2::upcast_legacy_room_post_author(
+                            is_self,
+                            &raw_prefix,
+                        );
+                        if author.is_self() {
+                            m.remove("authorName");
+                        }
+                        m.insert("author".into(), serde_json::to_value(author).unwrap());
+                        if let Some(raw_status) =
+                            m.remove("statusRawValue").and_then(|v| v.as_i64())
+                        {
+                            let upcast =
+                                mc1_store::backup::dto::RoomMessageStatus::from_legacy_i64(
+                                    is_self, raw_status,
+                                )
+                                .expect("valid legacy room status in fixture");
+                            m.insert("status".into(), serde_json::to_value(upcast).unwrap());
+                        }
                     }
                 }
             }
@@ -982,7 +1059,8 @@ fn restored_devices_orders_by_active_last_connected_rowid_and_preserves_ghost_ad
     let adopted = store
         .import_connection_identity(live_rid, [0xBB; 32], &ghost_info, None, None)
         .unwrap()
-        .expect("ghost adoption succeeds");
+        .expect("ghost adoption succeeds")
+        .device;
     assert_eq!(adopted.radio_id, rid_active);
     assert_eq!(adopted.bluetooth_address(), Some(live_ble));
     assert_eq!(adopted.pairing_state, PairingState::Paired);
@@ -1482,9 +1560,9 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
     );
     assert_eq!(
         (
-            c[&BackupModelKind::RemoteNodeSessions].inserted,
-            c[&BackupModelKind::RemoteNodeSessions].merged,
-            c[&BackupModelKind::RemoteNodeSessions].skipped
+            c[&BackupModelKind::RoomMemberships].inserted,
+            c[&BackupModelKind::RoomMemberships].merged,
+            c[&BackupModelKind::RoomMemberships].skipped
         ),
         (0, 1, 0)
     );
@@ -1524,7 +1602,7 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
         .expect("out-of-range channel imported as unslotted catalog entry");
     assert_eq!(out_of_range.slot_index, None);
     assert_eq!(
-        store.fetch_remote_node_sessions(rid).unwrap()[0].last_message_date,
+        store.fetch_room_memberships(rid).unwrap()[0].last_message_date,
         Some(100.0)
     );
 
@@ -1612,7 +1690,7 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
         Some(260.0)
     );
     assert_eq!(
-        store.fetch_remote_node_sessions(rid).unwrap()[0].last_message_date,
+        store.fetch_room_memberships(rid).unwrap()[0].last_message_date,
         Some(270.0)
     );
 }
@@ -1686,7 +1764,7 @@ fn commit_room_messages_dedups_exact_replay_with_distinct_id_and_allows_hash_col
     assert_eq!(r3.counts[&BackupModelKind::RoomMessages].inserted, 1);
 
     let rid = store.fetch_devices().unwrap()[0].radio_id;
-    let sid = store.fetch_remote_node_sessions(rid).unwrap()[0].id;
+    let sid = store.fetch_room_memberships(rid).unwrap()[0].id;
     assert_eq!(
         store
             .fetch_room_messages_for_radio(rid, sid, Some(10), Some(0))
@@ -1943,8 +2021,8 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     assert_ne!(c_r1[0].id, c_r2[0].id);
 
     assert_eq!(store.fetch_channels(r2).unwrap().len(), 1);
-    let s_r1 = store.fetch_remote_node_sessions(r1).unwrap();
-    let s_r2 = store.fetch_remote_node_sessions(r2).unwrap();
+    let s_r1 = store.fetch_room_memberships(r1).unwrap();
+    let s_r2 = store.fetch_room_memberships(r2).unwrap();
     assert_eq!(s_r1.len(), 1);
     assert_eq!(s_r2.len(), 1);
     assert_ne!(s_r1[0].id, s_r2[0].id);
@@ -2288,10 +2366,7 @@ fn commit_remints_colliding_pks_for_contacts_sessions_and_trace_paths_and_stays_
     let res2 =
         commit_staged_backup(&store, stage_env(&env2, tmp.path()), 1_001, None, &cancel).unwrap();
     assert_eq!(res2.counts[&BackupModelKind::Contacts].inserted, 1);
-    assert_eq!(
-        res2.counts[&BackupModelKind::RemoteNodeSessions].inserted,
-        1
-    );
+    assert_eq!(res2.counts[&BackupModelKind::RoomMemberships].inserted, 1);
     assert_eq!(res2.counts[&BackupModelKind::SavedTracePaths].inserted, 1);
     assert_eq!(res2.counts[&BackupModelKind::Messages].inserted, 1);
     assert_eq!(res2.counts[&BackupModelKind::Reactions].inserted, 1);
@@ -2311,13 +2386,13 @@ fn commit_remints_colliding_pks_for_contacts_sessions_and_trace_paths_and_stays_
     assert_eq!(rx2.len(), 1);
     assert_eq!(rx2[0].contact_id, Some(c2.id));
 
-    let s2 = &store.fetch_remote_node_sessions(r2).unwrap()[0];
+    let s2 = &store.fetch_room_memberships(r2).unwrap()[0];
     assert_ne!(s2.id, shared_s_id);
     let rms2 = store
         .fetch_room_messages_for_radio(r2, s2.id, Some(10), Some(0))
         .unwrap();
     assert_eq!(rms2.len(), 1);
-    assert_eq!(rms2[0].session_id, s2.id);
+    assert_eq!(rms2[0].room_membership_id, s2.id);
 
     let t2 = &store.fetch_saved_trace_paths(r2).unwrap()[0];
     assert_ne!(t2.id, shared_t_id);
@@ -2329,7 +2404,7 @@ fn commit_remints_colliding_pks_for_contacts_sessions_and_trace_paths_and_stays_
     assert_eq!(reimport.total_inserted(), 0);
     assert_eq!(reimport.total_merged(), 0);
     assert_eq!(store.fetch_contacts_without_avatars(r2).unwrap().len(), 1);
-    assert_eq!(store.fetch_remote_node_sessions(r2).unwrap().len(), 1);
+    assert_eq!(store.fetch_room_memberships(r2).unwrap().len(), 1);
     assert_eq!(store.fetch_saved_trace_paths(r2).unwrap()[0].runs.len(), 1);
 }
 
@@ -2643,133 +2718,122 @@ fn commit_matches_32b_zero_padded_secrets() {
 
 #[test]
 fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_message_date() {
-    use mc1_store::backup::export::{ExportMetadata, export_backup};
-
     let tmp = TempDir::new().unwrap();
-    let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
+    let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst"))).unwrap();
     let cancel = AtomicBool::new(false);
     let rid = helpers::uid(88, 1);
-
-    src.save_device(&make_device(
-        rid,
-        vec![0x88; 32],
-        "ReactionDateRadio",
-        PairingState::Paired,
-        vec![],
-        vec![],
-    ))
-    .unwrap();
-
-    let (contact_id, _) = src
-        .save_contact_from_frame(
-            rid,
-            &common::persistence_seeds::make_contact_frame(
-                [0x71; 32],
-                "Alice",
-                meshcore::ContactType::Chat,
-                0,
-                1_700_000_050,
-            ),
-        )
-        .unwrap();
-
-    let _ = src
-        .apply_channel_batch_sync_plan(
-            rid,
-            &mc1_store::channel_slots::ChannelBatchSyncPlan {
-                upserts: vec![mc1_store::channel_slots::ChannelSlotUpsert::InsertNew {
-                    slot: mc1_codecs::ChannelSlotIndex(1),
-                    name: "General".to_owned(),
-                    secret: meshcore::Secret::new([0x66; 16]),
-                }],
-                deletions: Vec::new(),
-                message_wipes: Vec::new(),
-                occupant_changed_slots: BTreeSet::new(),
-            },
-        )
-        .unwrap();
-
+    let rid_s = format_uuid_upper(&rid);
+    let contact_id = helpers::uid(88, 2);
+    let contact_id_s = format_uuid_upper(&contact_id);
+    let ch_id_s = ustr(88, 3);
     let dm_visible_id = helpers::uid(88, 10);
-    let mut dm_visible = common::persistence_seeds::make_msg(
-        dm_visible_id,
-        rid,
-        Some(contact_id),
-        None,
-        "hello alice",
-        1_700_000_100,
-        1_700_000_100.0,
-        0,
-        mc1_store::backup::dto::MessageStatus::Received,
-    );
-    dm_visible.sort_date = 1_700_000_150.0;
-    src.save_message(&dm_visible).unwrap();
-
+    let dm_visible_id_s = format_uuid_upper(&dm_visible_id);
     let dm_reaction_id = helpers::uid(88, 11);
-    let mut dm_reaction = common::persistence_seeds::make_msg(
-        dm_reaction_id,
-        rid,
-        Some(contact_id),
-        None,
-        "r:abcdef12:👍",
-        1_700_000_900,
-        1_700_000_900.0,
-        0,
-        mc1_store::backup::dto::MessageStatus::Received,
-    );
-    dm_reaction.sort_date = 1_700_000_900.0;
-    dm_reaction.reaction_target_message_id = Some(dm_visible_id);
-    src.save_message(&dm_reaction).unwrap();
-
-    let ch_visible_ch_id = src.fetch_channel_by_index(rid, 1).unwrap().unwrap().id;
     let ch_visible_id = helpers::uid(88, 20);
-    let mut ch_visible = common::persistence_seeds::make_msg(
-        ch_visible_id,
-        rid,
-        None,
-        Some(ch_visible_ch_id),
-        "hello channel",
-        1_700_000_200,
-        1_700_000_200.0,
-        0,
-        mc1_store::backup::dto::MessageStatus::Received,
-    );
-    ch_visible.sort_date = 1_700_000_250.0;
-    src.save_message(&ch_visible).unwrap();
-
+    let ch_visible_id_s = format_uuid_upper(&ch_visible_id);
     let ch_reaction_id = helpers::uid(88, 21);
-    let mut ch_reaction = common::persistence_seeds::make_msg(
-        ch_reaction_id,
-        rid,
-        None,
-        Some(ch_visible_ch_id),
-        "r:1234abcd:🔥",
-        1_700_000_950,
-        1_700_000_950.0,
-        0,
-        mc1_store::backup::dto::MessageStatus::Received,
-    );
-    ch_reaction.sort_date = 1_700_000_950.0;
-    ch_reaction.reaction_target_message_id = Some(ch_visible_id);
-    src.save_message(&ch_reaction).unwrap();
 
-    let meta = ExportMetadata {
-        export_date: 1_750_000_000.0,
-        app_version: "2.0.0".to_owned(),
-        app_build: "1".to_owned(),
-        user_defaults: None,
-    };
-    let mut exported = Vec::new();
-    export_backup(&src, &mut exported, &meta, &cancel).unwrap();
+    let env = env_with(&[
+        ("devices", vec![dev_json(&rid_s, 0x88, 4)]),
+        (
+            "contacts",
+            vec![json!({
+                "id": contact_id_s, "radioID": rid_s, "publicKey": b64(&[0x71; 32]),
+                "name": "Alice", "typeRawValue": 1, "flags": 0, "outPathLength": 255, "outPath": "",
+                "lastAdvertTimestamp": 1_700_000_050u32, "latitude": 0.0, "longitude": 0.0,
+                "lastModified": 1_700_000_050u32, "isBlocked": false, "isMuted": false, "isFavorite": false,
+                "unreadCount": 0
+            })],
+        ),
+        (
+            "channels",
+            vec![json!({
+                "id": ch_id_s, "radioID": rid_s, "index": 1, "name": "General",
+                "secret": b64(&[0x66; 16]), "isEnabled": true, "unreadCount": 0
+            })],
+        ),
+        (
+            "messages",
+            vec![
+                json!({
+                    "id": dm_visible_id_s, "radioID": rid_s, "contactID": contact_id_s,
+                    "text": "hello alice", "timestamp": 1_700_000_100u32,
+                    "createdAt": 1_700_000_100.0, "sortDate": 1_700_000_150.0,
+                    "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                    "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false, "containsSelfMention": false,
+                    "mentionSeen": false, "failureSeen": false, "timestampCorrected": false
+                }),
+                json!({
+                    "id": format_uuid_upper(&dm_reaction_id), "radioID": rid_s,
+                    "contactID": contact_id_s, "text": "r:abcdef12:👍",
+                    "timestamp": 1_700_000_900u32, "createdAt": 1_700_000_900.0,
+                    "sortDate": 1_700_000_900.0, "direction": 0, "status": 3, "textType": 0,
+                    "pathLength": 0, "isRead": true, "heardRepeats": 0, "sendCount": 1,
+                    "retryAttempt": 0, "maxRetryAttempts": 0,
+                    "reactionTargetMessageID": dm_visible_id_s, "reactionSenderName": "Alice",
+                    "linkPreviewFetched": false, "containsSelfMention": false,
+                    "mentionSeen": false, "failureSeen": false, "timestampCorrected": false
+                }),
+                json!({
+                    "id": ch_visible_id_s, "radioID": rid_s, "channelIndex": 1,
+                    "text": "hello channel", "timestamp": 1_700_000_200u32,
+                    "createdAt": 1_700_000_200.0, "sortDate": 1_700_000_250.0,
+                    "direction": 0, "status": 3, "textType": 0, "pathLength": 0, "isRead": true,
+                    "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false, "containsSelfMention": false,
+                    "mentionSeen": false, "failureSeen": false, "timestampCorrected": false
+                }),
+                json!({
+                    "id": format_uuid_upper(&ch_reaction_id), "radioID": rid_s,
+                    "channelIndex": 1, "text": "r:1234abcd:🔥",
+                    "timestamp": 1_700_000_950u32, "createdAt": 1_700_000_950.0,
+                    "sortDate": 1_700_000_950.0, "direction": 0, "status": 3, "textType": 0,
+                    "pathLength": 0, "isRead": true, "heardRepeats": 0, "sendCount": 1,
+                    "retryAttempt": 0, "maxRetryAttempts": 0,
+                    "reactionTargetMessageID": ch_visible_id_s, "reactionSenderName": "Bob",
+                    "linkPreviewFetched": false, "containsSelfMention": false,
+                    "mentionSeen": false, "failureSeen": false, "timestampCorrected": false
+                }),
+            ],
+        ),
+    ]);
 
-    let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst"))).unwrap();
-    let staged = stage_backup_reader_with_limits(
-        Cursor::new(&exported),
-        tmp.path(),
-        &cancel,
-        BackupLimits::default(),
-    )
-    .unwrap();
+    let staged = stage_env(&env, tmp.path());
+    {
+        let staging_conn = rusqlite::Connection::open(staged.staging_path().unwrap()).unwrap();
+        let mut stmt = staging_conn
+            .prepare("PRAGMA table_info(messages);")
+            .unwrap();
+        let staging_cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            staging_cols
+                .iter()
+                .any(|c| c == "reaction_target_message_id")
+        );
+        assert!(staging_cols.iter().any(|c| c == "reaction_sender_name"));
+    }
     commit_staged_backup(&dst, staged, 1_750_000_010, None, &cancel).unwrap();
+
+    let message_cols: Vec<String> = dst
+        .with_read(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(messages);")?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(cols)
+        })
+        .unwrap();
+    assert!(
+        !message_cols
+            .iter()
+            .any(|c| c == "reaction_target_message_id")
+    );
+    assert!(!message_cols.iter().any(|c| c == "reaction_sender_name"));
 
     let imported_contact = dst
         .fetch_contact_without_avatar_by_id(contact_id)
@@ -2781,7 +2845,10 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
         "contact last_message_date must use visible message sort_date, not hidden reaction row"
     );
 
-    let imported_channel = dst.fetch_channel_by_id(ch_visible_ch_id).unwrap().unwrap();
+    let imported_channel = dst
+        .fetch_channel_by_id(helpers::uid(88, 3))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         imported_channel.last_message_date,
         Some(1_700_000_250.0),
@@ -2793,9 +2860,11 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
     let lifted_dm_rx = dst.fetch_reaction(dm_reaction_id).unwrap().unwrap();
     assert_eq!(lifted_dm_rx.message_id, dm_visible_id);
     assert_eq!(lifted_dm_rx.emoji, "👍");
+    assert_eq!(lifted_dm_rx.sender_name, "Alice");
     let lifted_ch_rx = dst.fetch_reaction(ch_reaction_id).unwrap().unwrap();
     assert_eq!(lifted_ch_rx.message_id, ch_visible_id);
     assert_eq!(lifted_ch_rx.emoji, "🔥");
+    assert_eq!(lifted_ch_rx.sender_name, "Bob");
 }
 
 #[test]
@@ -3138,28 +3207,30 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         Some("👍:1")
     );
 
-    let got_session = store
-        .fetch_remote_node_session_by_id(admin_session_id)
+    let got_room = store
+        .fetch_room_membership_by_id(admin_session_id)
         .unwrap()
         .unwrap();
-    assert_eq!(got_session.role, 3);
-    assert_eq!(got_session.permission_level, 2);
-    assert_eq!(got_session.unread_count, 4);
-    assert_eq!(got_session.notification_level, 1);
-    assert!(got_session.is_pinned);
-    assert_eq!(got_session.last_connected_date, Some(DISTANT_PAST));
-    assert_eq!(got_session.last_message_date, Some(210.0));
-    assert_eq!(got_session.last_battery_millivolts, Some(3950));
-    assert_eq!(got_session.last_uptime_seconds, Some(7200));
-    assert_eq!(got_session.last_noise_floor, Some(-112));
-    assert_eq!(got_session.last_rx_airtime_seconds, Some(88));
-    assert_eq!(got_session.neighbor_count, 5);
-    assert_eq!(got_session.last_sync_timestamp, 150);
+    assert_eq!(got_room.permission_level, 2);
+    assert_eq!(got_room.unread_count, 4);
+    assert_eq!(got_room.notification_level, 1);
+    assert!(got_room.is_pinned);
+    assert_eq!(got_room.last_connected_date, Some(DISTANT_PAST));
+    assert_eq!(got_room.last_message_date, Some(210.0));
+    assert_eq!(got_room.last_sync_timestamp, 0);
+    let got_admin = store
+        .fetch_remote_admin_target_by_public_key(got_room.radio_id, &got_room.public_key)
+        .unwrap()
+        .expect("admin room session must dual-upcast into remote_admin_targets");
+    assert_ne!(got_admin.id, admin_session_id);
+    assert_eq!(got_admin.role, 3);
+    assert_eq!(got_admin.permission_level, 2);
+    assert_eq!(got_admin.last_connected_date, Some(DISTANT_PAST));
     let got_room_msg = store
         .fetch_room_message(admin_room_msg_id)
         .unwrap()
         .unwrap();
-    assert_eq!(got_room_msg.session_id, admin_session_id);
+    assert_eq!(got_room_msg.room_membership_id, admin_session_id);
     assert_eq!(got_room_msg.text, "welcome");
 
     let full_overflow_msg_id = helpers::uid(116, 1);
@@ -4282,10 +4353,10 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
 fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check() {
     use mc1_store::backup::dto::{
         BroadcastDeliveryStatus, MessagePayloadKind, MessageStatus, RoomMessageDto,
-        RoomMessageStatus,
+        RoomMessageStatus, RoomPostAuthor,
     };
     use mc1_store::backup::export::{ExportMetadata, export_backup};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
 
     let tmp = TempDir::new().unwrap();
     let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
@@ -4319,11 +4390,10 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         .unwrap();
     let ch_id = src.fetch_channel_by_index(rid, 0).unwrap().unwrap().id;
     let sess = src
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: vec![0xF2; 32],
             name: "BulkRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -4372,13 +4442,12 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         let rm = RoomMessageDto {
             admitted_seq: 0,
             id: rmid,
-            session_id: sess.id,
-            author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
-            author_name: Some("Author".to_owned()),
+            room_membership_id: sess.id,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
             text: format!("bulk-room-entry-{i:04}"),
             timestamp: ts,
             created_at: f64::from(ts),
-            is_from_self: true,
             deduplication_key: format!("bulk-rm-{i}"),
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
             ack_code: None,
@@ -4480,18 +4549,17 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         .len(),
         1
     );
-    let dst_sess = dst.fetch_remote_node_sessions(rid).unwrap()[0].id;
+    let dst_sess = dst.fetch_room_memberships(rid).unwrap()[0].id;
     assert!(
         dst.insert_outgoing_room_message(&RoomMessageDto {
             admitted_seq: 0,
             id: helpers::uid(202, 100),
-            session_id: dst_sess,
-            author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
-            author_name: Some("Author".to_owned()),
+            room_membership_id: dst_sess,
+            author: RoomPostAuthor::SelfLocal,
+            author_name: None,
             text: "post-rebuild-live-trigger-room".to_owned(),
             timestamp: 1_700_200_001,
             created_at: 1_700_200_001.0,
-            is_from_self: true,
             deduplication_key: "post-rm-live".to_owned(),
             status: RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
             ack_code: None,
@@ -4531,10 +4599,12 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
 #[test]
 fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bursts_and_skewed_rooms()
  {
-    use mc1_store::backup::dto::{MessageStatus, RoomMessageDto, RoomMessageStatus};
+    use mc1_store::backup::dto::{
+        MessageStatus, RoomMessageDto, RoomMessageStatus, RoomPostAuthor,
+    };
     use mc1_store::backup::export::{ExportMetadata, export_backup};
     use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
     use meshcore::{ContactFlags, ContactType, MeshContact, MeshPath};
 
     let tmp = TempDir::new().unwrap();
@@ -4594,11 +4664,10 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             .id
             .0;
         let room = store
-            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
                 radio_id: rid,
                 public_key: room_pk.clone(),
                 name: "OpsRoom".to_owned(),
-                role: REMOTE_NODE_ROLE_ROOM_SERVER,
                 latitude: 0.0,
                 longitude: 0.0,
             })
@@ -4661,18 +4730,19 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                 &RoomMessageDto {
                     ack_code: None,
                     admitted_seq: 0,
-                    author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                    author: RoomPostAuthor::Remote {
+                        prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+                    },
                     author_name: Some("Carol".to_owned()),
                     created_at: f64::from(ts),
                     deduplication_key: format!("loc-rm-read-{i}"),
                     failure_seen: false,
                     has_inline_media: false,
                     id: rm_id,
-                    is_from_self: false,
                     max_retry_attempts: 0,
                     retry_attempt: 0,
+                    room_membership_id: loc_room_id,
                     round_trip_time: None,
-                    session_id: loc_room_id,
                     status: RoomMessageStatus::Received,
                     text: format!("local-rm-read-{i}"),
                     timestamp: ts,
@@ -4735,18 +4805,19 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+                },
                 author_name: Some("Carol".to_owned()),
                 created_at: 1_700_020_000.0,
                 deduplication_key: "loc-rm-unread".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: loc_rm_unread_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: loc_room_id,
                 round_trip_time: None,
-                session_id: loc_room_id,
                 status: RoomMessageStatus::Received,
                 text: "local-rm-unread".to_owned(),
                 timestamp: 1_700_020_000,
@@ -4821,18 +4892,19 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                 &RoomMessageDto {
                     ack_code: None,
                     admitted_seq: 0,
-                    author_key_prefix: vec![0xAA, 0xBB, 0xCC, 0xDD],
+                    author: RoomPostAuthor::Remote {
+                        prefix: Some([0xAA, 0xBB, 0xCC, 0xDD]),
+                    },
                     author_name: Some("Carol".to_owned()),
                     created_at: f64::from(ts),
                     deduplication_key: format!("bak-rm-old-{i:02}"),
                     failure_seen: false,
                     has_inline_media: false,
                     id: rm_id,
-                    is_from_self: false,
                     max_retry_attempts: 0,
                     retry_attempt: 0,
+                    room_membership_id: src_room_id,
                     round_trip_time: None,
-                    session_id: src_room_id,
                     status: RoomMessageStatus::Received,
                     text: format!("backup-rm-old-{i:02}"),
                     timestamp: ts,
@@ -4895,11 +4967,10 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         .unwrap();
 
     let skew_room = backup_src
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: vec![0xD6; 32],
             name: "SkewRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -4916,18 +4987,19 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
                 &RoomMessageDto {
                     ack_code: None,
                     admitted_seq: 0,
-                    author_key_prefix: vec![0x55, 0x66, 0x77, 0x88],
+                    author: RoomPostAuthor::Remote {
+                        prefix: Some([0x55, 0x66, 0x77, 0x88]),
+                    },
                     author_name: Some("Skew".to_owned()),
                     created_at,
                     deduplication_key: format!("skew-{idx}"),
                     failure_seen: false,
                     has_inline_media: false,
                     id: rm_id,
-                    is_from_self: false,
                     max_retry_attempts: 0,
                     retry_attempt: 0,
+                    room_membership_id: skew_room.id,
                     round_trip_time: None,
-                    session_id: skew_room.id,
                     status: RoomMessageStatus::Received,
                     text: format!("skew-{ts}"),
                     timestamp: ts,
@@ -5013,7 +5085,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
 
     // Verify Room (room_messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let room_after = local
-        .fetch_remote_node_session_by_id(loc_room_id)
+        .fetch_room_membership_by_id(loc_room_id)
         .unwrap()
         .unwrap();
     assert_eq!(room_after.unread_count, 1);
@@ -5058,7 +5130,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
 
     // Verify skewed-timestamp room (newly created from backup): ordered by timestamp (1000 < 1500 < 2000 < 3000).
     let skew_after = local
-        .fetch_remote_node_session_by_public_key(rid, &[0xD6; 32])
+        .fetch_room_membership_by_public_key(rid, &[0xD6; 32])
         .unwrap()
         .unwrap();
     assert_eq!(skew_after.unread_count, 1);
@@ -5102,4 +5174,558 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         })
         .unwrap();
     assert!(high_water >= max_msg_seq && high_water >= max_rm_seq);
+}
+
+#[test]
+fn node_status_snapshots_v3_and_v2_modality_roundtrip_and_upcast_survive_field_readbacks() {
+    use mc1_store::backup::dto::{
+        LppSensorType, NeighborSnapshotEntryDto, SnapshotSampleKind, TelemetrySnapshotEntryDto,
+    };
+    use mc1_store::backup::export::{ExportMetadata, export_backup};
+    use mc1_store::store::NodeStatusMetrics;
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
+    let rid = helpers::uid(240, 1);
+    let pk = [0xAB; 32];
+    let ts = 1_750_100_000.0;
+
+    src.save_device(&make_device(
+        rid,
+        vec![0xAA; 32],
+        "SnapRadio",
+        PairingState::Paired,
+        vec![],
+        vec![],
+    ))
+    .unwrap();
+
+    let status_metrics = NodeStatusMetrics {
+        battery_millivolts: Some(4_010),
+        last_snr: Some(6.25),
+        last_rssi: Some(-78),
+        noise_floor: Some(-112),
+        uptime_seconds: Some(86_400),
+        packets_sent: Some(42),
+        packets_received: Some(99),
+        ..Default::default()
+    };
+    let tel_entries = vec![
+        TelemetrySnapshotEntryDto {
+            channel: 1,
+            is_mcu_temperature: false,
+            sensor_type: LppSensorType::Voltage,
+            value: 3.94,
+        },
+        TelemetrySnapshotEntryDto {
+            channel: 1,
+            is_mcu_temperature: false,
+            sensor_type: LppSensorType::Temperature,
+            value: 21.5,
+        },
+        TelemetrySnapshotEntryDto {
+            channel: 1,
+            is_mcu_temperature: true,
+            sensor_type: LppSensorType::Temperature,
+            value: 36.2,
+        },
+        TelemetrySnapshotEntryDto {
+            channel: 2,
+            is_mcu_temperature: false,
+            sensor_type: LppSensorType::Barometer,
+            value: 1013.4,
+        },
+    ];
+    let nb_entries = vec![NeighborSnapshotEntryDto {
+        public_key_prefix: vec![0xDE, 0xAD, 0xBE, 0xEF],
+        seconds_ago: 12,
+        snr: 7.5,
+    }];
+    let written = src
+        .record_node_status_snapshot(
+            &pk,
+            Some(&status_metrics),
+            Some(&tel_entries),
+            Some(&nb_entries),
+            Some((37.7749, -122.4194, Some(42.5))),
+            ts,
+        )
+        .unwrap();
+    assert_eq!(written.len(), 4);
+
+    let meta = ExportMetadata {
+        export_date: 1_750_100_050.0,
+        app_version: "2.0.0".to_owned(),
+        app_build: "1".to_owned(),
+        user_defaults: None,
+    };
+    let mut exported = Vec::new();
+    let exp_res = export_backup(&src, &mut exported, &meta, &cancel).unwrap();
+    assert_eq!(exp_res.version, 3);
+    assert_eq!(exp_res.manifest.node_status_snapshot_count, 4);
+
+    let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst"))).unwrap();
+    let staged = stage_backup_reader_with_limits(
+        Cursor::new(&exported),
+        tmp.path(),
+        &cancel,
+        BackupLimits::default(),
+    )
+    .unwrap();
+    let first_commit = commit_staged_backup(&dst, staged, 1_750_100_060, None, &cancel).unwrap();
+    assert_eq!(
+        first_commit
+            .counts
+            .get(&mc1_store::backup::dto::BackupModelKind::NodeStatusSnapshots)
+            .map(|c| (c.inserted, c.skipped)),
+        Some((4, 0))
+    );
+
+    let restored = dst.fetch_node_status_snapshots(&pk, None).unwrap();
+    assert_eq!(restored.len(), 4);
+    let by_kind = |k: SnapshotSampleKind| {
+        restored
+            .iter()
+            .find(|s| s.sample_kind == k)
+            .cloned()
+            .unwrap()
+    };
+    let s_status = by_kind(SnapshotSampleKind::Status);
+    assert_eq!(
+        (
+            s_status.timestamp,
+            s_status.battery_millivolts,
+            s_status.uptime_seconds,
+            s_status.last_snr,
+            s_status.last_rssi,
+            s_status.noise_floor,
+            s_status.telemetry_entries,
+            s_status.neighbor_snapshots,
+            s_status.latitude
+        ),
+        (
+            ts,
+            Some(4_010),
+            Some(86_400),
+            Some(6.25),
+            Some(-78),
+            Some(-112),
+            None,
+            None,
+            None
+        )
+    );
+    let s_tel = by_kind(SnapshotSampleKind::Telemetry);
+    assert_eq!(s_tel.timestamp, ts);
+    assert_eq!(s_tel.battery_millivolts, Some(3_940));
+    assert_eq!(
+        s_tel.telemetry_entries.as_deref(),
+        Some(tel_entries.as_slice())
+    );
+    assert_eq!(s_tel.latitude, None);
+    let s_nb = by_kind(SnapshotSampleKind::Neighbors);
+    assert_eq!(s_nb.timestamp, ts);
+    assert_eq!(
+        s_nb.neighbor_snapshots.as_deref(),
+        Some(nb_entries.as_slice())
+    );
+    let s_loc = by_kind(SnapshotSampleKind::LocationFix);
+    assert_eq!(
+        (
+            s_loc.timestamp,
+            s_loc.latitude,
+            s_loc.longitude,
+            s_loc.altitude,
+            s_loc.battery_millivolts
+        ),
+        (ts, Some(37.7749), Some(-122.4194), Some(42.5), None)
+    );
+
+    let staged_dup = stage_backup_reader_with_limits(
+        Cursor::new(&exported),
+        tmp.path(),
+        &cancel,
+        BackupLimits::default(),
+    )
+    .unwrap();
+    let dup_commit = commit_staged_backup(&dst, staged_dup, 1_750_100_070, None, &cancel).unwrap();
+    assert_eq!(
+        dup_commit
+            .counts
+            .get(&mc1_store::backup::dto::BackupModelKind::NodeStatusSnapshots)
+            .map(|c| (c.inserted, c.skipped)),
+        Some((0, 4))
+    );
+    assert_eq!(dst.fetch_node_status_snapshots(&pk, None).unwrap().len(), 4);
+
+    let v2_dst =
+        SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("v2_dst"))).unwrap();
+    let v2_rid_s = ustr(241, 1);
+    let v2_snap_id = helpers::uid(241, 2);
+    let v2_pk = [0xCD; 32];
+    let v2_ts = 1_740_000_000.0;
+    let v2_env = env_with(&[
+        ("devices", vec![dev_json(&v2_rid_s, 0xCC, 4)]),
+        (
+            "nodeStatusSnapshots",
+            vec![json!({
+                "id": format_uuid_upper(&v2_snap_id),
+                "timestamp": v2_ts,
+                "nodePublicKey": b64(&v2_pk),
+                "batteryMillivolts": 3_880,
+                "lastSNR": 4.75,
+                "lastRSSI": -90,
+                "uptimeSeconds": 12_345,
+                "telemetryEntries": [
+                    { "channel": 1, "type": "Voltage", "value": 3.81 },
+                    { "channel": 1, "type": "Temperature", "value": 19.0 },
+                    { "channel": 1, "type": "Temperature", "value": 33.5 },
+                    { "channel": 2, "type": "Pressure", "value": 1008.2 },
+                    { "channel": 3, "type": "UnknownCustomSensor", "value": 1.0 }
+                ],
+                "neighborSnapshots": [
+                    { "publicKeyPrefix": b64(&[0x11, 0x22, 0x33, 0x44]), "secondsAgo": 30, "snr": 3.25 }
+                ],
+                "latitude": 45.5152,
+                "longitude": -122.6784,
+                "altitude": 18.0
+            })],
+        ),
+    ]);
+    let v2_staged = stage_env(&v2_env, tmp.path());
+    assert_eq!(v2_staged.manifest.node_status_snapshot_count, 1);
+    let v2_commit = commit_staged_backup(&v2_dst, v2_staged, 1_750_100_080, None, &cancel).unwrap();
+    assert_eq!(
+        v2_commit
+            .counts
+            .get(&mc1_store::backup::dto::BackupModelKind::NodeStatusSnapshots)
+            .map(|c| (c.inserted, c.skipped)),
+        Some((4, 0))
+    );
+
+    let v2_rows = v2_dst.fetch_node_status_snapshots(&v2_pk, None).unwrap();
+    assert_eq!(v2_rows.len(), 4);
+    let v2_by_kind = |k: SnapshotSampleKind| {
+        v2_rows
+            .iter()
+            .find(|s| s.sample_kind == k)
+            .cloned()
+            .unwrap()
+    };
+    let v2_status = v2_by_kind(SnapshotSampleKind::Status);
+    assert_eq!(v2_status.id, v2_snap_id);
+    assert_eq!(v2_status.battery_millivolts, Some(3_880));
+    assert_eq!(v2_status.uptime_seconds, Some(12_345));
+    assert_eq!(v2_status.last_snr, Some(4.75));
+    assert_eq!(v2_status.last_rssi, Some(-90));
+    assert_eq!(v2_status.telemetry_entries, None);
+    assert_eq!(v2_status.neighbor_snapshots, None);
+    assert_eq!(v2_status.latitude, None);
+
+    let v2_tel = v2_by_kind(SnapshotSampleKind::Telemetry);
+    assert_ne!(v2_tel.id, v2_snap_id);
+    assert_eq!(v2_tel.battery_millivolts, Some(3_810));
+    assert_eq!(
+        v2_tel.telemetry_entries,
+        Some(vec![
+            TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Voltage,
+                value: 3.81,
+            },
+            TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Temperature,
+                value: 19.0,
+            },
+            TelemetrySnapshotEntryDto {
+                channel: 1,
+                is_mcu_temperature: true,
+                sensor_type: LppSensorType::Temperature,
+                value: 33.5,
+            },
+            TelemetrySnapshotEntryDto {
+                channel: 2,
+                is_mcu_temperature: false,
+                sensor_type: LppSensorType::Barometer,
+                value: 1008.2,
+            },
+        ])
+    );
+    let latest_tel_batt = v2_dst
+        .fetch_latest_telemetry_battery_snapshots(&[v2_pk.to_vec()])
+        .unwrap();
+    assert_eq!(latest_tel_batt[&v2_pk.to_vec()].id, v2_tel.id);
+    assert_eq!(
+        latest_tel_batt[&v2_pk.to_vec()].battery_millivolts,
+        Some(3_810)
+    );
+
+    let v2_nb = v2_by_kind(SnapshotSampleKind::Neighbors);
+    assert_eq!(
+        v2_nb.neighbor_snapshots,
+        Some(vec![NeighborSnapshotEntryDto {
+            public_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
+            seconds_ago: 30,
+            snr: 3.25,
+        }])
+    );
+
+    let v2_loc = v2_by_kind(SnapshotSampleKind::LocationFix);
+    assert_eq!(
+        (v2_loc.latitude, v2_loc.longitude, v2_loc.altitude),
+        (Some(45.5152), Some(-122.6784), Some(18.0))
+    );
+
+    let v2_dup = commit_staged_backup(
+        &v2_dst,
+        stage_env(&v2_env, tmp.path()),
+        1_750_100_090,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        v2_dup
+            .counts
+            .get(&mc1_store::backup::dto::BackupModelKind::NodeStatusSnapshots)
+            .map(|c| (c.inserted, c.skipped)),
+        Some((0, 4))
+    );
+    assert_eq!(
+        v2_dst
+            .fetch_node_status_snapshots(&v2_pk, None)
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
+    use flate2::read::DeflateDecoder;
+    use mc1_store::backup::dto::{BroadcastDeliveryStatus, RoomMessageStatus, RoomPostAuthor};
+    use mc1_store::backup::export::{ExportMetadata, export_backup};
+    use std::io::Read as _;
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("s1"))).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let rid = helpers::uid(240, 1);
+    let rid_s = format_uuid_upper(&rid);
+    let admin_room_id = helpers::uid(241, 1);
+    let admin_room_s = format_uuid_upper(&admin_room_id);
+    let guest_room_id = helpers::uid(241, 2);
+    let guest_room_s = format_uuid_upper(&guest_room_id);
+    let rep_id = helpers::uid(241, 3);
+    let rep_s = format_uuid_upper(&rep_id);
+    let sensor_id = helpers::uid(241, 4);
+    let sensor_s = format_uuid_upper(&sensor_id);
+    let self_rm_id = helpers::uid(242, 1);
+    let unsigned_rm_id = helpers::uid(242, 2);
+    let signed_rm_id = helpers::uid(242, 3);
+
+    let v2_env = env_with(&[
+        ("devices", vec![dev_json(&rid_s, 0xE1, 8)]),
+        (
+            "remoteNodeSessions",
+            vec![
+                json!({
+                    "id": admin_room_s, "radioID": rid_s, "publicKey": b64(&[0x31; 32]),
+                    "name": "OpsRoom", "role": 3, "latitude": 10.5, "longitude": -20.5,
+                    "isConnected": true, "permissionLevel": 2, "lastConnectedDate": 1_700_000_010.0,
+                    "unreadCount": 1, "notificationLevel": 1, "isPinned": true,
+                    "neighborCount": 0, "lastSyncTimestamp": 777, "lastMessageDate": 1_700_000_100.0
+                }),
+                json!({
+                    "id": guest_room_s, "radioID": rid_s, "publicKey": b64(&[0x32; 32]),
+                    "name": "GuestRoom", "role": 3, "latitude": 0.0, "longitude": 0.0,
+                    "isConnected": false, "permissionLevel": 0,
+                    "unreadCount": 0, "neighborCount": 0, "lastSyncTimestamp": 55
+                }),
+                json!({
+                    "id": rep_s, "radioID": rid_s, "publicKey": b64(&[0x33; 32]),
+                    "name": "HillRepeater", "role": 2, "latitude": 11.0, "longitude": -21.0,
+                    "isConnected": false, "permissionLevel": 2, "lastConnectedDate": 1_700_000_020.0,
+                    "unreadCount": 0, "neighborCount": 2, "lastSyncTimestamp": 0
+                }),
+                json!({
+                    "id": sensor_s, "radioID": rid_s, "publicKey": b64(&[0x34; 32]),
+                    "name": "RoofSensor", "role": 4, "latitude": 12.0, "longitude": -22.0,
+                    "isConnected": false, "permissionLevel": 0,
+                    "unreadCount": 0, "neighborCount": 0, "lastSyncTimestamp": 0
+                }),
+            ],
+        ),
+        (
+            "roomMessages",
+            vec![
+                json!({
+                    "id": format_uuid_upper(&self_rm_id), "sessionID": admin_room_s,
+                    "authorKeyPrefix": b64(&[0x01, 0x02, 0x03, 0x04]), "authorName": "Me",
+                    "text": "my-post", "timestamp": 1_700_000_080u32, "createdAt": 1_700_000_080.0,
+                    "isFromSelf": true, "deduplicationKey": "dk-self", "statusRawValue": 2,
+                    "retryAttempt": 0, "maxRetryAttempts": 0
+                }),
+                json!({
+                    "id": format_uuid_upper(&unsigned_rm_id), "sessionID": admin_room_s,
+                    "authorKeyPrefix": b64(&[0u8; 4]),
+                    "text": "unsigned-post", "timestamp": 1_700_000_090u32, "createdAt": 1_700_000_090.0,
+                    "isFromSelf": false, "deduplicationKey": "dk-unsigned", "statusRawValue": 2,
+                    "retryAttempt": 0, "maxRetryAttempts": 0
+                }),
+                json!({
+                    "id": format_uuid_upper(&signed_rm_id), "sessionID": admin_room_s,
+                    "authorKeyPrefix": b64(&[0xCA, 0xFE, 0xBA, 0xBE]), "authorName": "Carol",
+                    "text": "signed-post", "timestamp": 1_700_000_100u32, "createdAt": 1_700_000_100.0,
+                    "isFromSelf": false, "deduplicationKey": "dk-signed", "statusRawValue": 2,
+                    "retryAttempt": 0, "maxRetryAttempts": 0
+                }),
+            ],
+        ),
+    ]);
+
+    let res =
+        commit_staged_backup(&store, stage_env(&v2_env, tmp.path()), 2_000, None, &cancel).unwrap();
+    assert_eq!(res.counts[&BackupModelKind::RoomMemberships].inserted, 2);
+    assert_eq!(res.counts[&BackupModelKind::RemoteAdminTargets].inserted, 3);
+    assert_eq!(res.counts[&BackupModelKind::RoomMessages].inserted, 3);
+
+    let got_admin_room = store
+        .fetch_room_membership_by_id(admin_room_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_admin_room.permission_level, 2);
+    assert_eq!(got_admin_room.last_sync_timestamp, 0);
+    let got_admin_target = store
+        .fetch_remote_admin_target_by_public_key(rid, &[0x31; 32])
+        .unwrap()
+        .unwrap();
+    assert_ne!(got_admin_target.id, admin_room_id);
+    assert_eq!(
+        (got_admin_target.role, got_admin_target.permission_level),
+        (3, 2)
+    );
+    assert!(
+        store
+            .fetch_remote_admin_target_by_public_key(rid, &[0x32; 32])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .fetch_remote_admin_target_by_id(rep_id)
+            .unwrap()
+            .unwrap()
+            .role,
+        2
+    );
+    assert_eq!(
+        store
+            .fetch_remote_admin_target_by_id(sensor_id)
+            .unwrap()
+            .unwrap()
+            .role,
+        4
+    );
+
+    let got_self = store.fetch_room_message(self_rm_id).unwrap().unwrap();
+    assert_eq!(got_self.room_membership_id, admin_room_id);
+    assert_eq!(got_self.author, RoomPostAuthor::SelfLocal);
+    assert_eq!(got_self.author_name, None);
+    assert_eq!(
+        got_self.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+    );
+    let got_unsigned = store.fetch_room_message(unsigned_rm_id).unwrap().unwrap();
+    assert_eq!(got_unsigned.author, RoomPostAuthor::Remote { prefix: None });
+    let got_signed = store.fetch_room_message(signed_rm_id).unwrap().unwrap();
+    assert_eq!(
+        got_signed.author,
+        RoomPostAuthor::Remote {
+            prefix: Some([0xCA, 0xFE, 0xBA, 0xBE]),
+        }
+    );
+    assert_eq!(got_signed.author_name.as_deref(), Some("Carol"));
+
+    store
+        .update_room_sync_cursor(admin_room_id, 1_700_999_999)
+        .unwrap();
+    assert_eq!(
+        store.fetch_room_sync_cursor(admin_room_id).unwrap(),
+        1_700_999_999
+    );
+
+    let mut exported = Vec::new();
+    let meta = ExportMetadata {
+        export_date: 1_750_000_000.0,
+        app_version: "2.0.0".to_owned(),
+        app_build: "1".to_owned(),
+        user_defaults: None,
+    };
+    let exp_res = export_backup(&store, &mut exported, &meta, &cancel).unwrap();
+    assert_eq!(exp_res.version, 3);
+    assert_eq!(exp_res.manifest.room_membership_count, 2);
+    assert_eq!(exp_res.manifest.remote_admin_target_count, 3);
+    assert_eq!(exp_res.manifest.room_message_count, 3);
+
+    let mut inflated = Vec::new();
+    DeflateDecoder::new(exported.as_slice())
+        .read_to_end(&mut inflated)
+        .unwrap();
+    let root: Value = serde_json::from_slice(&inflated).unwrap();
+    assert!(root.get("remoteNodeSessions").is_none());
+    assert!(root.get("roomMemberships").is_some());
+    assert!(root.get("remoteAdminTargets").is_some());
+    for room in root["roomMemberships"].as_array().unwrap() {
+        assert!(room.get("lastSyncTimestamp").is_none());
+    }
+
+    let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("s2"))).unwrap();
+    let staged = stage_backup_reader_with_limits(
+        Cursor::new(&exported),
+        tmp.path(),
+        &cancel,
+        BackupLimits::default(),
+    )
+    .unwrap();
+    let res2 = commit_staged_backup(&dst, staged, 2_100, None, &cancel).unwrap();
+    assert_eq!(res2.counts[&BackupModelKind::RoomMemberships].inserted, 2);
+    assert_eq!(
+        res2.counts[&BackupModelKind::RemoteAdminTargets].inserted,
+        3
+    );
+    assert_eq!(res2.counts[&BackupModelKind::RoomMessages].inserted, 3);
+
+    let dst_room = dst
+        .fetch_room_membership_by_id(admin_room_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(dst_room.last_sync_timestamp, 0);
+    assert_eq!(dst_room.permission_level, 2);
+    assert!(dst_room.is_pinned);
+    assert_eq!(
+        dst.fetch_room_message(self_rm_id).unwrap().unwrap().author,
+        RoomPostAuthor::SelfLocal
+    );
+    assert_eq!(
+        dst.fetch_room_message(unsigned_rm_id)
+            .unwrap()
+            .unwrap()
+            .author,
+        RoomPostAuthor::Remote { prefix: None }
+    );
+    assert_eq!(
+        dst.fetch_room_message(signed_rm_id)
+            .unwrap()
+            .unwrap()
+            .author,
+        RoomPostAuthor::Remote {
+            prefix: Some([0xCA, 0xFE, 0xBA, 0xBE]),
+        }
+    );
 }

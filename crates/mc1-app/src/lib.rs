@@ -125,7 +125,7 @@ pub use cli::{
     CliLocalUsage, RADIO_CLI_GET_ONLY_KEYS, RADIO_CLI_GET_SET_KEYS, RADIO_CLI_SET_ONLY_KEYS,
     cli_apply_completion, cli_completions, cli_should_send_radio_cli, parse_cli_local_command,
 };
-pub use contact_mutations::ContactMutationAction;
+pub use contact_mutations::{ContactLocalFieldsUpdate, ContactMutationAction, ContactOcvConfig};
 pub use engine::{ActiveConnection, AppEngine};
 pub use error::{AppEngineError, OpError, StepError};
 pub use link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
@@ -209,7 +209,7 @@ pub use room_server::{
     next_monotonic_room_wire_timestamp, prepare_room_post_text,
 };
 pub use secret_store::{
-    LoginPasswordSource, NoopSecretStore, RemoteOpId, SecretStore, SecretStoreError,
+    LoginPasswordSource, NoopSecretStore, RemoteOpId, SecretScope, SecretStore, SecretStoreError,
 };
 pub use send_dm::dm_ack_timeout_ms;
 pub use send_queue::SendPurgeFilter;
@@ -228,11 +228,11 @@ pub use sync_messages::extract_trace_snr;
 pub use types::{
     AccessListEntry, AdoptedContactMessages, CLOCK_SYNC_COOLDOWN_MS, ConnectionPhase,
     ContactWatermarkKind, DecodedTelemetry, DirtyScopes, DmSendBudget, EngineClock,
-    EngineConnectionState, EngineEffect, EngineInput, IdentityReceiptFailure, OpCompletion,
-    OtherParamsIntent, PairingOutcome, PrivateKeyBytes, PushEvent, RADIO_ERASE_REBOOT_GRACE_MS,
-    RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS, RemoteAdminOutput, RemoteLoginOutcome,
-    RemoteNeighboursResult, SecretString, SyncPhaseStatus, SyncResult, TraceExecutionMode,
-    TraceExecutionOutput, TransportDirective, WriteOutcome,
+    EngineConnectionState, EngineEffect, EngineInput, FieldPatch, IdentityReceiptFailure,
+    OpCompletion, OtherParamsIntent, PairingOutcome, PrivateKeyBytes, PushEvent,
+    RADIO_ERASE_REBOOT_GRACE_MS, RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS,
+    RemoteAdminOutput, RemoteLoginOutcome, RemoteNeighboursResult, SecretString, SyncPhaseStatus,
+    SyncResult, TraceExecutionMode, TraceExecutionOutput, TransportDirective, WriteOutcome,
 };
 pub use watchlist::{
     OWNER_INFO_MIN_FIRMWARE_LEVEL, RepeaterAclPersistence, WATCHLIST_OWNER_INFO_TTL_SECS,

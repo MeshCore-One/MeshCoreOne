@@ -4,16 +4,17 @@ use crate::radio_link::CommandHandle;
 use crate::remote_admin::{ActiveRemoteAdminOp, emit_admin_abort};
 use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_done};
 use crate::remote_login::{ActiveLoginOp, emit_login_done};
-use crate::secret_store::RemoteOpId;
+use crate::secret_store::{RemoteOpId, SecretScope};
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, SecretString};
 use crate::watchlist::WatchlistFailureKind;
 use crate::watchlist::{WatchlistRunState, WatchlistStage, fail_locked_watchlist_repeaters};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
-use mc1_store::backup::dto::{ContactDto, RemoteNodeSessionDto};
+use mc1_store::OrphanedSecret;
+use mc1_store::backup::dto::{ContactDto, RemoteAdminTargetDto, RoomMembershipDto};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_GUEST};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::Level;
 
 pub(crate) enum LookupFailure {
@@ -71,15 +72,32 @@ impl RemoteOpsState {
 }
 
 impl AppEngine {
-    pub(crate) fn save_secret(&self, public_key: PublicKey, secret: &SecretString) {
-        if let Err(err) = self.secret_store.save_secret(public_key, secret) {
+    pub(crate) fn save_secret(
+        &self,
+        scope: SecretScope,
+        public_key: PublicKey,
+        secret: &SecretString,
+    ) {
+        if let Err(err) = self.secret_store.save_secret(scope, public_key, secret) {
             mc1_log!(Level::WARN, "failed to persist remote secret", pub error = ?err);
         }
     }
 
-    pub(crate) fn delete_secret(&self, public_key: PublicKey) {
-        if let Err(err) = self.secret_store.delete_secret(public_key) {
+    pub(crate) fn delete_secret(&self, scope: SecretScope, public_key: PublicKey) {
+        if let Err(err) = self.secret_store.delete_secret(scope, public_key) {
             mc1_log!(Level::WARN, "failed to delete remote secret", pub error = ?err);
+        }
+    }
+
+    pub(crate) fn delete_orphaned_secret(&self, orphan: &OrphanedSecret) {
+        if let Ok(pk_bytes) = <[u8; 32]>::try_from(orphan.public_key.as_slice()) {
+            self.delete_secret(orphan.scope, PublicKey(pk_bytes));
+        }
+    }
+
+    pub(crate) fn delete_orphaned_secrets(&self, orphans: &[OrphanedSecret]) {
+        for orphan in orphans {
+            self.delete_orphaned_secret(orphan);
         }
     }
 
@@ -101,18 +119,32 @@ impl AppEngine {
         Ok(Ok(()))
     }
 
-    pub(crate) fn require_active_session(
+    pub(crate) fn require_active_room_membership(
         &self,
-        session_id: UuidBytes,
-    ) -> Result<(RadioId, RemoteNodeSessionDto), LookupFailure> {
+        room_membership_id: UuidBytes,
+    ) -> Result<(RadioId, RoomMembershipDto), LookupFailure> {
         let rid = self.require_ready_radio_id().map_err(LookupFailure::Op)?;
-        let s = self
+        let membership = self
             .store
-            .fetch_remote_node_session_by_id(session_id)
+            .fetch_room_membership_by_id(room_membership_id)
             .map_err(|e| LookupFailure::Fatal(AppEngineError::Storage(e)))?
-            .filter(|s| s.radio_id == rid.0)
+            .filter(|m| m.radio_id == rid.0)
             .ok_or(LookupFailure::Op(OpError::SessionNotFound))?;
-        Ok((rid, s))
+        Ok((rid, membership))
+    }
+
+    pub(crate) fn require_active_remote_admin_target(
+        &self,
+        target_id: UuidBytes,
+    ) -> Result<(RadioId, RemoteAdminTargetDto), LookupFailure> {
+        let rid = self.require_ready_radio_id().map_err(LookupFailure::Op)?;
+        let target = self
+            .store
+            .fetch_remote_admin_target_by_id(target_id)
+            .map_err(|e| LookupFailure::Fatal(AppEngineError::Storage(e)))?
+            .filter(|t| t.radio_id == rid.0)
+            .ok_or(LookupFailure::Op(OpError::SessionNotFound))?;
+        Ok((rid, target))
     }
 
     pub(crate) fn require_active_contact(
@@ -210,28 +242,26 @@ impl AppEngine {
 
     pub(crate) fn purge_matching_logins(
         &mut self,
-        session_id: UuidBytes,
+        scope: SecretScope,
+        record_id: UuidBytes,
         reason: OpError,
         disconnect_sensor: bool,
         cx: &mut Cx,
     ) -> AppRes {
-        let logins = self.drain_logins(|op| op.meta.session_id == session_id);
+        let logins =
+            self.drain_logins(|op| op.meta.scope == scope && op.meta.record_id == record_id);
         self.abort_login_list(logins, reason, disconnect_sensor, cx)
     }
 
-    pub(crate) fn mark_sensor_disconnected(
-        &mut self,
-        session_id: UuidBytes,
-        fx: &mut Fx,
-    ) -> AppRes {
+    pub(crate) fn mark_sensor_disconnected(&mut self, target_id: UuidBytes, fx: &mut Fx) -> AppRes {
         let perm = self
             .store
-            .fetch_remote_node_session_by_id(session_id)?
-            .map_or(ROOM_PERMISSION_GUEST, |s| s.permission_level);
-        self.mark_session_disconnected(session_id);
+            .fetch_remote_admin_target_by_id(target_id)?
+            .map_or(ROOM_PERMISSION_GUEST, |t| t.permission_level);
+        self.mark_remote_admin_target_disconnected(target_id);
         fx.push(EngineEffect::Push(
-            crate::types::PushEvent::RemoteSessionUpdated {
-                session_id,
+            crate::types::PushEvent::RemoteAdminTargetUpdated {
+                target_id,
                 is_connected: false,
                 permission_level: perm,
             },
@@ -249,20 +279,22 @@ impl AppEngine {
     ) -> AppRes {
         let mut collected = handles;
         for login in logins {
-            let (handle, op_id, session_id, is_sensor) = (
+            let (handle, op_id, scope, record_id, is_sensor) = (
                 login.active_session_handle(),
                 login.meta.op_id,
-                login.meta.session_id,
-                login.meta.role == REMOTE_NODE_ROLE_SENSOR,
+                login.meta.scope,
+                login.meta.record_id,
+                login.meta.scope == SecretScope::RemoteAdmin
+                    && login.meta.role == REMOTE_NODE_ROLE_SENSOR,
             );
             drop(login);
             if let (Some(out), Some(h)) = (collected.as_deref_mut(), handle) {
                 out.push(h);
             }
             if disconnect_sensor && is_sensor {
-                self.mark_sensor_disconnected(session_id, fx)?;
+                self.mark_sensor_disconnected(record_id, fx)?;
             }
-            emit_login_done(fx, op_id, Some(session_id), Err(reason.clone()))?;
+            emit_login_done(fx, op_id, scope, Some(record_id), Err(reason.clone()))?;
         }
         Ok(())
     }
@@ -358,12 +390,42 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn remove_remote_node_session_internal(
+    pub(crate) fn remove_room_membership_internal(
         &mut self,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         cx: &mut Cx,
     ) -> AppRes {
-        let Some(existing) = self.store.fetch_remote_node_session_by_id(session_id)? else {
+        if self
+            .store
+            .fetch_room_membership_by_id(room_membership_id)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        self.mark_room_membership_disconnected(room_membership_id);
+        self.purge_matching_logins(
+            SecretScope::RoomMember,
+            room_membership_id,
+            OpError::Cancelled,
+            false,
+            cx,
+        )?;
+        self.on_room_membership_removed(room_membership_id, cx)?;
+        if let Some(orphan) = self.store.delete_room_membership(room_membership_id)? {
+            self.delete_orphaned_secret(&orphan);
+        }
+        cx.fx.push(EngineEffect::Push(
+            crate::types::PushEvent::RoomMembershipRemoved { room_membership_id },
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn remove_remote_admin_target_internal(
+        &mut self,
+        target_id: UuidBytes,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let Some(existing) = self.store.fetch_remote_admin_target_by_id(target_id)? else {
             return Ok(());
         };
         let target_pk = existing
@@ -378,18 +440,40 @@ impl AppEngine {
             let p6: [u8; 6] = pk.0[..6].try_into().unwrap_or([0u8; 6]);
             a.remote_ops.clear_peer_cli_state(p6);
         }
-        self.mark_session_disconnected(session_id);
-        self.purge_matching_logins(session_id, OpError::Cancelled, false, cx)?;
-        self.on_room_session_removed(session_id, cx)?;
-        self.on_watchlist_session_removed(session_id, target_pk, cx)?;
-        if let Some(orphaned_pk) = self.store.delete_remote_node_session(session_id)?
-            && let Ok(pk_bytes) = <[u8; 32]>::try_from(orphaned_pk.as_slice())
-        {
-            self.delete_secret(PublicKey(pk_bytes));
+        self.mark_remote_admin_target_disconnected(target_id);
+        self.purge_matching_logins(
+            SecretScope::RemoteAdmin,
+            target_id,
+            OpError::Cancelled,
+            false,
+            cx,
+        )?;
+        self.on_watchlist_target_removed(target_id, target_pk, cx)?;
+        if let Some(orphan) = self.store.delete_remote_admin_target(target_id)? {
+            self.delete_orphaned_secret(&orphan);
         }
         cx.fx.push(EngineEffect::Push(
-            crate::types::PushEvent::RemoteSessionRemoved { session_id },
+            crate::types::PushEvent::RemoteAdminTargetRemoved { target_id },
         ));
+        Ok(())
+    }
+
+    pub(crate) fn remove_remote_records_for_public_keys(
+        &mut self,
+        radio_id: RadioId,
+        public_keys: &BTreeSet<Vec<u8>>,
+        cx: &mut Cx,
+    ) -> AppRes {
+        for m in self.store.fetch_room_memberships(radio_id.0)? {
+            if public_keys.contains(&m.public_key) {
+                self.remove_room_membership_internal(m.id, cx)?;
+            }
+        }
+        for t in self.store.fetch_remote_admin_targets(radio_id.0)? {
+            if public_keys.contains(&t.public_key) {
+                self.remove_remote_admin_target_internal(t.id, cx)?;
+            }
+        }
         Ok(())
     }
 

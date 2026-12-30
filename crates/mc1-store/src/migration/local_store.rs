@@ -609,8 +609,8 @@ fn resolve_migrated_pending_sends_tx(
     let mut is_room_msg = tx.prepare(
         "SELECT EXISTS(
              SELECT 1 FROM room_messages rm
-             INNER JOIN remote_node_sessions s ON s.id = rm.session_id
-             WHERE rm.id = ?1 AND s.radio_id = ?2
+             INNER JOIN room_memberships m ON m.id = rm.room_membership_id
+             WHERE rm.id = ?1 AND m.radio_id = ?2
          );",
     )?;
     let mut find_msg_kind =
@@ -1048,9 +1048,9 @@ fn assign_admitted_seq_and_watermarks_tx(
     }
     drop(upd_msg_seq);
 
-    let sessions: Vec<(UuidBytes, i64)> = {
+    let memberships: Vec<(UuidBytes, i64)> = {
         let mut sel =
-            tx.prepare("SELECT id, unread_count FROM remote_node_sessions ORDER BY id ASC;")?;
+            tx.prepare("SELECT id, unread_count FROM room_memberships ORDER BY id ASC;")?;
         let mut rows = sel.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -1060,26 +1060,26 @@ fn assign_admitted_seq_and_watermarks_tx(
     };
     {
         let mut sel_rm = tx.prepare(
-            "SELECT id, is_from_self
+            "SELECT id, author_kind
              FROM room_messages
-             WHERE session_id = ?1
+             WHERE room_membership_id = ?1
              ORDER BY timestamp ASC, created_at ASC, id ASC;",
         )?;
         let mut upd_rm_seq =
             tx.prepare("UPDATE room_messages SET admitted_seq = ?2 WHERE id = ?1;")?;
-        let mut upd_session = tx.prepare(
-            "UPDATE remote_node_sessions
+        let mut upd_membership = tx.prepare(
+            "UPDATE room_memberships
              SET last_read_watermark = ?2, unread_count = ?3
              WHERE id = ?1;",
         )?;
-        for (sid, stored_unread) in sessions {
+        for (mid, stored_unread) in memberships {
             check_cancel(cancel)?;
             let mut rms = Vec::new();
-            let mut rows = sel_rm.query([&sid[..]])?;
+            let mut rows = sel_rm.query([&mid[..]])?;
             while let Some(r) = rows.next()? {
                 rms.push(MigMessageSeqRow {
                     id: blob_uuid(r, 0)?,
-                    is_incoming: !r.get::<_, bool>(1)?,
+                    is_incoming: r.get::<_, String>(1)? != "self_local",
                     is_read: true,
                     contains_self_mention: false,
                     mention_seen: false,
@@ -1091,7 +1091,7 @@ fn assign_admitted_seq_and_watermarks_tx(
             for (rm_id, seq) in assignments {
                 upd_rm_seq.execute(params![&rm_id[..], seq])?;
             }
-            upd_session.execute(params![&sid[..], watermark, unread])?;
+            upd_membership.execute(params![&mid[..], watermark, unread])?;
         }
     }
 
@@ -1113,7 +1113,8 @@ fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
         "messages",
         "reactions",
         "pending_sends",
-        "remote_node_sessions",
+        "room_memberships",
+        "remote_admin_targets",
         "saved_trace_paths",
         "blocked_channel_senders",
         "discovered_nodes",
@@ -1153,7 +1154,8 @@ fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
          DELETE FROM messages WHERE channel_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = messages.channel_id);
          DELETE FROM message_repeats WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_repeats.message_id);
          DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = reactions.message_id);
-         DELETE FROM room_messages WHERE NOT EXISTS (SELECT 1 FROM remote_node_sessions s WHERE s.id = room_messages.session_id);
+         DELETE FROM room_messages WHERE NOT EXISTS (SELECT 1 FROM room_memberships m WHERE m.id = room_messages.room_membership_id);
+         DELETE FROM room_sync_cursors WHERE NOT EXISTS (SELECT 1 FROM room_memberships m WHERE m.id = room_sync_cursors.room_membership_id);
          DELETE FROM pending_sends
          WHERE (kind IN ('text_send', 'datagram_send')
                 AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = pending_sends.message_id AND m.radio_id = pending_sends.radio_id))
@@ -1162,8 +1164,8 @@ fn prune_dangling_radio_rows_tx(tx: &Connection) -> Result<(), StorageError> {
             OR (kind = 'room_post_send'
                 AND NOT EXISTS (
                     SELECT 1 FROM room_messages rm
-                    INNER JOIN remote_node_sessions s ON s.id = rm.session_id
-                    WHERE rm.id = pending_sends.room_message_id AND s.radio_id = pending_sends.radio_id
+                    INNER JOIN room_memberships m ON m.id = rm.room_membership_id
+                    WHERE rm.id = pending_sends.room_message_id AND m.radio_id = pending_sends.radio_id
                 ));
          DELETE FROM pending_sends WHERE channel_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = pending_sends.channel_id);
          DELETE FROM trace_path_runs WHERE NOT EXISTS (SELECT 1 FROM saved_trace_paths p WHERE p.id = trace_path_runs.saved_path_id);",

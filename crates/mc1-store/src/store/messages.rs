@@ -19,7 +19,7 @@ use crate::store::{
         fetch_failed_unseen_dm_reactions_tx, mark_failed_reactions_seen_for_channel_tx,
         mark_failed_reactions_seen_for_contact_tx,
     },
-    rooms::fetch_failed_room_session_ids_tx,
+    rooms::fetch_failed_room_membership_ids_tx,
     text_rules::{TextRuleEvaluation, evaluate_and_record_text_rule_tx, has_recently_blocked_tx},
 };
 use mc1_codecs::media::{
@@ -50,7 +50,7 @@ pub(crate) const MESSAGE_INSERT_COLS: &str = concat!(
     "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
     "deduplication_key, link_preview_url, link_preview_title, ",
     "contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, ",
-    "reaction_summary, reaction_target_message_id, reaction_sender_name, route_type_raw_value, ",
+    "reaction_summary, route_type_raw_value, ",
     "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, ",
     "has_wire_send_time, has_inline_media, searchable_text_override"
 );
@@ -76,7 +76,7 @@ macro_rules! message_select_cols {
             "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
             "deduplication_key, link_preview_url, link_preview_title, ",
             "contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, ",
-            "reaction_summary, reaction_target_message_id, reaction_sender_name, route_type_raw_value, ",
+            "reaction_summary, route_type_raw_value, ",
             "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, ",
             "has_wire_send_time, has_inline_media",
             $extra,
@@ -140,14 +140,14 @@ pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError>
     let direction: i64 = row.get(9)?;
     let status_raw: String = row.get(10)?;
     let status = MessageStatus::from_sql(direction, channel_id.is_some(), &status_raw)?;
-    let raw_route: Option<i64> = row.get(36)?;
+    let raw_route: Option<i64> = row.get(34)?;
     let route_type = raw_route
         .and_then(|v| u8::try_from(v).ok())
         .filter(|v| *v <= 3);
-    let matches_json: String = row.get(38)?;
+    let matches_json: String = row.get(36)?;
     let region_scope_matches: Vec<String> = serde_json::from_str(&matches_json)?;
-    let transport_raw_value = Some(MessageTransport::from_i64(row.get(39)?).as_i64() as u8);
-    let payload_kind_raw: String = row.get(40)?;
+    let transport_raw_value = Some(MessageTransport::from_i64(row.get(37)?).as_i64() as u8);
+    let payload_kind_raw: String = row.get(38)?;
     let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)?;
     crate::db::row_dto!(row => MessageDto {
         admitted_seq: g 0, id: u 1, radio_id: u 2, contact_id: ou 3, channel_id = channel_id,
@@ -159,10 +159,10 @@ pub(crate) fn map_message_row(row: &Row<'_>) -> Result<MessageDto, StorageError>
         link_preview_url: g 26, link_preview_title: g 27, link_preview_image_data = None,
         link_preview_icon_data = None, link_preview_fetched = false, contains_self_mention: g 28,
         mention_seen: g 29, failure_seen: g 30, timestamp_corrected: g 31, sender_timestamp: g 32,
-        reaction_summary: g 33, reaction_target_message_id: ou 34, reaction_sender_name: g 35,
-        route_type = route_type, region_scope: g 37, region_scope_matches = region_scope_matches,
+        reaction_summary: g 33,
+        route_type = route_type, region_scope: g 35, region_scope_matches = region_scope_matches,
         transport_raw_value = transport_raw_value, payload_kind = payload_kind,
-        media_blob: g 41, has_wire_send_time: g 42, has_inline_media: g 43,
+        media_blob: g 39, has_wire_send_time: g 40, has_inline_media: g 41,
     })
 }
 
@@ -326,8 +326,6 @@ macro_rules! message_params {
             $m.timestamp_corrected,
             $m.sender_timestamp,
             $m.reaction_summary.as_deref(),
-            $m.reaction_target_message_id.as_ref().map(|b| &b[..]),
-            $m.reaction_sender_name.as_deref(),
             $route,
             $m.region_scope.as_deref(),
             $matches,
@@ -486,7 +484,7 @@ pub(crate) fn insert_message_with_transport_tx(
         resolve_message_dedup_key_tx(tx, dto, effective_payload_kind, effective_ts)?;
     let matches_json = serde_json::to_string(&dto.region_scope_matches)?;
     tx.execute(
-        "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, reaction_target_message_id, reaction_sender_name, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, has_wire_send_time, has_inline_media, searchable_text_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45);",
+        "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, has_wire_send_time, has_inline_media, searchable_text_override) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43);",
         message_params!(
             admitted_seq,
             dto,
@@ -606,7 +604,7 @@ impl SqliteStore {
             query_all(
                 conn,
                 message_select_no_preview!(
-                    "WHERE channel_id = ?1 AND +radio_id = ?2 AND reaction_target_message_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
                 ),
                 params![&channel_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row,
@@ -630,7 +628,7 @@ impl SqliteStore {
             query_all(
                 conn,
                 message_select_no_preview!(
-                    "WHERE channel_id = ?1 AND +radio_id = ?2 AND reaction_target_message_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
+                    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"
                 ),
                 params![&channel_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row_with_transport,
@@ -651,7 +649,7 @@ impl SqliteStore {
         self.with_read(|conn| {
             query_all(
                 conn,
-                message_select_no_preview!("WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL AND reaction_target_message_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"),
+                message_select_no_preview!("WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT ?3;"),
                 params![&contact_id[..], &radio_id[..], clamp_sql_limit(limit)],
                 map_message_row,
             )
@@ -972,7 +970,7 @@ impl SqliteStore {
                 if let Some(cid) = contact_id {
                     let newest = newest_visible_sort_date_tx(
                         tx,
-                        "SELECT sort_date FROM messages WHERE contact_id = ?1 AND channel_id IS NULL AND reaction_target_message_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
+                        "SELECT sort_date FROM messages WHERE contact_id = ?1 AND channel_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
                         [&cid[..]],
                     )?;
                     tx.execute("UPDATE contacts SET last_message_date = ?2 WHERE id = ?1;", params![&cid[..], newest])?;
@@ -981,7 +979,7 @@ impl SqliteStore {
                 if let Some(ch_id) = channel_id {
                     let newest = newest_visible_sort_date_tx(
                         tx,
-                        "SELECT sort_date FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 AND reaction_target_message_id IS NULL ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
+                        "SELECT sort_date FROM messages WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date DESC, timestamp DESC, created_at DESC, id DESC LIMIT 1;",
                         params![&ch_id[..], &radio_id[..]],
                     )?;
                     tx.execute("UPDATE channels SET last_message_date = ?2 WHERE id = ?1;", params![&ch_id[..], newest])?;
@@ -1772,7 +1770,7 @@ impl SqliteStore {
                      round_trip_time = NULL,
                      failure_seen = 0
                  WHERE id = ?1
-                   AND is_from_self != 0
+                   AND author_kind = 'self_local'
                    AND NOT (status = 'sent' AND ack_code IS NOT NULL);",
                 [&room_message_id[..]],
             )?;
@@ -2246,7 +2244,7 @@ impl SqliteStore {
 pub struct FailedSendConversationKeys {
     pub contact_ids: BTreeSet<UuidBytes>,
     pub channel_ids: BTreeSet<UuidBytes>,
-    pub room_session_ids: BTreeSet<UuidBytes>,
+    pub room_membership_ids: BTreeSet<UuidBytes>,
     pub unseen_failed_dm_count: i64,
     pub newest_failed_dm_repeats_heard: i64,
     pub newest_failed_dm_contact_id: Option<UuidBytes>,
@@ -2339,7 +2337,7 @@ impl SqliteStore {
                 unseen_failed_dm_count += 1;
             }
             channel_ids.extend(fetch_failed_unseen_channel_reactions_tx(tx, radio_id)?);
-            let room_session_ids = fetch_failed_room_session_ids_tx(tx, radio_id)?;
+            let room_membership_ids = fetch_failed_room_membership_ids_tx(tx, radio_id)?;
             let (newest_failed_dm_repeats_heard, newest_failed_dm_contact_id) =
                 match newest_failed_dm {
                     Some((_, repeats, cid)) => (repeats, Some(cid)),
@@ -2348,7 +2346,7 @@ impl SqliteStore {
             Ok(FailedSendConversationKeys {
                 contact_ids,
                 channel_ids,
-                room_session_ids,
+                room_membership_ids,
                 unseen_failed_dm_count,
                 newest_failed_dm_repeats_heard,
                 newest_failed_dm_contact_id,

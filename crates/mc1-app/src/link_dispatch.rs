@@ -81,7 +81,7 @@ pub(crate) enum CommandTag {
     RemoteAdminQuery(RemoteOpId),
     DiscoverPath(RemoteOpId),
     RoomStatus {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         manual: Option<RemoteOpId>,
     },
     WatchlistStep,
@@ -332,9 +332,10 @@ impl AppEngine {
             } => self.on_remote_cli_flood_login_finished(prefix6, out, cx),
             T::RemoteAdminQuery(op_id) => self.on_remote_admin_query_finished(op_id, out, cx),
             T::DiscoverPath(op_id) => self.on_remote_admin_discover_path_finished(op_id, out, cx),
-            T::RoomStatus { session_id, manual } => {
-                self.on_room_status_finished(session_id, manual, out, cx)
-            }
+            T::RoomStatus {
+                room_membership_id,
+                manual,
+            } => self.on_room_status_finished(room_membership_id, manual, out, cx),
             T::WatchlistStep => self.on_watchlist_step_finished(out, cx),
             T::SettingsLane => self.on_settings_lane_finished(out, cx),
             T::NodeConfig => self.on_node_config_finished(out, cx),

@@ -247,6 +247,57 @@ pub enum ConnectionPhase {
     Retiring,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldPatch<T> {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(T),
+}
+
+impl<T> FieldPatch<T> {
+    pub const fn is_unchanged(&self) -> bool {
+        matches!(self, Self::Unchanged)
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> FieldPatch<U> {
+        match self {
+            Self::Unchanged => FieldPatch::Unchanged,
+            Self::Clear => FieldPatch::Clear,
+            Self::Set(v) => FieldPatch::Set(f(v)),
+        }
+    }
+
+    pub fn as_deref(&self) -> FieldPatch<&T::Target>
+    where
+        T: std::ops::Deref,
+    {
+        match self {
+            Self::Unchanged => FieldPatch::Unchanged,
+            Self::Clear => FieldPatch::Clear,
+            Self::Set(v) => FieldPatch::Set(v.deref()),
+        }
+    }
+
+    pub fn apply_to(self, current: Option<T>) -> Option<T> {
+        match self {
+            Self::Unchanged => current,
+            Self::Clear => None,
+            Self::Set(v) => Some(v),
+        }
+    }
+}
+
+impl From<FieldPatch<String>> for mc1_store::store::ContactNicknameUpdate {
+    fn from(patch: FieldPatch<String>) -> Self {
+        match patch {
+            FieldPatch::Unchanged => Self::Unchanged,
+            FieldPatch::Clear => Self::Clear,
+            FieldPatch::Set(v) => Self::Set(v),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EngineConnectionState {
@@ -490,14 +541,14 @@ pub enum EngineInput {
         use_flood_override: bool,
     },
     LogoutRemoteNode {
-        session_id: UuidBytes,
+        target_id: UuidBytes,
     },
-    RemoveRemoteNodeSession {
-        session_id: UuidBytes,
+    RemoveRemoteAdminTarget {
+        target_id: UuidBytes,
     },
     SendRemoteCliCommand {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        target_id: UuidBytes,
         command: SecretString,
         timeout_ms: Option<u64>,
         accepts_any_response: bool,
@@ -541,16 +592,16 @@ pub enum EngineInput {
     },
     ReconnectRoom {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         use_flood_override: bool,
     },
     LeaveRoom {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
     SendRoomMessage {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
         text: String,
     },
@@ -558,12 +609,12 @@ pub enum EngineInput {
         op_id: RemoteOpId,
         message_id: UuidBytes,
     },
-    SetActiveRoomSession {
-        session_id: Option<UuidBytes>,
+    SetActiveRoomMembership {
+        room_membership_id: Option<UuidBytes>,
     },
     RefreshRoomMessages {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
     ClearWatchlistFailure {
         radio_id: RadioId,
@@ -659,7 +710,8 @@ pub enum TraceExecutionOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RemoteLoginOutcome {
-    pub session_id: UuidBytes,
+    pub id: UuidBytes,
+    pub scope: mc1_store::SecretScope,
     pub is_admin: bool,
     pub permission_level: u8,
     pub acl_permissions: u8,
@@ -851,24 +903,29 @@ pub enum PushEvent {
         sender_prefix: [u8; 6],
         text: String,
     },
-    RemoteSessionUpdated {
-        session_id: UuidBytes,
+    RoomMembershipUpdated {
+        room_membership_id: UuidBytes,
+        is_connected: bool,
+        permission_level: u8,
+    },
+    RemoteAdminTargetUpdated {
+        target_id: UuidBytes,
         is_connected: bool,
         permission_level: u8,
     },
     RoomMessageCommitted {
         radio_id: RadioId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
         is_from_self: bool,
     },
     RoomMessageStatusUpdated {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
         status: mc1_store::backup::dto::RoomMessageStatus,
     },
     RoomConnectionRecovered {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
     WatchlistRefreshStarted {
         radio_id: RadioId,
@@ -900,8 +957,11 @@ pub enum PushEvent {
         radio_id: RadioId,
         reboot_pending: bool,
     },
-    RemoteSessionRemoved {
-        session_id: UuidBytes,
+    RoomMembershipRemoved {
+        room_membership_id: UuidBytes,
+    },
+    RemoteAdminTargetRemoved {
+        target_id: UuidBytes,
     },
     TraceSnrObserved {
         tag: u32,
@@ -979,13 +1039,17 @@ impl PushEvent {
             Self::RoomMessageCommitted { .. }
             | Self::RoomMessageStatusUpdated { .. }
             | Self::RoomConnectionRecovered { .. }
-            | Self::RemoteSessionUpdated { .. } => DirtyScopes::ROOMS,
+            | Self::RoomMembershipUpdated { .. } => DirtyScopes::ROOMS,
+            Self::RemoteAdminTargetUpdated { .. } => {
+                DirtyScopes::ROOMS | DirtyScopes::WATCHLIST | DirtyScopes::SETTINGS
+            }
             Self::WatchlistRefreshStarted { .. }
             | Self::WatchlistFailuresUpdated { .. }
             | Self::WatchlistRefreshFinished { .. } => DirtyScopes::WATCHLIST,
             Self::WatchlistTargetCompleted { .. } => DirtyScopes::CONTACTS | DirtyScopes::WATCHLIST,
             Self::RxLogEntryRecorded { .. } => DirtyScopes::RX_LOG,
-            Self::RemoteSessionRemoved { .. } => {
+            Self::RoomMembershipRemoved { .. } => DirtyScopes::ROOMS | DirtyScopes::SETTINGS,
+            Self::RemoteAdminTargetRemoved { .. } => {
                 DirtyScopes::ROOMS | DirtyScopes::WATCHLIST | DirtyScopes::SETTINGS
             }
             Self::ConnectionStateChanged(_)
@@ -1011,7 +1075,8 @@ pub enum OpCompletion {
     },
     RemoteLoginCompleted {
         op_id: RemoteOpId,
-        session_id: Option<UuidBytes>,
+        scope: mc1_store::SecretScope,
+        record_id: Option<UuidBytes>,
         result: Result<RemoteLoginOutcome, OpError>,
     },
     RemoteCliCompleted {
@@ -1031,23 +1096,23 @@ pub enum OpCompletion {
     },
     RoomSendAccepted {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
     },
     RoomSendRejected {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
         error: OpError,
     },
     RoomRefreshCompleted {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         result: Result<(), OpError>,
     },
     RoomLeft {
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         result: Result<(), OpError>,
     },
     SettingsOpCompleted {

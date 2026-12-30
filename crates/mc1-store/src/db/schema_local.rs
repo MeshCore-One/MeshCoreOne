@@ -7,7 +7,7 @@ pub(crate) use blocked_channel_senders_cols_ddl;
 
 macro_rules! node_status_snapshots_cols_ddl {
     () => {
-        "    id BLOB PRIMARY KEY NOT NULL,\n    timestamp REAL NOT NULL,\n    node_public_key BLOB NOT NULL,\n    self_radio_id BLOB,\n    battery_millivolts INTEGER,\n    last_snr REAL,\n    last_rssi INTEGER,\n    noise_floor INTEGER,\n    uptime_seconds INTEGER,\n    rx_airtime_seconds INTEGER,\n    packets_sent INTEGER,\n    packets_received INTEGER,\n    receive_errors INTEGER,\n    sent_direct INTEGER,\n    sent_flood INTEGER,\n    received_direct INTEGER,\n    received_flood INTEGER,\n    direct_duplicates INTEGER,\n    flood_duplicates INTEGER,\n    posted_count INTEGER,\n    post_push_count INTEGER,\n    neighbor_snapshots_json TEXT,\n    telemetry_entries_json TEXT,\n    latitude REAL,\n    longitude REAL,\n    altitude REAL"
+        "    id BLOB PRIMARY KEY NOT NULL,\n    timestamp REAL NOT NULL,\n    node_public_key BLOB NOT NULL,\n    self_radio_id BLOB,\n    sample_kind TEXT NOT NULL DEFAULT 'status' CHECK (sample_kind IN ('status', 'telemetry', 'neighbors', 'location_fix')),\n    battery_millivolts INTEGER,\n    last_snr REAL,\n    last_rssi INTEGER,\n    noise_floor INTEGER,\n    uptime_seconds INTEGER,\n    rx_airtime_seconds INTEGER,\n    packets_sent INTEGER,\n    packets_received INTEGER,\n    receive_errors INTEGER,\n    sent_direct INTEGER,\n    sent_flood INTEGER,\n    received_direct INTEGER,\n    received_flood INTEGER,\n    direct_duplicates INTEGER,\n    flood_duplicates INTEGER,\n    posted_count INTEGER,\n    post_push_count INTEGER,\n    neighbor_snapshots_json TEXT,\n    telemetry_entries_json TEXT,\n    latitude REAL,\n    longitude REAL,\n    altitude REAL"
     };
 }
 pub(crate) use node_status_snapshots_cols_ddl;
@@ -35,7 +35,6 @@ CREATE TABLE IF NOT EXISTS node_status_snapshots (
     r#",
     FOREIGN KEY (self_radio_id) REFERENCES radios(radio_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_node_status_pk_ts ON node_status_snapshots(node_public_key, timestamp);
 CREATE INDEX IF NOT EXISTS idx_node_status_snapshots_self_radio_id
     ON node_status_snapshots(self_radio_id) WHERE self_radio_id IS NOT NULL;
 
@@ -203,6 +202,11 @@ CREATE TABLE IF NOT EXISTS watchlist_failures (
     kind INTEGER NOT NULL,
     failed_at_secs INTEGER NOT NULL,
     PRIMARY KEY (radio_id, contact_id)
+);
+
+CREATE TABLE IF NOT EXISTS room_sync_cursors (
+    room_membership_id BLOB PRIMARY KEY NOT NULL REFERENCES room_memberships(id) ON DELETE CASCADE,
+    last_sync_timestamp INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS radio_channel_slots (

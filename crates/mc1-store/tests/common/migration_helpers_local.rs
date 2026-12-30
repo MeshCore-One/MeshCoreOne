@@ -1,12 +1,12 @@
 #![allow(dead_code)]
 
 use super::uid;
-use mc1_store::backup::dto::{NeighborSnapshotEntryDto, TelemetrySnapshotEntryDto};
+use mc1_store::backup::dto::NeighborSnapshotEntryDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::migration::{
     BlockedChannelSenderMigrationRow, DiscoveredNodeMigrationRow, LinkPreviewDataMigrationRow,
     NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, SavedTracePathMigrationRow,
-    TracePathRunMigrationRow,
+    TelemetrySnapshotEntryMigrationRow, TracePathRunMigrationRow,
 };
 
 pub fn trace_path_row(id: UuidBytes, rid: UuidBytes) -> SavedTracePathMigrationRow {
@@ -69,9 +69,9 @@ pub fn snapshot_row(id: UuidBytes, self_rid: Option<UuidBytes>) -> NodeStatusSna
             seconds_ago: 5,
             snr: 4.5,
         }]),
-        telemetry_entries: Some(vec![TelemetrySnapshotEntryDto {
+        telemetry_entries: Some(vec![TelemetrySnapshotEntryMigrationRow {
             channel: 1,
-            entry_type: "voltage".to_owned(),
+            entry_type: "Voltage".to_owned(),
             value: 3.9,
         }]),
         latitude: Some(37.7),

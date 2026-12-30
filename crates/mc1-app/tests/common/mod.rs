@@ -575,22 +575,35 @@ pub struct StaticSecretStore(pub [u8; 32], pub &'static str);
 impl mc1_app::SecretStore for StaticSecretStore {
     fn load_secret(
         &self,
+        scope: mc1_app::SecretScope,
         public_key: PublicKey,
     ) -> Result<Option<SecretString>, mc1_app::SecretStoreError> {
-        Ok((public_key.0 == self.0).then(|| SecretString::new(self.1)))
+        Ok(
+            (scope == mc1_app::SecretScope::RemoteAdmin && public_key.0 == self.0)
+                .then(|| SecretString::new(self.1)),
+        )
     }
-    fn save_secret(&self, _: PublicKey, _: &SecretString) -> Result<(), mc1_app::SecretStoreError> {
+    fn save_secret(
+        &self,
+        _: mc1_app::SecretScope,
+        _: PublicKey,
+        _: &SecretString,
+    ) -> Result<(), mc1_app::SecretStoreError> {
         Ok(())
     }
-    fn delete_secret(&self, _: PublicKey) -> Result<(), mc1_app::SecretStoreError> {
+    fn delete_secret(
+        &self,
+        _: mc1_app::SecretScope,
+        _: PublicKey,
+    ) -> Result<(), mc1_app::SecretStoreError> {
         Ok(())
     }
 }
 
 #[derive(Default)]
 pub struct TestSecretStore {
-    pub secrets: Mutex<BTreeMap<PublicKey, String>>,
-    pub deleted: Mutex<Vec<PublicKey>>,
+    pub secrets: Mutex<BTreeMap<(mc1_app::SecretScope, PublicKey), String>>,
+    pub deleted: Mutex<Vec<(mc1_app::SecretScope, PublicKey)>>,
     pub locked: AtomicBool,
     pub loads: AtomicUsize,
 }
@@ -600,41 +613,62 @@ impl TestSecretStore {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
-    pub fn insert(&self, pk: PublicKey, secret: &str) {
-        self.secrets.lock().unwrap().insert(pk, secret.to_owned());
+    pub fn insert(&self, scope: mc1_app::SecretScope, pk: PublicKey, secret: &str) {
+        self.secrets
+            .lock()
+            .unwrap()
+            .insert((scope, pk), secret.to_owned());
     }
-    pub fn get(&self, pk: &PublicKey) -> Option<String> {
-        self.secrets.lock().unwrap().get(pk).cloned()
+    pub fn get(&self, scope: mc1_app::SecretScope, pk: &PublicKey) -> Option<String> {
+        self.secrets.lock().unwrap().get(&(scope, *pk)).cloned()
     }
     pub fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
     }
-    pub fn take_deleted(&self) -> Vec<PublicKey> {
+    pub fn take_deleted(&self) -> Vec<(mc1_app::SecretScope, PublicKey)> {
         std::mem::take(&mut *self.deleted.lock().unwrap())
     }
 }
 
 impl SecretStore for TestSecretStore {
-    fn load_secret(&self, pk: PublicKey) -> Result<Option<SecretString>, SecretStoreError> {
+    fn load_secret(
+        &self,
+        scope: mc1_app::SecretScope,
+        pk: PublicKey,
+    ) -> Result<Option<SecretString>, SecretStoreError> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         if self.locked.load(Ordering::SeqCst) {
             return Err(SecretStoreError::DeviceLocked);
         }
-        Ok(self.secrets.lock().unwrap().get(&pk).map(SecretString::new))
+        Ok(self
+            .secrets
+            .lock()
+            .unwrap()
+            .get(&(scope, pk))
+            .map(SecretString::new))
     }
-    fn save_secret(&self, pk: PublicKey, s: &SecretString) -> Result<(), SecretStoreError> {
+    fn save_secret(
+        &self,
+        scope: mc1_app::SecretScope,
+        pk: PublicKey,
+        s: &SecretString,
+    ) -> Result<(), SecretStoreError> {
         if self.locked.load(Ordering::SeqCst) {
             return Err(SecretStoreError::DeviceLocked);
         }
         self.secrets
             .lock()
             .unwrap()
-            .insert(pk, s.as_str().to_owned());
+            .insert((scope, pk), s.as_str().to_owned());
         Ok(())
     }
-    fn delete_secret(&self, pk: PublicKey) -> Result<(), SecretStoreError> {
-        self.secrets.lock().unwrap().remove(&pk);
-        self.deleted.lock().unwrap().push(pk);
+    fn delete_secret(
+        &self,
+        scope: mc1_app::SecretScope,
+        pk: PublicKey,
+    ) -> Result<(), SecretStoreError> {
+        self.secrets.lock().unwrap().remove(&(scope, pk));
+        self.deleted.lock().unwrap().push((scope, pk));
         Ok(())
     }
 }
@@ -756,9 +790,7 @@ pub fn make_test_message_dto(
         path_nodes: None,
         payload_kind: MessagePayloadKind::Text,
         radio_id: radio_id.0,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1072,26 +1104,52 @@ pub fn seed_session_dto(
     );
     store
         .with_write_tx(|tx| {
-            tx.execute(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, neighbor_count, last_sync_timestamp)
-                 VALUES (?1,?2,?3,?4,?5,0.0,0.0,?6,?7,0,?8,0,0,?9)
-                 ON CONFLICT(id) DO UPDATE SET
-                     radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
-                     role_raw_value=excluded.role_raw_value, permission_level_raw_value=excluded.permission_level_raw_value,
-                     last_connected_date=excluded.last_connected_date, notification_level=excluded.notification_level,
-                     last_sync_timestamp=excluded.last_sync_timestamp;",
-                (
-                    &id[..],
-                    &radio_id[..],
-                    &public_key,
-                    &name,
-                    role,
-                    permission_level,
-                    last_connected_date,
-                    notification_level,
-                    last_sync_timestamp,
-                ),
-            )?;
+            if role == mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER {
+                tx.execute(
+                    "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date)
+                     VALUES (?1,?2,?3,?4,0.0,0.0,?5,?6,0,?7,0,NULL)
+                     ON CONFLICT(id) DO UPDATE SET
+                         radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
+                         permission_level_raw_value=excluded.permission_level_raw_value,
+                         last_connected_date=excluded.last_connected_date, notification_level=excluded.notification_level;",
+                    (
+                        &id[..],
+                        &radio_id[..],
+                        &public_key,
+                        &name,
+                        permission_level,
+                        last_connected_date,
+                        notification_level,
+                    ),
+                )?;
+                if last_sync_timestamp > 0 {
+                    tx.execute(
+                        "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+                         VALUES (?1, ?2)
+                         ON CONFLICT(room_membership_id) DO UPDATE SET
+                             last_sync_timestamp = excluded.last_sync_timestamp;",
+                        (&id[..], last_sync_timestamp),
+                    )?;
+                }
+            } else {
+                tx.execute(
+                    "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date)
+                     VALUES (?1,?2,?3,?4,?5,0.0,0.0,?6,?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                         radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
+                         role_raw_value=excluded.role_raw_value, permission_level_raw_value=excluded.permission_level_raw_value,
+                         last_connected_date=excluded.last_connected_date;",
+                    (
+                        &id[..],
+                        &radio_id[..],
+                        &public_key,
+                        &name,
+                        role,
+                        permission_level,
+                        last_connected_date,
+                    ),
+                )?;
+            }
             Ok(())
         })
         .expect("save session");
@@ -1208,12 +1266,12 @@ pub fn seed_connected_remote_session(
     pk: [u8; 32],
 ) {
     seed_session_dto(store, id, rid, pk, "Room", 3, true, 1, 0, 0);
-    engine.mark_session_connected(id);
+    engine.mark_room_membership_connected(id);
 }
 
 #[allow(dead_code)]
 pub fn is_remote_session_connected(engine: &AppEngine, sid: UuidBytes) -> bool {
-    engine.is_session_connected(sid)
+    engine.is_room_membership_connected(sid) || engine.is_remote_admin_target_connected(sid)
 }
 
 #[allow(dead_code)]
@@ -1279,14 +1337,14 @@ pub fn assert_engine_invariants(
         for d in devs.into_iter().filter(|d| {
             arid.is_none_or(|r| r.0 != d.radio_id) && ctrl.is_none_or(|c| c.0 != d.radio_id)
         }) {
-            let sess = store
-                .fetch_remote_node_sessions(d.radio_id)
-                .expect("sessions");
+            let targets = store
+                .fetch_remote_admin_targets(d.radio_id)
+                .expect("targets");
             chk(
-                sess.iter()
-                    .filter(|s| s.role != mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER)
-                    .all(|s| !engine.is_session_connected(s.id)),
-                "disconnected radio has connected non-room session",
+                targets
+                    .iter()
+                    .all(|t| !engine.is_remote_admin_target_connected(t.id)),
+                "disconnected radio has connected remote admin target",
             );
             for p in store.fetch_pending_sends(d.radio_id).expect("disc pending") {
                 if p.ack_deadline.is_none() && p.attempt_count.unwrap_or(0) > 0 {
@@ -1410,7 +1468,7 @@ pub fn assert_engine_invariants(
     );
     chk(
         q(
-            "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id JOIN remote_node_sessions rs ON rs.id = rm.session_id WHERE ps.radio_id != rs.radio_id;",
+            "SELECT COUNT(*) FROM pending_sends ps JOIN room_messages rm ON rm.id = ps.room_message_id JOIN room_memberships rm2 ON rm2.id = rm.room_membership_id WHERE ps.radio_id != rm2.radio_id;",
             &[],
         ) == 0,
         "pending_sends/room_messages leak",

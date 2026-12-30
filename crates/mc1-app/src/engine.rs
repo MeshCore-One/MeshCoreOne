@@ -247,7 +247,8 @@ pub struct AppEngine {
     pub(crate) secret_store: Arc<dyn SecretStore>,
     pub(crate) remote_flood_fallback_enabled: bool,
     pub(crate) dm_send_budget: crate::types::DmSendBudget,
-    pub(crate) connected_sessions: BTreeSet<UuidBytes>,
+    pub(crate) connected_room_memberships: BTreeSet<UuidBytes>,
+    pub(crate) connected_remote_admin_targets: BTreeSet<UuidBytes>,
     pub(crate) watchlist_firmware_checked: BTreeMap<(RadioId, UuidBytes), u32>,
     pub(crate) swept_blocked_names: BTreeMap<RadioId, BTreeSet<String>>,
     pub(crate) pending_reactions: BTreeMap<RadioId, VecDeque<PendingChannelReaction>>,
@@ -270,7 +271,8 @@ impl AppEngine {
             secret_store,
             remote_flood_fallback_enabled: true,
             dm_send_budget: crate::types::DmSendBudget::default(),
-            connected_sessions: BTreeSet::new(),
+            connected_room_memberships: BTreeSet::new(),
+            connected_remote_admin_targets: BTreeSet::new(),
             watchlist_firmware_checked: BTreeMap::new(),
             swept_blocked_names: BTreeMap::new(),
             pending_reactions: BTreeMap::new(),
@@ -283,33 +285,64 @@ impl AppEngine {
         }
     }
 
-    pub fn is_session_connected(&self, session_id: UuidBytes) -> bool {
-        self.connected_sessions.contains(&session_id)
+    pub fn is_room_membership_connected(&self, room_membership_id: UuidBytes) -> bool {
+        self.connected_room_memberships
+            .contains(&room_membership_id)
     }
 
-    pub fn connected_sessions(&self) -> &BTreeSet<UuidBytes> {
-        &self.connected_sessions
+    pub fn connected_room_memberships(&self) -> &BTreeSet<UuidBytes> {
+        &self.connected_room_memberships
     }
 
-    pub fn mark_session_disconnected(&mut self, session_id: UuidBytes) -> bool {
-        self.connected_sessions.remove(&session_id)
+    pub fn mark_room_membership_disconnected(&mut self, room_membership_id: UuidBytes) -> bool {
+        self.connected_room_memberships.remove(&room_membership_id)
     }
 
-    pub fn mark_session_connected(&mut self, session_id: UuidBytes) -> bool {
-        self.connected_sessions.insert(session_id)
+    pub fn mark_room_membership_connected(&mut self, room_membership_id: UuidBytes) -> bool {
+        self.connected_room_memberships.insert(room_membership_id)
+    }
+
+    pub fn is_remote_admin_target_connected(&self, target_id: UuidBytes) -> bool {
+        self.connected_remote_admin_targets.contains(&target_id)
+    }
+
+    pub fn connected_remote_admin_targets(&self) -> &BTreeSet<UuidBytes> {
+        &self.connected_remote_admin_targets
+    }
+
+    pub fn mark_remote_admin_target_disconnected(&mut self, target_id: UuidBytes) -> bool {
+        self.connected_remote_admin_targets.remove(&target_id)
+    }
+
+    pub fn mark_remote_admin_target_connected(&mut self, target_id: UuidBytes) -> bool {
+        self.connected_remote_admin_targets.insert(target_id)
     }
 
     pub fn disconnect_all_sessions_for_radio(&mut self, radio_id: RadioId) -> AppRes {
-        if self.connected_sessions.is_empty() {
-            return Ok(());
+        if !self.connected_room_memberships.is_empty() {
+            for m in self.store.fetch_room_memberships(radio_id.0)? {
+                self.connected_room_memberships.remove(&m.id);
+            }
+            let remaining: Vec<_> = self.connected_room_memberships.iter().copied().collect();
+            for id in remaining {
+                if self.store.fetch_room_membership_by_id(id)?.is_none() {
+                    self.connected_room_memberships.remove(&id);
+                }
+            }
         }
-        for s in self.store.fetch_remote_node_sessions(radio_id.0)? {
-            self.connected_sessions.remove(&s.id);
-        }
-        let remaining: Vec<_> = self.connected_sessions.iter().copied().collect();
-        for id in remaining {
-            if self.store.fetch_remote_node_session_by_id(id)?.is_none() {
-                self.connected_sessions.remove(&id);
+        if !self.connected_remote_admin_targets.is_empty() {
+            for t in self.store.fetch_remote_admin_targets(radio_id.0)? {
+                self.connected_remote_admin_targets.remove(&t.id);
+            }
+            let remaining: Vec<_> = self
+                .connected_remote_admin_targets
+                .iter()
+                .copied()
+                .collect();
+            for id in remaining {
+                if self.store.fetch_remote_admin_target_by_id(id)?.is_none() {
+                    self.connected_remote_admin_targets.remove(&id);
+                }
             }
         }
         Ok(())
@@ -588,14 +621,14 @@ impl AppEngine {
             I::AppWillEnterForeground { utc_offset_secs } => {
                 self.is_in_foreground = true;
                 self.handle_foreground_sync_resume(utc_offset_secs, clock, fx)?;
-                if let Some(sid) = self.active.as_ref().and_then(|a| {
+                if let Some(mid) = self.active.as_ref().and_then(|a| {
                     (matches!(a.lifecycle, ConnectionLifecycle::Ready)
                         && a.rooms.keep_alive.is_none())
-                    .then_some(a.rooms.active_room_session)
+                    .then_some(a.rooms.active_room_membership)
                     .flatten()
                 }) {
                     self.with_sq(clock, fx, |this, cx| {
-                        this.activate_room_keep_alive_into(sid, cx)
+                        this.activate_room_keep_alive_into(mid, cx)
                     })?;
                 }
             }
@@ -770,7 +803,7 @@ impl AppEngine {
                 self.handle_remote_login(
                     RemoteLoginRequest {
                         op_id,
-                        target: RemoteLoginTarget::PublicKey {
+                        target: RemoteLoginTarget::AdminPublicKey {
                             public_key,
                             role,
                             name,
@@ -796,9 +829,8 @@ impl AppEngine {
                 self.handle_remote_login(
                     RemoteLoginRequest {
                         op_id,
-                        target: RemoteLoginTarget::Contact {
+                        target: RemoteLoginTarget::SensorContact {
                             contact_id,
-                            role: mc1_store::store::rooms::REMOTE_NODE_ROLE_SENSOR,
                             require_admin,
                         },
                         password,
@@ -809,22 +841,22 @@ impl AppEngine {
                     fx,
                 )?;
             }
-            I::LogoutRemoteNode { session_id } => {
-                self.handle_logout_remote_node(session_id, clock, fx)?
+            I::LogoutRemoteNode { target_id } => {
+                self.handle_logout_remote_node(target_id, clock, fx)?
             }
-            I::RemoveRemoteNodeSession { session_id } => {
-                self.handle_remove_remote_node_session(session_id, clock, fx)?
+            I::RemoveRemoteAdminTarget { target_id } => {
+                self.handle_remove_remote_admin_target(target_id, clock, fx)?
             }
             I::SendRemoteCliCommand {
                 op_id,
-                session_id,
+                target_id,
                 command,
                 timeout_ms,
                 accepts_any_response,
             } => {
                 self.handle_send_remote_cli_command(
                     op_id,
-                    session_id,
+                    target_id,
                     command,
                     timeout_ms,
                     accepts_any_response,
@@ -891,11 +923,7 @@ impl AppEngine {
             } => self.handle_remote_login(
                 RemoteLoginRequest {
                     op_id,
-                    target: RemoteLoginTarget::Contact {
-                        contact_id,
-                        role: mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
-                        require_admin: false,
-                    },
+                    target: RemoteLoginTarget::JoinRoomContact { contact_id },
                     password,
                     persistence: password_persistence,
                     use_flood_override,
@@ -905,15 +933,12 @@ impl AppEngine {
             )?,
             I::ReconnectRoom {
                 op_id,
-                session_id,
+                room_membership_id,
                 use_flood_override,
             } => self.handle_remote_login(
                 RemoteLoginRequest {
                     op_id,
-                    target: RemoteLoginTarget::Session {
-                        session_id,
-                        expected_role: mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
-                    },
+                    target: RemoteLoginTarget::ReconnectRoomMembership { room_membership_id },
                     password: LoginPasswordSource::StoredOrEmpty,
                     persistence: LoginPasswordPersistence::PreserveStored,
                     use_flood_override,
@@ -921,24 +946,32 @@ impl AppEngine {
                 clock,
                 fx,
             )?,
-            I::LeaveRoom { op_id, session_id } => {
-                self.handle_leave_room(op_id, session_id, clock, fx)?
-            }
+            I::LeaveRoom {
+                op_id,
+                room_membership_id,
+            } => self.handle_leave_room(op_id, room_membership_id, clock, fx)?,
             I::SendRoomMessage {
                 op_id,
-                session_id,
+                room_membership_id,
                 message_id,
                 text,
-            } => self.stage_room_post(op_id, message_id, Some((session_id, text)), clock, fx)?,
+            } => self.stage_room_post(
+                op_id,
+                message_id,
+                Some((room_membership_id, text)),
+                clock,
+                fx,
+            )?,
             I::RetryRoomMessage { op_id, message_id } => {
                 self.stage_room_post(op_id, message_id, None, clock, fx)?
             }
-            I::SetActiveRoomSession { session_id } => {
-                self.handle_set_active_room_session(session_id, clock, fx)?
+            I::SetActiveRoomMembership { room_membership_id } => {
+                self.handle_set_active_room_membership(room_membership_id, clock, fx)?
             }
-            I::RefreshRoomMessages { op_id, session_id } => {
-                self.handle_refresh_room_messages(op_id, session_id, clock, fx)?
-            }
+            I::RefreshRoomMessages {
+                op_id,
+                room_membership_id,
+            } => self.handle_refresh_room_messages(op_id, room_membership_id, clock, fx)?,
             I::ClearWatchlistFailure {
                 radio_id,
                 contact_id,
@@ -1029,14 +1062,15 @@ impl AppEngine {
         Ok(())
     }
 
-    pub(crate) fn disconnect_non_room_sessions(&mut self, radio_id: RadioId) -> AppRes {
-        if self.connected_sessions.is_empty() {
+    pub(crate) fn disconnect_remote_admin_targets_for_radio(
+        &mut self,
+        radio_id: RadioId,
+    ) -> AppRes {
+        if self.connected_remote_admin_targets.is_empty() {
             return Ok(());
         }
-        for s in self.store.fetch_remote_node_sessions(radio_id.0)? {
-            if s.role != mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER {
-                self.connected_sessions.remove(&s.id);
-            }
+        for t in self.store.fetch_remote_admin_targets(radio_id.0)? {
+            self.connected_remote_admin_targets.remove(&t.id);
         }
         Ok(())
     }
@@ -1147,7 +1181,7 @@ impl AppEngine {
             );
         }
         if let Some(rid) = disconnected_radio_id {
-            self.disconnect_non_room_sessions(rid)?;
+            self.disconnect_remote_admin_targets_for_radio(rid)?;
         }
         if !tracked_acks.is_empty() {
             self.fail_all_tracked_acks(tracked_acks, fx)?;

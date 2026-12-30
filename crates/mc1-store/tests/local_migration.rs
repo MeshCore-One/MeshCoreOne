@@ -7,8 +7,7 @@ mod mig;
 
 use flate2::read::DeflateDecoder;
 use mc1_store::backup::dto::{
-    BluetoothAddress, NeighborSnapshotEntryDto, PairingState, RadioEndpoint,
-    TelemetrySnapshotEntryDto, WifiEndpoint,
+    BluetoothAddress, NeighborSnapshotEntryDto, PairingState, RadioEndpoint, WifiEndpoint,
 };
 use mc1_store::backup::export::{ExportMetadata, export_backup};
 use mc1_store::backup::wire_v1_v2::WireConnectionMethodV1V2;
@@ -95,11 +94,13 @@ fn lock_stale_wal_non_finite_rejections_and_cancel_cleanup() {
     }]);
     nf!(w.ingest_node_status_snapshots_batch(&[sn], &cancel_off));
     let mut sn2 = snapshot_row(uid(10, 3), None);
-    sn2.telemetry_entries = Some(vec![TelemetrySnapshotEntryDto {
-        channel: 0,
-        entry_type: "v".into(),
-        value: f64::INFINITY,
-    }]);
+    sn2.telemetry_entries = Some(vec![
+        mc1_store::migration::TelemetrySnapshotEntryMigrationRow {
+            channel: 0,
+            entry_type: "Voltage".to_owned(),
+            value: f64::INFINITY,
+        },
+    ]);
     nf!(w.ingest_node_status_snapshots_batch(&[sn2], &cancel_off));
     let mut ps = pending_send_row(uid(14, 1), rid, uid(3, 1));
     ps.ack_deadline = Some(f64::NAN);
@@ -303,7 +304,7 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
     assert_eq!(
         w.ingest_node_status_snapshots_batch(&[snapshot_row(uid(10, 2), Some(rid))], &cancel)
             .unwrap(),
-        1
+        4
     );
     assert_eq!(
         w.ingest_discovered_nodes_batch(
@@ -349,12 +350,13 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 "messages",
                 "message_repeats",
                 "reactions",
-                "remote_node_sessions",
+                "room_memberships",
+                "remote_admin_targets",
+                "room_sync_cursors",
                 "room_messages",
                 "saved_trace_paths",
                 "trace_path_runs",
                 "blocked_channel_senders",
-                "node_status_snapshots",
                 "discovered_nodes",
                 "link_preview_data",
                 "pending_sends",
@@ -369,6 +371,13 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                     "{tbl}"
                 );
             }
+            assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM node_status_snapshots;", [], |r| {
+                    r.get(0)
+                })?,
+                4,
+                "node_status_snapshots"
+            );
             let ack_blob: Vec<u8> = conn.query_row(
                 "SELECT ack_codes FROM pending_sends WHERE id = ?1;",
                 [&uid(14, 1)[..]],
@@ -546,19 +555,39 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
             )?;
             assert_eq!((rx_emoji.as_str(), rx_sender.as_str(), rx_hash.as_str(), rx_raw.as_str()), ("👍", "Alice", "abcd", "raw"));
 
-            let (s_name, s_role, s_perm, s_batt, s_pin): (String, i64, i64, Option<i64>, i64) = conn.query_row(
-                "SELECT name, role_raw_value, permission_level_raw_value, last_battery_millivolts, is_pinned FROM remote_node_sessions WHERE id = ?1;",
+            let (m_name, m_perm, m_pin): (String, i64, i64) = conn.query_row(
+                "SELECT name, permission_level_raw_value, is_pinned FROM room_memberships WHERE id = ?1;",
                 [&uid(7, 1)[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            assert_eq!((s_name.as_str(), s_role, s_perm, s_batt, s_pin), ("Room", 2, 2, Some(4100), 1));
+            assert_eq!((m_name.as_str(), m_perm, m_pin), ("Room", 2, 1));
 
-            let (rm_author, rm_text, rm_dk, rm_ack): (Option<String>, String, String, Option<i64>) = conn.query_row(
-                "SELECT author_name, text, deduplication_key, ack_code FROM room_messages WHERE id = ?1;",
-                [&uid(8, 1)[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            let (a_name, a_role, a_perm): (String, i64, i64) = conn.query_row(
+                "SELECT name, role_raw_value, permission_level_raw_value FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2;",
+                rusqlite::params![&imp_rid[..], &[0x51u8; 32][..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            assert_eq!((rm_author.as_deref(), rm_text.as_str(), rm_dk.as_str(), rm_ack), (Some("Bob"), "room hi", "rdk-1", Some(77)));
+            assert_eq!((a_name.as_str(), a_role, a_perm), ("Room", 3, 2));
+
+            let (rm_kind, rm_prefix, rm_author): (String, Option<Vec<u8>>, Option<String>) = conn
+                .query_row(
+                    "SELECT author_kind, author_key_prefix, author_name FROM room_messages WHERE id = ?1;",
+                    [&uid(8, 1)[..]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let (rm_text, rm_dk, rm_ack): (String, String, Option<i64>) = conn.query_row(
+                "SELECT text, deduplication_key, ack_code FROM room_messages WHERE id = ?1;",
+                [&uid(8, 1)[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(
+                (rm_kind.as_str(), rm_prefix, rm_author.as_deref()),
+                ("self_local", None, None)
+            );
+            assert_eq!(
+                (rm_text.as_str(), rm_dk.as_str(), rm_ack),
+                ("room hi", "rdk-1", Some(77))
+            );
 
             let (tp_name, tp_bytes, tp_hs): (String, Vec<u8>, i64) = conn.query_row(
                 "SELECT name, path_bytes, hash_size FROM saved_trace_paths WHERE id = ?1;",
@@ -739,11 +768,21 @@ fn duplicate_natural_key_ingestion_deduplicates_without_orphans() {
                 2
             );
             assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM room_memberships;", [], |r| r
+                    .get(0))?,
+                2
+            );
+            assert_eq!(
                 conn.query_row::<i64, _, _>(
-                    "SELECT COUNT(*) FROM remote_node_sessions;",
+                    "SELECT COUNT(*) FROM remote_admin_targets;",
                     [],
                     |r| r.get(0)
                 )?,
+                2
+            );
+            assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM room_sync_cursors;", [], |r| r
+                    .get(0))?,
                 2
             );
             assert_eq!(
@@ -763,11 +802,17 @@ fn duplicate_natural_key_ingestion_deduplicates_without_orphans() {
             );
 
             let s1_name: String = conn.query_row(
-                "SELECT name FROM remote_node_sessions WHERE id = ?1;",
+                "SELECT name FROM room_memberships WHERE id = ?1;",
                 [&uid(7, 1)[..]],
                 |r| r.get(0),
             )?;
             assert_eq!(s1_name.as_str(), "RoomUpdated");
+            let a1_name: String = conn.query_row(
+                "SELECT name FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2;",
+                rusqlite::params![&rid[..], &[0x51u8; 32][..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(a1_name.as_str(), "RoomUpdated");
             Ok(())
         })
         .unwrap();
@@ -849,6 +894,7 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
         .ingest_remote_node_sessions_batch(&[room_srv], &cancel)
         .unwrap();
     let mut valid_rm = room_msg_row(uid(8, 1), valid_sid);
+    valid_rm.is_from_self = false;
     valid_rm.author_name = None;
     valid_rm.author_key_prefix = vec![0xCA, 0xFE, 0xBA, 0xBE];
     valid_rm.text = "Migrated room dispatch".into();
@@ -1145,7 +1191,7 @@ fn local_migration_field_level_readbacks_and_sentinels() {
             );
             assert_eq!(
                 conn.query_row::<i64, _, _>(
-                    "SELECT notification_level FROM remote_node_sessions WHERE id = ?1;",
+                    "SELECT notification_level FROM room_memberships WHERE id = ?1;",
                     [&uid(7, 1)[..]],
                     |r| r.get(0)
                 )?,
@@ -1153,7 +1199,7 @@ fn local_migration_field_level_readbacks_and_sentinels() {
             );
             assert_eq!(
                 conn.query_row::<i64, _, _>(
-                    "SELECT notification_level FROM remote_node_sessions WHERE id = ?1;",
+                    "SELECT notification_level FROM room_memberships WHERE id = ?1;",
                     [&uid(7, 2)[..]],
                     |r| r.get(0)
                 )?,
@@ -1404,14 +1450,16 @@ fn duplicate_device_key_and_orphan_radio_children_finalize_without_fk_violation(
                 ("link_preview_data", 1),
                 ("message_repeats", 1),
                 ("reactions", 1),
-                ("remote_node_sessions", 1),
+                ("room_memberships", 1),
+                ("remote_admin_targets", 1),
+                ("room_sync_cursors", 1),
                 ("room_messages", 1),
                 ("saved_trace_paths", 1),
                 ("trace_path_runs", 1),
                 ("blocked_channel_senders", 1),
                 ("discovered_nodes", 1),
                 ("pending_sends", 1),
-                ("node_status_snapshots", 2),
+                ("node_status_snapshots", 8),
             ] {
                 let cnt: i64 =
                     conn.query_row(&format!("SELECT COUNT(*) FROM {table};"), [], |r| r.get(0))?;
@@ -1618,7 +1666,7 @@ fn swift_json_base64_uuid_strings_omitted_optionals_and_legacy_byte_arrays_round
         &["self_radio_id"],
         |o| {
             assert!(o["neighbor_snapshots"][0]["publicKeyPrefix"].is_string());
-            assert_eq!(o["telemetry_entries"][0]["type"], "voltage");
+            assert_eq!(o["telemetry_entries"][0]["type"], "Voltage");
         },
     );
     assert_eq!(snap.self_radio_id, None);
@@ -2377,36 +2425,48 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
     );
 
     let got_admin_room = store
-        .fetch_remote_node_session_by_id(admin_room_id)
+        .fetch_room_membership_by_id(admin_room_id)
         .unwrap()
         .unwrap();
-    assert_eq!(got_admin_room.role, 3);
     assert_eq!(got_admin_room.permission_level, 2);
     assert_eq!(got_admin_room.unread_count, 4);
     assert_eq!(got_admin_room.notification_level, 0);
     assert!(got_admin_room.is_pinned);
     assert_eq!(got_admin_room.last_connected_date, Some(DISTANT_PAST));
     assert_eq!(got_admin_room.last_message_date, Some(1_700_000_300.0));
-    assert_eq!(got_admin_room.last_battery_millivolts, Some(3950));
-    assert_eq!(got_admin_room.last_uptime_seconds, Some(7200));
-    assert_eq!(got_admin_room.last_noise_floor, Some(-112));
-    assert_eq!(got_admin_room.last_rx_airtime_seconds, Some(88));
-    assert_eq!(got_admin_room.neighbor_count, 5);
     assert_eq!(got_admin_room.last_sync_timestamp, 1_700_000_290);
 
-    let got_room_none = store
-        .fetch_remote_node_session_by_id(muted_room_none_id)
+    let got_admin_target = store
+        .fetch_remote_admin_target_by_public_key(rid, &[0xE1; 32])
         .unwrap()
         .unwrap();
-    assert_eq!(got_room_none.role, 3);
+    assert_ne!(got_admin_target.id, admin_room_id);
+    assert_eq!(got_admin_target.role, 3);
+    assert_eq!(got_admin_target.permission_level, 2);
+    assert_eq!(got_admin_target.name, "AdminRoomServer");
+    assert_eq!(got_admin_target.last_connected_date, Some(DISTANT_PAST));
+
+    let got_room_none = store
+        .fetch_room_membership_by_id(muted_room_none_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(got_room_none.permission_level, 1);
     assert_eq!(got_room_none.notification_level, 2);
-    assert_eq!(got_room_none.last_battery_millivolts, None);
-    assert_eq!(got_room_none.last_noise_floor, None);
     assert_eq!(got_room_none.last_message_date, None);
+    assert!(
+        store
+            .fetch_remote_admin_target_by_public_key(rid, &[0xE2; 32])
+            .unwrap()
+            .is_none()
+    );
 
     let got_room_msg = store.fetch_room_message(admin_rm_id).unwrap().unwrap();
-    assert_eq!(got_room_msg.session_id, admin_room_id);
+    assert_eq!(got_room_msg.room_membership_id, admin_room_id);
+    assert_eq!(
+        got_room_msg.author,
+        mc1_store::backup::dto::RoomPostAuthor::SelfLocal
+    );
+    assert_eq!(got_room_msg.author_name, None);
     assert_eq!(got_room_msg.text, "room hi");
 }
 
@@ -2965,9 +3025,7 @@ fn post_1x_migration_null_prefix_dm_rf_replay_returns_replay_and_monotonic_react
         path_nodes: Some(vec![0x42]),
         payload_kind: MessagePayloadKind::Text,
         radio_id: rid,
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -3454,7 +3512,7 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
 
     // 5. Skewed room timestamps: canonical timestamp order + RoomMessageStatus upcast.
     let got_room = store
-        .fetch_remote_node_session_by_id(room_skew_id)
+        .fetch_room_membership_by_id(room_skew_id)
         .unwrap()
         .unwrap();
     assert_eq!(got_room.unread_count, 1);
@@ -3493,4 +3551,431 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         })
         .unwrap();
     assert!(high_water > 0 && high_water >= max_m && high_water >= max_rm);
+}
+
+#[test]
+fn migration_splits_1x_remote_sessions_room_authors_and_sync_cursors() {
+    use mc1_store::backup::dto::{BroadcastDeliveryStatus, RoomMessageStatus, RoomPostAuthor};
+    use mc1_store::store::rooms::{
+        REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+        ROOM_PERMISSION_ADMIN, ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let rid = uid(240, 1);
+    let orphan_rid = uid(240, 99);
+    let admin_room_id = uid(241, 1);
+    let guest_room_id = uid(241, 2);
+    let repeater_id = uid(241, 3);
+    let sensor_id = uid(241, 4);
+    let orphan_room_id = uid(241, 5);
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_700_000.0).unwrap();
+    w.ingest_devices_batch(&[device_row(uid(240, 10), rid, vec![0xD0; 32])], &cancel)
+        .unwrap();
+
+    let mut invalid_role = session_row(uid(241, 90), rid, vec![0xD9; 32]);
+    invalid_role.role_raw_value = 1;
+    assert!(matches!(
+        w.ingest_remote_node_sessions_batch(&[invalid_role], &cancel),
+        Err(StorageError::InvalidData(_))
+    ));
+    let mut invalid_perm = session_row(uid(241, 91), rid, vec![0xDA; 32]);
+    invalid_perm.permission_level_raw_value = 3;
+    assert!(matches!(
+        w.ingest_remote_node_sessions_batch(&[invalid_perm], &cancel),
+        Err(StorageError::InvalidData(_))
+    ));
+
+    let mut admin_room = session_row(admin_room_id, rid, vec![0xD1; 32]);
+    admin_room.name = "OpsRoom".to_owned();
+    admin_room.role_raw_value = REMOTE_NODE_ROLE_ROOM_SERVER;
+    admin_room.permission_level_raw_value = ROOM_PERMISSION_ADMIN;
+    admin_room.last_sync_timestamp = 1_700_700_555;
+    admin_room.unread_count = 1;
+    admin_room.last_connected_date = Some(1_700_700_400.0);
+
+    let mut guest_room = session_row(guest_room_id, rid, vec![0xD2; 32]);
+    guest_room.name = "Lobby".to_owned();
+    guest_room.role_raw_value = REMOTE_NODE_ROLE_ROOM_SERVER;
+    guest_room.permission_level_raw_value = ROOM_PERMISSION_GUEST;
+    guest_room.last_sync_timestamp = 0;
+    guest_room.unread_count = 0;
+
+    let mut repeater = session_row(repeater_id, rid, vec![0xD3; 32]);
+    repeater.name = "RidgeRepeater".to_owned();
+    repeater.role_raw_value = REMOTE_NODE_ROLE_REPEATER;
+    repeater.permission_level_raw_value = ROOM_PERMISSION_ADMIN;
+
+    let mut sensor = session_row(sensor_id, rid, vec![0xD4; 32]);
+    sensor.name = "SummitSensor".to_owned();
+    sensor.role_raw_value = REMOTE_NODE_ROLE_SENSOR;
+    sensor.permission_level_raw_value = ROOM_PERMISSION_READ_WRITE;
+
+    let mut orphan_room = session_row(orphan_room_id, orphan_rid, vec![0xD5; 32]);
+    orphan_room.name = "OrphanRoom".to_owned();
+    orphan_room.role_raw_value = REMOTE_NODE_ROLE_ROOM_SERVER;
+    orphan_room.permission_level_raw_value = ROOM_PERMISSION_ADMIN;
+    orphan_room.last_sync_timestamp = 1_700_700_123;
+
+    w.ingest_remote_node_sessions_batch(
+        &[admin_room, guest_room, repeater, sensor, orphan_room],
+        &cancel,
+    )
+    .unwrap();
+
+    let rm_self_id = uid(242, 1);
+    let rm_remote_id = uid(242, 2);
+    let rm_zero_prefix_id = uid(242, 3);
+    let rm_short_prefix_id = uid(242, 4);
+
+    let mut rm_self = room_msg_row(rm_self_id, admin_room_id);
+    rm_self.is_from_self = true;
+    rm_self.author_name = Some("Me".to_owned());
+    rm_self.author_key_prefix = vec![0xAA, 0xBB, 0xCC, 0xDD];
+    rm_self.timestamp = 1_700_700_100;
+    rm_self.created_at = 1_700_700_100.0;
+    rm_self.status_raw_value = 2;
+    rm_self.deduplication_key = "dk-self".to_owned();
+
+    let mut rm_remote = room_msg_row(rm_remote_id, admin_room_id);
+    rm_remote.is_from_self = false;
+    rm_remote.author_name = Some("Carol".to_owned());
+    rm_remote.author_key_prefix = vec![0xDE, 0xAD, 0xBE, 0xEF];
+    rm_remote.timestamp = 1_700_700_200;
+    rm_remote.created_at = 1_700_700_200.0;
+    rm_remote.status_raw_value = 2;
+    rm_remote.deduplication_key = "dk-remote".to_owned();
+
+    let mut rm_zero = room_msg_row(rm_zero_prefix_id, admin_room_id);
+    rm_zero.is_from_self = false;
+    rm_zero.author_name = Some("ZeroSig".to_owned());
+    rm_zero.author_key_prefix = vec![0, 0, 0, 0];
+    rm_zero.timestamp = 1_700_700_300;
+    rm_zero.created_at = 1_700_700_300.0;
+    rm_zero.status_raw_value = 2;
+    rm_zero.deduplication_key = "dk-zero".to_owned();
+
+    let mut rm_short = room_msg_row(rm_short_prefix_id, admin_room_id);
+    rm_short.is_from_self = false;
+    rm_short.author_name = None;
+    rm_short.author_key_prefix = vec![0x12, 0x34];
+    rm_short.timestamp = 1_700_700_400;
+    rm_short.created_at = 1_700_700_400.0;
+    rm_short.status_raw_value = 2;
+    rm_short.deduplication_key = "dk-short".to_owned();
+
+    w.ingest_room_messages_batch(&[rm_self, rm_remote, rm_zero, rm_short], &cancel)
+        .unwrap();
+    w.finalize("fp-rooms-vs-admin-split", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+
+    let got_admin_mem = store
+        .fetch_room_membership_by_id(admin_room_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_admin_mem.name, "OpsRoom");
+    assert_eq!(got_admin_mem.permission_level, ROOM_PERMISSION_ADMIN);
+    assert_eq!(got_admin_mem.last_sync_timestamp, 1_700_700_555);
+    assert_eq!(got_admin_mem.unread_count, 1);
+
+    let got_admin_target = store
+        .fetch_remote_admin_target_by_public_key(rid, &[0xD1; 32])
+        .unwrap()
+        .unwrap();
+    assert_ne!(got_admin_target.id, admin_room_id);
+    assert_eq!(got_admin_target.id[6] >> 4, 5);
+    assert_eq!(got_admin_target.id[8] >> 6, 2);
+    assert_eq!(got_admin_target.role, REMOTE_NODE_ROLE_ROOM_SERVER);
+    assert_eq!(got_admin_target.permission_level, ROOM_PERMISSION_ADMIN);
+    assert_eq!(got_admin_target.name, "OpsRoom");
+    assert_eq!(got_admin_target.last_connected_date, Some(1_700_700_400.0));
+
+    let got_guest_mem = store
+        .fetch_room_membership_by_id(guest_room_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_guest_mem.name, "Lobby");
+    assert_eq!(got_guest_mem.permission_level, ROOM_PERMISSION_GUEST);
+    assert_eq!(got_guest_mem.last_sync_timestamp, 0);
+    assert!(
+        store
+            .fetch_remote_admin_target_by_public_key(rid, &[0xD2; 32])
+            .unwrap()
+            .is_none()
+    );
+
+    assert!(
+        store
+            .fetch_room_membership_by_id(repeater_id)
+            .unwrap()
+            .is_none()
+    );
+    let got_repeater = store
+        .fetch_remote_admin_target_by_id(repeater_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_repeater.name, "RidgeRepeater");
+    assert_eq!(got_repeater.role, REMOTE_NODE_ROLE_REPEATER);
+    assert_eq!(got_repeater.permission_level, ROOM_PERMISSION_ADMIN);
+
+    assert!(
+        store
+            .fetch_room_membership_by_id(sensor_id)
+            .unwrap()
+            .is_none()
+    );
+    let got_sensor = store
+        .fetch_remote_admin_target_by_id(sensor_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_sensor.name, "SummitSensor");
+    assert_eq!(got_sensor.role, REMOTE_NODE_ROLE_SENSOR);
+    assert_eq!(got_sensor.permission_level, ROOM_PERMISSION_READ_WRITE);
+
+    let got_self = store.fetch_room_message(rm_self_id).unwrap().unwrap();
+    assert_eq!(got_self.room_membership_id, admin_room_id);
+    assert_eq!(got_self.author, RoomPostAuthor::SelfLocal);
+    assert_eq!(got_self.author_name, None);
+    assert_eq!(
+        got_self.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+    );
+
+    let got_remote = store.fetch_room_message(rm_remote_id).unwrap().unwrap();
+    assert_eq!(
+        got_remote.author,
+        RoomPostAuthor::Remote {
+            prefix: Some([0xDE, 0xAD, 0xBE, 0xEF]),
+        }
+    );
+    assert_eq!(got_remote.author_name.as_deref(), Some("Carol"));
+    assert_eq!(got_remote.status, RoomMessageStatus::Received);
+
+    let got_zero = store
+        .fetch_room_message(rm_zero_prefix_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_zero.author, RoomPostAuthor::Remote { prefix: None });
+    assert_eq!(got_zero.author_name.as_deref(), Some("ZeroSig"));
+
+    let got_short = store
+        .fetch_room_message(rm_short_prefix_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_short.author, RoomPostAuthor::Remote { prefix: None });
+    assert_eq!(got_short.author_name, None);
+    assert_eq!(
+        got_admin_mem.last_read_watermark,
+        Some(got_zero.admitted_seq)
+    );
+    assert!(got_short.admitted_seq > got_zero.admitted_seq);
+
+    store
+        .with_read(|conn| {
+            let mut fk = conn.prepare("PRAGMA foreign_key_check;")?;
+            assert_eq!(fk.query_map([], |_| Ok(()))?.count(), 0);
+            assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM room_sync_cursors;", [], |r| r
+                    .get(0))?,
+                1
+            );
+            assert_eq!(
+                conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM room_memberships;", [], |r| r
+                    .get(0))?,
+                2
+            );
+            assert_eq!(
+                conn.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM remote_admin_targets;",
+                    [],
+                    |r| r.get(0)
+                )?,
+                3
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn migration_splits_1x_multi_modality_snapshots_and_upcasts_lpp_sensors() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use mc1_store::backup::dto::{LppSensorType, SnapshotSampleKind};
+    use mc1_store::migration::NodeStatusSnapshotMigrationRow;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+
+    let rid = uid(250, 1);
+    let remote_pk = vec![0xE5; 32];
+    let combined_id = uid(251, 1);
+    let empty_id = uid(251, 2);
+
+    let combined_json = serde_json::json!([{
+        "id": mc1_codecs::format_uuid_upper(&combined_id),
+        "timestamp": 1_700_800_000.0,
+        "node_public_key": B64.encode(&remote_pk),
+        "self_radio_id": null,
+        "battery_millivolts": 4050,
+        "last_snr": 5.25,
+        "last_rssi": -82,
+        "noise_floor": -108,
+        "uptime_seconds": 3600,
+        "rx_airtime_seconds": 45,
+        "packets_sent": 10,
+        "packets_received": 20,
+        "receive_errors": 0,
+        "sent_direct": 4,
+        "sent_flood": 6,
+        "received_direct": 8,
+        "received_flood": 12,
+        "direct_duplicates": 0,
+        "flood_duplicates": 1,
+        "posted_count": null,
+        "post_push_count": null,
+        "neighbor_snapshots": [{
+            "publicKeyPrefix": B64.encode([0x11u8, 0x22, 0x33, 0x44]),
+            "secondsAgo": 18,
+            "snr": 6.5
+        }],
+        "telemetry_entries": [
+            { "channel": 1, "type": "Voltage", "value": 3.87 },
+            { "channel": 1, "type": "Temperature", "value": 22.4 },
+            { "channel": 1, "type": "Temperature", "value": 31.2 },
+            { "channel": 2, "type": "Temperature-MCU", "value": 34.0 },
+            { "channel": 3, "type": "Pressure", "value": 1013.25 },
+            { "channel": 4, "type": "UnknownLegacySensor", "value": 99.0 }
+        ],
+        "latitude": 37.7749,
+        "longitude": -122.4194,
+        "altitude": 42.5
+    }, {
+        "id": mc1_codecs::format_uuid_upper(&empty_id),
+        "timestamp": 1_700_800_100.0,
+        "node_public_key": B64.encode(&remote_pk),
+        "self_radio_id": null,
+        "battery_millivolts": null,
+        "last_snr": null,
+        "last_rssi": null,
+        "noise_floor": null,
+        "uptime_seconds": null,
+        "rx_airtime_seconds": null,
+        "packets_sent": null,
+        "packets_received": null,
+        "receive_errors": null,
+        "sent_direct": null,
+        "sent_flood": null,
+        "received_direct": null,
+        "received_flood": null,
+        "direct_duplicates": null,
+        "flood_duplicates": null,
+        "posted_count": null,
+        "post_push_count": null,
+        "neighbor_snapshots": null,
+        "telemetry_entries": null,
+        "latitude": null,
+        "longitude": null,
+        "altitude": null
+    }]);
+    let parsed: Vec<NodeStatusSnapshotMigrationRow> =
+        serde_json::from_value(combined_json).unwrap();
+
+    let mut w = LocalMigrationWriter::create(&paths, 1_700_800_500.0).unwrap();
+    w.ingest_devices_batch(&[device_row(uid(250, 10), rid, vec![0xE0; 32])], &cancel)
+        .unwrap();
+    assert_eq!(
+        w.ingest_node_status_snapshots_batch(&parsed, &cancel)
+            .unwrap(),
+        5
+    );
+    w.finalize("fp-snapshot-modality-split", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    let all_snaps = store.fetch_node_status_snapshots(&remote_pk, None).unwrap();
+    assert_eq!(all_snaps.len(), 5);
+
+    let status_snap = all_snaps
+        .iter()
+        .find(|s| s.id == combined_id)
+        .expect("primary combined snapshot keeps original id for Status modality");
+    assert_eq!(status_snap.sample_kind, SnapshotSampleKind::Status);
+    assert_eq!(status_snap.battery_millivolts, Some(4050));
+    assert_eq!(status_snap.last_snr, Some(5.25));
+    assert_eq!(status_snap.last_rssi, Some(-82));
+    assert_eq!(status_snap.uptime_seconds, Some(3600));
+    assert!(status_snap.telemetry_entries.is_none());
+    assert!(status_snap.neighbor_snapshots.is_none());
+    assert!(status_snap.latitude.is_none());
+
+    let tel_snap = store
+        .fetch_latest_node_status_snapshot_by_kind(&remote_pk, SnapshotSampleKind::Telemetry)
+        .unwrap()
+        .unwrap();
+    assert_ne!(tel_snap.id, combined_id);
+    assert_eq!(tel_snap.sample_kind, SnapshotSampleKind::Telemetry);
+    assert_eq!(tel_snap.battery_millivolts, Some(3870));
+    assert!(tel_snap.uptime_seconds.is_none());
+    let entries = tel_snap.telemetry_entries.as_deref().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[0].channel, 1);
+    assert_eq!(entries[0].sensor_type, LppSensorType::Voltage);
+    assert!(!entries[0].is_mcu_temperature);
+    assert_eq!(entries[1].channel, 1);
+    assert_eq!(entries[1].sensor_type, LppSensorType::Temperature);
+    assert!(!entries[1].is_mcu_temperature);
+    assert_eq!(entries[2].channel, 1);
+    assert_eq!(entries[2].sensor_type, LppSensorType::Temperature);
+    assert!(entries[2].is_mcu_temperature);
+    assert_eq!(entries[3].channel, 2);
+    assert_eq!(entries[3].sensor_type, LppSensorType::Temperature);
+    assert!(entries[3].is_mcu_temperature);
+    assert_eq!(entries[4].channel, 3);
+    assert_eq!(entries[4].sensor_type, LppSensorType::Barometer);
+    assert!(!entries[4].is_mcu_temperature);
+
+    let nb_snap = store
+        .fetch_latest_node_status_snapshot_by_kind(&remote_pk, SnapshotSampleKind::Neighbors)
+        .unwrap()
+        .unwrap();
+    assert_ne!(nb_snap.id, combined_id);
+    assert_eq!(nb_snap.sample_kind, SnapshotSampleKind::Neighbors);
+    assert_eq!(nb_snap.battery_millivolts, None);
+    let neighbors = nb_snap.neighbor_snapshots.as_deref().unwrap();
+    assert_eq!(neighbors.len(), 1);
+    assert_eq!(neighbors[0].public_key_prefix, vec![0x11, 0x22, 0x33, 0x44]);
+    assert_eq!(neighbors[0].seconds_ago, 18);
+    assert_eq!(neighbors[0].snr, 6.5);
+
+    let loc_snap = store
+        .fetch_latest_node_status_snapshot_by_kind(&remote_pk, SnapshotSampleKind::LocationFix)
+        .unwrap()
+        .unwrap();
+    assert_ne!(loc_snap.id, combined_id);
+    assert_eq!(loc_snap.sample_kind, SnapshotSampleKind::LocationFix);
+    assert_eq!(loc_snap.battery_millivolts, None);
+    assert_eq!(loc_snap.latitude, Some(37.7749));
+    assert_eq!(loc_snap.longitude, Some(-122.4194));
+    assert_eq!(loc_snap.altitude, Some(42.5));
+
+    let empty_snap = all_snaps
+        .iter()
+        .find(|s| s.id == empty_id)
+        .expect("empty-modality snapshot falls back to Status");
+    assert_eq!(empty_snap.sample_kind, SnapshotSampleKind::Status);
+    assert_eq!(empty_snap.battery_millivolts, None);
+
+    store
+        .with_read(|conn| {
+            let mut fk = conn.prepare("PRAGMA foreign_key_check;")?;
+            assert_eq!(fk.query_map([], |_| Ok(()))?.count(), 0);
+            Ok(())
+        })
+        .unwrap();
 }

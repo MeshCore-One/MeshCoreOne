@@ -1,4 +1,4 @@
-use crate::codec::uuid_v4::{BleMacBytes, UuidBytes};
+use crate::codec::uuid_v4::{BleMacBytes, RoomAuthorPrefixBytes, UuidBytes};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use mc1_codecs::{format_uuid_upper, parse_uuid};
@@ -107,6 +107,34 @@ pub mod opt_base64_bytes {
         Option::<String>::deserialize(d)?
             .as_deref()
             .map(decode_base64)
+            .transpose()
+    }
+}
+
+pub mod opt_base64_bytes_4 {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        val: &Option<RoomAuthorPrefixBytes>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(bytes) => s.serialize_str(&BASE64_STANDARD.encode(bytes)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<RoomAuthorPrefixBytes>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .as_deref()
+            .map(|raw| {
+                let bytes = decode_base64(raw)?;
+                bytes
+                    .try_into()
+                    .map_err(|_| de::Error::custom("RoomAuthorPrefixBytes must be 4 bytes"))
+            })
             .transpose()
     }
 }

@@ -108,11 +108,10 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
         ))
         .unwrap();
     let erase_sess = store
-        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
+        .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
             radio_id: erase_rid,
             public_key: seed_pubkey(0x33, 1).to_vec(),
             name: "Room".to_owned(),
-            role: 3,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -122,13 +121,12 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
         .insert_outgoing_room_message(&RoomMessageDto {
             admitted_seq: 0,
             id: erase_rm_id,
-            session_id: erase_sess.id,
-            author_key_prefix: vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
-            author_name: Some("Alice".to_owned()),
+            room_membership_id: erase_sess.id,
+            author: mc1_store::backup::dto::RoomPostAuthor::SelfLocal,
+            author_name: None,
             text: "room-msg".to_owned(),
             timestamp: 1_700_000_020,
             created_at: 1_700_000_020.0,
-            is_from_self: true,
             deduplication_key: "rm-erase-1".to_owned(),
             status: mc1_store::backup::dto::RoomMessageStatus::Outgoing(
                 mc1_store::backup::dto::BroadcastDeliveryStatus::Sent,
@@ -179,7 +177,7 @@ fn pending_radio_erase_blocks_backup_export_and_commit_and_keeps_reads_consisten
     );
     assert_eq!(
         store
-            .fetch_remote_node_session_by_id(erase_sess.id)
+            .fetch_room_membership_by_id(erase_sess.id)
             .unwrap()
             .map(|s| s.id),
         Some(erase_sess.id)
@@ -345,7 +343,8 @@ fn reconnect_preserves_auto_add_and_local_fields_and_maps_erase_pending() {
     let adopted = store
         .import_connection_identity(rid, pk_arr, &info, None, None)
         .unwrap()
-        .expect("ghost adoption succeeds after clearing pending erase");
+        .expect("ghost adoption succeeds after clearing pending erase")
+        .device;
     assert_eq!(adopted.radio_id, ghost_rid);
     assert_eq!(adopted.bluetooth_address(), Some(ble_addr));
     assert_eq!(adopted.pairing_state, PairingState::Paired);
@@ -918,30 +917,50 @@ fn contact_prefix_lookup_rejects_empty_and_matches_short_prefixes() {
         )
         .unwrap();
 
+    use mc1_store::store::PrefixMatch;
+
+    let mut pk_11_alt = [0x01; 32];
+    pk_11_alt[0] = 0x11;
+    pk_11_alt[1] = 0x22;
+    pk_11_alt[2] = 0x99;
+    store
+        .save_contact_from_frame(
+            rid,
+            &make_contact_frame(pk_11_alt, "Alex", ContactType::Chat, 0, 102),
+        )
+        .unwrap();
+
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_prefix(rid, &[])
             .unwrap(),
-        None
+        PrefixMatch::None
     );
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_prefix(rid, &[0x11, 0x22, 0x33, 0x44])
             .unwrap()
+            .into_unique()
             .map(|c| c.name),
         Some("Alice".to_owned())
     );
     assert_eq!(
         store
+            .fetch_contact_without_avatar_by_prefix(rid, &[0x11, 0x22])
+            .unwrap(),
+        PrefixMatch::Ambiguous
+    );
+    assert_eq!(
+        store
             .fetch_contact_without_avatar_by_prefix(rid, &[0x11])
-            .unwrap()
-            .map(|c| c.name),
-        Some("Alice".to_owned())
+            .unwrap(),
+        PrefixMatch::Ambiguous
     );
     assert_eq!(
         store
             .fetch_contact_without_avatar_by_prefix(rid, &[0xFF, 0xFF, 0xFF, 0xFF])
             .unwrap()
+            .into_unique()
             .map(|c| c.name),
         Some("Zulu".to_owned())
     );
@@ -949,7 +968,38 @@ fn contact_prefix_lookup_rejects_empty_and_matches_short_prefixes() {
         store
             .fetch_contact_without_avatar_by_prefix(rid, &[0x11, 0x22, 0x33, 0x99])
             .unwrap(),
-        None
+        PrefixMatch::None
+    );
+
+    let other_rid = seed_uuid(239);
+    store
+        .save_device(&make_device(
+            other_rid,
+            seed_pubkey(0x79, 1).to_vec(),
+            "OtherRadio",
+            PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+    let mut pk_ff_other = [0xEE; 32];
+    pk_ff_other[0] = 0xFF;
+    pk_ff_other[1] = 0xFF;
+    pk_ff_other[2] = 0xFF;
+    pk_ff_other[3] = 0xFF;
+    store
+        .save_contact_from_frame(
+            other_rid,
+            &make_contact_frame(pk_ff_other, "OtherZulu", ContactType::Chat, 0, 103),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .fetch_contact_without_avatar_by_prefix(rid, &[0xFF, 0xFF, 0xFF, 0xFF])
+            .unwrap()
+            .into_unique()
+            .map(|c| c.name),
+        Some("Zulu".to_owned())
     );
 }
 
@@ -1031,35 +1081,35 @@ fn channel_and_room_text_rules_evaluate_current_db_state_regardless_of_expected_
 
     let room_pk = seed_pubkey(0x72, 2);
     let sess = store
-        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
+        .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
             radio_id: rid,
             public_key: room_pk.to_vec(),
             name: "Lounge".to_owned(),
-            role: 3,
             latitude: 0.0,
             longitude: 0.0,
         })
         .unwrap();
     let sess_id = sess.id;
     store
-        .update_remote_node_session_login(sess_id, 2, Some(100.0))
+        .update_room_membership_login(sess_id, 2, Some(100.0))
         .unwrap();
     let author_pk = seed_pubkey(0x73, 3);
     let make_post = |id, text: &str, ts, key: &str| RoomMessageDto {
         ack_code: None,
         admitted_seq: 0,
-        author_key_prefix: author_pk[..4].to_vec(),
+        author: mc1_store::backup::dto::RoomPostAuthor::Remote {
+            prefix: Some(author_pk[..4].try_into().unwrap()),
+        },
         author_name: None,
         created_at: f64::from(ts),
         deduplication_key: key.to_owned(),
         failure_seen: false,
         has_inline_media: false,
         id,
-        is_from_self: false,
         max_retry_attempts: 0,
         retry_attempt: 0,
+        room_membership_id: sess_id,
         round_trip_time: None,
-        session_id: sess_id,
         status: mc1_store::backup::dto::RoomMessageStatus::Received,
         text: text.to_owned(),
         timestamp: ts,
@@ -1276,11 +1326,15 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     params![&seed_uuid(tag + 5)[..], &msg_id[..], &rid[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, unread_count, neighbor_count, last_sync_timestamp) VALUES (?1, ?2, ?3, 'Room', 3, 0.0, 0.0, 1, 0, 0, 0);",
+                    "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, unread_count) VALUES (?1, ?2, ?3, 'Room', 0.0, 0.0, 1, 0);",
                     params![&seed_uuid(tag + 6)[..], &rid[..], &own_pk[..]],
                 )?;
                 tx.execute(
-                    "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status) VALUES (100, ?1, ?2, X'01020304', 'post', 100, 100.0, 0, 'dk', 'received');",
+                    "INSERT INTO remote_admin_targets (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value) VALUES (?1, ?2, ?3, 'AdminTarget', 2, 0.0, 0.0, 2);",
+                    params![&seed_uuid(tag + 16)[..], &rid[..], &own_pk[..]],
+                )?;
+                tx.execute(
+                    "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, text, timestamp, created_at, deduplication_key, status) VALUES (100, ?1, ?2, 'remote', X'01020304', 'post', 100, 100.0, 'dk', 'received');",
                     params![&seed_uuid(tag + 7)[..], &seed_uuid(tag + 6)[..]],
                 )?;
                 tx.execute(
@@ -1335,7 +1389,8 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                     "channels",
                     "messages",
                     "reactions",
-                    "remote_node_sessions",
+                    "room_memberships",
+                    "remote_admin_targets",
                     "saved_trace_paths",
                     "blocked_channel_senders",
                     "discovered_nodes",
@@ -1376,10 +1431,24 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
         radio_coding_rate: 5,
         name: "BackupGhost".to_owned(),
     };
-    let adopted = store
+    let adopted_out = store
         .import_connection_identity(r1, r1_pk, &ghost_info, None, None)
         .unwrap()
         .expect("ghost adoption succeeds");
+    assert_eq!(
+        adopted_out.orphaned_secrets,
+        vec![
+            mc1_store::OrphanedSecret {
+                scope: mc1_store::SecretScope::RoomMember,
+                public_key: only_r1_pk.to_vec(),
+            },
+            mc1_store::OrphanedSecret {
+                scope: mc1_store::SecretScope::RemoteAdmin,
+                public_key: only_r1_pk.to_vec(),
+            },
+        ]
+    );
+    let adopted = adopted_out.device;
     assert_eq!(adopted.radio_id, ghost_rid);
     assert_eq!(adopted.bluetooth_address(), Some(r1_ble));
     assert_eq!(adopted.pairing_state, PairingState::Paired);
@@ -1419,7 +1488,21 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
         Err(StorageError::RadioErasePending)
     ));
     store.cancel_radio_erase(r2).unwrap();
-    assert!(store.delete_device(r2).unwrap());
+    let r2_deleted = store.delete_device(r2).unwrap();
+    assert!(r2_deleted.deleted);
+    assert_eq!(
+        r2_deleted.orphaned_secrets,
+        vec![
+            mc1_store::OrphanedSecret {
+                scope: mc1_store::SecretScope::RoomMember,
+                public_key: seed_pubkey(0xB3, 3).to_vec(),
+            },
+            mc1_store::OrphanedSecret {
+                scope: mc1_store::SecretScope::RemoteAdmin,
+                public_key: seed_pubkey(0xB3, 3).to_vec(),
+            },
+        ]
+    );
     assert_eq!(count_for_radio(r2), 0);
     assert!(
         store
@@ -1647,7 +1730,7 @@ fn save_device_syncs_known_regions_displaces_colliding_bluetooth_and_delete_clea
     assert_eq!(stripped.radio_id, r2);
     assert_eq!(stripped.endpoints, vec![r2_wifi]);
 
-    assert!(store.delete_device(displaced_d1.radio_id).unwrap());
+    assert!(store.delete_device(displaced_d1.radio_id).unwrap().deleted);
 
     assert!(store.fetch_device_by_radio_id(r1).unwrap().is_none());
     assert_eq!(
@@ -2225,7 +2308,8 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             Some(2_000.0),
         )
         .unwrap()
-        .expect("in-place rotation succeeds");
+        .expect("in-place rotation succeeds")
+        .device;
     assert_eq!(rotated.radio_id, rid);
     assert_eq!(rotated.public_key, pk_2);
     assert_eq!(rotated.node_name, "RotatedInPlace");
@@ -2276,7 +2360,8 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             Some(2_010.0),
         )
         .unwrap()
-        .expect("ghost adoption succeeds");
+        .expect("ghost adoption succeeds")
+        .device;
     assert_eq!(adopted1.radio_id, g1_rid);
     assert_eq!(adopted1.last_contact_sync, 42);
     assert_eq!(
@@ -2332,7 +2417,8 @@ fn import_connection_identity_in_place_rotation_ghost_adoption_and_guards() {
             Some(2_020.0),
         )
         .unwrap()
-        .expect("second ghost adoption succeeds");
+        .expect("second ghost adoption succeeds")
+        .device;
     assert_eq!(adopted2.radio_id, g2_rid);
     assert_eq!(adopted2.last_contact_sync, 77);
     assert_eq!(adopted2.default_flood_scope_name.as_deref(), Some("#g2"));
@@ -2428,7 +2514,8 @@ fn pair_rotate_then_fresh_pair_old_key_preserves_radio1_and_mints_distinct_radio
             Some(1_010.0),
         )
         .unwrap()
-        .expect("in-place rotation to PK_B succeeds");
+        .expect("in-place rotation to PK_B succeeds")
+        .device;
     assert_eq!(rotated.radio_id, rid_1);
     assert_eq!(rotated.public_key, pk_b);
 
@@ -2560,7 +2647,12 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
         )
         .unwrap();
     assert_ne!(wrong_host_out.device.radio_id, rid);
-    assert!(store.delete_device(wrong_host_out.device.radio_id).unwrap());
+    assert!(
+        store
+            .delete_device(wrong_host_out.device.radio_id)
+            .unwrap()
+            .deleted
+    );
 
     let wrong_port_out = store
         .connect_radio(
@@ -2571,7 +2663,12 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
         )
         .unwrap();
     assert_ne!(wrong_port_out.device.radio_id, rid);
-    assert!(store.delete_device(wrong_port_out.device.radio_id).unwrap());
+    assert!(
+        store
+            .delete_device(wrong_port_out.device.radio_id)
+            .unwrap()
+            .deleted
+    );
 
     let recovered = store
         .connect_radio(
@@ -2605,6 +2702,259 @@ fn connect_radio_wifi_mid_import_drop_recovery_and_non_matching_rejections() {
     assert_eq!(store.pending_identity_import().unwrap(), None);
 
     store.set_pending_identity_import(rid, pk_old).unwrap();
-    assert!(store.delete_device(rid).unwrap());
+    assert!(store.delete_device(rid).unwrap().deleted);
     assert_eq!(store.pending_identity_import().unwrap(), None);
+}
+
+#[test]
+fn scoped_orphan_secrets_are_independent_across_delete_erase_and_ghost_adoption() {
+    use mc1_store::db::SqliteStore;
+    use mc1_store::store::rooms::{
+        REMOTE_NODE_ROLE_ROOM_SERVER, RemoteAdminTargetPresentation, RoomMembershipPresentation,
+    };
+    use mc1_store::{OrphanedSecret, SecretScope};
+
+    let seed_scenario = |store: &SqliteStore, r1: [u8; 16], r2: [u8; 16], base_tag: u8| {
+        let pk_r1_room_only_orphan = seed_pubkey(base_tag, 1).to_vec();
+        let pk_r1_admin_only_orphan = seed_pubkey(base_tag, 2).to_vec();
+        let pk_r1_both_orphan = seed_pubkey(base_tag, 3).to_vec();
+
+        store
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id: r1,
+                public_key: pk_r1_room_only_orphan.clone(),
+                name: "RoomSharedWithAdminOnR2".into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: r1,
+                public_key: pk_r1_room_only_orphan.clone(),
+                name: "RoomSharedWithAdminOnR2".into(),
+                role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: r2,
+                public_key: pk_r1_room_only_orphan.clone(),
+                name: "RoomSharedWithAdminOnR2".into(),
+                role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+
+        store
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id: r1,
+                public_key: pk_r1_admin_only_orphan.clone(),
+                name: "AdminSharedWithRoomOnR2".into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: r1,
+                public_key: pk_r1_admin_only_orphan.clone(),
+                name: "AdminSharedWithRoomOnR2".into(),
+                role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id: r2,
+                public_key: pk_r1_admin_only_orphan.clone(),
+                name: "AdminSharedWithRoomOnR2".into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+
+        store
+            .reuse_or_create_room_membership(&RoomMembershipPresentation {
+                radio_id: r1,
+                public_key: pk_r1_both_orphan.clone(),
+                name: "OnlyOnR1".into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: r1,
+                public_key: pk_r1_both_orphan.clone(),
+                name: "OnlyOnR1".into(),
+                role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+
+        assert!(
+            store
+                .fetch_remote_admin_target_by_public_key(r2, &pk_r1_room_only_orphan)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .fetch_room_membership_by_public_key(r2, &pk_r1_admin_only_orphan)
+                .unwrap()
+                .is_some()
+        );
+
+        let mut expected = vec![
+            OrphanedSecret {
+                scope: SecretScope::RoomMember,
+                public_key: pk_r1_room_only_orphan,
+            },
+            OrphanedSecret {
+                scope: SecretScope::RoomMember,
+                public_key: pk_r1_both_orphan.clone(),
+            },
+            OrphanedSecret {
+                scope: SecretScope::RemoteAdmin,
+                public_key: pk_r1_admin_only_orphan,
+            },
+            OrphanedSecret {
+                scope: SecretScope::RemoteAdmin,
+                public_key: pk_r1_both_orphan,
+            },
+        ];
+        expected.sort();
+        expected
+    };
+
+    {
+        let (_dir, store) = open_temp_store();
+        let (r1, r2) = (seed_uuid(98_001), seed_uuid(98_002));
+        store
+            .save_device(&make_device(
+                r1,
+                seed_pubkey(0xA1, 0).to_vec(),
+                "R1",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        store
+            .save_device(&make_device(
+                r2,
+                seed_pubkey(0xA2, 0).to_vec(),
+                "R2",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        let expected = seed_scenario(&store, r1, r2, 0x10);
+        let outcome = store.delete_device(r1).unwrap();
+        assert!(outcome.deleted);
+        let mut actual = outcome.orphaned_secrets;
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    {
+        let (_dir, store) = open_temp_store();
+        let (r1, r2) = (seed_uuid(98_011), seed_uuid(98_012));
+        store
+            .save_device(&make_device(
+                r1,
+                seed_pubkey(0xB1, 0).to_vec(),
+                "R1",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        store
+            .save_device(&make_device(
+                r2,
+                seed_pubkey(0xB2, 0).to_vec(),
+                "R2",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        let expected = seed_scenario(&store, r1, r2, 0x20);
+        store.begin_radio_erase(r1, false).unwrap();
+        let mut actual = store.complete_radio_erase(r1).unwrap();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    {
+        let (_dir, store) = open_temp_store();
+        let (r1, r2, ghost_rid) = (seed_uuid(98_021), seed_uuid(98_022), seed_uuid(98_023));
+        let r1_pk = seed_pubkey(0xC1, 0);
+        let ghost_pk = seed_pubkey(0xC3, 0);
+        let ble = RadioEndpoint::Bluetooth {
+            address: BluetoothAddress::CoreBluetoothUuid(seed_uuid(98_024)),
+            display_name: Some("BLE".into()),
+        };
+        store
+            .save_device(&make_device(
+                r1,
+                r1_pk.to_vec(),
+                "R1",
+                PairingState::Paired,
+                vec![ble],
+                vec![],
+            ))
+            .unwrap();
+        store
+            .save_device(&make_device(
+                r2,
+                seed_pubkey(0xC2, 0).to_vec(),
+                "R2",
+                PairingState::Paired,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        store
+            .save_device(&make_device(
+                ghost_rid,
+                ghost_pk.to_vec(),
+                "Ghost",
+                PairingState::Ghost,
+                vec![],
+                vec![],
+            ))
+            .unwrap();
+        let expected = seed_scenario(&store, r1, r2, 0x30);
+        let info = meshcore::SelfInfo {
+            advertisement_type: ContactType::Chat,
+            tx_power: 20,
+            max_tx_power: 22,
+            public_key: ghost_pk,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            other_params: meshcore::OtherParamsConfig::default(),
+            radio_frequency_khz: 915_000,
+            radio_bandwidth_hz: 250_000,
+            radio_spreading_factor: 10,
+            radio_coding_rate: 5,
+            name: "Ghost".into(),
+        };
+        let adopted = store
+            .import_connection_identity(r1, r1_pk, &info, None, None)
+            .unwrap()
+            .expect("ghost adoption succeeds");
+        assert_eq!(adopted.device.radio_id, ghost_rid);
+        let mut actual = adopted.orphaned_secrets;
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
 }

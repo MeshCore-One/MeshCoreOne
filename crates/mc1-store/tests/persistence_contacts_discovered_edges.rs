@@ -178,13 +178,14 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
         .unwrap();
     assert_eq!(baseline[&shared_pk].battery_millivolts, Some(3_850));
 
-    let self_snap_id = store
+    let self_snap_ids = store
         .record_self_telemetry_snapshot(
             rid,
             &shared_pk,
             Some(&[mc1_store::backup::dto::TelemetrySnapshotEntryDto {
                 channel: 1,
-                entry_type: "Voltage".to_owned(),
+                is_mcu_temperature: false,
+                sensor_type: mc1_store::backup::dto::LppSensorType::Voltage,
                 value: 4.15,
             }]),
             None,
@@ -192,15 +193,7 @@ fn batch_save_contacts_preserves_favorite_and_flags_and_battery_ignores_self_sna
         )
         .unwrap()
         .expect("self snapshot created");
-    store
-        .with_write_tx(|tx| {
-            tx.execute(
-                "UPDATE node_status_snapshots SET battery_millivolts = 4150 WHERE id = ?1;",
-                [&self_snap_id[..]],
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    assert_eq!(self_snap_ids.len(), 1);
     let self_snaps = store
         .fetch_self_telemetry_snapshots(rid, &shared_pk)
         .unwrap();
@@ -362,6 +355,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
         store
             .fetch_contact_without_avatar_by_prefix(rid, &vpk[..6])
             .unwrap()
+            .into_unique()
             .unwrap()
             .is_virtual_local_cli
     );
@@ -567,7 +561,7 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
     assert!(survived.is_virtual_local_cli);
     assert_eq!(survived.last_message_date, None);
 
-    assert!(store.delete_device(rid).unwrap());
+    assert!(store.delete_device(rid).unwrap().deleted);
     assert!(
         store
             .fetch_contact_without_avatar_by_id(vcontact_id)

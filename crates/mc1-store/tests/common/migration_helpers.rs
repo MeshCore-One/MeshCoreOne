@@ -212,7 +212,7 @@ pub fn session_row(id: UuidBytes, rid: UuidBytes, pk: Vec<u8>) -> RemoteNodeSess
         radio_id: rid,
         public_key: pk,
         name: "Room".to_owned(),
-        role_raw_value: 2,
+        role_raw_value: 3,
         latitude: 37.5,
         longitude: -122.1,
         is_connected: true,

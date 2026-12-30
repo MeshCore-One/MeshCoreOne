@@ -1237,7 +1237,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     // 5. Watermarks, has_unread_reminder, split delivery statuses, ClearRoomConversation,
     //    and single-rule ChannelSenderDisplayName FFI helpers.
     use mc1_app::{LoginPasswordPersistence, LoginPasswordSource, SecretString};
-    use mc1_codecs::PublicKey;
     use mc1_store::store::message_search::SearchConversationKind;
 
     let dm_view = env.rt.fetch_message_by_id(dm_msg_id).unwrap().unwrap();
@@ -1309,24 +1308,38 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
 
     // ClearRoomConversation purges room messages and resets room unread/watermark state.
     let room_pk = [0x99u8; 32];
-    let room_session = env
+    env.add_contact(
+        room_pk,
+        ContactType::Room,
+        "ClearRoom",
+        vec![],
+        20_900,
+        UNIX + 69,
+    );
+    let room_contact = env
         .rt
-        .fetch_remote_node_sessions(FfiRemoteSessionQuery::ByRadio {
+        .fetch_contact(FfiContactQuery::ByPublicKey {
             radio_id: r.radio_id,
-            connected_only: false,
+            public_key: room_pk.to_vec(),
         })
+        .unwrap()
         .unwrap();
-    assert!(room_session.is_empty());
+    assert!(
+        env.rt
+            .fetch_room_memberships(FfiRoomMembershipQuery::ByRadio {
+                radio_id: r.radio_id,
+                connected_only: false,
+            })
+            .unwrap()
+            .is_empty()
+    );
+    let room_contact_id = room_contact.id;
     let login_h = env.spawn_op(move |rt| async move {
         rt.login_remote(
-            FfiRemoteLoginTarget::Node {
-                public_key: PublicKey(room_pk),
-                role: 3,
-                name: "ClearRoom".into(),
-                password: LoginPasswordSource::Explicit(SecretString::new("pw")),
-                password_persistence: LoginPasswordPersistence::PreserveStored,
-                require_admin: false,
-                is_background: false,
+            FfiRemoteLoginTarget::JoinRoom {
+                contact_id: room_contact_id,
+                password: LoginPasswordSource::Explicit(SecretString::new("room-pw")),
+                password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
                 use_flood_override: false,
             },
             None,
@@ -1346,7 +1359,16 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .inbound_frame(r.generation, login_ok, clk(21_010, UNIX + 70))
         .unwrap();
     let outcome = login_h.join().unwrap().unwrap();
-    let room_sid = outcome.session_id;
+    assert_eq!(outcome.scope, mc1_app::SecretScope::RoomMember);
+    assert_eq!(
+        env.secrets.get(mc1_app::SecretScope::RoomMember, room_pk),
+        Some("room-pw".to_owned())
+    );
+    assert_eq!(
+        env.secrets.get(mc1_app::SecretScope::RemoteAdmin, room_pk),
+        None
+    );
+    let room_mid = outcome.id;
     let room_post = frames::contact_message_frame(
         room_pk[..6].try_into().unwrap(),
         0,
@@ -1360,9 +1382,15 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .unwrap();
     let before = env
         .rt
-        .fetch_room_messages(r.radio_id, room_sid, None, None)
+        .fetch_room_messages(r.radio_id, room_mid, None, None)
         .unwrap();
     assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].author,
+        mc1_store::backup::dto::RoomPostAuthor::Remote {
+            prefix: Some([0xDE, 0xAD, 0xBE, 0xEF]),
+        }
+    );
     assert_eq!(
         before[0].status,
         mc1_store::backup::dto::RoomMessageStatus::Received
@@ -1371,7 +1399,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     env.rt
         .apply_engine_mutation(
             EngineStoreMutation::ClearRoomConversation {
-                session_id: room_sid,
+                room_membership_id: room_mid,
             },
             21_030,
             UNIX + 72,
@@ -1379,18 +1407,417 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .unwrap();
     assert!(
         env.rt
-            .fetch_room_messages(r.radio_id, room_sid, None, None)
+            .fetch_room_messages(r.radio_id, room_mid, None, None)
             .unwrap()
             .is_empty()
     );
     let room_after = env
         .rt
-        .fetch_remote_node_sessions(FfiRemoteSessionQuery::ById {
-            session_id: room_sid,
+        .fetch_room_memberships(FfiRoomMembershipQuery::ById {
+            room_membership_id: room_mid,
         })
         .unwrap();
-    assert_eq!(room_after[0].session.unread_count, 0);
-    assert_eq!(room_after[0].session.last_read_watermark, None);
-    assert!(!room_after[0].session.has_unread_reminder);
+    assert_eq!(room_after[0].membership.unread_count, 0);
+    assert_eq!(room_after[0].membership.last_read_watermark, None);
+    assert!(!room_after[0].membership.has_unread_reminder);
+    assert!(room_after[0].is_connected);
+    env.rt.shutdown();
+}
+
+#[test]
+fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_patch() {
+    use mc1_app::{LoginPasswordPersistence, LoginPasswordSource, SecretScope, SecretString};
+    use mc1_codecs::PublicKey;
+    use mc1_ffi::mutations::{FfiOcvPatch, FfiStringPatch};
+    use mc1_store::backup::dto::{LppSensorType, SnapshotSampleKind, TelemetrySnapshotEntryDto};
+    use mc1_store::store::PrefixMatch;
+
+    let env = TestEnv::open();
+    let r1 = env.connect([0xB1; 16], [0xB2; 32], "PrimaryRadio", 4);
+    env.clear();
+
+    // PrefixMatch: None, Unique, and Ambiguous.
+    let mut pk_a = [0x42u8; 32];
+    pk_a[31] = 0x01;
+    let mut pk_b = [0x42u8; 32];
+    pk_b[31] = 0x02;
+    let mut pk_c = [0x77u8; 32];
+    pk_c[31] = 0x03;
+    env.add_contact(pk_a, ContactType::Chat, "Alpha", vec![], 2_100, UNIX + 1);
+    env.add_contact(pk_b, ContactType::Chat, "Beta", vec![], 2_200, UNIX + 2);
+    env.add_contact(
+        pk_c,
+        ContactType::Room,
+        "SharedRoom",
+        vec![],
+        2_300,
+        UNIX + 3,
+    );
+
+    assert_eq!(
+        env.rt
+            .fetch_contact_by_prefix(r1.radio_id, vec![0x99, 0x88])
+            .unwrap(),
+        PrefixMatch::None
+    );
+    assert!(matches!(
+        env.rt
+            .fetch_contact_by_prefix(r1.radio_id, vec![0x77, 0x77])
+            .unwrap(),
+        PrefixMatch::Unique(ref c) if c.public_key == pk_c.to_vec()
+    ));
+    assert_eq!(
+        env.rt
+            .fetch_contact_by_prefix(r1.radio_id, vec![0x42, 0x42])
+            .unwrap(),
+        PrefixMatch::Ambiguous
+    );
+
+    // FieldPatch (FfiStringPatch & FfiOcvPatch): Set -> Unchanged -> Clear.
+    let alpha = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r1.radio_id,
+            public_key: pk_a.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::UpdateContactLocalFields {
+                contact_id: alpha.id,
+                nickname: FfiStringPatch::Set {
+                    value: "AlphaNick".into(),
+                },
+                is_blocked: None,
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: Some(true),
+                is_muted: None,
+                ocv: FfiOcvPatch::Set {
+                    preset: Some("liIon".into()),
+                    custom_array: Some("[4200,3700]".into()),
+                },
+            },
+            2_400,
+            UNIX + 4,
+        )
+        .unwrap();
+    let after_set = env
+        .rt
+        .fetch_contact(FfiContactQuery::ById {
+            radio_id: Some(r1.radio_id),
+            contact_id: alpha.id,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_set.nickname.as_deref(), Some("AlphaNick"));
+    assert_eq!(after_set.ocv_preset.as_deref(), Some("liIon"));
+    assert_eq!(
+        after_set.custom_ocv_array_string.as_deref(),
+        Some("[4200,3700]")
+    );
+    assert!(after_set.is_pinned);
+
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::UpdateContactLocalFields {
+                contact_id: alpha.id,
+                nickname: FfiStringPatch::Unchanged,
+                is_blocked: None,
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: Some(true),
+                ocv: FfiOcvPatch::Unchanged,
+            },
+            2_410,
+            UNIX + 5,
+        )
+        .unwrap();
+    let after_unchanged = env
+        .rt
+        .fetch_contact(FfiContactQuery::ById {
+            radio_id: Some(r1.radio_id),
+            contact_id: alpha.id,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_unchanged.nickname.as_deref(), Some("AlphaNick"));
+    assert_eq!(after_unchanged.ocv_preset.as_deref(), Some("liIon"));
+    assert!(after_unchanged.is_muted);
+
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::UpdateContactLocalFields {
+                contact_id: alpha.id,
+                nickname: FfiStringPatch::Clear,
+                is_blocked: None,
+                is_favorite: None,
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: FfiOcvPatch::Clear,
+            },
+            2_420,
+            UNIX + 6,
+        )
+        .unwrap();
+    let after_clear = env
+        .rt
+        .fetch_contact(FfiContactQuery::ById {
+            radio_id: Some(r1.radio_id),
+            contact_id: alpha.id,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_clear.nickname, None);
+    assert_eq!(after_clear.ocv_preset, None);
+    assert_eq!(after_clear.custom_ocv_array_string, None);
+
+    // Modality-isolated snapshots, LppSensorType, has_any_history, and latest_by_kind.
+    let self_pk = r1.public_key.0;
+    assert!(
+        !env.rt
+            .fetch_node_status_snapshot_history(pk_c.to_vec(), None)
+            .unwrap()
+            .has_any_history
+    );
+    env.rt
+        .apply_pure_store_mutation(PureStoreMutation::RecordSelfTelemetrySnapshot {
+            radio_id: r1.radio_id,
+            node_public_key: r1.public_key,
+            telemetry: Some(vec![
+                TelemetrySnapshotEntryDto {
+                    channel: 1,
+                    is_mcu_temperature: false,
+                    sensor_type: LppSensorType::Voltage,
+                    value: 4.12,
+                },
+                TelemetrySnapshotEntryDto {
+                    channel: 2,
+                    is_mcu_temperature: true,
+                    sensor_type: LppSensorType::Temperature,
+                    value: 28.5,
+                },
+            ]),
+            latitude: Some(37.7749),
+            longitude: Some(-122.4194),
+            altitude: Some(15.0),
+            captured_at: f64::from(UNIX + 10),
+        })
+        .unwrap();
+    let self_snaps = env
+        .rt
+        .fetch_node_status_snapshots(FfiNodeSnapshotQuery::SelfTelemetry {
+            radio_id: r1.radio_id,
+            public_key: self_pk.to_vec(),
+        })
+        .unwrap();
+    assert_eq!(self_snaps.len(), 2);
+    let tel_snap = self_snaps
+        .iter()
+        .find(|s| s.sample_kind == SnapshotSampleKind::Telemetry)
+        .expect("telemetry snapshot");
+    assert_eq!(tel_snap.battery_millivolts, Some(4120));
+    let entries = tel_snap.telemetry_entries.as_ref().expect("entries");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].sensor_type, LppSensorType::Voltage);
+    assert!(!entries[0].is_mcu_temperature);
+    assert_eq!(entries[1].sensor_type, LppSensorType::Temperature);
+    assert!(entries[1].is_mcu_temperature);
+    let loc_snap = self_snaps
+        .iter()
+        .find(|s| s.sample_kind == SnapshotSampleKind::LocationFix)
+        .expect("location fix snapshot");
+    assert_eq!(loc_snap.latitude, Some(37.7749));
+
+    // Scoped FfiSecretStore: same room PK holds independent RoomMember and RemoteAdmin secrets.
+    let room_contact = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r1.radio_id,
+            public_key: pk_c.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    let join_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::JoinRoom {
+                contact_id: room_contact.id,
+                password: LoginPasswordSource::Explicit(SecretString::new("member-pw")),
+                password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                use_flood_override: false,
+            },
+            None,
+            clk(3_000, UNIX + 20),
+            Some(FfiCancelToken::new()),
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([0x21; 4], 5_000)],
+        3_005,
+        UNIX + 20,
+    );
+    env.rt
+        .inbound_frame(
+            r1.generation,
+            frames::login_success_frame(pk_c[..6].try_into().unwrap(), false, 1, 2),
+            clk(3_010, UNIX + 20),
+        )
+        .unwrap();
+    let room_outcome = join_h.join().unwrap().unwrap();
+    assert_eq!(room_outcome.scope, SecretScope::RoomMember);
+
+    let admin_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::Node {
+                public_key: PublicKey(pk_c),
+                role: mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
+                name: "SharedRoom".into(),
+                password: LoginPasswordSource::Explicit(SecretString::new("admin-pw")),
+                password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                require_admin: true,
+                is_background: false,
+                use_flood_override: false,
+            },
+            None,
+            clk(3_100, UNIX + 21),
+            Some(FfiCancelToken::new()),
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([0x22; 4], 5_000)],
+        3_105,
+        UNIX + 21,
+    );
+    env.rt
+        .inbound_frame(
+            r1.generation,
+            frames::login_success_frame(pk_c[..6].try_into().unwrap(), true, 1, 2),
+            clk(3_110, UNIX + 21),
+        )
+        .unwrap();
+    let admin_outcome = admin_h.join().unwrap().unwrap();
+    assert_eq!(admin_outcome.scope, SecretScope::RemoteAdmin);
+    assert_ne!(room_outcome.id, admin_outcome.id);
+    assert_eq!(
+        env.secrets.get(SecretScope::RoomMember, pk_c).as_deref(),
+        Some("member-pw")
+    );
+    assert_eq!(
+        env.secrets.get(SecretScope::RemoteAdmin, pk_c).as_deref(),
+        Some("admin-pw")
+    );
+
+    // Request remote status to populate a remote status snapshot and exercise StatusTail + snapshot history/by_kind.
+    let status_h = env.spawn_op(move |rt| async move {
+        rt.request_remote_status(
+            FfiRemoteTarget {
+                public_key: PublicKey(pk_c),
+                is_background: false,
+                allow_flood_fallback: false,
+            },
+            Some(ContactType::Room.as_byte()),
+            clk(3_200, UNIX + 30),
+            Some(FfiCancelToken::new()),
+        )
+        .await
+    });
+    let _ = env.reply(
+        Some(CommandCode::SendStatusRequest),
+        vec![msg_sent([0x33, 0x44, 0x55, 0x66], 5_000)],
+        3_205,
+        UNIX + 30,
+    );
+    let mut payload = vec![0u8; 52];
+    payload[0..2].copy_from_slice(&3950u16.to_le_bytes()); // battery_mv
+    payload[20..24].copy_from_slice(&3600u32.to_le_bytes()); // uptime
+    payload[48..50].copy_from_slice(&7u16.to_le_bytes()); // posted_count
+    payload[50..52].copy_from_slice(&5u16.to_le_bytes()); // post_push_count
+    let mut status_resp = vec![meshcore::ResponseCode::StatusResponse.as_byte(), 0];
+    status_resp.extend_from_slice(&pk_c[..6]);
+    status_resp.extend_from_slice(&payload);
+    env.rt
+        .inbound_frame(r1.generation, status_resp, clk(3_210, UNIX + 30))
+        .unwrap();
+    let status = status_h.join().unwrap().unwrap();
+    assert_eq!(
+        status.tail,
+        meshcore::StatusTail::Room52 {
+            posted_count: 7,
+            post_push_count: 5,
+        }
+    );
+
+    let full_hist = env
+        .rt
+        .fetch_node_status_snapshot_history(pk_c.to_vec(), None)
+        .unwrap();
+    assert!(full_hist.has_any_history);
+    assert_eq!(full_hist.snapshots.len(), 1);
+    assert_eq!(
+        full_hist.snapshots[0].sample_kind,
+        SnapshotSampleKind::Status
+    );
+    assert_eq!(full_hist.snapshots[0].posted_count, Some(7));
+    assert_eq!(full_hist.snapshots[0].post_push_count, Some(5));
+
+    let filtered_hist = env
+        .rt
+        .fetch_node_status_snapshot_history(pk_c.to_vec(), Some(f64::from(UNIX + 10_000)))
+        .unwrap();
+    assert!(filtered_hist.snapshots.is_empty());
+    assert!(filtered_hist.has_any_history);
+
+    let latest_status = env
+        .rt
+        .fetch_latest_node_status_snapshot_by_kind(pk_c.to_vec(), SnapshotSampleKind::Status)
+        .unwrap()
+        .expect("latest status snapshot");
+    assert_eq!(latest_status.battery_millivolts, Some(3950));
+    assert!(
+        env.rt
+            .fetch_latest_node_status_snapshot_by_kind(pk_c.to_vec(), SnapshotSampleKind::Telemetry)
+            .unwrap()
+            .is_none()
+    );
+    let bat_snaps = env
+        .rt
+        .fetch_latest_battery_snapshots(vec![pk_c.to_vec()], false)
+        .unwrap();
+    assert_eq!(bat_snaps.len(), 1);
+    assert_eq!(bat_snaps[0].battery_millivolts, Some(3950));
+    assert!(
+        env.rt
+            .fetch_latest_battery_snapshots(vec![pk_c.to_vec()], true)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Disconnect r1 and delete it: both RoomMember and RemoteAdmin orphaned secrets must be deleted from FfiSecretStore.
+    env.rt
+        .transport_disconnected(r1.generation, clk(4_000, UNIX + 40))
+        .unwrap();
+    assert!(env.has_ev(|e| matches!(
+        e,
+        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected { .. })
+    )));
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::DeleteDevice {
+                radio_id: r1.radio_id,
+            },
+            4_100,
+            UNIX + 41,
+        )
+        .unwrap();
+    assert_eq!(env.secrets.get(SecretScope::RoomMember, pk_c), None);
+    assert_eq!(env.secrets.get(SecretScope::RemoteAdmin, pk_c), None);
+    assert!(env.rt.fetch_devices().unwrap().is_empty());
     env.rt.shutdown();
 }

@@ -1,5 +1,4 @@
 use crate::backup::dto::NeighborSnapshotEntryDto;
-use crate::backup::dto::TelemetrySnapshotEntryDto;
 use crate::codec::uuid_v4::UuidBytes;
 use crate::migration::serde_codecs::{
     base64_or_seq, opt_uuid_str_or_bytes, opt_vec_base64_or_seq, uuid_str_or_bytes,
@@ -57,6 +56,12 @@ crate::migration::records::migration_row_structs! {
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
         date_blocked: f64,
     }
+    pub struct TelemetrySnapshotEntryMigrationRow {
+        channel: i64,
+        #[serde(rename = "type", alias = "entryType", alias = "entry_type")]
+        entry_type: String,
+        value: f64,
+    }
     pub struct NodeStatusSnapshotMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         timestamp: f64,
@@ -69,7 +74,7 @@ crate::migration::records::migration_row_structs! {
         received_flood: Option<u32>, direct_duplicates: Option<u32>, flood_duplicates: Option<u32>,
         posted_count: Option<u16>, post_push_count: Option<u16>,
         neighbor_snapshots: Option<Vec<NeighborSnapshotEntryDto>>,
-        telemetry_entries: Option<Vec<TelemetrySnapshotEntryDto>>,
+        telemetry_entries: Option<Vec<TelemetrySnapshotEntryMigrationRow>>,
         latitude: Option<f64>, longitude: Option<f64>, altitude: Option<f64>,
     }
     pub struct DiscoveredNodeMigrationRow {

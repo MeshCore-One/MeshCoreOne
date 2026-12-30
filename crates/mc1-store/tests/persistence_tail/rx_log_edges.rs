@@ -167,18 +167,83 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     );
     assert_eq!(
         store
-            .find_rx_log_entry(r1, Some(ch1), 1_700_001_001)
+            .find_channel_rx_log_entry(r1, ch1, 1_700_001_001)
             .unwrap()
             .map(|e| e.id),
         Some(seed_uuid(101))
     );
     assert_eq!(
         store
-            .find_rx_log_entry(r1, None, 1_700_001_000)
+            .find_dm_rx_log_entry(r1, 1_700_001_000, &[0xA0])
             .unwrap()
             .map(|e| e.id),
         Some(seed_uuid(100))
     );
+    assert_eq!(
+        store
+            .find_dm_rx_log_entry(r1, 1_700_001_000, &[0xB0])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.find_dm_rx_log_entry(r1, 1_700_001_000, &[]).unwrap(),
+        None
+    );
+    store
+        .save_rx_log_entry(make_rx(
+            seed_uuid(190),
+            r1,
+            seed_date(1200),
+            None,
+            PayloadType::TextMessage,
+            Some(1_700_001_000),
+            DECRYPT_STATUS_SUCCESS,
+            vec![0x00, 0xB0, 0x99],
+            None,
+        ))
+        .unwrap();
+    store
+        .save_rx_log_entry(make_rx(
+            seed_uuid(191),
+            r1,
+            seed_date(1201),
+            None,
+            PayloadType::TextMessage,
+            Some(1_700_001_000),
+            DECRYPT_STATUS_SUCCESS,
+            vec![0x00],
+            None,
+        ))
+        .unwrap();
+    assert_eq!(
+        store
+            .find_dm_rx_log_entry(r1, 1_700_001_000, &[0xA0, 0x11])
+            .unwrap()
+            .map(|e| e.id),
+        Some(seed_uuid(100))
+    );
+    assert_eq!(
+        store
+            .find_dm_rx_log_entry(r1, 1_700_001_000, &[0xB0, 0x22])
+            .unwrap()
+            .map(|e| e.id),
+        Some(seed_uuid(190))
+    );
+    assert_eq!(
+        store
+            .find_dm_rx_log_entry(r1, 1_700_001_000, &[0x00])
+            .unwrap(),
+        None
+    );
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "DELETE FROM rx_log_entries WHERE id IN (?1, ?2);",
+                rusqlite::params![&seed_uuid(190)[..], &seed_uuid(191)[..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(
         store
             .fetch_rx_log_entries_for_channel_sender_ts(r1, ch1, 1_700_001_002)
@@ -229,7 +294,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
         }])
         .unwrap();
     let updated = store
-        .find_rx_log_entry(r1, Some(ch3), 1_700_009_999)
+        .find_channel_rx_log_entry(r1, ch3, 1_700_009_999)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -248,7 +313,7 @@ fn rx_log_write_query_update_clear_erase_and_prune() {
     assert_eq!(count_rx(&store, r1), 18);
     assert_eq!(
         store
-            .find_rx_log_entry(r1, Some(ch3), 1_700_009_999)
+            .find_channel_rx_log_entry(r1, ch3, 1_700_009_999)
             .unwrap()
             .unwrap()
             .channel_name

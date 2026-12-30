@@ -32,6 +32,7 @@ pub use error::{
     MAX_SUPPORTED_BACKUP_VERSION, StorageError,
 };
 pub use log::log_redaction;
+pub use store::{DeleteDeviceOutcome, OrphanedSecret, SecretScope};
 
 #[macro_export]
 #[doc(hidden)]

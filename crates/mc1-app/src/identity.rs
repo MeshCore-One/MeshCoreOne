@@ -400,9 +400,11 @@ impl AppEngine {
             endpoint,
             Some(f64::from(cx.clock.unix.0)),
         )?;
-        let Some(selected) = updated else {
+        let Some(outcome) = updated else {
             return self.fail_identity_switchover(IdentityReceiptFailure::StaleSource, true, cx.fx);
         };
+        self.delete_orphaned_secrets(&outcome.orphaned_secrets);
+        let selected = outcome.device;
         self.cleanup_rotated_identity_side_effects(
             source_radio_id,
             RadioId(selected.radio_id),

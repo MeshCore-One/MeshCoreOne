@@ -12,7 +12,7 @@ use crate::remote_parsers::{
 use crate::remote_timeout::{
     DEFAULT_CLI_TIMEOUT_MS, FIRE_AND_FORGET_CLI_MS, RECIPROCAL_PATH_SETTLE_DELAY_MS, cli_timeout_ms,
 };
-use crate::secret_store::RemoteOpId;
+use crate::secret_store::{RemoteOpId, SecretScope};
 use crate::types::{EngineClock, EngineEffect, SecretString};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
@@ -176,14 +176,14 @@ impl AppEngine {
     pub(crate) fn handle_send_remote_cli_command(
         &mut self,
         op_id: RemoteOpId,
-        session_id: UuidBytes,
+        target_id: UuidBytes,
         raw_command: SecretString,
         timeout_ms: Option<u64>,
         accepts_any_response: bool,
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (radio_id, session) = match self.require_active_session(session_id) {
+        let (radio_id, target) = match self.require_active_remote_admin_target(target_id) {
             Ok(p) => p,
             Err(e) => {
                 return e.handle(|err| {
@@ -194,14 +194,14 @@ impl AppEngine {
         let Some(public_key) = self.admit_cli_op(
             op_id,
             radio_id,
-            &session.public_key,
+            &target.public_key,
             OpError::SessionNotFound,
             fx,
         )?
         else {
             return Ok(());
         };
-        if session.permission_level != ROOM_PERMISSION_ADMIN {
+        if target.permission_level != ROOM_PERMISSION_ADMIN {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::PermissionDenied));
         }
         let rewritten = SecretString::from(rewrite_remote_cli_command(
@@ -211,7 +211,7 @@ impl AppEngine {
         if is_remote_region_load_command(raw_command.as_str()) {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::InvalidInput));
         }
-        if session.role == REMOTE_NODE_ROLE_SENSOR
+        if target.role == REMOTE_NODE_ROLE_SENSOR
             && let Err(err) = validate_sensor_command(raw_command.as_str())
         {
             return emit_cli_done(fx, op_id, public_key, Err(err));
@@ -501,7 +501,7 @@ impl AppEngine {
             && is_admin_password_change_command(ex.op.raw_command.as_str())
             && is_password_change_successful(&response_body)
         {
-            self.delete_secret(ex.op.public_key);
+            self.delete_secret(SecretScope::RemoteAdmin, ex.op.public_key);
         }
         self.finish_cli_slot_and_advance(&ex.op, Ok(response_body), cx)
     }
@@ -514,7 +514,10 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         if !ex.op.is_chat_contact && allow_flood && self.remote_flood_fallback_enabled {
-            let password = match self.secret_store.load_secret(ex.op.public_key) {
+            let password = match self
+                .secret_store
+                .load_secret(SecretScope::RemoteAdmin, ex.op.public_key)
+            {
                 Ok(Some(secret)) => secret.as_str().to_owned(),
                 Ok(None) => return self.fail_cli(&ex.op, OpError::Timeout, cx),
                 Err(err) => return self.fail_cli(&ex.op, OpError::from(err), cx),
@@ -703,7 +706,7 @@ mod tests {
     use super::*;
     use crate::remote_login::tests::{ack_writes, clk, pk, ready_engine, send_frames};
     use crate::types::EngineInput;
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_REPEATER, RoomSessionPresentation};
+    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_REPEATER, RemoteAdminTargetPresentation};
     use meshcore::{CommandCode, ResponseCode};
 
     fn cli_reply_frame(prefix6: &[u8; 6], text: &str) -> Vec<u8> {
@@ -727,8 +730,8 @@ mod tests {
     fn cli_flood_recovery_returns_timeout_without_blank_login_and_uses_stored_secret() {
         let (_dir, store, mut e, g, rid) = ready_engine();
         let peer_pk = pk(0x61);
-        let session = store
-            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        let target = store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
                 radio_id: rid.0,
                 public_key: peer_pk.to_vec(),
                 name: "Rep1".to_owned(),
@@ -738,7 +741,7 @@ mod tests {
             })
             .unwrap();
         store
-            .update_remote_node_session_login(session.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
             .unwrap();
 
         let op1 = RemoteOpId(500);
@@ -746,7 +749,7 @@ mod tests {
             .step(
                 EngineInput::SendRemoteCliCommand {
                     op_id: op1,
-                    session_id: session.id,
+                    target_id: target.id,
                     command: SecretString::new("get name"),
                     timeout_ms: Some(1_000),
                     accepts_any_response: false,
@@ -790,13 +793,17 @@ mod tests {
             }) if *op_id == op1
         )));
 
-        e.save_secret(PublicKey(peer_pk), &SecretString::new("adm123"));
+        e.save_secret(
+            SecretScope::RemoteAdmin,
+            PublicKey(peer_pk),
+            &SecretString::new("adm123"),
+        );
         let op2 = RemoteOpId(501);
         let fx2 = e
             .step(
                 EngineInput::SendRemoteCliCommand {
                     op_id: op2,
-                    session_id: session.id,
+                    target_id: target.id,
                     command: SecretString::new("get name"),
                     timeout_ms: Some(1_000),
                     accepts_any_response: false,
@@ -868,8 +875,8 @@ mod tests {
         let (_dir, store, mut e, g, rid) = ready_engine();
         let peer_pk = pk(0x62);
         let prefix6: [u8; 6] = peer_pk[..6].try_into().unwrap();
-        let session = store
-            .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        let target = store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
                 radio_id: rid.0,
                 public_key: peer_pk.to_vec(),
                 name: "RepBlank".to_owned(),
@@ -879,7 +886,7 @@ mod tests {
             })
             .unwrap();
         store
-            .update_remote_node_session_login(session.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
             .unwrap();
 
         let op = RemoteOpId(600);
@@ -887,7 +894,7 @@ mod tests {
             .step(
                 EngineInput::SendRemoteCliCommand {
                     op_id: op,
-                    session_id: session.id,
+                    target_id: target.id,
                     command: SecretString::new("   "),
                     timeout_ms: Some(1_000),
                     accepts_any_response: false,

@@ -51,7 +51,7 @@ pub(crate) enum SendTarget {
     },
     Room {
         pending_send_id: Option<UuidBytes>,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         submitted_mono: MonotonicMillis,
         did_route_repair: bool,
         wire_attempt_offset: u8,
@@ -90,9 +90,11 @@ impl ActiveDmSend {
         }
     }
 
-    pub(crate) fn room_session_id(&self) -> Option<UuidBytes> {
+    pub(crate) fn room_membership_id(&self) -> Option<UuidBytes> {
         match &self.target {
-            SendTarget::Room { session_id, .. } => Some(*session_id),
+            SendTarget::Room {
+                room_membership_id, ..
+            } => Some(*room_membership_id),
             SendTarget::Dm { .. } => None,
         }
     }
@@ -133,7 +135,7 @@ impl AppEngine {
             },
             SendTarget::Room {
                 pending_send_id,
-                session_id,
+                room_membership_id,
                 ..
             } => {
                 if let Some(ps_id) = pending_send_id {
@@ -149,7 +151,7 @@ impl AppEngine {
                 }
                 emit_room_status(
                     cx.fx,
-                    session_id,
+                    room_membership_id,
                     dm.message_id,
                     RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
                 );
@@ -377,10 +379,10 @@ impl AppEngine {
             };
             let pk = self
                 .store
-                .fetch_remote_node_session_by_id(item.session_id)?
-                .and_then(|s| {
-                    room_can_post(&s, rid).ok()?;
-                    <[u8; 32]>::try_from(s.public_key.as_slice())
+                .fetch_room_membership_by_id(item.room_membership_id)?
+                .and_then(|m| {
+                    room_can_post(&m, rid).ok()?;
+                    <[u8; 32]>::try_from(m.public_key.as_slice())
                         .ok()
                         .map(PublicKey)
                 });
@@ -396,7 +398,7 @@ impl AppEngine {
                 );
                 emit_room_status(
                     cx.fx,
-                    item.session_id,
+                    item.room_membership_id,
                     item.message_id,
                     RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
                 );
@@ -434,7 +436,7 @@ impl AppEngine {
                 handle: None,
                 target: SendTarget::Room {
                     pending_send_id,
-                    session_id: item.session_id,
+                    room_membership_id: item.room_membership_id,
                     submitted_mono: cx.clock.monotonic,
                     did_route_repair: false,
                     wire_attempt_offset: item.wire_attempt_offset,
@@ -542,14 +544,14 @@ impl AppEngine {
             },
             DmCommandStep::RoomRouteRepair => match out {
                 Ok(CommandOutput::Status(status)) => {
-                    if let Some(sid) = dm.room_session_id() {
+                    if let Some(rmid) = dm.room_membership_id() {
                         let now_secs = f64::from(cx.clock.unix.0);
                         if let Some(a) = self.active.as_mut() {
                             a.rooms
                                 .last_status_poke_mono
-                                .insert(sid, cx.clock.monotonic);
+                                .insert(rmid, cx.clock.monotonic);
                         }
-                        self.persist_room_status(sid, &dm.contact_public_key, &status, now_secs)?;
+                        self.persist_room_status(rmid, &dm.contact_public_key, &status, now_secs)?;
                     }
                     self.submit_dm_attempt(dm, cx)
                 }
@@ -686,7 +688,9 @@ impl AppEngine {
                     return self.pump_unacked_sends(cx);
                 }
             },
-            SendTarget::Room { session_id, .. } => {
+            SendTarget::Room {
+                room_membership_id, ..
+            } => {
                 if dm.attempt == 0 {
                     let _ = self.store.update_room_message_status(
                         mid,
@@ -696,7 +700,7 @@ impl AppEngine {
                     );
                     emit_room_status(
                         cx.fx,
-                        *session_id,
+                        *room_membership_id,
                         mid,
                         RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
                     );
@@ -911,7 +915,7 @@ impl AppEngine {
         match dm.target {
             SendTarget::Room {
                 pending_send_id,
-                session_id,
+                room_membership_id,
                 submitted_mono,
                 ..
             } => {
@@ -930,12 +934,14 @@ impl AppEngine {
                 ) {
                     mc1_log!(Level::ERROR, "failed updating room message status", pub error = %err);
                 }
-                let _ =
-                    self.store
-                        .update_room_activity(session_id, None, f64::from(cx.clock.unix.0));
+                let _ = self.store.update_room_activity(
+                    room_membership_id,
+                    None,
+                    f64::from(cx.clock.unix.0),
+                );
                 emit_room_status(
                     cx.fx,
-                    session_id,
+                    room_membership_id,
                     mid,
                     RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
                 );

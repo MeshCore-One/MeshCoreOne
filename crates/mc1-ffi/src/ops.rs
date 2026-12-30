@@ -54,8 +54,8 @@ pub enum FfiSessionAction {
         contact_id: Option<UuidBytes>,
         channel_id: Option<ChannelId>,
     },
-    SetActiveRoomSession {
-        session_id: Option<UuidBytes>,
+    SetActiveRoomMembership {
+        room_membership_id: Option<UuidBytes>,
     },
     SetTextRulesPreference {
         preference: Option<TextRulesPreference>,
@@ -69,10 +69,10 @@ pub enum FfiSessionAction {
         outcome: PairingOutcome,
     },
     LogoutRemoteNode {
-        session_id: UuidBytes,
+        target_id: UuidBytes,
     },
-    RemoveRemoteNodeSession {
-        session_id: UuidBytes,
+    RemoveRemoteAdminTarget {
+        target_id: UuidBytes,
     },
     ClearWatchlistFailure {
         radio_id: RadioId,
@@ -226,7 +226,7 @@ pub enum FfiRemoteLoginTarget {
         use_flood_override: bool,
     },
     ReconnectRoom {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         use_flood_override: bool,
     },
 }
@@ -246,8 +246,8 @@ pub struct FfiNeighboursPage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiCliTarget {
-    Session {
-        session_id: UuidBytes,
+    RemoteAdminTarget {
+        target_id: UuidBytes,
         accepts_any_response: bool,
     },
     Contact {
@@ -332,7 +332,9 @@ impl FfiSessionAction {
                 contact_id,
                 channel_id: channel_id.map(|c| c.0),
             },
-            Self::SetActiveRoomSession { session_id } => Ei::SetActiveRoomSession { session_id },
+            Self::SetActiveRoomMembership { room_membership_id } => {
+                Ei::SetActiveRoomMembership { room_membership_id }
+            }
             Self::SetTextRulesPreference { preference } => Ei::SetTextRulesPreference(preference),
             Self::BeginRadioErase {
                 radio_id,
@@ -344,9 +346,9 @@ impl FfiSessionAction {
             Self::ReportPairingRemoved { radio_id, outcome } => {
                 Ei::PairingRemoved { radio_id, outcome }
             }
-            Self::LogoutRemoteNode { session_id } => Ei::LogoutRemoteNode { session_id },
-            Self::RemoveRemoteNodeSession { session_id } => {
-                Ei::RemoveRemoteNodeSession { session_id }
+            Self::LogoutRemoteNode { target_id } => Ei::LogoutRemoteNode { target_id },
+            Self::RemoveRemoteAdminTarget { target_id } => {
+                Ei::RemoveRemoteAdminTarget { target_id }
             }
             Self::ClearWatchlistFailure {
                 radio_id,
@@ -549,11 +551,11 @@ impl FfiRemoteLoginTarget {
     fn into_input(self, op_id: RemoteOpId) -> Ei {
         match self {
             Self::ReconnectRoom {
-                session_id,
+                room_membership_id,
                 use_flood_override,
             } => Ei::ReconnectRoom {
                 op_id,
-                session_id,
+                room_membership_id,
                 use_flood_override,
             },
             Self::Node {
@@ -1206,12 +1208,12 @@ impl Mc1Runtime {
             clock,
             cancel,
             |op_id| match target {
-                FfiCliTarget::Session {
-                    session_id,
+                FfiCliTarget::RemoteAdminTarget {
+                    target_id,
                     accepts_any_response,
                 } => Ei::SendRemoteCliCommand {
                     op_id,
-                    session_id,
+                    target_id,
                     command,
                     timeout_ms,
                     accepts_any_response,
@@ -1381,13 +1383,16 @@ impl Mc1Runtime {
 
     pub async fn leave_room(
         &self,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         clock: EngineClock,
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
             None,
-            |op_id| Ei::LeaveRoom { op_id, session_id },
+            |op_id| Ei::LeaveRoom {
+                op_id,
+                room_membership_id,
+            },
             out_unit,
         )
         .await
@@ -1396,14 +1401,17 @@ impl Mc1Runtime {
     #[uniffi::method(default(cancel = None))]
     pub async fn refresh_room_messages(
         &self,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<(), FfiError> {
         self.run_op(
             clock,
             cancel,
-            |op_id| Ei::RefreshRoomMessages { op_id, session_id },
+            |op_id| Ei::RefreshRoomMessages {
+                op_id,
+                room_membership_id,
+            },
             out_unit,
         )
         .await
@@ -1411,7 +1419,7 @@ impl Mc1Runtime {
 
     pub async fn send_room_message(
         &self,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         message_id: UuidBytes,
         text: String,
         clock: EngineClock,
@@ -1421,7 +1429,7 @@ impl Mc1Runtime {
             None,
             |op_id| Ei::SendRoomMessage {
                 op_id,
-                session_id,
+                room_membership_id,
                 message_id,
                 text,
             },

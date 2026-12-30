@@ -152,18 +152,20 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                              last_message_date, unread_count, unread_mention_count, notification_level,
                              is_pinned, region_scope, flood_scope_mode_raw_value
                       FROM seed_src.channels;
-                    INSERT INTO main.remote_node_sessions (
-                        id, radio_id, public_key, name, role_raw_value,
+                    INSERT INTO main.room_memberships (
+                        id, radio_id, public_key, name,
                         latitude, longitude, permission_level_raw_value, last_connected_date,
-                        last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count,
-                        notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count,
-                        last_sync_timestamp, last_message_date
-                    ) SELECT id, radio_id, public_key, name, role_raw_value,
+                        unread_count, notification_level, is_pinned, last_message_date
+                    ) SELECT id, radio_id, public_key, name,
                              latitude, longitude, permission_level_raw_value, last_connected_date,
-                             last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count,
-                             notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count,
-                             last_sync_timestamp, last_message_date
-                      FROM seed_src.remote_node_sessions;
+                             unread_count, notification_level, is_pinned, last_message_date
+                      FROM seed_src.room_memberships;
+                    INSERT INTO main.remote_admin_targets (
+                        id, radio_id, public_key, name, role_raw_value,
+                        latitude, longitude, permission_level_raw_value, last_connected_date
+                    ) SELECT id, radio_id, public_key, name, role_raw_value,
+                             latitude, longitude, permission_level_raw_value, last_connected_date
+                      FROM seed_src.remote_admin_targets;
                     INSERT INTO main.messages (
                         admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date,
                         direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr,
@@ -171,7 +173,7 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                         round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts,
                         deduplication_key, link_preview_url, link_preview_title, contains_self_mention,
                         mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary,
-                        reaction_target_message_id, reaction_sender_name, route_type_raw_value, region_scope,
+                        route_type_raw_value, region_scope,
                         region_scope_matches_json, transport_raw_value, payload_kind, media_blob,
                         has_wire_send_time, has_inline_media, searchable_text_override
                     ) SELECT ROW_NUMBER() OVER (ORDER BY m.sort_date ASC, m.timestamp ASC, m.created_at ASC, m.id ASC),
@@ -189,7 +191,7 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                              m.round_trip_time, m.heard_repeats, m.send_count, m.retry_attempt, m.max_retry_attempts,
                              m.deduplication_key, m.link_preview_url, m.link_preview_title, m.contains_self_mention,
                              m.mention_seen, m.failure_seen, m.timestamp_corrected, m.sender_timestamp, m.reaction_summary,
-                             m.reaction_target_message_id, m.reaction_sender_name, m.route_type_raw_value, m.region_scope,
+                             m.route_type_raw_value, m.region_scope,
                              m.region_scope_matches_json, m.transport_raw_value, m.payload_kind, m.media_blob,
                              m.has_wire_send_time, m.has_inline_media, m.searchable_text_override
                       FROM seed_src.messages m;
@@ -201,14 +203,14 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                              received_at, contact_id, radio_id, status_raw_value, failure_seen
                       FROM seed_src.reactions;
                     INSERT INTO main.room_messages (
-                        admitted_seq, id, session_id, author_key_prefix, author_name, text,
-                        timestamp, created_at, is_from_self, deduplication_key, status,
+                        admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text,
+                        timestamp, created_at, deduplication_key, status,
                         ack_code, round_trip_time, retry_attempt, max_retry_attempts,
                         failure_seen, has_inline_media, searchable_text_override
                     ) SELECT COALESCE((SELECT MAX(admitted_seq) FROM main.messages), 0)
                              + ROW_NUMBER() OVER (ORDER BY timestamp ASC, created_at ASC, id ASC),
-                             id, session_id, author_key_prefix, author_name, text,
-                             timestamp, created_at, is_from_self, deduplication_key, status,
+                             id, room_membership_id, author_kind, author_key_prefix, author_name, text,
+                             timestamp, created_at, deduplication_key, status,
                              ack_code, round_trip_time, retry_attempt, max_retry_attempts,
                              failure_seen, has_inline_media, searchable_text_override
                       FROM seed_src.room_messages;
@@ -230,10 +232,10 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                         WHERE m.channel_id = main.channels.id
                     )
                     WHERE unread_count = 0;
-                    UPDATE main.remote_node_sessions
+                    UPDATE main.room_memberships
                     SET last_read_watermark = (
                         SELECT MAX(rm.admitted_seq) FROM main.room_messages rm
-                        WHERE rm.session_id = main.remote_node_sessions.id
+                        WHERE rm.room_membership_id = main.room_memberships.id
                     )
                     WHERE unread_count = 0;
                     INSERT INTO main.saved_trace_paths SELECT * FROM seed_src.saved_trace_paths;

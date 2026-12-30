@@ -1,4 +1,4 @@
-use crate::backup::dto::{ContactDto, NodeStatusSnapshotDto, TelemetrySnapshotEntryDto};
+use crate::backup::dto::{ContactDto, NodeStatusSnapshotDto};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
@@ -6,8 +6,7 @@ use crate::store::{
     WatchlistFailureEntry, WatchlistFailureKind, blob_uuid,
     contacts::{is_virtual_local_cli_pk, query_contact_by_id_opt},
     diagnostics::{
-        SNAPSHOT_BY_ID_SQL, SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL,
-        TELEMETRY_BATTERY_SCAN_LIMIT, map_snapshot_row, telemetry_battery_millivolts,
+        SNAPSHOT_LATEST_BATTERY_SQL, SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL, map_snapshot_row,
     },
 };
 pub use mc1_codecs::zc_vcontact_public_key;
@@ -100,24 +99,14 @@ impl SqliteStore {
     ) -> Result<HashMap<Vec<u8>, NodeStatusSnapshotDto>, StorageError> {
         self.with_read_tx(|conn| {
             let mut out = HashMap::new();
-            let mut scan = conn.prepare(SNAPSHOT_LATEST_TELEMETRY_CANDIDATES_SQL)?;
-            let mut by_id = conn.prepare(SNAPSHOT_BY_ID_SQL)?;
+            let mut stmt = conn.prepare(SNAPSHOT_LATEST_TELEMETRY_BATTERY_SQL)?;
             for pk in node_public_keys {
                 if out.contains_key(pk) {
                     continue;
                 }
-                let mut rows = scan.query(params![pk.as_slice(), TELEMETRY_BATTERY_SCAN_LIMIT])?;
-                while let Some(r) = rows.next()? {
-                    let tel_json: String = r.get(1)?;
-                    let entries: Vec<TelemetrySnapshotEntryDto> = serde_json::from_str(&tel_json)?;
-                    if telemetry_battery_millivolts(Some(&entries)).is_some() {
-                        let id = blob_uuid(r, 0)?;
-                        let mut id_rows = by_id.query([&id[..]])?;
-                        if let Some(row) = id_rows.next()? {
-                            out.insert(pk.clone(), map_snapshot_row(row)?);
-                        }
-                        break;
-                    }
+                let mut rows = stmt.query([pk.as_slice()])?;
+                if let Some(r) = rows.next()? {
+                    out.insert(pk.clone(), map_snapshot_row(r)?);
                 }
             }
             Ok(out)
@@ -270,25 +259,17 @@ fn is_watchlist_failure_reconciled_conn(
         }
         let newer_login = query_exists(
             conn,
-            "SELECT EXISTS(SELECT 1 FROM remote_node_sessions WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_date > ?3);",
+            "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_date > ?3);",
             params![&radio_id[..], pk.as_slice(), failed_at],
         )?;
         return Ok(newer_login);
     }
     if type_raw == ContactType::Chat.as_byte() {
-        let tel_rows = query_all(
+        return query_exists(
             conn,
-            "SELECT telemetry_entries_json FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND timestamp > ?2 AND telemetry_entries_json IS NOT NULL ORDER BY timestamp DESC LIMIT ?3;",
-            params![pk.as_slice(), failed_at, TELEMETRY_BATTERY_SCAN_LIMIT],
-            |r| Ok(r.get::<_, Option<String>>(0)?),
-        )?;
-        for json in tel_rows.into_iter().flatten() {
-            if let Ok(entries) = serde_json::from_str::<Vec<TelemetrySnapshotEntryDto>>(&json)
-                && telemetry_battery_millivolts(Some(&entries)).is_some()
-            {
-                return Ok(true);
-            }
-        }
+            "SELECT EXISTS(SELECT 1 FROM node_status_snapshots INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' AND timestamp > ?2);",
+            params![pk.as_slice(), failed_at],
+        );
     }
     Ok(false)
 }

@@ -380,7 +380,8 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
         2_100,
         UNIX + 10,
     );
-    env.secrets.insert(rpk, "pw");
+    env.secrets
+        .insert(mc1_app::SecretScope::RemoteAdmin, rpk, "pw");
 
     struct RetryRecorder {
         retried: AtomicBool,
@@ -495,6 +496,7 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
     env.obs.resume();
     let outcome = block_on(login_fut).expect("login succeeds after observer resumes");
     assert!(outcome.is_admin);
+    assert_eq!(outcome.scope, mc1_app::SecretScope::RemoteAdmin);
     order.lock().unwrap().push("op_resolved");
 
     let batches = env.obs.batches();
@@ -504,27 +506,36 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
                 && b.events.iter().any(|e| {
                     matches!(
                         e,
-                        PushEvent::RemoteSessionUpdated {
-                            session_id,
+                        PushEvent::RemoteAdminTargetUpdated {
+                            target_id,
                             is_connected: true,
                             ..
-                        } if *session_id == outcome.session_id
+                        } if *target_id == outcome.id
                     )
                 })
         }),
-        "DirtyScopes::ROOMS and RemoteSessionUpdated must already be delivered when OpFuture returns"
+        "DirtyScopes::ROOMS and RemoteAdminTargetUpdated must already be delivered when OpFuture returns"
     );
     assert_eq!(*order.lock().unwrap(), vec!["flood_retry", "op_resolved"]);
-    let sessions = env
+    let targets = env
         .rt
-        .fetch_remote_node_sessions(mc1_ffi::queries::FfiRemoteSessionQuery::ByRadio {
+        .fetch_remote_admin_targets(mc1_ffi::queries::FfiRemoteAdminTargetQuery::ByRadio {
             radio_id: radio.radio_id,
             connected_only: true,
         })
         .unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].session.id, outcome.session_id);
-    assert!(sessions[0].is_connected);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].target.id, outcome.id);
+    assert!(targets[0].is_connected);
+    assert!(
+        env.rt
+            .fetch_room_memberships(mc1_ffi::queries::FfiRoomMembershipQuery::ByRadio {
+                radio_id: radio.radio_id,
+                connected_only: false,
+            })
+            .unwrap()
+            .is_empty()
+    );
     env.rt.shutdown();
 }
 
@@ -1025,9 +1036,7 @@ fn build_test_backup(
                     path_nodes: None,
                     payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
                     radio_id: rid,
-                    reaction_sender_name: None,
                     reaction_summary: None,
-                    reaction_target_message_id: None,
                     region_scope: None,
                     region_scope_matches: vec![],
                     reply_to_id: None,

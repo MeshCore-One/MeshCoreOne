@@ -12,9 +12,11 @@ use mc1_store::RadioChannelSlotBinding;
 use mc1_store::backup::dto::{
     BlockedChannelSenderDto, BluetoothAddress, ChannelDto, ContactDto, DeviceDto,
     DiscoveredNodeDto, MessageDto, MessagePayloadKind, MessageRepeatDto, NodeStatusSnapshotDto,
-    ReactionDto, RemoteNodeSessionDto, RoomMessageDto, SavedTracePathDto,
+    ReactionDto, RemoteAdminTargetDto, RoomMembershipDto, RoomMessageDto, SavedTracePathDto,
+    SnapshotSampleKind,
 };
-use mc1_store::store::contacts::ContactAvatarRow;
+use mc1_store::store::contacts::{ContactAvatarRow, PrefixMatch};
+use mc1_store::store::diagnostics::NodeStatusSnapshotHistory;
 use mc1_store::store::message_search::{ConversationSearchHit, GlobalMessageSearchHit};
 use mc1_store::store::message_window::{
     CenteredMessageWindow, MessageCursorPage, MessagePageCursor, MessageWindow,
@@ -40,7 +42,7 @@ pub enum FfiConversationKey {
     },
     Room {
         radio_id: RadioId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
 }
 
@@ -67,10 +69,6 @@ pub enum FfiContactQuery {
         radio_id: RadioId,
         public_key: Vec<u8>,
     },
-    ByPublicKeyPrefix {
-        radio_id: RadioId,
-        public_key_prefix: Vec<u8>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -89,9 +87,28 @@ pub enum FfiChannelQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiRemoteSessionQuery {
+pub enum FfiRoomMembershipQuery {
     ById {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
+    },
+    ByRadio {
+        radio_id: RadioId,
+        connected_only: bool,
+    },
+    ByPublicKey {
+        radio_id: RadioId,
+        public_key: Vec<u8>,
+    },
+    ByPublicKeyPrefix {
+        radio_id: RadioId,
+        public_key_prefix: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRemoteAdminTargetQuery {
+    ById {
+        target_id: UuidBytes,
     },
     ByRadio {
         radio_id: RadioId,
@@ -126,15 +143,17 @@ pub enum FfiNodeSnapshotQuery {
     Latest {
         public_key: Vec<u8>,
     },
-    History {
-        public_key: Vec<u8>,
-        since_secs: Option<f64>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RemoteSessionView {
-    pub session: RemoteNodeSessionDto,
+pub struct RoomMembershipView {
+    pub membership: RoomMembershipDto,
+    pub is_connected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoteAdminTargetView {
+    pub target: RemoteAdminTargetDto,
     pub is_connected: bool,
 }
 
@@ -302,7 +321,7 @@ pub struct FfiLastMessagesEntry {
 pub struct FfiFailedSendConversationKeys {
     pub contact_ids: Vec<UuidBytes>,
     pub channel_ids: Vec<ChannelId>,
-    pub room_session_ids: Vec<UuidBytes>,
+    pub room_membership_ids: Vec<UuidBytes>,
     pub unseen_failed_dm_count: i64,
     pub newest_failed_dm_repeats_heard: i64,
     pub newest_failed_dm_contact_id: Option<UuidBytes>,
@@ -313,7 +332,7 @@ impl From<FailedSendConversationKeys> for FfiFailedSendConversationKeys {
         Self {
             contact_ids: k.contact_ids.into_iter().collect(),
             channel_ids: k.channel_ids.into_iter().map(ChannelId).collect(),
-            room_session_ids: k.room_session_ids.into_iter().collect(),
+            room_membership_ids: k.room_membership_ids.into_iter().collect(),
             unseen_failed_dm_count: k.unseen_failed_dm_count,
             newest_failed_dm_repeats_heard: k.newest_failed_dm_repeats_heard,
             newest_failed_dm_contact_id: k.newest_failed_dm_contact_id,
@@ -390,11 +409,16 @@ impl Mc1Runtime {
                     radio_id,
                     public_key,
                 } => s.fetch_contact_without_avatar_by_public_key(radio_id.0, &public_key)?,
-                FfiContactQuery::ByPublicKeyPrefix {
-                    radio_id,
-                    public_key_prefix,
-                } => s.fetch_contact_without_avatar_by_prefix(radio_id.0, &public_key_prefix)?,
             })
+        })
+    }
+    pub fn fetch_contact_by_prefix(
+        &self,
+        radio_id: RadioId,
+        public_key_prefix: Vec<u8>,
+    ) -> Result<PrefixMatch, FfiError> {
+        self.with_store(|s| {
+            Ok(s.fetch_contact_without_avatar_by_prefix(radio_id.0, &public_key_prefix)?)
         })
     }
     pub fn fetch_contact_ids(&self, radio_id: RadioId) -> Result<Vec<UuidBytes>, FfiError> {
@@ -594,50 +618,99 @@ impl Mc1Runtime {
     ) -> Result<bool, FfiError> {
         self.with_store(|s| Ok(s.reaction_exists(message_id, &sender_name, &emoji)?))
     }
-    pub fn fetch_remote_node_sessions(
+    pub fn fetch_room_memberships(
         &self,
-        query: FfiRemoteSessionQuery,
-    ) -> Result<Vec<RemoteSessionView>, FfiError> {
-        let conn = self.connected_sessions_snapshot();
+        query: FfiRoomMembershipQuery,
+    ) -> Result<Vec<RoomMembershipView>, FfiError> {
+        let conn = self.connected_room_memberships_snapshot();
         let rows = self.with_store(|s| {
             Ok(match query {
-                FfiRemoteSessionQuery::ById { session_id } => s
-                    .fetch_remote_node_session_by_id(session_id)?
+                FfiRoomMembershipQuery::ById { room_membership_id } => s
+                    .fetch_room_membership_by_id(room_membership_id)?
                     .into_iter()
                     .collect(),
-                FfiRemoteSessionQuery::ByPublicKey {
+                FfiRoomMembershipQuery::ByPublicKey {
                     radio_id,
                     public_key,
                 } => s
-                    .fetch_remote_node_session_by_public_key(radio_id.0, &public_key)?
+                    .fetch_room_membership_by_public_key(radio_id.0, &public_key)?
                     .into_iter()
                     .collect(),
-                FfiRemoteSessionQuery::ByPublicKeyPrefix {
+                FfiRoomMembershipQuery::ByPublicKeyPrefix {
                     radio_id,
                     public_key_prefix,
                 } => s
-                    .fetch_remote_node_session_by_prefix(radio_id.0, &public_key_prefix)?
+                    .fetch_room_membership_by_prefix(radio_id.0, &public_key_prefix)?
                     .into_iter()
                     .collect(),
-                FfiRemoteSessionQuery::ByRadio {
+                FfiRoomMembershipQuery::ByRadio {
                     radio_id,
                     connected_only: true,
-                } => s.fetch_remote_node_sessions_by_ids(
+                } => s.fetch_room_memberships_by_ids(
                     radio_id.0,
                     &conn.iter().copied().collect::<Vec<_>>(),
                 )?,
-                FfiRemoteSessionQuery::ByRadio {
+                FfiRoomMembershipQuery::ByRadio {
                     radio_id,
                     connected_only: false,
-                } => s.fetch_remote_node_sessions(radio_id.0)?,
+                } => s.fetch_room_memberships(radio_id.0)?,
             })
         })?;
         Ok(rows
             .into_iter()
-            .map(|session| {
-                let is_connected = conn.contains(&session.id);
-                RemoteSessionView {
-                    session,
+            .map(|membership| {
+                let is_connected = conn.contains(&membership.id);
+                RoomMembershipView {
+                    membership,
+                    is_connected,
+                }
+            })
+            .collect())
+    }
+    pub fn fetch_remote_admin_targets(
+        &self,
+        query: FfiRemoteAdminTargetQuery,
+    ) -> Result<Vec<RemoteAdminTargetView>, FfiError> {
+        let conn = self.connected_remote_admin_targets_snapshot();
+        let rows = self.with_store(|s| {
+            Ok(match query {
+                FfiRemoteAdminTargetQuery::ById { target_id } => s
+                    .fetch_remote_admin_target_by_id(target_id)?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteAdminTargetQuery::ByPublicKey {
+                    radio_id,
+                    public_key,
+                } => s
+                    .fetch_remote_admin_target_by_public_key(radio_id.0, &public_key)?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteAdminTargetQuery::ByPublicKeyPrefix {
+                    radio_id,
+                    public_key_prefix,
+                } => s
+                    .fetch_remote_admin_target_by_prefix(radio_id.0, &public_key_prefix)?
+                    .into_iter()
+                    .collect(),
+                FfiRemoteAdminTargetQuery::ByRadio {
+                    radio_id,
+                    connected_only: true,
+                } => s.fetch_remote_admin_targets_by_ids(
+                    radio_id.0,
+                    &conn.iter().copied().collect::<Vec<_>>(),
+                )?,
+                FfiRemoteAdminTargetQuery::ByRadio {
+                    radio_id,
+                    connected_only: false,
+                } => s.fetch_remote_admin_targets(radio_id.0)?,
+            })
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|target| {
+                let is_connected = conn.contains(&target.id);
+                RemoteAdminTargetView {
+                    target,
                     is_connected,
                 }
             })
@@ -652,14 +725,14 @@ impl Mc1Runtime {
     pub fn fetch_room_messages(
         &self,
         radio_id: RadioId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
         self.with_store(|s| {
             Ok(s.fetch_room_messages_for_radio(
                 radio_id.0,
-                session_id,
+                room_membership_id,
                 limit.map(|l| l as usize),
                 offset.map(|o| o as usize),
             )?)
@@ -668,13 +741,13 @@ impl Mc1Runtime {
     pub fn fetch_room_messages_newest(
         &self,
         radio_id: RadioId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         limit: u32,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
         self.with_store(|s| {
             Ok(s.fetch_room_messages_newest_first_for_radio(
                 radio_id.0,
-                session_id,
+                room_membership_id,
                 limit as usize,
             )?)
         })
@@ -682,14 +755,14 @@ impl Mc1Runtime {
     pub fn fetch_room_messages_before(
         &self,
         radio_id: RadioId,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         before: MessagePageCursor,
         limit: u32,
     ) -> Result<Vec<RoomMessageDto>, FfiError> {
         self.with_store(|s| {
             Ok(s.fetch_room_messages_before_for_radio(
                 radio_id.0,
-                session_id,
+                room_membership_id,
                 before.timestamp,
                 before.created_at,
                 before.id,
@@ -719,8 +792,15 @@ impl Mc1Runtime {
                 }
                 FfiConversationKey::Room {
                     radio_id,
-                    session_id,
-                } => s.search_room_messages(radio_id.0, session_id, &query, false, lim, flag)?,
+                    room_membership_id,
+                } => s.search_room_messages(
+                    radio_id.0,
+                    room_membership_id,
+                    &query,
+                    false,
+                    lim,
+                    flag,
+                )?,
             })
         })
     }
@@ -802,11 +882,23 @@ impl Mc1Runtime {
                     .fetch_latest_node_status_snapshot(&public_key)?
                     .into_iter()
                     .collect(),
-                FfiNodeSnapshotQuery::History {
-                    public_key,
-                    since_secs,
-                } => s.fetch_node_status_snapshots(&public_key, since_secs)?,
             })
+        })
+    }
+    pub fn fetch_node_status_snapshot_history(
+        &self,
+        node_public_key: Vec<u8>,
+        since_secs: Option<f64>,
+    ) -> Result<NodeStatusSnapshotHistory, FfiError> {
+        self.with_store(|s| Ok(s.fetch_node_status_snapshot_history(&node_public_key, since_secs)?))
+    }
+    pub fn fetch_latest_node_status_snapshot_by_kind(
+        &self,
+        node_public_key: Vec<u8>,
+        sample_kind: SnapshotSampleKind,
+    ) -> Result<Option<NodeStatusSnapshotDto>, FfiError> {
+        self.with_store(|s| {
+            Ok(s.fetch_latest_node_status_snapshot_by_kind(&node_public_key, sample_kind)?)
         })
     }
     pub fn fetch_latest_battery_snapshots(

@@ -1,14 +1,18 @@
 use crate::backup::dto::{
-    BluetoothAddress, BroadcastDeliveryStatus, ChannelDto, ChannelKind, DeviceDto,
-    DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus, NOTIFICATION_LEVEL_ALL,
-    PairingState, RadioEndpoint, ReactionDto, ReactionStatus, RemoteNodeSessionDto, RoomMessageDto,
-    RoomMessageStatus, WifiEndpoint, deserialize_message_dto_with_scope,
+    BackupManifest, BluetoothAddress, BroadcastDeliveryStatus, ChannelDto, ChannelKind, DeviceDto,
+    DmDeliveryStatus, LppSensorType, MessageDto, MessagePayloadKind, MessageStatus,
+    NOTIFICATION_LEVEL_ALL, NeighborSnapshotEntryDto, NodeStatusSnapshotDto, PairingState,
+    RadioEndpoint, ReactionDto, ReactionStatus, RemoteAdminTargetDto, RoomMembershipDto,
+    RoomMessageDto, RoomMessageStatus, RoomPostAuthor, SnapshotSampleKind,
+    TelemetrySnapshotEntryDto, WifiEndpoint, deserialize_message_dto_with_scope,
 };
-use crate::backup::serde_codecs::{base64_bytes, finite_ts, opt_finite_ts, uuid_str};
+use crate::backup::serde_codecs::{base64_bytes, finite_ts, opt_finite_ts, opt_uuid_str, uuid_str};
 use crate::codec::uuid_v4::UuidBytes;
+use crate::store::diagnostics::telemetry_battery_millivolts;
 use crate::store::messages::{
     MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, compute_searchable_text_override,
 };
+use crate::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, ROOM_PERMISSION_ADMIN};
 use mc1_codecs::media::{
     MessageTransport, classify_channel_datagram_for_transport, has_inline_media_text,
 };
@@ -18,6 +22,8 @@ use mc1_codecs::reactions::{
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireConnectionMethodV1V2 {
@@ -187,6 +193,91 @@ impl WireDeviceV1V2 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireManifestV1V2 {
+    pub blocked_channel_sender_count: u64,
+    pub channel_count: u64,
+    pub contact_count: u64,
+    pub device_count: u64,
+    #[serde(default)]
+    pub discovered_node_count: u64,
+    pub message_count: u64,
+    pub message_repeat_count: u64,
+    pub node_status_snapshot_count: u64,
+    pub reaction_count: u64,
+    pub remote_node_session_count: u64,
+    pub room_message_count: u64,
+    pub saved_trace_path_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StagedManifestWire {
+    V1V2 {
+        manifest: BackupManifest,
+        remote_node_session_count: u64,
+    },
+    V3(BackupManifest),
+}
+
+impl<'de> Deserialize<'de> for StagedManifestWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_v1_v2 = map.contains_key("remoteNodeSessionCount");
+        let has_v3 =
+            map.contains_key("roomMembershipCount") || map.contains_key("remoteAdminTargetCount");
+        if has_v1_v2 && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 manifest fields in backup",
+            ));
+        }
+        if has_v1_v2 {
+            let wire: WireManifestV1V2 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V1V2 {
+                manifest: BackupManifest {
+                    blocked_channel_sender_count: wire.blocked_channel_sender_count,
+                    channel_count: wire.channel_count,
+                    contact_count: wire.contact_count,
+                    device_count: wire.device_count,
+                    discovered_node_count: wire.discovered_node_count,
+                    message_count: wire.message_count,
+                    message_repeat_count: wire.message_repeat_count,
+                    node_status_snapshot_count: wire.node_status_snapshot_count,
+                    reaction_count: wire.reaction_count,
+                    remote_admin_target_count: 0,
+                    room_membership_count: 0,
+                    room_message_count: wire.room_message_count,
+                    saved_trace_path_count: wire.saved_trace_path_count,
+                },
+                remote_node_session_count: wire.remote_node_session_count,
+            })
+        } else {
+            let manifest: BackupManifest =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V3(manifest))
+        }
+    }
+}
+
+pub(crate) fn derive_room_admin_target_id(original_session_id: UuidBytes) -> UuidBytes {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mc1-room-admin-target-split-v1:");
+    hasher.update(original_session_id);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out[6] = (out[6] & 0x0F) | 0x50;
+    out[8] = (out[8] & 0x3F) | 0x80;
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpcastRemoteNodeSessionV1V2 {
+    pub room_membership: Option<RoomMembershipDto>,
+    pub remote_admin_target: Option<RemoteAdminTargetDto>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireRemoteNodeSessionV1V2 {
@@ -229,7 +320,7 @@ pub struct WireRemoteNodeSessionV1V2 {
 }
 
 impl WireRemoteNodeSessionV1V2 {
-    pub fn into_domain<E: serde::de::Error>(self) -> Result<RemoteNodeSessionDto, E> {
+    pub fn into_domain<E: serde::de::Error>(self) -> Result<UpcastRemoteNodeSessionV1V2, E> {
         let notification_level = self.notification_level.unwrap_or(NOTIFICATION_LEVEL_ALL);
         if notification_level > NOTIFICATION_LEVEL_ALL {
             return Err(E::custom("invalid NotificationLevel value"));
@@ -240,31 +331,59 @@ impl WireRemoteNodeSessionV1V2 {
         if self.permission_level > 2 {
             return Err(E::custom("invalid RoomPermissionLevel value"));
         }
-        Ok(RemoteNodeSessionDto {
-            has_unread_reminder: false,
-            id: self.id,
-            is_pinned: self
-                .is_pinned
-                .unwrap_or_else(|| self.is_favorite.unwrap_or(false)),
-            last_battery_millivolts: self.last_battery_millivolts,
-            last_connected_date: self.last_connected_date,
-            last_message_date: self.last_message_date,
-            last_noise_floor: self.last_noise_floor,
-            last_read_watermark: None,
-            last_rx_airtime_seconds: self.last_rx_airtime_seconds,
-            last_sync_timestamp: self.last_sync_timestamp,
-            last_uptime_seconds: self.last_uptime_seconds,
-            latitude: self.latitude,
-            longitude: self.longitude,
-            name: self.name,
-            neighbor_count: self.neighbor_count,
-            notification_level,
-            permission_level: self.permission_level,
-            public_key: self.public_key,
-            radio_id: self.radio_id,
-            role: self.role,
-            unread_count: self.unread_count,
-        })
+        let is_pinned = self
+            .is_pinned
+            .unwrap_or_else(|| self.is_favorite.unwrap_or(false));
+        if self.role == REMOTE_NODE_ROLE_ROOM_SERVER {
+            let room_membership = RoomMembershipDto {
+                has_unread_reminder: false,
+                id: self.id,
+                is_pinned,
+                last_connected_date: self.last_connected_date,
+                last_message_date: self.last_message_date,
+                last_read_watermark: None,
+                last_sync_timestamp: 0,
+                latitude: self.latitude,
+                longitude: self.longitude,
+                name: self.name.clone(),
+                notification_level,
+                permission_level: self.permission_level,
+                public_key: self.public_key.clone(),
+                radio_id: self.radio_id,
+                unread_count: self.unread_count,
+            };
+            let remote_admin_target =
+                (self.permission_level == ROOM_PERMISSION_ADMIN).then(|| RemoteAdminTargetDto {
+                    id: derive_room_admin_target_id(self.id),
+                    last_connected_date: self.last_connected_date,
+                    latitude: self.latitude,
+                    longitude: self.longitude,
+                    name: self.name,
+                    permission_level: self.permission_level,
+                    public_key: self.public_key,
+                    radio_id: self.radio_id,
+                    role: self.role,
+                });
+            Ok(UpcastRemoteNodeSessionV1V2 {
+                room_membership: Some(room_membership),
+                remote_admin_target,
+            })
+        } else {
+            Ok(UpcastRemoteNodeSessionV1V2 {
+                room_membership: None,
+                remote_admin_target: Some(RemoteAdminTargetDto {
+                    id: self.id,
+                    last_connected_date: self.last_connected_date,
+                    latitude: self.latitude,
+                    longitude: self.longitude,
+                    name: self.name,
+                    permission_level: self.permission_level,
+                    public_key: self.public_key,
+                    radio_id: self.radio_id,
+                    role: self.role,
+                }),
+            })
+        }
     }
 }
 
@@ -311,30 +430,16 @@ impl<'de> Deserialize<'de> for StagedDeviceWire {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StagedSessionWire {
-    pub(crate) dto: RemoteNodeSessionDto,
-    pub(crate) saw_legacy_fields: bool,
+pub(crate) struct StagedV1V2SessionWire {
+    pub(crate) upcast: UpcastRemoteNodeSessionV1V2,
 }
 
-impl<'de> Deserialize<'de> for StagedSessionWire {
+impl<'de> Deserialize<'de> for StagedV1V2SessionWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let map = Map::<String, Value>::deserialize(d)?;
-        let saw_legacy_fields = map.contains_key("isConnected") || map.contains_key("isFavorite");
-        if saw_legacy_fields {
-            let wire: WireRemoteNodeSessionV1V2 =
-                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-            Ok(Self {
-                dto: wire.into_domain::<D::Error>()?,
-                saw_legacy_fields: true,
-            })
-        } else {
-            let dto: RemoteNodeSessionDto =
-                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-            Ok(Self {
-                dto,
-                saw_legacy_fields: false,
-            })
-        }
+        let wire = WireRemoteNodeSessionV1V2::deserialize(d)?;
+        Ok(Self {
+            upcast: wire.into_domain::<D::Error>()?,
+        })
     }
 }
 
@@ -455,10 +560,15 @@ pub(crate) struct StagedMessageWire {
     pub(crate) dto: MessageDto,
     pub(crate) legacy_channel_index: Option<u8>,
     pub(crate) legacy_is_read: Option<bool>,
+    pub(crate) reaction_target_message_id: Option<UuidBytes>,
+    pub(crate) reaction_sender_name: Option<String>,
     pub(crate) saw_v1_v2: bool,
     pub(crate) saw_v3_message: bool,
     pub(crate) saw_explicit_has_wire_send_time: bool,
 }
+
+#[derive(Deserialize)]
+struct OptUuidField(#[serde(with = "opt_uuid_str")] Option<UuidBytes>);
 
 impl<'de> Deserialize<'de> for StagedMessageWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -466,6 +576,8 @@ impl<'de> Deserialize<'de> for StagedMessageWire {
         let has_legacy_ch = map.contains_key("channelIndex");
         let has_v3_ch = map.contains_key("channelID");
         let saw_explicit_has_wire_send_time = map.contains_key("hasWireSendTime");
+        let has_legacy_reaction_target = map.contains_key("reactionTargetMessageID");
+        let has_legacy_reaction_sender = map.contains_key("reactionSenderName");
         if has_legacy_ch && has_v3_ch {
             return Err(D::Error::custom(
                 "mixed v1/v2 channelIndex and v3 channelID in backup message",
@@ -478,6 +590,19 @@ impl<'de> Deserialize<'de> for StagedMessageWire {
         };
         let legacy_is_read = if let Some(raw_read) = map.remove("isRead") {
             serde_json::from_value::<Option<bool>>(raw_read).map_err(D::Error::custom)?
+        } else {
+            None
+        };
+        let reaction_target_message_id =
+            if let Some(raw_tid) = map.remove("reactionTargetMessageID") {
+                serde_json::from_value::<OptUuidField>(raw_tid)
+                    .map_err(D::Error::custom)?
+                    .0
+            } else {
+                None
+            };
+        let reaction_sender_name = if let Some(raw_sender) = map.remove("reactionSenderName") {
+            serde_json::from_value::<Option<String>>(raw_sender).map_err(D::Error::custom)?
         } else {
             None
         };
@@ -517,7 +642,13 @@ impl<'de> Deserialize<'de> for StagedMessageWire {
             dto,
             legacy_channel_index,
             legacy_is_read,
-            saw_v1_v2: has_legacy_ch || legacy_is_read.is_some() || saw_legacy_status,
+            reaction_target_message_id,
+            reaction_sender_name,
+            saw_v1_v2: has_legacy_ch
+                || legacy_is_read.is_some()
+                || saw_legacy_status
+                || has_legacy_reaction_target
+                || has_legacy_reaction_sender,
             saw_v3_message: has_v3_ch || saw_v3_status,
             saw_explicit_has_wire_send_time,
         })
@@ -531,27 +662,74 @@ pub(crate) struct StagedRoomMessageWire {
     pub(crate) saw_v3: bool,
 }
 
+#[derive(Deserialize)]
+struct Base64BytesField(#[serde(with = "base64_bytes")] Vec<u8>);
+
+pub fn upcast_legacy_room_post_author(is_from_self: bool, raw_prefix: &[u8]) -> RoomPostAuthor {
+    if is_from_self {
+        RoomPostAuthor::SelfLocal
+    } else if raw_prefix.len() >= 4 {
+        let prefix = [raw_prefix[0], raw_prefix[1], raw_prefix[2], raw_prefix[3]];
+        if prefix == [0; 4] {
+            RoomPostAuthor::Remote { prefix: None }
+        } else {
+            RoomPostAuthor::Remote {
+                prefix: Some(prefix),
+            }
+        }
+    } else {
+        RoomPostAuthor::Remote { prefix: None }
+    }
+}
+
 impl<'de> Deserialize<'de> for StagedRoomMessageWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut map = Map::<String, Value>::deserialize(d)?;
-        let has_legacy = map.contains_key("statusRawValue");
-        let has_v3 = map.contains_key("status");
+        let has_legacy = map.contains_key("statusRawValue")
+            || map.contains_key("sessionID")
+            || map.contains_key("isFromSelf")
+            || map.contains_key("authorKeyPrefix");
+        let has_v3 = map.contains_key("status")
+            || map.contains_key("roomMembershipID")
+            || map.contains_key("author");
         if has_legacy && has_v3 {
             return Err(D::Error::custom(
-                "mixed v1/v2 statusRawValue and v3 status in backup room message",
+                "mixed v1/v2 and v3 room message fields in backup",
             ));
         }
-        let (saw_v1_v2, saw_v3) = if let Some(raw_val) = map.remove("statusRawValue") {
-            let raw_status: i64 = serde_json::from_value(raw_val).map_err(D::Error::custom)?;
+        let (saw_v1_v2, saw_v3) = if has_legacy {
+            let session_id_val = map
+                .remove("sessionID")
+                .ok_or_else(|| D::Error::custom("missing sessionID in legacy room message"))?;
+            map.insert("roomMembershipID".to_owned(), session_id_val);
             let is_from_self = map
-                .get("isFromSelf")
-                .and_then(Value::as_bool)
+                .remove("isFromSelf")
+                .and_then(|v| v.as_bool())
                 .ok_or_else(|| D::Error::custom("missing or invalid isFromSelf"))?;
-            let upcast = RoomMessageStatus::from_legacy_i64(is_from_self, raw_status)
+            let raw_prefix_val = map.remove("authorKeyPrefix").ok_or_else(|| {
+                D::Error::custom("missing authorKeyPrefix in legacy room message")
+            })?;
+            let raw_prefix = serde_json::from_value::<Base64BytesField>(raw_prefix_val)
+                .map_err(D::Error::custom)?
+                .0;
+            let raw_status_val = map
+                .remove("statusRawValue")
+                .ok_or_else(|| D::Error::custom("missing statusRawValue in legacy room message"))?;
+            let raw_status: i64 =
+                serde_json::from_value(raw_status_val).map_err(D::Error::custom)?;
+            let upcast_status = RoomMessageStatus::from_legacy_i64(is_from_self, raw_status)
                 .ok_or_else(|| D::Error::custom("invalid RoomMessageStatus"))?;
             map.insert(
                 "status".to_owned(),
-                serde_json::to_value(upcast).map_err(D::Error::custom)?,
+                serde_json::to_value(upcast_status).map_err(D::Error::custom)?,
+            );
+            let author = upcast_legacy_room_post_author(is_from_self, &raw_prefix);
+            if author.is_self() {
+                map.remove("authorName");
+            }
+            map.insert(
+                "author".to_owned(),
+                serde_json::to_value(author).map_err(D::Error::custom)?,
             );
             (true, false)
         } else {
@@ -721,5 +899,344 @@ impl<'de> Deserialize<'de> for StagedReactionWire {
             legacy_channel_index,
             saw_v1_v2: has_legacy,
         })
+    }
+}
+
+pub fn parse_legacy_lpp_sensor_type(raw: &str) -> Option<(LppSensorType, bool)> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "digital input" | "digital_input" | "digitalinput" => {
+            Some((LppSensorType::DigitalInput, false))
+        }
+        "digital output" | "digital_output" | "digitaloutput" => {
+            Some((LppSensorType::DigitalOutput, false))
+        }
+        "analog input" | "analog_input" | "analoginput" => {
+            Some((LppSensorType::AnalogInput, false))
+        }
+        "analog output" | "analog_output" | "analogoutput" => {
+            Some((LppSensorType::AnalogOutput, false))
+        }
+        "sensor" | "generic sensor" | "generic_sensor" | "genericsensor" => {
+            Some((LppSensorType::GenericSensor, false))
+        }
+        "illuminance" => Some((LppSensorType::Illuminance, false)),
+        "presence" => Some((LppSensorType::Presence, false)),
+        "temperature" => Some((LppSensorType::Temperature, false)),
+        "temperature-mcu" | "mcu temperature" | "mcu_temperature" | "mcutemperature" => {
+            Some((LppSensorType::Temperature, true))
+        }
+        "humidity" => Some((LppSensorType::Humidity, false)),
+        "accelerometer" => Some((LppSensorType::Accelerometer, false)),
+        "pressure" | "barometer" => Some((LppSensorType::Barometer, false)),
+        "voltage" => Some((LppSensorType::Voltage, false)),
+        "current" => Some((LppSensorType::Current, false)),
+        "frequency" => Some((LppSensorType::Frequency, false)),
+        "percentage" => Some((LppSensorType::Percentage, false)),
+        "altitude" => Some((LppSensorType::Altitude, false)),
+        "load" => Some((LppSensorType::Load, false)),
+        "concentration" => Some((LppSensorType::Concentration, false)),
+        "power" => Some((LppSensorType::Power, false)),
+        "distance" => Some((LppSensorType::Distance, false)),
+        "energy" => Some((LppSensorType::Energy, false)),
+        "direction" => Some((LppSensorType::Direction, false)),
+        "time" | "unix time" | "unix_time" | "unixtime" => Some((LppSensorType::UnixTime, false)),
+        "gyrometer" => Some((LppSensorType::Gyrometer, false)),
+        "colour" | "color" => Some((LppSensorType::Colour, false)),
+        "gps" => Some((LppSensorType::Gps, false)),
+        "switch" | "switch value" | "switch_value" | "switchvalue" => {
+            Some((LppSensorType::SwitchValue, false))
+        }
+        "polyline" => Some((LppSensorType::Polyline, false)),
+        _ => None,
+    }
+}
+
+pub(crate) fn derive_split_snapshot_id(
+    original_id: UuidBytes,
+    kind: SnapshotSampleKind,
+) -> UuidBytes {
+    let mut hasher = Sha256::new();
+    hasher.update(b"mc1-snapshot-modality-split-v1:");
+    hasher.update(original_id);
+    hasher.update(kind.as_sql_str().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out[6] = (out[6] & 0x0F) | 0x50;
+    out[8] = (out[8] & 0x3F) | 0x80;
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireTelemetrySnapshotEntryV1V2 {
+    pub channel: i64,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    #[serde(with = "finite_ts")]
+    pub value: f64,
+}
+
+pub fn upcast_legacy_telemetry_entries(
+    entries: &[WireTelemetrySnapshotEntryV1V2],
+) -> Vec<TelemetrySnapshotEntryDto> {
+    let mut temp_count_by_channel: HashMap<i64, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some((sensor_type, explicit_mcu)) = parse_legacy_lpp_sensor_type(&entry.entry_type)
+        else {
+            continue;
+        };
+        let is_mcu_temperature = if sensor_type == LppSensorType::Temperature {
+            let count = temp_count_by_channel.entry(entry.channel).or_insert(0);
+            let is_mcu = explicit_mcu || *count > 0;
+            *count += 1;
+            is_mcu
+        } else {
+            false
+        };
+        out.push(TelemetrySnapshotEntryDto {
+            channel: entry.channel,
+            sensor_type,
+            is_mcu_temperature,
+            value: entry.value,
+        });
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireNodeStatusSnapshotV1V2 {
+    #[serde(default, with = "opt_finite_ts")]
+    pub altitude: Option<f64>,
+    #[serde(default)]
+    pub battery_millivolts: Option<u16>,
+    #[serde(default)]
+    pub direct_duplicates: Option<u32>,
+    #[serde(default)]
+    pub flood_duplicates: Option<u32>,
+    #[serde(with = "uuid_str")]
+    pub id: UuidBytes,
+    #[serde(rename = "lastRSSI", default)]
+    pub last_rssi: Option<i16>,
+    #[serde(rename = "lastSNR", default, with = "opt_finite_ts")]
+    pub last_snr: Option<f64>,
+    #[serde(default, with = "opt_finite_ts")]
+    pub latitude: Option<f64>,
+    #[serde(default, with = "opt_finite_ts")]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub neighbor_snapshots: Option<Vec<NeighborSnapshotEntryDto>>,
+    #[serde(with = "base64_bytes")]
+    pub node_public_key: Vec<u8>,
+    #[serde(default)]
+    pub noise_floor: Option<i16>,
+    #[serde(default)]
+    pub packets_received: Option<u32>,
+    #[serde(default)]
+    pub packets_sent: Option<u32>,
+    #[serde(default)]
+    pub post_push_count: Option<u16>,
+    #[serde(default)]
+    pub posted_count: Option<u16>,
+    #[serde(default)]
+    pub receive_errors: Option<u32>,
+    #[serde(default)]
+    pub received_direct: Option<u32>,
+    #[serde(default)]
+    pub received_flood: Option<u32>,
+    #[serde(default)]
+    pub rx_airtime_seconds: Option<u32>,
+    #[serde(rename = "selfRadioID", default, with = "opt_uuid_str")]
+    pub self_radio_id: Option<UuidBytes>,
+    #[serde(default)]
+    pub sent_direct: Option<u32>,
+    #[serde(default)]
+    pub sent_flood: Option<u32>,
+    #[serde(default)]
+    pub telemetry_entries: Option<Vec<WireTelemetrySnapshotEntryV1V2>>,
+    #[serde(with = "finite_ts")]
+    pub timestamp: f64,
+    #[serde(default)]
+    pub uptime_seconds: Option<u32>,
+}
+
+impl WireNodeStatusSnapshotV1V2 {
+    fn has_status_fields(&self) -> bool {
+        self.battery_millivolts.is_some()
+            || self.last_snr.is_some()
+            || self.last_rssi.is_some()
+            || self.noise_floor.is_some()
+            || self.uptime_seconds.is_some()
+            || self.rx_airtime_seconds.is_some()
+            || self.packets_sent.is_some()
+            || self.packets_received.is_some()
+            || self.receive_errors.is_some()
+            || self.sent_direct.is_some()
+            || self.sent_flood.is_some()
+            || self.received_direct.is_some()
+            || self.received_flood.is_some()
+            || self.direct_duplicates.is_some()
+            || self.flood_duplicates.is_some()
+            || self.posted_count.is_some()
+            || self.post_push_count.is_some()
+    }
+
+    pub fn into_modality_snapshots(self) -> Vec<NodeStatusSnapshotDto> {
+        let mut rows = Vec::new();
+        let mut used_primary = false;
+        let orig_id = self.id;
+        let ts = self.timestamp;
+        let pk = self.node_public_key.clone();
+        let self_rid = self.self_radio_id;
+        let mut alloc_id = |kind: SnapshotSampleKind| {
+            if !used_primary {
+                used_primary = true;
+                orig_id
+            } else {
+                derive_split_snapshot_id(orig_id, kind)
+            }
+        };
+
+        if self.has_status_fields() {
+            rows.push(NodeStatusSnapshotDto {
+                id: alloc_id(SnapshotSampleKind::Status),
+                timestamp: ts,
+                node_public_key: pk.clone(),
+                self_radio_id: self_rid,
+                sample_kind: SnapshotSampleKind::Status,
+                battery_millivolts: self.battery_millivolts,
+                last_snr: self.last_snr,
+                last_rssi: self.last_rssi,
+                noise_floor: self.noise_floor,
+                uptime_seconds: self.uptime_seconds,
+                rx_airtime_seconds: self.rx_airtime_seconds,
+                packets_sent: self.packets_sent,
+                packets_received: self.packets_received,
+                receive_errors: self.receive_errors,
+                sent_direct: self.sent_direct,
+                sent_flood: self.sent_flood,
+                received_direct: self.received_direct,
+                received_flood: self.received_flood,
+                direct_duplicates: self.direct_duplicates,
+                flood_duplicates: self.flood_duplicates,
+                posted_count: self.posted_count,
+                post_push_count: self.post_push_count,
+                ..Default::default()
+            });
+        }
+
+        if let Some(raw_telemetry) = self.telemetry_entries {
+            let was_empty = raw_telemetry.is_empty();
+            let entries = upcast_legacy_telemetry_entries(&raw_telemetry);
+            if was_empty || !entries.is_empty() {
+                let battery_millivolts = telemetry_battery_millivolts(Some(&entries));
+                rows.push(NodeStatusSnapshotDto {
+                    id: alloc_id(SnapshotSampleKind::Telemetry),
+                    timestamp: ts,
+                    node_public_key: pk.clone(),
+                    self_radio_id: self_rid,
+                    sample_kind: SnapshotSampleKind::Telemetry,
+                    battery_millivolts,
+                    telemetry_entries: Some(entries),
+                    ..Default::default()
+                });
+            }
+        }
+
+        if let Some(neighbors) = self.neighbor_snapshots {
+            rows.push(NodeStatusSnapshotDto {
+                id: alloc_id(SnapshotSampleKind::Neighbors),
+                timestamp: ts,
+                node_public_key: pk.clone(),
+                self_radio_id: self_rid,
+                sample_kind: SnapshotSampleKind::Neighbors,
+                neighbor_snapshots: Some(neighbors),
+                ..Default::default()
+            });
+        }
+
+        if self.latitude.is_some() || self.longitude.is_some() || self.altitude.is_some() {
+            rows.push(NodeStatusSnapshotDto {
+                id: alloc_id(SnapshotSampleKind::LocationFix),
+                timestamp: ts,
+                node_public_key: pk.clone(),
+                self_radio_id: self_rid,
+                sample_kind: SnapshotSampleKind::LocationFix,
+                latitude: self.latitude,
+                longitude: self.longitude,
+                altitude: self.altitude,
+                ..Default::default()
+            });
+        }
+
+        if rows.is_empty() {
+            rows.push(NodeStatusSnapshotDto {
+                id: orig_id,
+                timestamp: ts,
+                node_public_key: pk,
+                self_radio_id: self_rid,
+                sample_kind: SnapshotSampleKind::Status,
+                ..Default::default()
+            });
+        }
+
+        rows
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StagedNodeStatusSnapshotWire {
+    pub(crate) rows: Vec<NodeStatusSnapshotDto>,
+    pub(crate) saw_v1_v2: bool,
+    pub(crate) saw_v3: bool,
+}
+
+impl<'de> Deserialize<'de> for StagedNodeStatusSnapshotWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_sample_kind = map.contains_key("sampleKind");
+        let (saw_legacy_tel_key, saw_v3_tel_key) = match map.get("telemetryEntries") {
+            Some(Value::Array(items)) => (
+                items
+                    .iter()
+                    .any(|v| v.as_object().is_some_and(|o| o.contains_key("type"))),
+                items.iter().any(|v| {
+                    v.as_object().is_some_and(|o| {
+                        o.contains_key("sensorType") || o.contains_key("isMcuTemperature")
+                    })
+                }),
+            ),
+            _ => (false, false),
+        };
+        if (has_sample_kind && saw_legacy_tel_key) || (!has_sample_kind && saw_v3_tel_key) {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 fields in backup node status snapshot",
+            ));
+        }
+        if has_sample_kind {
+            let mut dto: NodeStatusSnapshotDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            if dto.sample_kind == SnapshotSampleKind::Telemetry && dto.battery_millivolts.is_none()
+            {
+                dto.battery_millivolts =
+                    telemetry_battery_millivolts(dto.telemetry_entries.as_deref());
+            }
+            Ok(Self {
+                rows: vec![dto],
+                saw_v1_v2: false,
+                saw_v3: true,
+            })
+        } else {
+            let legacy: WireNodeStatusSnapshotV1V2 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self {
+                rows: legacy.into_modality_snapshots(),
+                saw_v1_v2: true,
+                saw_v3: false,
+            })
+        }
     }
 }

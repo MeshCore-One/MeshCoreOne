@@ -257,7 +257,7 @@ fn inbound_text_rules_suppress_channel_datagram_and_room_without_leaking() {
     assert!(
         rm.contains(&EngineEffect::Push(
             mc1_app::PushEvent::RoomConnectionRecovered {
-                session_id: fx.room_id
+                room_membership_id: fx.room_id
             }
         )) && rm.contains(&EngineEffect::Dirty(mc1_app::DirtyScopes::SETTINGS))
     );
@@ -276,10 +276,10 @@ fn inbound_text_rules_suppress_channel_datagram_and_room_without_leaking() {
     );
     let r = fx
         .store
-        .fetch_remote_node_session_by_id(fx.room_id)
+        .fetch_room_membership_by_id(fx.room_id)
         .unwrap()
         .unwrap();
-    assert!(fx.engine.is_session_connected(fx.room_id) && r.unread_count == 0);
+    assert!(fx.engine.is_room_membership_connected(fx.room_id) && r.unread_count == 0);
 }
 
 #[test]

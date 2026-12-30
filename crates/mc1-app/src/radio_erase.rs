@@ -2,7 +2,7 @@ use crate::engine::{AppEngine, ConnectionLifecycle};
 use crate::error::{AppEngineError, AppRes, CmdOut, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::types::{DirtyScopes, EngineClock, EngineEffect, PairingOutcome};
-use mc1_codecs::{PublicKey, RadioId};
+use mc1_codecs::RadioId;
 use mc1_store::mc1_log;
 use meshcore::Command;
 use std::collections::VecDeque;
@@ -198,11 +198,8 @@ impl AppEngine {
                     self.teardown_active_connection(true, false, fx)?;
                 }
                 self.disconnect_all_sessions_for_radio(radio_id)?;
-                for pk in self.store.complete_radio_erase(radio_id.0)? {
-                    if let Ok(pk_bytes) = <[u8; 32]>::try_from(pk.as_slice()) {
-                        self.delete_secret(PublicKey(pk_bytes));
-                    }
-                }
+                let orphans = self.store.complete_radio_erase(radio_id.0)?;
+                self.delete_orphaned_secrets(&orphans);
                 self.watchlist_firmware_checked
                     .retain(|(rid, _), _| *rid != radio_id);
                 self.swept_blocked_names.remove(&radio_id);

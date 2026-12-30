@@ -5,16 +5,53 @@ use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
 use crate::secret_store::RemoteOpId;
 use crate::settings::{LocalRadioOp, scaled_latitude_e6, scaled_longitude_e6};
-use crate::types::{DirtyScopes, EngineClock, EngineEffect};
+use crate::types::{DirtyScopes, EngineClock, EngineEffect, FieldPatch};
 use crate::watchlist::is_watchlist_eligible;
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::StorageError;
 use mc1_store::backup::dto::ContactDto;
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::store::BlockTransition;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
-use mc1_store::store::{BlockTransition, ContactNicknameUpdate};
 use meshcore::{Command, ContactFlags, ContactType, FLOOD_PATH_LEN_SENTINEL, MeshContact};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContactOcvConfig {
+    pub preset: Option<String>,
+    pub custom_array: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContactLocalFieldsUpdate {
+    pub nickname: FieldPatch<String>,
+    pub is_blocked: Option<bool>,
+    pub is_favorite: Option<bool>,
+    pub clear_remote_cli: bool,
+    pub is_pinned: Option<bool>,
+    pub is_muted: Option<bool>,
+    pub ocv: FieldPatch<ContactOcvConfig>,
+}
+
+impl ContactLocalFieldsUpdate {
+    pub fn as_store_patch(&self) -> ContactLocalFieldsPatch<'_> {
+        let ocv = match &self.ocv {
+            FieldPatch::Unchanged => None,
+            FieldPatch::Clear => Some((None, None)),
+            FieldPatch::Set(cfg) => Some((cfg.preset.as_deref(), cfg.custom_array.as_deref())),
+        };
+        ContactLocalFieldsPatch {
+            nickname: self.nickname.clone().into(),
+            is_blocked: self.is_blocked,
+            is_favorite: self.is_favorite,
+            clear_remote_cli: self.clear_remote_cli,
+            is_pinned: self.is_pinned,
+            is_muted: self.is_muted,
+            ocv,
+        }
+    }
+}
 
 pub(crate) fn contact_dto_to_mesh_contact(
     dto: &ContactDto,
@@ -410,16 +447,15 @@ impl AppEngine {
         is_blocked: bool,
         fx: &mut Fx,
     ) -> Result<Result<(), OpError>, AppEngineError> {
-        let patch = ContactLocalFieldsPatch {
-            nickname: ContactNicknameUpdate::Unchanged,
+        let update = ContactLocalFieldsUpdate {
             is_blocked: Some(is_blocked),
-            is_favorite: None,
             clear_remote_cli: is_blocked,
-            is_pinned: None,
-            is_muted: None,
-            ocv: None,
+            ..Default::default()
         };
-        match self.store.update_contact_local_fields(contact_id, patch) {
+        match self
+            .store
+            .update_contact_local_fields(contact_id, update.as_store_patch())
+        {
             Ok(commit) => {
                 if commit.block_transition != BlockTransition::None {
                     self.load_and_sweep_blocked_names(radio_id)?;
@@ -455,11 +491,8 @@ impl AppEngine {
             self.load_and_sweep_blocked_names(radio_id)?;
         }
         self.cancel_watchlist_for_contacts_into(radio_id, &[cid], cx)?;
-        for sess in self.store.fetch_remote_node_sessions(radio_id.0)? {
-            if sess.public_key.as_slice() == public_key.0.as_slice() {
-                self.remove_remote_node_session_internal(sess.id, cx)?;
-            }
-        }
+        let keys = BTreeSet::from([public_key.0.to_vec()]);
+        self.remove_remote_records_for_public_keys(radio_id, &keys, cx)?;
         let rx_keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
         if let Some(a) = self.active.as_mut() {
             a.rx_log

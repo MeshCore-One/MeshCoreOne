@@ -158,6 +158,24 @@ fn upsert_contact_from_frame_tx(
     Ok((id, id == new_id))
 }
 
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PrefixMatch {
+    None,
+    Unique(ContactDto),
+    Ambiguous,
+}
+
+impl PrefixMatch {
+    pub fn into_unique(self) -> Option<ContactDto> {
+        match self {
+            Self::Unique(contact) => Some(contact),
+            Self::None | Self::Ambiguous => None,
+        }
+    }
+}
+
 impl SqliteStore {
     pub fn fetch_contact_without_avatar_by_id(
         &self,
@@ -225,27 +243,42 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
         prefix: &[u8],
-    ) -> Result<Option<ContactDto>, StorageError> {
+    ) -> Result<PrefixMatch, StorageError> {
         if prefix.is_empty() {
-            return Ok(None);
+            return Ok(PrefixMatch::None);
         }
-        let candidates = match blob_prefix_upper_bound(prefix) {
-            Some(ref hi) => query_contacts_meta_list(
-                self,
-                "c.radio_id = ?1 AND c.public_key >= ?2 AND c.public_key < ?3",
-                "c.public_key ASC",
-                params![&radio_id[..], prefix, hi.as_slice()],
-            )?,
-            None => query_contacts_meta_list(
-                self,
-                "c.radio_id = ?1 AND c.public_key >= ?2",
-                "c.public_key ASC",
-                params![&radio_id[..], prefix],
-            )?,
-        };
-        Ok(candidates
-            .into_iter()
-            .find(|c| c.public_key.starts_with(prefix)))
+        let sql_hi = format!(
+            "SELECT {CONTACT_SELECT_COLS_JOIN} FROM {CONTACT_JOIN_FROM} WHERE c.radio_id = ?1 AND c.public_key >= ?2 AND c.public_key < ?3 ORDER BY c.public_key ASC LIMIT 2;"
+        );
+        let sql_open = format!(
+            "SELECT {CONTACT_SELECT_COLS_JOIN} FROM {CONTACT_JOIN_FROM} WHERE c.radio_id = ?1 AND c.public_key >= ?2 ORDER BY c.public_key ASC LIMIT 2;"
+        );
+        let matches = self.with_read(|conn| {
+            let candidates = match blob_prefix_upper_bound(prefix) {
+                Some(ref hi) => query_all(
+                    conn,
+                    &sql_hi,
+                    params![&radio_id[..], prefix, hi.as_slice()],
+                    map_contact_with_meta_row,
+                )?,
+                None => query_all(
+                    conn,
+                    &sql_open,
+                    params![&radio_id[..], prefix],
+                    map_contact_with_meta_row,
+                )?,
+            };
+            Ok(candidates
+                .into_iter()
+                .filter(|c| c.public_key.starts_with(prefix))
+                .collect::<Vec<_>>())
+        })?;
+        let mut iter = matches.into_iter();
+        match (iter.next(), iter.next()) {
+            (None, _) => Ok(PrefixMatch::None),
+            (Some(contact), None) => Ok(PrefixMatch::Unique(contact)),
+            (Some(_), Some(_)) => Ok(PrefixMatch::Ambiguous),
+        }
     }
 
     pub fn fetch_contact_ids(&self, radio_id: UuidBytes) -> Result<Vec<UuidBytes>, StorageError> {

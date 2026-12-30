@@ -6,13 +6,13 @@ use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::remote_admin::{lpp_points_to_snapshot_entries, status_to_metrics};
 use crate::remote_login::{LoginDriverStep, LoginExchangeDriver, LoginExchangeFailure};
 use crate::remote_parsers::{resolve_permission_level, validate_remote_password_length};
-use crate::secret_store::SecretStoreError;
+use crate::secret_store::{SecretScope, SecretStoreError};
 use crate::types::{EngineClock, EngineEffect, SecretString};
 use mc1_codecs::{PublicKey, RadioId};
-use mc1_store::backup::dto::ContactDto;
+use mc1_store::backup::dto::{ContactDto, LppSensorType};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::rooms::{
-    REMOTE_NODE_ROLE_REPEATER, ROOM_PERMISSION_ADMIN, RoomSessionPresentation,
+    REMOTE_NODE_ROLE_REPEATER, ROOM_PERMISSION_ADMIN, RemoteAdminTargetPresentation,
 };
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 pub use mc1_store::store::{WatchlistFailureEntry, WatchlistFailureKind};
@@ -195,7 +195,7 @@ pub(crate) struct WatchlistRun {
     pub(crate) cid: UuidBytes,
     pub(crate) pk: PublicKey,
     pub(crate) fw_ver: Option<String>,
-    pub(crate) session_id: Option<UuidBytes>,
+    pub(crate) target_id: Option<UuidBytes>,
     pub(crate) did_login: bool,
     pub(crate) login_fw: Option<u8>,
 }
@@ -348,7 +348,7 @@ impl AppEngine {
                 cid: q.contact_id,
                 pk: q.public_key,
                 fw_ver: live.my_node_firmware_version,
-                session_id: None,
+                target_id: None,
                 did_login: false,
                 login_fw: None,
             });
@@ -357,12 +357,12 @@ impl AppEngine {
             }
             let existing = self
                 .store
-                .fetch_remote_node_session_by_public_key(run.progress.radio_id.0, &run.pk.0)?
-                .filter(|s| s.role == REMOTE_NODE_ROLE_REPEATER && s.last_connected_date.is_some());
-            if let Some(s) = existing {
+                .fetch_remote_admin_target_by_public_key(run.progress.radio_id.0, &run.pk.0)?
+                .filter(|t| t.role == REMOTE_NODE_ROLE_REPEATER && t.last_connected_date.is_some());
+            if let Some(t) = existing {
                 let acl_persistence =
-                    RepeaterAclPersistence::for_session_permission(s.permission_level);
-                run.session_id = Some(s.id);
+                    RepeaterAclPersistence::for_session_permission(t.permission_level);
+                run.target_id = Some(t.id);
                 if acl_persistence.probe_existing_session_first() {
                     return self.start_wl_mesh(run, Ph::CheckingStatus, cx);
                 }
@@ -441,12 +441,12 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let (rid, cid, pk) = (run.progress.radio_id, run.cid, run.pk);
-        if run.session_id.is_none() {
+        if run.target_id.is_none() {
             let live = self.store.fetch_contact_without_avatar_by_id(cid)?;
             let (name, latitude, longitude) = live.map_or((String::new(), 0.0, 0.0), |c| {
                 (c.name, c.latitude, c.longitude)
             });
-            let pres = RoomSessionPresentation {
+            let pres = RemoteAdminTargetPresentation {
                 radio_id: rid.0,
                 public_key: pk.0.to_vec(),
                 name,
@@ -454,9 +454,9 @@ impl AppEngine {
                 latitude,
                 longitude,
             };
-            run.session_id = Some(self.store.reuse_or_create_remote_node_session(&pres)?.id);
+            run.target_id = Some(self.store.reuse_or_create_remote_admin_target(&pres)?.id);
         }
-        let secret = match self.secret_store.load_secret(pk) {
+        let secret = match self.secret_store.load_secret(SecretScope::RemoteAdmin, pk) {
             Ok(Some(s)) => s,
             Ok(None) => SecretString::new(""),
             Err(SecretStoreError::DeviceLocked) => {
@@ -528,13 +528,13 @@ impl AppEngine {
                     info.is_admin(),
                     info.permissions,
                 );
-                if let Some(sid) = run.session_id {
+                if let Some(tid) = run.target_id {
                     let ts = Some(f64::from(cx.clock.unix.0));
-                    self.store.update_remote_node_session_login(sid, perm, ts)?;
-                    self.mark_session_connected(sid);
+                    self.store.update_remote_admin_target_login(tid, perm, ts)?;
+                    self.mark_remote_admin_target_connected(tid);
                     cx.fx.push(EngineEffect::Push(
-                        crate::types::PushEvent::RemoteSessionUpdated {
-                            session_id: sid,
+                        crate::types::PushEvent::RemoteAdminTargetUpdated {
+                            target_id: tid,
                             is_connected: true,
                             permission_level: perm,
                         },
@@ -647,7 +647,8 @@ impl AppEngine {
                     let (entries, loc) =
                         lpp_points_to_snapshot_entries(&decode_lpp(&resp.raw_data));
                     let has_batt = entries.iter().any(|e| {
-                        e.channel == WATCHLIST_SELF_TELEMETRY_CHANNEL && e.entry_type == "Voltage"
+                        e.channel == WATCHLIST_SELF_TELEMETRY_CHANNEL
+                            && e.sensor_type == LppSensorType::Voltage
                     });
                     let has_data = !entries.is_empty() || loc.is_some();
                     if has_data {
@@ -863,14 +864,14 @@ impl AppEngine {
         }
     }
 
-    pub(crate) fn on_watchlist_session_removed(
+    pub(crate) fn on_watchlist_target_removed(
         &mut self,
-        sid: UuidBytes,
+        tid: UuidBytes,
         target_pk: Option<PublicKey>,
         cx: &mut Cx,
     ) -> AppRes {
         let hit = self.active.as_ref().is_some_and(|a| {
-            matches!(&a.watchlist, WatchlistRunState::Running(r, _) if r.session_id == Some(sid) || target_pk.is_some_and(|pk| r.pk == pk))
+            matches!(&a.watchlist, WatchlistRunState::Running(r, _) if r.target_id == Some(tid) || target_pk.is_some_and(|pk| r.pk == pk))
         });
         if hit && let Some(run) = self.cancel_active_watchlist_state(cx.clock, cx.sq) {
             self.finish_wl(run.progress, run.cid, Out::Cancelled, cx)?;

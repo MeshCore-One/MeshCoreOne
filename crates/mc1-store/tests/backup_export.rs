@@ -243,12 +243,12 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
             tx.execute("INSERT INTO message_repeats (id, message_id, received_at, path_nodes, path_length) VALUES (?1,?2,12.0,X'AA',1)", params![&id_b(9)[..], &id_b(7)[..]])?;
             tx.execute("INSERT INTO reactions (id, message_id, emoji, sender_name, message_hash, raw_text, received_at, radio_id) VALUES (?1,?2,'👍','Alice','deadbeef','👍',13.0,?3)", params![&id_b(11)[..], &id_b(7)[..], &rid[..]])?;
             tx.execute(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude,
-                 permission_level_raw_value, unread_count, neighbor_count, last_sync_timestamp)
-                 VALUES (?1,?2,?3,'RoomA',3,0.0,0.0,1,0,0,0)",
+                "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude,
+                 permission_level_raw_value, unread_count)
+                 VALUES (?1,?2,?3,'RoomA',0.0,0.0,1,0)",
                 params![&id_b(12)[..], &rid[..], &[13u8; 32][..]],
             )?;
-            tx.execute("INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, text, timestamp, created_at, is_from_self, deduplication_key, status) VALUES (3,?1,?2,X'01020304','valid',500,5.0,0,'rk-1','received'), (4,?3,?4,X'01020304','orphan',501,6.0,0,'rk-2','received')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
+            tx.execute("INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, text, timestamp, created_at, deduplication_key, status) VALUES (3,?1,?2,'remote',X'01020304','valid',500,5.0,'rk-1','received'), (4,?3,?4,'remote',X'01020304','orphan',501,6.0,'rk-2','received')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
             tx.execute("INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,'T1',X'0102',1,1.0)", params![&id_b(16)[..], &rid[..]])?;
             tx.execute("INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1,?2,2.0,1,40,?3)", params![&id_b(17)[..], &id_b(16)[..], &b"[1.5,-2.0]"[..]])?;
             tx.execute("INSERT INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1,'Spam',?2,3.0)", params![&id_b(18)[..], &rid[..]])?;
@@ -792,7 +792,7 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
     ];
 
     let cancel = AtomicBool::new(false);
-    let tables: [(&str, &str, bool); 15] = [
+    let tables: [(&str, &str, bool); 16] = [
         ("contacts", "SELECT * FROM contacts ORDER BY id", false),
         (
             "contact_avatars",
@@ -812,8 +812,13 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
         ),
         ("reactions", "SELECT * FROM reactions ORDER BY id", false),
         (
-            "remote_node_sessions",
-            "SELECT * FROM remote_node_sessions ORDER BY id",
+            "room_memberships",
+            "SELECT * FROM room_memberships ORDER BY id",
+            false,
+        ),
+        (
+            "remote_admin_targets",
+            "SELECT * FROM remote_admin_targets ORDER BY id",
             false,
         ),
         (
@@ -973,7 +978,7 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
 
 #[test]
 fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override_json_decodes() {
-    use mc1_store::backup::dto::{ChannelDto, ContactDto, RemoteNodeSessionDto};
+    use mc1_store::backup::dto::{ChannelDto, ContactDto, RoomMembershipDto};
 
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
@@ -1010,11 +1015,16 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
                 params![&chid[..], &rid[..], &[0x22u8; 16][..]],
             )?;
             tx.execute(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value,
+                "INSERT INTO room_memberships (id, radio_id, public_key, name,
                  latitude, longitude, permission_level_raw_value, unread_count, notification_level,
-                 is_pinned, neighbor_count, last_sync_timestamp)
-                 VALUES (?1,?2,?3,'Lobby',3,0,0,2,0,2,1,0,100);",
+                 is_pinned)
+                 VALUES (?1,?2,?3,'Lobby',0,0,2,0,2,1);",
                 params![&sid[..], &rid[..], &spk],
+            )?;
+            tx.execute(
+                "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+                 VALUES (?1, 100);",
+                params![&sid[..]],
             )?;
             Ok(())
         })
@@ -1024,8 +1034,9 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     assert!(contact.has_avatar);
     assert_eq!(contact.avatar_updated_at, Some(1_750_000_123.5));
 
-    let session = store.fetch_remote_node_session_by_id(sid).unwrap().unwrap();
+    let session = store.fetch_room_membership_by_id(sid).unwrap().unwrap();
     assert_eq!(session.name, "Lobby");
+    assert_eq!(session.last_sync_timestamp, 100);
 
     let mut deflated = Vec::new();
     export_backup(&store, &mut deflated, &meta(None), &cancel).unwrap();
@@ -1044,9 +1055,10 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     let ch_obj = root["channels"][0].as_object().unwrap();
     assert!(!ch_obj.contains_key("textRulesOverride"));
 
-    let s_obj = root["remoteNodeSessions"][0].as_object().unwrap();
+    let s_obj = root["roomMemberships"][0].as_object().unwrap();
     assert!(!s_obj.contains_key("textRulesOverride"));
     assert!(!s_obj.contains_key("isConnected"));
+    assert!(!s_obj.contains_key("lastSyncTimestamp"));
 
     let direct_session_json = serde_json::to_value(&session).unwrap();
     assert!(
@@ -1054,6 +1066,12 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
             .as_object()
             .unwrap()
             .contains_key("isConnected")
+    );
+    assert!(
+        !direct_session_json
+            .as_object()
+            .unwrap()
+            .contains_key("lastSyncTimestamp")
     );
 
     let mut injected_contact = root["contacts"][0].clone();
@@ -1072,16 +1090,17 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     let decoded_channel: ChannelDto = serde_json::from_value(injected_channel.clone()).unwrap();
     assert_eq!(decoded_channel.name, "Public");
 
-    let mut injected_session = root["remoteNodeSessions"][0].clone();
+    let mut injected_session = root["roomMemberships"][0].clone();
     injected_session["textRulesOverride"] = serde_json::json!("on");
     injected_session["text_rules_override"] = serde_json::json!("off");
-    let decoded_session: RemoteNodeSessionDto =
+    let decoded_session: RoomMembershipDto =
         serde_json::from_value(injected_session.clone()).unwrap();
     assert_eq!(decoded_session.name, "Lobby");
+    assert_eq!(decoded_session.last_sync_timestamp, 0);
 
     root["contacts"][0] = injected_contact;
     root["channels"][0] = injected_channel;
-    root["remoteNodeSessions"][0] = injected_session;
+    root["roomMemberships"][0] = injected_session;
     let legacy_json = serde_json::to_vec(&root).unwrap();
     let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut enc, &legacy_json).unwrap();
@@ -1113,11 +1132,7 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
         import_store.fetch_channels(imported_rid).unwrap()[0].name,
         "Public"
     );
-    assert_eq!(
-        import_store
-            .fetch_remote_node_sessions(imported_rid)
-            .unwrap()[0]
-            .name,
-        "Lobby"
-    );
+    let imported_room = &import_store.fetch_room_memberships(imported_rid).unwrap()[0];
+    assert_eq!(imported_room.name, "Lobby");
+    assert_eq!(imported_room.last_sync_timestamp, 0);
 }

@@ -6,7 +6,7 @@ use crate::error::StorageError;
 use crate::store::{
     RecentlyBlockedMessageDto, TextRule, TextRuleLookIn, TextRuleMatch, TextRuleMatchKind,
     TextRulesConversation, TextRulesKey, TextRulesKind, TextRulesPreference, TextRulesSelection,
-    blob_uuid, check_finite, rooms::REMOTE_NODE_ROLE_ROOM_SERVER,
+    blob_uuid, check_finite,
 };
 use meshcore::ContactType;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -218,9 +218,9 @@ fn query_text_rules_conversations_conn(
             for (name, sid) in query_all(
                 conn,
                 "SELECT name, id
-                 FROM remote_node_sessions
-                 WHERE radio_id = ?1 AND role_raw_value = ?2;",
-                params![&rid[..], REMOTE_NODE_ROLE_ROOM_SERVER],
+                 FROM room_memberships
+                 WHERE radio_id = ?1;",
+                [&rid[..]],
                 |r| Ok((r.get::<_, String>(0)?, blob_uuid(r, 1)?)),
             )? {
                 push(sid, TextRulesKind::Room, name);
@@ -397,18 +397,14 @@ pub(crate) fn set_text_rules_selection_tx(
             }
             TextRulesKind::Room => {
                 tx.execute(
-                    "UPDATE remote_node_sessions SET text_rules_override = NULL WHERE role_raw_value = ?1;",
-                    [REMOTE_NODE_ROLE_ROOM_SERVER],
+                    "UPDATE room_memberships SET text_rules_override = NULL;",
+                    [],
                 )?;
                 let mut stmt = tx.prepare(
-                    "UPDATE remote_node_sessions SET text_rules_override = 'on' WHERE id = ?1 AND radio_id = ?2 AND role_raw_value = ?3;",
+                    "UPDATE room_memberships SET text_rules_override = 'on' WHERE id = ?1 AND radio_id = ?2;",
                 )?;
                 for key in keys {
-                    stmt.execute(params![
-                        &key.conversation_id[..],
-                        &key.radio_id[..],
-                        REMOTE_NODE_ROLE_ROOM_SERVER
-                    ])?;
+                    stmt.execute(params![&key.conversation_id[..], &key.radio_id[..]])?;
                 }
             }
         }
@@ -472,8 +468,8 @@ fn fetch_fixed_keys_conn(
         )?,
         TextRulesKind::Room => query_all(
             conn,
-            "SELECT radio_id, id FROM remote_node_sessions WHERE role_raw_value = ?1 AND text_rules_override = 'on';",
-            [REMOTE_NODE_ROLE_ROOM_SERVER],
+            "SELECT radio_id, id FROM room_memberships WHERE text_rules_override = 'on';",
+            [],
             |r| {
                 Ok(TextRulesKey {
                     radio_id: blob_uuid(r, 0)?,
@@ -577,13 +573,8 @@ impl SqliteStore {
                 params![&key.conversation_id[..], &key.radio_id[..], raw],
             )?,
             TextRulesKind::Room => self.exec_write(
-                "UPDATE remote_node_sessions SET text_rules_override = ?3 WHERE id = ?1 AND radio_id = ?2 AND role_raw_value = ?4;",
-                params![
-                    &key.conversation_id[..],
-                    &key.radio_id[..],
-                    raw,
-                    REMOTE_NODE_ROLE_ROOM_SERVER
-                ],
+                "UPDATE room_memberships SET text_rules_override = ?3 WHERE id = ?1 AND radio_id = ?2;",
+                params![&key.conversation_id[..], &key.radio_id[..], raw],
             )?,
         };
         Ok(changed > 0)

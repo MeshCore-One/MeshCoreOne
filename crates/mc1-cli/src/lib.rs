@@ -309,8 +309,8 @@ fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> 
         S::RemoteCli(to, pw, cmd, timeout_ms) => {
             let c = resolve(st, rid, to)?;
             let body = if let Some(p) = pw {
-                let sid = h.login(&c, p, true)?.session_id;
-                step_wait!(h, SendRemoteCliCommand { op_id: RemoteOpId(2), session_id: sid, command: SecretString::new(cmd.as_str()), timeout_ms: *timeout_ms, accepts_any_response: false } =>
+                let target_id = h.login(&c, p, true)?.id;
+                step_wait!(h, SendRemoteCliCommand { op_id: RemoteOpId(2), target_id, command: SecretString::new(cmd.as_str()), timeout_ms: *timeout_ms, accepts_any_response: false } =>
                     Eff::Op(mc1_app::OpCompletion::RemoteCliCompleted { op_id: RemoteOpId(2), result, .. }) => Some(result.clone().map_err(CliError::Op)),
                 )?
             } else {

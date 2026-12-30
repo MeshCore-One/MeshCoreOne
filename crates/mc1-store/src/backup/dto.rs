@@ -1,11 +1,12 @@
 use crate::backup::serde_codecs::{
-    base64_bytes, finite_ts, mac_str, opt_base64_bytes, opt_finite_ts, opt_uuid_str,
-    serialize_finite_number, uuid_str,
+    base64_bytes, finite_ts, mac_str, opt_base64_bytes, opt_base64_bytes_4, opt_finite_ts,
+    opt_uuid_str, serialize_finite_number, uuid_str,
 };
 pub use crate::channel_slots::ChannelKind;
-use crate::codec::uuid_v4::{BleMacBytes, UuidBytes};
+use crate::codec::uuid_v4::{BleMacBytes, RoomAuthorPrefixBytes, UuidBytes};
 use crate::error::StorageError;
 use mc1_codecs::media::{MessageTransport, has_inline_media_text};
+pub use meshcore::lpp::LppSensorType;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 const DEFAULT_DEVICE_FREQUENCY_KHZ: u32 = 915_000;
@@ -35,14 +36,15 @@ pub enum BackupModelKind {
     Reactions,
     MessageRepeats,
     SavedTracePaths,
-    RemoteNodeSessions,
+    RoomMemberships,
+    RemoteAdminTargets,
     BlockedChannelSenders,
     NodeStatusSnapshots,
     DiscoveredNodes,
 }
 
 impl BackupModelKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Messages,
         Self::Contacts,
         Self::Channels,
@@ -51,7 +53,8 @@ impl BackupModelKind {
         Self::Reactions,
         Self::MessageRepeats,
         Self::SavedTracePaths,
-        Self::RemoteNodeSessions,
+        Self::RoomMemberships,
+        Self::RemoteAdminTargets,
         Self::BlockedChannelSenders,
         Self::NodeStatusSnapshots,
         Self::DiscoveredNodes,
@@ -67,7 +70,8 @@ impl BackupModelKind {
             Self::Reactions => "reactions",
             Self::MessageRepeats => "messageRepeats",
             Self::SavedTracePaths => "savedTracePaths",
-            Self::RemoteNodeSessions => "remoteNodeSessions",
+            Self::RoomMemberships => "roomMemberships",
+            Self::RemoteAdminTargets => "remoteAdminTargets",
             Self::BlockedChannelSenders => "blockedChannelSenders",
             Self::NodeStatusSnapshots => "nodeStatusSnapshots",
             Self::DiscoveredNodes => "discoveredNodes",
@@ -89,7 +93,8 @@ pub struct BackupManifest {
     pub message_repeat_count: u64,
     pub node_status_snapshot_count: u64,
     pub reaction_count: u64,
-    pub remote_node_session_count: u64,
+    pub remote_admin_target_count: u64,
+    pub room_membership_count: u64,
     pub room_message_count: u64,
     pub saved_trace_path_count: u64,
 }
@@ -944,9 +949,7 @@ pub struct MessageDto {
     pub path_nodes: Option<Vec<u8>>,
     pub payload_kind: MessagePayloadKind,
     pub radio_id: UuidBytes,
-    pub reaction_sender_name: Option<String>,
     pub reaction_summary: Option<String>,
-    pub reaction_target_message_id: Option<UuidBytes>,
     pub region_scope: Option<String>,
     pub region_scope_matches: Vec<String>,
     pub reply_to_id: Option<UuidBytes>,
@@ -1045,16 +1048,7 @@ struct MessageDtoSerde {
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    reaction_sender_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     reaction_summary: Option<String>,
-    #[serde(
-        rename = "reactionTargetMessageID",
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "opt_uuid_str"
-    )]
-    reaction_target_message_id: Option<UuidBytes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     region_scope: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -1161,26 +1155,97 @@ impl<'de> Deserialize<'de> for MessageDto {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RoomPostAuthor {
+    #[serde(rename = "selfLocal")]
+    SelfLocal,
+    #[serde(rename = "remote", rename_all = "camelCase")]
+    Remote {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "opt_base64_bytes_4"
+        )]
+        prefix: Option<RoomAuthorPrefixBytes>,
+    },
+}
+
+impl RoomPostAuthor {
+    pub const fn is_self(self) -> bool {
+        matches!(self, Self::SelfLocal)
+    }
+
+    pub const fn remote_prefix(self) -> Option<RoomAuthorPrefixBytes> {
+        match self {
+            Self::SelfLocal => None,
+            Self::Remote { prefix } => prefix,
+        }
+    }
+
+    pub const fn sql_kind(self) -> &'static str {
+        match self {
+            Self::SelfLocal => "self_local",
+            Self::Remote { .. } => "remote",
+        }
+    }
+
+    pub fn sql_prefix_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::SelfLocal => None,
+            Self::Remote { prefix } => prefix.as_ref().map(|p| &p[..]),
+        }
+    }
+
+    pub fn from_sql(kind: &str, prefix: Option<&[u8]>) -> Result<Self, StorageError> {
+        match (kind, prefix) {
+            ("self_local", None) => Ok(Self::SelfLocal),
+            ("remote", None) => Ok(Self::Remote { prefix: None }),
+            ("remote", Some(bytes)) => {
+                let arr: RoomAuthorPrefixBytes = bytes.try_into().map_err(|_| {
+                    StorageError::InvalidData("invalid room author_key_prefix length")
+                })?;
+                if arr == [0; 4] {
+                    return Err(StorageError::InvalidData(
+                        "zero room author_key_prefix is not allowed",
+                    ));
+                }
+                Ok(Self::Remote { prefix: Some(arr) })
+            }
+            _ => Err(StorageError::InvalidData("invalid room author columns")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomMessageDto {
     pub ack_code: Option<u32>,
     pub admitted_seq: i64,
-    pub author_key_prefix: Vec<u8>,
+    pub author: RoomPostAuthor,
     pub author_name: Option<String>,
     pub created_at: f64,
     pub deduplication_key: String,
     pub failure_seen: bool,
     pub has_inline_media: bool,
     pub id: UuidBytes,
-    pub is_from_self: bool,
     pub max_retry_attempts: i64,
     pub retry_attempt: i64,
+    pub room_membership_id: UuidBytes,
     pub round_trip_time: Option<u32>,
-    pub session_id: UuidBytes,
     pub status: RoomMessageStatus,
     pub text: String,
     pub timestamp: u32,
+}
+
+impl RoomMessageDto {
+    pub const fn is_from_self(&self) -> bool {
+        self.author.is_self()
+    }
+
+    pub const fn author_prefix(&self) -> Option<RoomAuthorPrefixBytes> {
+        self.author.remote_prefix()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1190,8 +1255,7 @@ struct RoomMessageDtoSerde {
     ack_code: Option<u32>,
     #[serde(skip)]
     admitted_seq: i64,
-    #[serde(with = "base64_bytes")]
-    author_key_prefix: Vec<u8>,
+    author: RoomPostAuthor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     author_name: Option<String>,
     #[serde(with = "finite_ts")]
@@ -1203,13 +1267,12 @@ struct RoomMessageDtoSerde {
     has_inline_media: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
-    is_from_self: bool,
     max_retry_attempts: i64,
     retry_attempt: i64,
+    #[serde(rename = "roomMembershipID", with = "uuid_str")]
+    room_membership_id: UuidBytes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     round_trip_time: Option<u32>,
-    #[serde(rename = "sessionID", with = "uuid_str")]
-    session_id: UuidBytes,
     status: RoomMessageStatus,
     text: String,
     timestamp: u32,
@@ -1224,9 +1287,23 @@ impl Serialize for RoomMessageDto {
 impl<'de> Deserialize<'de> for RoomMessageDto {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut dto = RoomMessageDtoSerde::deserialize(d)?;
-        if !dto.status.matches_context(dto.is_from_self) {
+        if dto.author.is_self() && dto.author_name.is_some() {
             return Err(D::Error::custom(
-                "room message status does not match isFromSelf",
+                "selfLocal room message must not carry authorName",
+            ));
+        }
+        if dto.author
+            == (RoomPostAuthor::Remote {
+                prefix: Some([0; 4]),
+            })
+        {
+            return Err(D::Error::custom(
+                "remote room message author prefix must not be all zeros",
+            ));
+        }
+        if !dto.status.matches_context(dto.author.is_self()) {
+            return Err(D::Error::custom(
+                "room message status does not match author",
             ));
         }
         dto.has_inline_media = has_inline_media_text(&dto.text);
@@ -1355,13 +1432,131 @@ pub struct NeighborSnapshotEntryDto {
     pub snr: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SnapshotSampleKind {
+    #[default]
+    #[serde(rename = "status")]
+    Status,
+    #[serde(rename = "telemetry")]
+    Telemetry,
+    #[serde(rename = "neighbors")]
+    Neighbors,
+    #[serde(rename = "locationFix")]
+    LocationFix,
+}
+
+impl SnapshotSampleKind {
+    pub const fn as_sql_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Telemetry => "telemetry",
+            Self::Neighbors => "neighbors",
+            Self::LocationFix => "location_fix",
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "status" => Ok(Self::Status),
+            "telemetry" => Ok(Self::Telemetry),
+            "neighbors" => Ok(Self::Neighbors),
+            "location_fix" => Ok(Self::LocationFix),
+            _ => Err(StorageError::InvalidData("unknown snapshot sample_kind")),
+        }
+    }
+}
+
+pub(crate) mod lpp_sensor_type_serde {
+    use meshcore::lpp::LppSensorType;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub const fn as_wire_str(kind: LppSensorType) -> &'static str {
+        match kind {
+            LppSensorType::DigitalInput => "digitalInput",
+            LppSensorType::DigitalOutput => "digitalOutput",
+            LppSensorType::AnalogInput => "analogInput",
+            LppSensorType::AnalogOutput => "analogOutput",
+            LppSensorType::GenericSensor => "genericSensor",
+            LppSensorType::Illuminance => "illuminance",
+            LppSensorType::Presence => "presence",
+            LppSensorType::Temperature => "temperature",
+            LppSensorType::Humidity => "humidity",
+            LppSensorType::Accelerometer => "accelerometer",
+            LppSensorType::Barometer => "barometer",
+            LppSensorType::Voltage => "voltage",
+            LppSensorType::Current => "current",
+            LppSensorType::Frequency => "frequency",
+            LppSensorType::Percentage => "percentage",
+            LppSensorType::Altitude => "altitude",
+            LppSensorType::Load => "load",
+            LppSensorType::Concentration => "concentration",
+            LppSensorType::Power => "power",
+            LppSensorType::Distance => "distance",
+            LppSensorType::Energy => "energy",
+            LppSensorType::Direction => "direction",
+            LppSensorType::UnixTime => "unixTime",
+            LppSensorType::Gyrometer => "gyrometer",
+            LppSensorType::Colour => "colour",
+            LppSensorType::Gps => "gps",
+            LppSensorType::SwitchValue => "switchValue",
+            LppSensorType::Polyline => "polyline",
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<LppSensorType> {
+        match raw {
+            "digitalInput" => Some(LppSensorType::DigitalInput),
+            "digitalOutput" => Some(LppSensorType::DigitalOutput),
+            "analogInput" => Some(LppSensorType::AnalogInput),
+            "analogOutput" => Some(LppSensorType::AnalogOutput),
+            "genericSensor" => Some(LppSensorType::GenericSensor),
+            "illuminance" => Some(LppSensorType::Illuminance),
+            "presence" => Some(LppSensorType::Presence),
+            "temperature" => Some(LppSensorType::Temperature),
+            "humidity" => Some(LppSensorType::Humidity),
+            "accelerometer" => Some(LppSensorType::Accelerometer),
+            "barometer" => Some(LppSensorType::Barometer),
+            "voltage" => Some(LppSensorType::Voltage),
+            "current" => Some(LppSensorType::Current),
+            "frequency" => Some(LppSensorType::Frequency),
+            "percentage" => Some(LppSensorType::Percentage),
+            "altitude" => Some(LppSensorType::Altitude),
+            "load" => Some(LppSensorType::Load),
+            "concentration" => Some(LppSensorType::Concentration),
+            "power" => Some(LppSensorType::Power),
+            "distance" => Some(LppSensorType::Distance),
+            "energy" => Some(LppSensorType::Energy),
+            "direction" => Some(LppSensorType::Direction),
+            "unixTime" => Some(LppSensorType::UnixTime),
+            "gyrometer" => Some(LppSensorType::Gyrometer),
+            "colour" => Some(LppSensorType::Colour),
+            "gps" => Some(LppSensorType::Gps),
+            "switchValue" => Some(LppSensorType::SwitchValue),
+            "polyline" => Some(LppSensorType::Polyline),
+            _ => None,
+        }
+    }
+
+    pub fn serialize<S: Serializer>(val: &LppSensorType, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(as_wire_str(*val))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<LppSensorType, D::Error> {
+        let raw = String::deserialize(d)?;
+        from_wire_str(&raw).ok_or_else(|| D::Error::custom(format!("unknown LppSensorType: {raw}")))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySnapshotEntryDto {
     pub channel: i64,
-    #[serde(rename = "type")]
-    pub entry_type: String,
+    #[serde(default)]
+    pub is_mcu_temperature: bool,
+    #[serde(with = "lpp_sensor_type_serde")]
+    pub sensor_type: LppSensorType,
     #[serde(with = "finite_ts")]
     pub value: f64,
 }
@@ -1427,6 +1622,8 @@ pub struct NodeStatusSnapshotDto {
     pub received_flood: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rx_airtime_seconds: Option<u32>,
+    #[serde(default)]
+    pub sample_kind: SnapshotSampleKind,
     #[serde(
         rename = "selfRadioID",
         default,
@@ -1476,41 +1673,33 @@ pub struct DiscoveredNodeDto {
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RemoteNodeSessionDto {
+pub struct RoomMembershipDto {
     pub has_unread_reminder: bool,
     pub id: UuidBytes,
     pub is_pinned: bool,
-    pub last_battery_millivolts: Option<u16>,
     pub last_connected_date: Option<f64>,
     pub last_message_date: Option<f64>,
-    pub last_noise_floor: Option<i16>,
     pub last_read_watermark: Option<i64>,
-    pub last_rx_airtime_seconds: Option<u32>,
     pub last_sync_timestamp: u32,
-    pub last_uptime_seconds: Option<u32>,
     pub latitude: f64,
     pub longitude: f64,
     pub name: String,
-    pub neighbor_count: i64,
     pub notification_level: u8,
     pub permission_level: u8,
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
-    pub role: u8,
     pub unread_count: i64,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "RemoteNodeSessionDto", rename_all = "camelCase")]
-struct RemoteNodeSessionDtoSerde {
+#[serde(remote = "RoomMembershipDto", rename_all = "camelCase")]
+struct RoomMembershipDtoSerde {
     #[serde(skip)]
     has_unread_reminder: bool,
     #[serde(with = "uuid_str")]
     id: UuidBytes,
     #[serde(default)]
     is_pinned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_battery_millivolts: Option<u16>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1523,21 +1712,15 @@ struct RemoteNodeSessionDtoSerde {
         with = "opt_finite_ts"
     )]
     last_message_date: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_noise_floor: Option<i16>,
     #[serde(skip)]
     last_read_watermark: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_rx_airtime_seconds: Option<u32>,
+    #[serde(skip)]
     last_sync_timestamp: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_uptime_seconds: Option<u32>,
     #[serde(with = "finite_ts")]
     latitude: f64,
     #[serde(with = "finite_ts")]
     longitude: f64,
     name: String,
-    neighbor_count: i64,
     #[serde(default = "default_notification_level")]
     notification_level: u8,
     permission_level: u8,
@@ -1545,7 +1728,6 @@ struct RemoteNodeSessionDtoSerde {
     public_key: Vec<u8>,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
-    role: u8,
     unread_count: i64,
 }
 
@@ -1553,18 +1735,72 @@ fn default_notification_level() -> u8 {
     NOTIFICATION_LEVEL_ALL
 }
 
-impl Serialize for RemoteNodeSessionDto {
+impl Serialize for RoomMembershipDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RemoteNodeSessionDtoSerde::serialize(self, serializer)
+        RoomMembershipDtoSerde::serialize(self, serializer)
     }
 }
 
-impl<'de> Deserialize<'de> for RemoteNodeSessionDto {
+impl<'de> Deserialize<'de> for RoomMembershipDto {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let dto = RemoteNodeSessionDtoSerde::deserialize(d)?;
+        let dto = RoomMembershipDtoSerde::deserialize(d)?;
         if dto.notification_level > NOTIFICATION_LEVEL_ALL {
             return Err(D::Error::custom("invalid NotificationLevel value"));
         }
+        if dto.permission_level > 2 {
+            return Err(D::Error::custom("invalid RoomPermissionLevel value"));
+        }
+        Ok(dto)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RemoteAdminTargetDto {
+    pub id: UuidBytes,
+    pub last_connected_date: Option<f64>,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub name: String,
+    pub permission_level: u8,
+    pub public_key: Vec<u8>,
+    pub radio_id: UuidBytes,
+    pub role: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "RemoteAdminTargetDto", rename_all = "camelCase")]
+struct RemoteAdminTargetDtoSerde {
+    #[serde(with = "uuid_str")]
+    id: UuidBytes,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_finite_ts"
+    )]
+    last_connected_date: Option<f64>,
+    #[serde(with = "finite_ts")]
+    latitude: f64,
+    #[serde(with = "finite_ts")]
+    longitude: f64,
+    name: String,
+    permission_level: u8,
+    #[serde(with = "base64_bytes")]
+    public_key: Vec<u8>,
+    #[serde(rename = "radioID", with = "uuid_str")]
+    radio_id: UuidBytes,
+    role: u8,
+}
+
+impl Serialize for RemoteAdminTargetDto {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RemoteAdminTargetDtoSerde::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteAdminTargetDto {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let dto = RemoteAdminTargetDtoSerde::deserialize(d)?;
         if !(2..=4).contains(&dto.role) {
             return Err(D::Error::custom("invalid RemoteNodeRole value"));
         }

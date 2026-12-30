@@ -249,16 +249,8 @@ impl AppEngine {
         if deleted_ids.is_empty() {
             return Ok(());
         }
-        let sessions: Vec<_> = self
-            .store
-            .fetch_remote_node_sessions(rid.0)?
-            .into_iter()
-            .filter(|s| keys.contains(&s.public_key))
-            .collect();
         self.cancel_watchlist_for_contacts_into(rid, &deleted_ids, cx)?;
-        for s in sessions {
-            self.remove_remote_node_session_internal(s.id, cx)?;
-        }
+        self.remove_remote_records_for_public_keys(rid, &keys, cx)?;
         let rx_keys = self.store.fetch_contact_public_keys_by_prefix(rid.0)?;
         if let Some(a) = self.active.as_mut() {
             a.rx_log

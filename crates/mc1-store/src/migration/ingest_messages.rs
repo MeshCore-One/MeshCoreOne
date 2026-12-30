@@ -1,5 +1,7 @@
 use crate::backup::dto::{MessagePayloadKind, MessageStatus, ReactionStatus};
-use crate::backup::wire_v1_v2::{is_legacy_reaction_carrier, upcast_legacy_media_fields};
+use crate::backup::wire_v1_v2::{
+    derive_room_admin_target_id, is_legacy_reaction_carrier, upcast_legacy_media_fields,
+};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::blob_uuid;
 use crate::error::StorageError;
@@ -12,7 +14,10 @@ use crate::migration::records::{
     RemoteNodeSessionMigrationRow,
 };
 use crate::store::messages::{MESSAGE_DIRECTION_OUTGOING, MESSAGE_INSERT_COLS};
-use crate::store::rooms::REMOTE_NODE_ROLE_REPEATER;
+use crate::store::rooms::{
+    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+    ROOM_PERMISSION_ADMIN,
+};
 use mc1_codecs::media::MessageTransport;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::atomic::AtomicBool;
@@ -119,7 +124,7 @@ impl LocalMigrationWriter {
         let mut count = 0usize;
         {
             let ins_sql = format!(
-                "INSERT INTO messages ({MESSAGE_INSERT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43,?44,?45)
+                "INSERT INTO messages ({MESSAGE_INSERT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43)
                 ON CONFLICT(id) DO UPDATE SET
                     radio_id=excluded.radio_id, contact_id=excluded.contact_id, channel_id=excluded.channel_id,
                     text=excluded.text, timestamp=excluded.timestamp, created_at=excluded.created_at,
@@ -136,8 +141,6 @@ impl LocalMigrationWriter {
                     contains_self_mention=excluded.contains_self_mention, mention_seen=excluded.mention_seen,
                     failure_seen=excluded.failure_seen, timestamp_corrected=excluded.timestamp_corrected,
                     sender_timestamp=excluded.sender_timestamp, reaction_summary=excluded.reaction_summary,
-                    reaction_target_message_id=excluded.reaction_target_message_id,
-                    reaction_sender_name=excluded.reaction_sender_name,
                     route_type_raw_value=excluded.route_type_raw_value,
                     region_scope=excluded.region_scope,
                     region_scope_matches_json=excluded.region_scope_matches_json,
@@ -268,8 +271,6 @@ impl LocalMigrationWriter {
                     row.timestamp_corrected,
                     row.sender_timestamp,
                     row.reaction_summary.as_deref(),
-                    Option::<&[u8]>::None,
-                    Option::<&str>::None,
                     (0..=3)
                         .contains(&row.route_type_raw_value)
                         .then_some(row.route_type_raw_value),
@@ -386,40 +387,55 @@ impl LocalMigrationWriter {
         };
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut stmt = tx.prepare(
-                "INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
-                ON CONFLICT(id) DO UPDATE SET
-                    radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
-                    role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
-                    longitude=excluded.longitude,
-                    permission_level_raw_value=excluded.permission_level_raw_value,
-                    last_connected_date=excluded.last_connected_date,
-                    last_battery_millivolts=excluded.last_battery_millivolts,
-                    last_uptime_seconds=excluded.last_uptime_seconds,
-                    last_noise_floor=excluded.last_noise_floor,
-                    unread_count=excluded.unread_count,
-                    notification_level=excluded.notification_level,
-                    is_pinned=excluded.is_pinned,
-                    last_rx_airtime_seconds=excluded.last_rx_airtime_seconds,
-                    neighbor_count=excluded.neighbor_count,
-                    last_sync_timestamp=excluded.last_sync_timestamp,
-                    last_message_date=excluded.last_message_date
-                ON CONFLICT(radio_id, public_key) DO UPDATE SET
-                    name=excluded.name,
-                    role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
-                    longitude=excluded.longitude,
-                    permission_level_raw_value=excluded.permission_level_raw_value,
-                    last_connected_date=excluded.last_connected_date,
-                    last_battery_millivolts=excluded.last_battery_millivolts,
-                    last_uptime_seconds=excluded.last_uptime_seconds,
-                    last_noise_floor=excluded.last_noise_floor,
-                    unread_count=excluded.unread_count,
-                    notification_level=excluded.notification_level,
-                    is_pinned=excluded.is_pinned,
-                    last_rx_airtime_seconds=excluded.last_rx_airtime_seconds,
-                    neighbor_count=excluded.neighbor_count,
-                    last_sync_timestamp=excluded.last_sync_timestamp,
-                    last_message_date=excluded.last_message_date;",
+            let mut room_stmt = tx.prepare(
+                "INSERT INTO room_memberships (
+                     id, radio_id, public_key, name, latitude, longitude,
+                     permission_level_raw_value, last_connected_date, unread_count,
+                     notification_level, is_pinned, last_message_date
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                     radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
+                     latitude=excluded.latitude, longitude=excluded.longitude,
+                     permission_level_raw_value=excluded.permission_level_raw_value,
+                     last_connected_date=excluded.last_connected_date,
+                     unread_count=excluded.unread_count,
+                     notification_level=excluded.notification_level,
+                     is_pinned=excluded.is_pinned,
+                     last_message_date=excluded.last_message_date
+                 ON CONFLICT(radio_id, public_key) DO UPDATE SET
+                     name=excluded.name,
+                     latitude=excluded.latitude, longitude=excluded.longitude,
+                     permission_level_raw_value=excluded.permission_level_raw_value,
+                     last_connected_date=excluded.last_connected_date,
+                     unread_count=excluded.unread_count,
+                     notification_level=excluded.notification_level,
+                     is_pinned=excluded.is_pinned,
+                     last_message_date=excluded.last_message_date
+                 RETURNING id;",
+            )?;
+            let mut cursor_stmt = tx.prepare(
+                "INSERT INTO room_sync_cursors (room_membership_id, last_sync_timestamp)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(room_membership_id) DO UPDATE SET
+                     last_sync_timestamp = MAX(room_sync_cursors.last_sync_timestamp, excluded.last_sync_timestamp);",
+            )?;
+            let mut admin_stmt = tx.prepare(
+                "INSERT INTO remote_admin_targets (
+                     id, radio_id, public_key, name, role_raw_value,
+                     latitude, longitude, permission_level_raw_value, last_connected_date
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                 ON CONFLICT(id) DO UPDATE SET
+                     radio_id=excluded.radio_id, public_key=excluded.public_key, name=excluded.name,
+                     role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
+                     longitude=excluded.longitude,
+                     permission_level_raw_value=excluded.permission_level_raw_value,
+                     last_connected_date=excluded.last_connected_date
+                 ON CONFLICT(radio_id, public_key) DO UPDATE SET
+                     name=excluded.name,
+                     role_raw_value=excluded.role_raw_value, latitude=excluded.latitude,
+                     longitude=excluded.longitude,
+                     permission_level_raw_value=excluded.permission_level_raw_value,
+                     last_connected_date=excluded.last_connected_date;",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
@@ -427,34 +443,66 @@ impl LocalMigrationWriter {
                 check_finite(row.longitude, "longitude")?;
                 check_opt_finite(row.last_connected_date, "last_connected_date")?;
                 check_opt_finite(row.last_message_date, "last_message_date")?;
-                let notif =
-                    normalize_notification_level(row.notification_level, row.legacy_is_muted);
-                let unread_count = if row.role_raw_value == REMOTE_NODE_ROLE_REPEATER {
-                    0
+                if !(REMOTE_NODE_ROLE_REPEATER..=REMOTE_NODE_ROLE_SENSOR)
+                    .contains(&row.role_raw_value)
+                {
+                    return Err(StorageError::InvalidData("invalid legacy remote node role"));
+                }
+                if row.permission_level_raw_value > ROOM_PERMISSION_ADMIN {
+                    return Err(StorageError::InvalidData(
+                        "invalid legacy room permission level",
+                    ));
+                }
+                if row.role_raw_value == REMOTE_NODE_ROLE_ROOM_SERVER {
+                    let notif =
+                        normalize_notification_level(row.notification_level, row.legacy_is_muted);
+                    let surviving_id = room_stmt.query_row(
+                        params![
+                            &row.id[..],
+                            &row.radio_id[..],
+                            &row.public_key,
+                            &row.name,
+                            row.latitude,
+                            row.longitude,
+                            row.permission_level_raw_value,
+                            row.last_connected_date,
+                            row.unread_count,
+                            notif,
+                            row.is_pinned,
+                            row.last_message_date,
+                        ],
+                        |r| blob_uuid(r, 0),
+                    )?;
+                    if row.last_sync_timestamp > 0 {
+                        cursor_stmt.execute(params![&surviving_id[..], row.last_sync_timestamp])?;
+                    }
+                    if row.permission_level_raw_value == ROOM_PERMISSION_ADMIN {
+                        let admin_id = derive_room_admin_target_id(surviving_id);
+                        admin_stmt.execute(params![
+                            &admin_id[..],
+                            &row.radio_id[..],
+                            &row.public_key,
+                            &row.name,
+                            row.role_raw_value,
+                            row.latitude,
+                            row.longitude,
+                            row.permission_level_raw_value,
+                            row.last_connected_date,
+                        ])?;
+                    }
                 } else {
-                    row.unread_count
-                };
-                stmt.execute(params![
-                    &row.id[..],
-                    &row.radio_id[..],
-                    &row.public_key,
-                    &row.name,
-                    row.role_raw_value,
-                    row.latitude,
-                    row.longitude,
-                    row.permission_level_raw_value,
-                    row.last_connected_date,
-                    row.last_battery_millivolts,
-                    row.last_uptime_seconds,
-                    row.last_noise_floor,
-                    unread_count,
-                    notif,
-                    row.is_pinned,
-                    row.last_rx_airtime_seconds,
-                    row.neighbor_count,
-                    row.last_sync_timestamp,
-                    row.last_message_date,
-                ])?;
+                    admin_stmt.execute(params![
+                        &row.id[..],
+                        &row.radio_id[..],
+                        &row.public_key,
+                        &row.name,
+                        row.role_raw_value,
+                        row.latitude,
+                        row.longitude,
+                        row.permission_level_raw_value,
+                        row.last_connected_date,
+                    ])?;
+                }
             }
         }
         tx.commit()?;

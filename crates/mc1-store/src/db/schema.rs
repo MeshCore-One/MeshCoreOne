@@ -171,8 +171,6 @@ macro_rules! messages_cols_ddl {
     timestamp_corrected INTEGER NOT NULL DEFAULT 0,
     sender_timestamp INTEGER,
     reaction_summary TEXT,
-    reaction_target_message_id BLOB,
-    reaction_sender_name TEXT,
     route_type_raw_value INTEGER,
     region_scope TEXT,
     region_scope_matches_json TEXT NOT NULL DEFAULT '[]',
@@ -182,6 +180,15 @@ macro_rules! messages_cols_ddl {
     has_wire_send_time INTEGER NOT NULL DEFAULT 0,
     has_inline_media INTEGER NOT NULL DEFAULT 0,
     searchable_text_override TEXT"#
+    };
+}
+
+macro_rules! staging_messages_cols_ddl {
+    () => {
+        concat!(
+            messages_cols_ddl!(),
+            ",\n    reaction_target_message_id BLOB,\n    reaction_sender_name TEXT"
+        )
     };
 }
 
@@ -214,41 +221,48 @@ macro_rules! reactions_cols_ddl {
     };
 }
 
-macro_rules! remote_node_sessions_cols_ddl {
+macro_rules! room_memberships_cols_ddl {
     () => {
         r#"    id BLOB PRIMARY KEY NOT NULL,
     radio_id BLOB NOT NULL,
     public_key BLOB NOT NULL,
     name TEXT NOT NULL,
-    role_raw_value INTEGER NOT NULL,
     latitude REAL NOT NULL,
     longitude REAL NOT NULL,
-    permission_level_raw_value INTEGER NOT NULL,
+    permission_level_raw_value INTEGER NOT NULL CHECK (permission_level_raw_value IN (0, 1, 2)),
     last_connected_date REAL,
-    last_battery_millivolts INTEGER,
-    last_uptime_seconds INTEGER,
-    last_noise_floor INTEGER,
     unread_count INTEGER NOT NULL,
     notification_level INTEGER NOT NULL DEFAULT 2,
     is_pinned INTEGER NOT NULL DEFAULT 0,
-    last_rx_airtime_seconds INTEGER,
-    neighbor_count INTEGER NOT NULL,
-    last_sync_timestamp INTEGER NOT NULL,
     last_message_date REAL,
     text_rules_override TEXT"#
+    };
+}
+
+macro_rules! remote_admin_targets_cols_ddl {
+    () => {
+        r#"    id BLOB PRIMARY KEY NOT NULL,
+    radio_id BLOB NOT NULL,
+    public_key BLOB NOT NULL,
+    name TEXT NOT NULL,
+    role_raw_value INTEGER NOT NULL CHECK (role_raw_value IN (2, 3, 4)),
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    permission_level_raw_value INTEGER NOT NULL CHECK (permission_level_raw_value IN (0, 1, 2)),
+    last_connected_date REAL"#
     };
 }
 
 macro_rules! room_messages_cols_ddl {
     () => {
         r#"    id BLOB PRIMARY KEY NOT NULL,
-    session_id BLOB NOT NULL,
-    author_key_prefix BLOB NOT NULL,
+    room_membership_id BLOB NOT NULL,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('self_local', 'remote')),
+    author_key_prefix BLOB,
     author_name TEXT,
     text TEXT NOT NULL,
     timestamp INTEGER NOT NULL,
     created_at REAL NOT NULL,
-    is_from_self INTEGER NOT NULL CHECK (is_from_self IN (0, 1)),
     deduplication_key TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'received',
     ack_code INTEGER,
@@ -417,12 +431,20 @@ CREATE TABLE IF NOT EXISTS reactions (
     UNIQUE (message_id, sender_name, emoji)
 );
 
-CREATE TABLE IF NOT EXISTS remote_node_sessions (
+CREATE TABLE IF NOT EXISTS room_memberships (
 "#,
-    remote_node_sessions_cols_ddl!(),
+    room_memberships_cols_ddl!(),
     r#",
     last_read_watermark INTEGER,
     has_unread_reminder INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (radio_id) REFERENCES radios(radio_id) ON DELETE CASCADE,
+    UNIQUE (radio_id, public_key)
+);
+
+CREATE TABLE IF NOT EXISTS remote_admin_targets (
+"#,
+    remote_admin_targets_cols_ddl!(),
+    r#",
     FOREIGN KEY (radio_id) REFERENCES radios(radio_id) ON DELETE CASCADE,
     UNIQUE (radio_id, public_key)
 );
@@ -433,14 +455,17 @@ CREATE TABLE IF NOT EXISTS room_messages (
     room_messages_cols_ddl!(),
     r#",
     author_hex TEXT GENERATED ALWAYS AS (
-        CASE WHEN author_name IS NULL THEN UPPER(HEX(author_key_prefix)) ELSE '' END
+        CASE WHEN author_kind = 'remote' AND author_name IS NULL AND author_key_prefix IS NOT NULL
+             THEN UPPER(HEX(author_key_prefix))
+             ELSE ''
+        END
     ) VIRTUAL,
     searchable_text TEXT GENERATED ALWAYS AS (COALESCE(searchable_text_override, text, '')) VIRTUAL,
     CHECK (
-        (is_from_self = 0 AND status = 'received')
-        OR (is_from_self = 1 AND status IN ('pending', 'sent', 'failed'))
+        (author_kind = 'self_local' AND author_key_prefix IS NULL AND author_name IS NULL AND status IN ('pending', 'sent', 'failed'))
+        OR (author_kind = 'remote' AND (author_key_prefix IS NULL OR (LENGTH(author_key_prefix) = 4 AND author_key_prefix != X'00000000')) AND status = 'received')
     ),
-    FOREIGN KEY (session_id) REFERENCES remote_node_sessions(id) ON DELETE CASCADE
+    FOREIGN KEY (room_membership_id) REFERENCES room_memberships(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS saved_trace_paths (
@@ -468,16 +493,18 @@ pub(crate) const STAGING_TABLES_DDL: &str = concat!(
     "\n);\nCREATE TABLE channels (\n",
     channels_cols_ddl!(),
     ",\n    legacy_channel_index INTEGER,\n    UNIQUE (radio_id, legacy_channel_index)\n);\nCREATE TABLE messages (\n",
-    messages_cols_ddl!(),
+    staging_messages_cols_ddl!(),
     ",\n    is_read INTEGER,\n    legacy_channel_index INTEGER,\n    CHECK (\n        (direction_raw_value = 0 AND status = 'received')\n        OR (direction_raw_value = 1 AND channel_id IS NULL AND legacy_channel_index IS NULL AND status IN ('pending', 'sent', 'delivered', 'failed'))\n        OR (direction_raw_value = 1 AND (channel_id IS NOT NULL OR legacy_channel_index IS NOT NULL) AND status IN ('pending', 'sent', 'failed'))\n    )\n);\nCREATE TABLE message_repeats (\n",
     message_repeats_cols_ddl!(),
     "\n);\nCREATE TABLE reactions (\n",
     reactions_cols_ddl!(),
-    ",\n    legacy_channel_index INTEGER\n);\nCREATE TABLE remote_node_sessions (\n",
-    remote_node_sessions_cols_ddl!(),
+    ",\n    legacy_channel_index INTEGER\n);\nCREATE TABLE room_memberships (\n",
+    room_memberships_cols_ddl!(),
+    "\n);\nCREATE TABLE remote_admin_targets (\n",
+    remote_admin_targets_cols_ddl!(),
     "\n);\nCREATE TABLE room_messages (\n",
     room_messages_cols_ddl!(),
-    ",\n    CHECK (\n        (is_from_self = 0 AND status = 'received')\n        OR (is_from_self = 1 AND status IN ('pending', 'sent', 'failed'))\n    )\n);\nCREATE TABLE saved_trace_paths (\n",
+    ",\n    CHECK (\n        (author_kind = 'self_local' AND author_key_prefix IS NULL AND author_name IS NULL AND status IN ('pending', 'sent', 'failed'))\n        OR (author_kind = 'remote' AND (author_key_prefix IS NULL OR (LENGTH(author_key_prefix) = 4 AND author_key_prefix != X'00000000')) AND status = 'received')\n    )\n);\nCREATE TABLE saved_trace_paths (\n",
     saved_trace_paths_cols_ddl!(),
     "\n);\nCREATE TABLE trace_path_runs (\n",
     trace_path_runs_cols_ddl!(),

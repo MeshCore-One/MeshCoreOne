@@ -104,7 +104,8 @@ impl From<StorageError> for FfiError {
             | S::ContactNotFound
             | S::ChannelNotFound
             | S::MessageNotFound
-            | S::RemoteNodeSessionNotFound => Self::NotFound {
+            | S::RoomMembershipNotFound
+            | S::RemoteAdminTargetNotFound => Self::NotFound {
                 detail: err.to_string(),
             },
             _ => Self::Storage {

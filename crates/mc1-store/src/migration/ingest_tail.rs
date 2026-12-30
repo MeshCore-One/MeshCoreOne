@@ -1,4 +1,7 @@
 use crate::backup::dto::RoomMessageStatus;
+use crate::backup::wire_v1_v2::{
+    WireNodeStatusSnapshotV1V2, WireTelemetrySnapshotEntryV1V2, upcast_legacy_room_post_author,
+};
 use crate::error::StorageError;
 use crate::migration::local_store::{
     LocalMigrationWriter, check_cancel, check_finite, check_opt_finite, normalize_out_path_length,
@@ -25,7 +28,11 @@ impl LocalMigrationWriter {
         );
         self.ingest_each(rows, cancel, &sql, |stmt, row| {
             check_finite(row.created_at, "created_at")?;
-            let status = RoomMessageStatus::from_legacy_i64(row.is_from_self, row.status_raw_value)
+            let author = upcast_legacy_room_post_author(row.is_from_self, &row.author_key_prefix);
+            let author_name = (!author.is_self())
+                .then_some(row.author_name.as_deref())
+                .flatten();
+            let status = RoomMessageStatus::from_legacy_i64(author.is_self(), row.status_raw_value)
                 .ok_or(StorageError::InvalidData(
                     "invalid legacy room message status",
                 ))?;
@@ -35,12 +42,12 @@ impl LocalMigrationWriter {
                 0i64,
                 &row.id[..],
                 &row.session_id[..],
-                &row.author_key_prefix,
-                row.author_name.as_deref(),
+                author.sql_kind(),
+                author.sql_prefix_bytes(),
+                author_name,
                 &row.text,
                 row.timestamp,
                 row.created_at,
-                row.is_from_self,
                 &row.deduplication_key,
                 status.as_sql_str(),
                 row.ack_code,
@@ -126,7 +133,7 @@ impl LocalMigrationWriter {
         rows: &[NodeStatusSnapshotMigrationRow],
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
-        let sql = "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26);";
+        let sql = "INSERT OR REPLACE INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27);";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.timestamp, "timestamp")?;
             check_opt_finite(row.last_snr, "last_snr")?;
@@ -139,21 +146,65 @@ impl LocalMigrationWriter {
             for entry in row.telemetry_entries.iter().flatten() {
                 check_finite(entry.value, "telemetry_value")?;
             }
-            let neighbors_json = row
-                .neighbor_snapshots
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            let telemetry_json = row
-                .telemetry_entries
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            Ok(stmt.execute(crate::store::diagnostics::snapshot_params!(
-                row,
-                neighbors_json.as_deref(),
-                telemetry_json.as_deref()
-            ))?)
+            let wire = WireNodeStatusSnapshotV1V2 {
+                altitude: row.altitude,
+                battery_millivolts: row.battery_millivolts,
+                direct_duplicates: row.direct_duplicates,
+                flood_duplicates: row.flood_duplicates,
+                id: row.id,
+                last_rssi: row
+                    .last_rssi
+                    .map(|v| v.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16),
+                last_snr: row.last_snr,
+                latitude: row.latitude,
+                longitude: row.longitude,
+                neighbor_snapshots: row.neighbor_snapshots.clone(),
+                node_public_key: row.node_public_key.clone(),
+                noise_floor: row.noise_floor,
+                packets_received: row.packets_received,
+                packets_sent: row.packets_sent,
+                post_push_count: row.post_push_count,
+                posted_count: row.posted_count,
+                receive_errors: row.receive_errors,
+                received_direct: row.received_direct,
+                received_flood: row.received_flood,
+                rx_airtime_seconds: row.rx_airtime_seconds,
+                self_radio_id: row.self_radio_id,
+                sent_direct: row.sent_direct,
+                sent_flood: row.sent_flood,
+                telemetry_entries: row.telemetry_entries.as_ref().map(|entries| {
+                    entries
+                        .iter()
+                        .map(|e| WireTelemetrySnapshotEntryV1V2 {
+                            channel: e.channel,
+                            entry_type: e.entry_type.clone(),
+                            value: e.value,
+                        })
+                        .collect()
+                }),
+                timestamp: row.timestamp,
+                uptime_seconds: row.uptime_seconds,
+            };
+            let mut inserted = 0usize;
+            for snap in wire.into_modality_snapshots() {
+                let neighbors_json = snap
+                    .neighbor_snapshots
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let telemetry_json = snap
+                    .telemetry_entries
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                inserted += stmt.execute(crate::store::diagnostics::snapshot_params!(
+                    snap,
+                    snap.sample_kind.as_sql_str(),
+                    neighbors_json.as_deref(),
+                    telemetry_json.as_deref()
+                ))?;
+            }
+            Ok(inserted)
         })
     }
 

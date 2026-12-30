@@ -29,7 +29,10 @@ use crate::store::{
         MESSAGE_REPEAT_SELECT_COLS,
     },
     reactions::REACTION_SELECT_COLS,
-    rooms::{ROOM_MESSAGE_INSERT_COLS, ROOM_MESSAGE_REPLAY_SQL, SESSION_STAGE_COLS},
+    rooms::{
+        REMOTE_ADMIN_TARGET_STAGE_COLS, ROOM_MEMBERSHIP_STAGE_COLS, ROOM_MESSAGE_INSERT_COLS,
+        ROOM_MESSAGE_REPLAY_SQL,
+    },
     watchlist::zc_vcontact_public_key,
 };
 use crate::{
@@ -418,7 +421,8 @@ fn execute_import_dag(
 
     let contacts = commit_contacts_and_avatars(tx, &mut ctx, now_unix)?;
     let ch_res = commit_channels_and_dropped(tx, &mut ctx)?;
-    let sessions = commit_sessions(tx, &mut ctx)?;
+    let room_memberships = commit_room_memberships(tx, &mut ctx)?;
+    commit_remote_admin_targets(tx, &mut ctx)?;
     let msg_out = commit_messages(
         tx,
         &mut ctx,
@@ -430,9 +434,9 @@ fn execute_import_dag(
     let room_max_dates = commit_room_messages(
         tx,
         &mut ctx,
-        &sessions.id_map,
-        &sessions.all_ids,
-        &sessions.meta_by_id,
+        &room_memberships.id_map,
+        &room_memberships.all_ids,
+        &room_memberships.meta_by_id,
     )?;
     commit_saved_trace_paths(tx, &mut ctx)?;
     commit_blocked_senders(tx, &mut ctx)?;
@@ -830,7 +834,7 @@ fn plan_conversation_resequence(
     (updates, new_watermark, final_unread, final_mention)
 }
 
-struct CommittedSessions {
+struct CommittedRoomMemberships {
     id_map: HashMap<UuidBytes, UuidBytes>,
     all_ids: HashSet<UuidBytes>,
     meta_by_id: HashMap<UuidBytes, StagedConversationMeta>,
@@ -841,44 +845,46 @@ struct CommittedContacts {
     meta_by_id: HashMap<UuidBytes, StagedConversationMeta>,
 }
 
-fn commit_sessions(
+fn commit_room_memberships(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
-) -> Result<CommittedSessions, BackupError> {
+) -> Result<CommittedRoomMemberships, BackupError> {
     let ins_sql = format!(
-        "INSERT INTO main.remote_node_sessions ({SESSION_STAGE_COLS})
-         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, last_battery_millivolts, last_uptime_seconds, last_noise_floor, unread_count, notification_level, is_pinned, last_rx_airtime_seconds, neighbor_count, last_sync_timestamp, last_message_date
-         FROM staging.remote_node_sessions WHERE rowid = ?1
+        "INSERT INTO main.room_memberships ({ROOM_MEMBERSHIP_STAGE_COLS})
+         SELECT ?3, ?2, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, is_pinned, last_message_date
+         FROM staging.room_memberships WHERE rowid = ?1
          ON CONFLICT(radio_id, public_key) DO NOTHING;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
-    let mut ids = IdResolver::new(tx, "remote_node_sessions")?;
+    let mut ids = IdResolver::new(tx, "room_memberships")?;
     let mut find_id = tx.prepare(
-        "SELECT id, last_read_watermark FROM main.remote_node_sessions WHERE radio_id = ?1 AND public_key = ?2;",
+        "SELECT id, last_read_watermark FROM main.room_memberships WHERE radio_id = ?1 AND public_key = ?2;",
     )?;
     let mut upd = tx.prepare(
-        "UPDATE main.remote_node_sessions SET
-             unread_count = MAX(main.remote_node_sessions.unread_count, s.unread_count),
-             notification_level = CASE WHEN main.remote_node_sessions.notification_level = 2 AND s.notification_level != 2 THEN s.notification_level ELSE main.remote_node_sessions.notification_level END,
-             is_pinned = CASE WHEN s.is_pinned != 0 THEN 1 ELSE main.remote_node_sessions.is_pinned END,
-             last_sync_timestamp = MAX(main.remote_node_sessions.last_sync_timestamp, s.last_sync_timestamp),
-             last_message_date = CASE WHEN s.last_message_date IS NOT NULL AND (main.remote_node_sessions.last_message_date IS NULL OR main.remote_node_sessions.last_message_date < s.last_message_date) THEN s.last_message_date ELSE main.remote_node_sessions.last_message_date END
-         FROM staging.remote_node_sessions s
-         WHERE main.remote_node_sessions.id = ?1 AND s.rowid = ?2 AND (
-             main.remote_node_sessions.unread_count < s.unread_count
-             OR (main.remote_node_sessions.notification_level = 2 AND s.notification_level != 2)
-             OR (main.remote_node_sessions.is_pinned = 0 AND s.is_pinned != 0)
-             OR main.remote_node_sessions.last_sync_timestamp < s.last_sync_timestamp
-             OR (s.last_message_date IS NOT NULL AND (main.remote_node_sessions.last_message_date IS NULL OR main.remote_node_sessions.last_message_date < s.last_message_date))
+        "UPDATE main.room_memberships SET
+             unread_count = MAX(main.room_memberships.unread_count, s.unread_count),
+             notification_level = CASE WHEN main.room_memberships.notification_level = 2 AND s.notification_level != 2 THEN s.notification_level ELSE main.room_memberships.notification_level END,
+             is_pinned = CASE WHEN s.is_pinned != 0 THEN 1 ELSE main.room_memberships.is_pinned END,
+             permission_level_raw_value = MAX(main.room_memberships.permission_level_raw_value, s.permission_level_raw_value),
+             last_connected_date = CASE WHEN s.last_connected_date IS NOT NULL AND (main.room_memberships.last_connected_date IS NULL OR main.room_memberships.last_connected_date < s.last_connected_date) THEN s.last_connected_date ELSE main.room_memberships.last_connected_date END,
+             last_message_date = CASE WHEN s.last_message_date IS NOT NULL AND (main.room_memberships.last_message_date IS NULL OR main.room_memberships.last_message_date < s.last_message_date) THEN s.last_message_date ELSE main.room_memberships.last_message_date END
+         FROM staging.room_memberships s
+         WHERE main.room_memberships.id = ?1 AND s.rowid = ?2 AND (
+             main.room_memberships.unread_count < s.unread_count
+             OR (main.room_memberships.notification_level = 2 AND s.notification_level != 2)
+             OR (main.room_memberships.is_pinned = 0 AND s.is_pinned != 0)
+             OR main.room_memberships.permission_level_raw_value < s.permission_level_raw_value
+             OR (s.last_connected_date IS NOT NULL AND (main.room_memberships.last_connected_date IS NULL OR main.room_memberships.last_connected_date < s.last_connected_date))
+             OR (s.last_message_date IS NOT NULL AND (main.room_memberships.last_message_date IS NULL OR main.room_memberships.last_message_date < s.last_message_date))
          );",
     )?;
 
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
-    let (mut id_map, mut all_session_ids, mut session_meta) =
+    let (mut id_map, mut all_ids, mut meta_by_id) =
         (HashMap::new(), HashSet::new(), HashMap::new());
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, public_key, unread_count FROM staging.remote_node_sessions ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, public_key, unread_count FROM staging.room_memberships ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
@@ -890,8 +896,8 @@ fn commit_sessions(
             };
             let target_id = ids.fresh(bid)?;
             if ins.execute(params![rowid, &rid[..], &target_id[..]])? > 0 {
-                all_session_ids.insert(target_id);
-                session_meta.insert(
+                all_ids.insert(target_id);
+                meta_by_id.insert(
                     target_id,
                     StagedConversationMeta {
                         existed_locally: false,
@@ -909,7 +915,7 @@ fn commit_sessions(
             let (loc_id, pre_wm) = find_id.query_row(params![&rid[..], &pk], |x| {
                 Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, Option<i64>>(1)?))
             })?;
-            session_meta
+            meta_by_id
                 .entry(loc_id)
                 .and_modify(|m| {
                     m.staged_unread_count = m.staged_unread_count.max(b_unread.max(0));
@@ -925,7 +931,7 @@ fn commit_sessions(
             } else {
                 skipped += 1;
             }
-            all_session_ids.insert(loc_id);
+            all_ids.insert(loc_id);
             if loc_id != bid {
                 id_map.insert(bid, loc_id);
             }
@@ -933,17 +939,81 @@ fn commit_sessions(
         },
     )?;
     ctx.result.record(
-        BackupModelKind::RemoteNodeSessions,
+        BackupModelKind::RoomMemberships,
         inserted,
         merged,
         skipped,
         0,
     );
-    Ok(CommittedSessions {
+    Ok(CommittedRoomMemberships {
         id_map,
-        all_ids: all_session_ids,
-        meta_by_id: session_meta,
+        all_ids,
+        meta_by_id,
     })
+}
+
+fn commit_remote_admin_targets(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+) -> Result<(), BackupError> {
+    let ins_sql = format!(
+        "INSERT INTO main.remote_admin_targets ({REMOTE_ADMIN_TARGET_STAGE_COLS})
+         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date
+         FROM staging.remote_admin_targets WHERE rowid = ?1
+         ON CONFLICT(radio_id, public_key) DO NOTHING;"
+    );
+    let mut ins = tx.prepare(&ins_sql)?;
+    let mut ids = IdResolver::new(tx, "remote_admin_targets")?;
+    let mut find_id = tx.prepare(
+        "SELECT id FROM main.remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2;",
+    )?;
+    let mut upd = tx.prepare(
+        "UPDATE main.remote_admin_targets SET
+             permission_level_raw_value = MAX(main.remote_admin_targets.permission_level_raw_value, s.permission_level_raw_value),
+             last_connected_date = CASE WHEN s.last_connected_date IS NOT NULL AND (main.remote_admin_targets.last_connected_date IS NULL OR main.remote_admin_targets.last_connected_date < s.last_connected_date) THEN s.last_connected_date ELSE main.remote_admin_targets.last_connected_date END
+         FROM staging.remote_admin_targets s
+         WHERE main.remote_admin_targets.id = ?1 AND s.rowid = ?2 AND (
+             main.remote_admin_targets.permission_level_raw_value < s.permission_level_raw_value
+             OR (s.last_connected_date IS NOT NULL AND (main.remote_admin_targets.last_connected_date IS NULL OR main.remote_admin_targets.last_connected_date < s.last_connected_date))
+         );",
+    )?;
+
+    let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
+    for_each_row(
+        tx,
+        "SELECT rowid, id, radio_id, public_key FROM staging.remote_admin_targets ORDER BY rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let (rowid, bid, pk): (i64, UuidBytes, Vec<u8>) =
+                (r.get(0)?, staged_blob_16(r, 1)?, r.get(3)?);
+            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+                skipped += 1;
+                return Ok(());
+            };
+            let target_id = ids.fresh(bid)?;
+            if ins.execute(params![rowid, &rid[..], &target_id[..]])? > 0 {
+                inserted += 1;
+                return Ok(());
+            }
+            let loc_id =
+                find_id.query_row(params![&rid[..], &pk], |x| crate::db::blob_uuid(x, 0))?;
+            if upd.execute(params![&loc_id[..], rowid])? > 0 {
+                merged += 1;
+            } else {
+                skipped += 1;
+            }
+            Ok(())
+        },
+    )?;
+    ctx.result.record(
+        BackupModelKind::RemoteAdminTargets,
+        inserted,
+        merged,
+        skipped,
+        0,
+    );
+    Ok(())
 }
 
 const LAST_HEARD_CLAMP_WINDOW_SECONDS: u32 = 300;
@@ -1592,7 +1662,7 @@ fn commit_messages(
     )?;
     let ins_sql = format!(
         "INSERT INTO main.messages ({MESSAGE_INSERT_COLS})
-         SELECT ?8, ?7, ?2, ?3, ?4, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, ?5, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ?6, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, NULL, NULL, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, has_wire_send_time, has_inline_media, searchable_text_override
+         SELECT ?8, ?7, ?2, ?3, ?4, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, ?5, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ?6, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, has_wire_send_time, has_inline_media, searchable_text_override
          FROM staging.messages WHERE rowid = ?1;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
@@ -2437,7 +2507,7 @@ fn reconcile_last_message_dates(
         }
     }
     if !room_max_dates.is_empty() {
-        let mut upd = tx.prepare("UPDATE main.remote_node_sessions SET last_message_date = ?2 WHERE id = ?1 AND (last_message_date IS NULL OR last_message_date < ?2);")?;
+        let mut upd = tx.prepare("UPDATE main.room_memberships SET last_message_date = ?2 WHERE id = ?1 AND (last_message_date IS NULL OR last_message_date < ?2);")?;
         for (sid, dt) in room_max_dates {
             upd.execute(params![&sid[..], dt])?;
         }
@@ -2771,9 +2841,9 @@ fn load_stored_datagrams(
 fn commit_room_messages(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
-    session_id_map: &HashMap<UuidBytes, UuidBytes>,
-    all_session_ids: &HashSet<UuidBytes>,
-    session_meta: &HashMap<UuidBytes, StagedConversationMeta>,
+    membership_id_map: &HashMap<UuidBytes, UuidBytes>,
+    all_membership_ids: &HashSet<UuidBytes>,
+    membership_meta: &HashMap<UuidBytes, StagedConversationMeta>,
 ) -> Result<HashMap<UuidBytes, f64>, BackupError> {
     let pre_existing_main_rows = table_row_count(tx, "SELECT COUNT(*) FROM main.room_messages;")?;
     let staged_rows = table_row_count(tx, "SELECT COUNT(*) FROM staging.room_messages;")?;
@@ -2787,10 +2857,10 @@ fn commit_room_messages(
     }
 
     let mut replay_stmt = tx.prepare(ROOM_MESSAGE_REPLAY_SQL)?;
-    let mut rm_ids = IdResolver::with_owner(tx, "room_messages", "session_id")?;
+    let mut rm_ids = IdResolver::with_owner(tx, "room_messages", "room_membership_id")?;
     let ins_sql = format!(
         "INSERT OR IGNORE INTO main.room_messages ({ROOM_MESSAGE_INSERT_COLS})
-         SELECT ?4, ?3, ?2, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override
+         SELECT ?4, ?3, ?2, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override
          FROM staging.room_messages WHERE rowid = ?1;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
@@ -2798,48 +2868,39 @@ fn commit_room_messages(
     let (mut inserted, mut skipped) = (0usize, 0usize);
     let mut seq = read_admitted_seq_high_water_tx(tx)?;
     let mut room_max_dates = HashMap::new();
-    let mut staged_incoming_by_session: HashMap<UuidBytes, Vec<StagedIncomingTrack>> =
+    let mut staged_incoming_by_membership: HashMap<UuidBytes, Vec<StagedIncomingTrack>> =
         HashMap::new();
-    let mut newly_inserted_by_session: BTreeMap<UuidBytes, HashSet<UuidBytes>> = BTreeMap::new();
+    let mut newly_inserted_by_membership: BTreeMap<UuidBytes, HashSet<UuidBytes>> = BTreeMap::new();
     for_each_row(
         tx,
-        "SELECT rowid, id, session_id, created_at, deduplication_key, timestamp, author_key_prefix, text, is_from_self FROM staging.room_messages ORDER BY timestamp ASC, created_at ASC, id ASC;",
+        "SELECT rowid, id, room_membership_id, created_at, deduplication_key, timestamp, author_kind, author_key_prefix, text FROM staging.room_messages ORDER BY timestamp ASC, created_at ASC, id ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
-            let (rowid, id, sid, created_at, dedup_key, ts, author_prefix, text, is_from_self): (
-                i64,
-                UuidBytes,
-                UuidBytes,
-                f64,
-                String,
-                u32,
-                Vec<u8>,
-                String,
-                bool,
-            ) = (
-                r.get(0)?,
-                staged_blob_16(r, 1)?,
-                remap_id(session_id_map, staged_blob_16(r, 2)?),
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-            );
-            if !all_session_ids.contains(&sid) {
+            let rowid: i64 = r.get(0)?;
+            let id = staged_blob_16(r, 1)?;
+            let mid = remap_id(membership_id_map, staged_blob_16(r, 2)?);
+            let created_at: f64 = r.get(3)?;
+            let dedup_key: String = r.get(4)?;
+            let ts: u32 = r.get(5)?;
+            let author_kind: String = r.get(6)?;
+            let author_prefix: Option<Vec<u8>> = r.get(7)?;
+            let text: String = r.get(8)?;
+            let is_from_self = author_kind == "self_local";
+            if !all_membership_ids.contains(&mid) {
                 skipped += 1;
                 return Ok(());
             }
             let mut is_replay = false;
             {
-                let mut rows = replay_stmt.query(params![&sid[..], &dedup_key])?;
+                let mut rows = replay_stmt.query(params![&mid[..], &dedup_key])?;
                 while let Some(existing) = rows.next()? {
                     let ex_ts: u32 = existing.get(0)?;
-                    let ex_prefix: Vec<u8> = existing.get(1)?;
-                    let ex_text: String = existing.get(2)?;
+                    let ex_kind: String = existing.get(1)?;
+                    let ex_prefix: Option<Vec<u8>> = existing.get(2)?;
+                    let ex_text: String = existing.get(3)?;
                     if ex_ts == ts
+                        && ex_kind == author_kind
                         && ex_prefix == author_prefix
                         && ex_text.as_bytes() == text.as_bytes()
                     {
@@ -2850,22 +2911,21 @@ fn commit_room_messages(
             }
             if is_replay {
                 if !is_from_self {
-                    staged_incoming_by_session
-                        .entry(sid)
-                        .or_default()
-                        .push(StagedIncomingTrack {
+                    staged_incoming_by_membership.entry(mid).or_default().push(
+                        StagedIncomingTrack {
                             target_id: id,
                             newly_inserted: false,
                             staged_is_read: None,
-                        });
+                        },
+                    );
                 }
                 skipped += 1;
                 return Ok(());
             }
-            let target_id = match rm_ids.resolve_owned(id, sid)? {
+            let target_id = match rm_ids.resolve_owned(id, mid)? {
                 OwnedIdResolution::SameOwner => {
                     if !is_from_self {
-                        staged_incoming_by_session.entry(sid).or_default().push(
+                        staged_incoming_by_membership.entry(mid).or_default().push(
                             StagedIncomingTrack {
                                 target_id: id,
                                 newly_inserted: false,
@@ -2880,14 +2940,14 @@ fn commit_room_messages(
             };
             seq += 1;
             let admitted_seq = seq;
-            if ins.execute(params![rowid, &sid[..], &target_id[..], admitted_seq])? == 0 {
+            if ins.execute(params![rowid, &mid[..], &target_id[..], admitted_seq])? == 0 {
                 seq -= 1;
                 skipped += 1;
                 return Ok(());
             }
             if !is_from_self {
-                staged_incoming_by_session
-                    .entry(sid)
+                staged_incoming_by_membership
+                    .entry(mid)
                     .or_default()
                     .push(StagedIncomingTrack {
                         target_id,
@@ -2895,40 +2955,40 @@ fn commit_room_messages(
                         staged_is_read: None,
                     });
             }
-            newly_inserted_by_session
-                .entry(sid)
+            newly_inserted_by_membership
+                .entry(mid)
                 .or_default()
                 .insert(target_id);
-            bump_max_date(&mut room_max_dates, sid, created_at);
+            bump_max_date(&mut room_max_dates, mid, created_at);
             inserted += 1;
             Ok(())
         },
     )?;
 
-    if !newly_inserted_by_session.is_empty() {
-        let mut sel_sess_wm =
-            tx.prepare("SELECT last_read_watermark FROM main.remote_node_sessions WHERE id = ?1;")?;
+    if !newly_inserted_by_membership.is_empty() {
+        let mut sel_room_wm =
+            tx.prepare("SELECT last_read_watermark FROM main.room_memberships WHERE id = ?1;")?;
         let mut sel_rm_rows = tx.prepare(
-            "SELECT id, admitted_seq, is_from_self
+            "SELECT id, admitted_seq, author_kind
              FROM main.room_messages
-             WHERE session_id = ?1
+             WHERE room_membership_id = ?1
              ORDER BY timestamp ASC, created_at ASC, id ASC;",
         )?;
         let mut upd_rm_seq =
             tx.prepare("UPDATE main.room_messages SET admitted_seq = ?2 WHERE id = ?1;")?;
-        let mut upd_sess = tx.prepare(
-            "UPDATE main.remote_node_sessions
+        let mut upd_room = tx.prepare(
+            "UPDATE main.room_memberships
              SET last_read_watermark = ?2,
-                 unread_count = CASE WHEN role_raw_value = 2 THEN 0 ELSE ?3 END
+                 unread_count = ?3
              WHERE id = ?1;",
         )?;
-        for (sid, newly_inserted_ids) in &newly_inserted_by_session {
+        for (mid, newly_inserted_ids) in &newly_inserted_by_membership {
             ctx.check_cancel()?;
-            let (meta, has_header) = match session_meta.get(sid).copied() {
+            let (meta, has_header) = match membership_meta.get(mid).copied() {
                 Some(m) => (m, true),
                 None => {
-                    let Some(pre_wm) = sel_sess_wm
-                        .query_row([&sid[..]], |r| r.get::<_, Option<i64>>(0))
+                    let Some(pre_wm) = sel_room_wm
+                        .query_row([&mid[..]], |r| r.get::<_, Option<i64>>(0))
                         .optional()?
                     else {
                         continue;
@@ -2945,19 +3005,20 @@ fn commit_room_messages(
                 }
             };
             let mut all_rows = Vec::new();
-            let mut rows = sel_rm_rows.query([&sid[..]])?;
+            let mut rows = sel_rm_rows.query([&mid[..]])?;
             while let Some(r) = rows.next()? {
+                let author_kind: String = r.get(2)?;
                 all_rows.push(MainConversationRow {
                     id: main_blob_16(r, 0)?,
                     admitted_seq: r.get(1)?,
-                    is_incoming: !r.get::<_, bool>(2)?,
+                    is_incoming: author_kind != "self_local",
                     contains_self_mention: false,
                     mention_seen: false,
                 });
             }
             drop(rows);
-            let staged_in = staged_incoming_by_session
-                .get(sid)
+            let staged_in = staged_incoming_by_membership
+                .get(mid)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let (updates, new_wm, final_unread, _) = plan_conversation_resequence(
@@ -2971,7 +3032,7 @@ fn commit_room_messages(
             for (rm_id, new_seq) in updates {
                 upd_rm_seq.execute(params![&rm_id[..], new_seq])?;
             }
-            upd_sess.execute(params![&sid[..], new_wm, final_unread])?;
+            upd_room.execute(params![&mid[..], new_wm, final_unread])?;
         }
     }
 
@@ -3141,20 +3202,20 @@ fn is_valid_gps_fix(lat: f64, lon: f64) -> bool {
 fn commit_node_snapshots(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Result<(), BackupError> {
     let mut snap_ids = IdResolver::with_owner(tx, "node_status_snapshots", "self_radio_id")?;
     let mut find_by_ts = tx.prepare(
-        "SELECT timestamp FROM main.node_status_snapshots WHERE timestamp BETWEEN ?1 AND ?2 AND node_public_key = ?3 AND self_radio_id IS ?4;",
+        "SELECT timestamp FROM main.node_status_snapshots WHERE node_public_key = ?3 AND sample_kind = ?5 AND timestamp BETWEEN ?1 AND ?2 AND self_radio_id IS ?4;",
     )?;
     let mut find_extreme = tx.prepare(
-        "SELECT timestamp FROM main.node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS ?2;",
+        "SELECT timestamp FROM main.node_status_snapshots WHERE node_public_key = ?1 AND sample_kind = ?3 AND self_radio_id IS ?2;",
     )?;
     let ins_sql = format!(
-        "INSERT INTO main.node_status_snapshots ({SNAPSHOT_SELECT_COLS}) SELECT ?3, timestamp, node_public_key, ?2, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude FROM staging.node_status_snapshots WHERE rowid = ?1;"
+        "INSERT INTO main.node_status_snapshots ({SNAPSHOT_SELECT_COLS}) SELECT ?3, timestamp, node_public_key, ?2, sample_kind, battery_millivolts, last_snr, last_rssi, noise_floor, uptime_seconds, rx_airtime_seconds, packets_sent, packets_received, receive_errors, sent_direct, sent_flood, received_direct, received_flood, direct_duplicates, flood_duplicates, posted_count, post_push_count, neighbor_snapshots_json, telemetry_entries_json, latitude, longitude, altitude FROM staging.node_status_snapshots WHERE rowid = ?1;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
 
     let (mut inserted, mut total) = (0usize, 0usize);
     for_each_row(
         tx,
-        "SELECT rowid, id, timestamp, node_public_key, self_radio_id FROM staging.node_status_snapshots ORDER BY rowid ASC;",
+        "SELECT rowid, id, timestamp, node_public_key, self_radio_id, sample_kind FROM staging.node_status_snapshots ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
@@ -3174,6 +3235,7 @@ fn commit_node_snapshots(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Resul
             };
             let ts: f64 = r.get(2)?;
             let pk: Vec<u8> = r.get(3)?;
+            let sample_kind: String = r.get(5)?;
             let ts_key = node_status_snapshot_key(ts);
             let owner_param = owner.as_ref().map(|b| &b[..]);
             let has_ts_match = |mut rows: rusqlite::Rows<'_>| -> Result<bool, BackupError> {
@@ -3187,9 +3249,9 @@ fn commit_node_snapshots(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Resul
             let duplicate = if ts.is_finite() && ts.abs() <= 1e15 {
                 let lo = (ts_key as f64 - 1.0) / 1000.0;
                 let hi = (ts_key as f64 + 1.0) / 1000.0;
-                has_ts_match(find_by_ts.query(params![lo, hi, &pk, owner_param])?)?
+                has_ts_match(find_by_ts.query(params![lo, hi, &pk, owner_param, &sample_kind])?)?
             } else {
-                has_ts_match(find_extreme.query(params![&pk, owner_param])?)?
+                has_ts_match(find_extreme.query(params![&pk, owner_param, &sample_kind])?)?
             };
             if duplicate {
                 return Ok(());

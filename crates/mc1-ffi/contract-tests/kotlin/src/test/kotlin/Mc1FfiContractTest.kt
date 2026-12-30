@@ -35,9 +35,33 @@ private interface PosixLib : Library {
 }
 
 private class NoopSecretStore : FfiSecretStore {
-    override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
-    override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
-    override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+    override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
+    override fun saveSecret(scope: SecretScope, publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+    override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+}
+
+private class ScopedSecretStore : FfiSecretStore {
+    private val lock = ReentrantLock()
+    private val entries = mutableMapOf<Pair<SecretScope, String>, ByteArray>()
+
+    override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult = lock.withLock {
+        entries[scope to publicKey.toHexString()]?.let { FfiSecretLoadResult.Found(it.copyOf()) }
+            ?: FfiSecretLoadResult.NotFound
+    }
+
+    override fun saveSecret(scope: SecretScope, publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = lock.withLock {
+        entries[scope to publicKey.toHexString()] = secretUtf8.copyOf()
+        FfiSecretWriteResult.Ok
+    }
+
+    override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult = lock.withLock {
+        entries.remove(scope to publicKey.toHexString())
+        FfiSecretWriteResult.Ok
+    }
+
+    fun getString(scope: SecretScope, publicKey: PublicKey): String? = lock.withLock {
+        entries[scope to publicKey.toHexString()]?.toString(Charsets.UTF_8)
+    }
 }
 
 private class RecordingObserver : Mc1EventObserver {
@@ -419,10 +443,10 @@ class Mc1FfiContractTest {
                 assertEquals(1, contacts.size)
                 assertTrue(contacts[0].hasAvatar)
                 assertFalse(contacts[0].isVirtualLocalCli)
-                val sessions = runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioId, false))
-                assertEquals(1, sessions.size)
-                assertArrayEquals(roomId, sessions[0].session.id)
-                assertFalse(sessions[0].isConnected)
+                val memberships = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioId, false))
+                assertEquals(1, memberships.size)
+                assertArrayEquals(roomId, memberships[0].membership.id)
+                assertFalse(memberships[0].isConnected)
                 assertTrue(runtime.fetchWatchlistFailures(radioId).isEmpty())
                 val prepared = runtime.prepareChannelMessage(radioId, "hello channel", false)
                 assertEquals("hello channel", prepared.canonicalText)
@@ -439,6 +463,13 @@ class Mc1FfiContractTest {
                 val dmSeq = dmWindow.messages[0].message.admittedSeq
                 val roomMsgs = runtime.fetchRoomMessages(radioId, roomId, null, null)
                 assertEquals(1, roomMsgs.size)
+                assertArrayEquals(roomId, roomMsgs[0].roomMembershipId)
+                assertTrue(
+                    roomMsgs[0].author is RoomPostAuthor.Remote &&
+                        (roomMsgs[0].author as RoomPostAuthor.Remote).prefix!!.contentEquals(
+                            byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte()),
+                        ),
+                )
                 assertEquals(RoomMessageStatus.Received, roomMsgs[0].status)
                 assertTrue(roomMsgs[0].admittedSeq > 0L)
                 assertEquals(
@@ -469,17 +500,17 @@ class Mc1FfiContractTest {
                 runtime.applyPureStoreMutation(
                     PureStoreMutation.SetConversationReadState(SearchConversationKind.ROOM, roomId, false),
                 )
-                assertTrue(runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ById(roomId)).single().session.hasUnreadReminder)
+                assertTrue(runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomId)).single().membership.hasUnreadReminder)
                 runtime.applyEngineMutation(
                     EngineStoreMutation.ClearRoomConversation(roomId),
                     550UL,
                     1_700_000_350u,
                 )
                 assertTrue(runtime.fetchRoomMessages(radioId, roomId, null, null).isEmpty())
-                val clearedRoom = runtime.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ById(roomId)).single()
-                assertEquals(0L, clearedRoom.session.unreadCount)
-                assertNull(clearedRoom.session.lastReadWatermark)
-                assertFalse(clearedRoom.session.hasUnreadReminder)
+                val clearedRoom = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomId)).single()
+                assertEquals(0L, clearedRoom.membership.unreadCount)
+                assertNull(clearedRoom.membership.lastReadWatermark)
+                assertFalse(clearedRoom.membership.hasUnreadReminder)
 
                 // Single-rule ChannelSenderDisplayName normalization & matching.
                 val normSender = normalizeChannelSenderDisplayName("  Älice \n")!!
@@ -1414,6 +1445,275 @@ class Mc1FfiContractTest {
                     observer.waitFor { it is PushEvent.ReactionDeleted && it.reactionId.contentEquals(rxnId) },
                 )
                 assertTrue(runtime.fetchReactionSummary(imgMsgId).isEmpty())
+            } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
+    }
+
+    @Test
+    fun scopedSecretsSplitMembershipsAndAdminTargetsPrefixMatchSnapshotsAndFieldPatch() {
+        initLogging()
+        withTempDirs("mc1-ffi-kotlin-wave4-") { tmp, dbDir, stagingDir ->
+            val observer = RecordingObserver()
+            val secrets = ScopedSecretStore()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, secrets)
+            try {
+                val radioPk = ByteArray(32) { 0xB2.toByte() }
+                val (gen, radioId) = connectHandshake(
+                    runtime,
+                    observer,
+                    ByteArray(16) { 0xB1.toByte() },
+                    radioPk,
+                    "SplitKotlin",
+                )
+                observer.drainAll()
+
+                fun addContact(pk: ByteArray, type: ContactType, name: String, mono: ULong, unix: UInt) = runBlocking {
+                    val contact = MeshContact(
+                        publicKey = pk,
+                        contactType = type,
+                        flags = 0u,
+                        outPath = MeshPath(hashSize = 0u, bytes = ByteArray(0)),
+                        advertisedName = name,
+                        lastAdvertisementSecs = unix,
+                        latitudeE6 = 0,
+                        longitudeE6 = 0,
+                        lastModifiedSecs = unix,
+                    )
+                    val job = async(Dispatchers.IO) {
+                        runtime.applyRadioWrite(FfiRadioWrite.AddContact(contact), EngineClock(mono, unix))
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(mono + 5UL, unix))
+                    runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(mono + 8UL, unix))
+                    job.await()
+                }
+
+                val pkA = ByteArray(32) { 0x42.toByte() }.also { it[31] = 0x01 }
+                val pkB = ByteArray(32) { 0x42.toByte() }.also { it[31] = 0x02 }
+                val pkRoom = ByteArray(32) { 0x77.toByte() }.also { it[31] = 0x03 }
+
+                addContact(pkA, ContactType.Chat, "Alpha", 2_100UL, 1_700_000_010u)
+                addContact(pkB, ContactType.Chat, "Beta", 2_200UL, 1_700_000_011u)
+                addContact(pkRoom, ContactType.Room, "SharedRoom", 2_300UL, 1_700_000_012u)
+
+                // PrefixMatch: None, Unique, Ambiguous
+                assertEquals(PrefixMatch.None, runtime.fetchContactByPrefix(radioId, byteArrayOf(0x99.toByte(), 0x88.toByte())))
+                val unique = runtime.fetchContactByPrefix(radioId, byteArrayOf(0x77, 0x77))
+                assertTrue(unique is PrefixMatch.Unique)
+                val matchedRoom = (unique as PrefixMatch.Unique).v1
+                assertArrayEquals(pkRoom, matchedRoom.publicKey)
+                assertEquals(PrefixMatch.Ambiguous, runtime.fetchContactByPrefix(radioId, byteArrayOf(0x42, 0x42)))
+
+                // FieldPatch: Set -> Unchanged -> Clear
+                val alpha = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, pkA))!!
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.UpdateContactLocalFields(
+                        contactId = alpha.id,
+                        nickname = FfiStringPatch.Set("AlphaNick"),
+                        isBlocked = null,
+                        isFavorite = null,
+                        clearRemoteCli = false,
+                        isPinned = true,
+                        isMuted = null,
+                        ocv = FfiOcvPatch.Set(preset = "liIon", customArray = "[4200,3700]"),
+                    ),
+                    2_400UL,
+                    1_700_000_015u,
+                )
+                val afterSet = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                assertEquals("AlphaNick", afterSet.nickname)
+                assertEquals("liIon", afterSet.ocvPreset)
+                assertEquals("[4200,3700]", afterSet.customOcvArrayString)
+
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.UpdateContactLocalFields(
+                        contactId = alpha.id,
+                        nickname = FfiStringPatch.Unchanged,
+                        isBlocked = null,
+                        isFavorite = null,
+                        clearRemoteCli = false,
+                        isPinned = null,
+                        isMuted = true,
+                        ocv = FfiOcvPatch.Unchanged,
+                    ),
+                    2_410UL,
+                    1_700_000_016u,
+                )
+                val afterUnchanged = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                assertEquals("AlphaNick", afterUnchanged.nickname)
+                assertEquals("liIon", afterUnchanged.ocvPreset)
+                assertTrue(afterUnchanged.isMuted)
+
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.UpdateContactLocalFields(
+                        contactId = alpha.id,
+                        nickname = FfiStringPatch.Clear,
+                        isBlocked = null,
+                        isFavorite = null,
+                        clearRemoteCli = false,
+                        isPinned = null,
+                        isMuted = null,
+                        ocv = FfiOcvPatch.Clear,
+                    ),
+                    2_420UL,
+                    1_700_000_017u,
+                )
+                val afterClear = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                assertNull(afterClear.nickname)
+                assertNull(afterClear.ocvPreset)
+                assertNull(afterClear.customOcvArrayString)
+
+                // Modality-isolated snapshots + LppSensorType + hasAnyHistory
+                assertFalse(runtime.fetchNodeStatusSnapshotHistory(pkRoom, null).hasAnyHistory)
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.RecordSelfTelemetrySnapshot(
+                        radioId = radioId,
+                        nodePublicKey = PublicKey.fromBytes(radioPk),
+                        telemetry = listOf(
+                            TelemetrySnapshotEntryDto(1L, false, LppSensorType.VOLTAGE, 4.12),
+                            TelemetrySnapshotEntryDto(2L, true, LppSensorType.TEMPERATURE, 28.5),
+                        ),
+                        latitude = 37.7749,
+                        longitude = -122.4194,
+                        altitude = 15.0,
+                        capturedAt = 1_700_000_020.0,
+                    ),
+                )
+                val selfSnaps = runtime.fetchNodeStatusSnapshots(FfiNodeSnapshotQuery.SelfTelemetry(radioId, radioPk))
+                assertEquals(2, selfSnaps.size)
+                val telSnap = selfSnaps.single { it.sampleKind == SnapshotSampleKind.TELEMETRY }
+                assertEquals(4120u.toUShort(), telSnap.batteryMillivolts)
+                assertEquals(LppSensorType.VOLTAGE, telSnap.telemetryEntries!![0].sensorType)
+                assertTrue(telSnap.telemetryEntries!![1].isMcuTemperature)
+
+                // Scoped FfiSecretStore + RoomMembershipView vs RemoteAdminTargetView
+                val roomPublicKey = PublicKey.fromBytes(pkRoom)
+                val sentFrame = byteArrayOf(0x06, 0x00, 0x21, 0x21, 0x21, 0x21) + putU32Le(5_000u)
+                val joinOutcome = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.loginRemote(
+                            FfiRemoteLoginTarget.JoinRoom(
+                                matchedRoom.id,
+                                LoginPasswordSource.Explicit("member-pw".toByteArray()),
+                                LoginPasswordPersistence.StoreOrDelete(true),
+                                false,
+                            ),
+                            null,
+                            EngineClock(3_000UL, 1_700_000_025u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(3_005UL, 1_700_000_025u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(3_008UL, 1_700_000_025u))
+                    runtime.inboundFrame(
+                        gen,
+                        byteArrayOf(0x85.toByte(), 0x00) + pkRoom.copyOfRange(0, 6) + byteArrayOf(0x01, 0x02),
+                        EngineClock(3_010UL, 1_700_000_025u),
+                    )
+                    job.await()
+                }
+                assertEquals(SecretScope.ROOM_MEMBER, joinOutcome.scope)
+
+                val adminOutcome = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.loginRemote(
+                            FfiRemoteLoginTarget.Node(
+                                roomPublicKey,
+                                3u,
+                                "SharedRoom",
+                                LoginPasswordSource.Explicit("admin-pw".toByteArray()),
+                                LoginPasswordPersistence.StoreOrDelete(true),
+                                true,
+                                false,
+                                false,
+                            ),
+                            null,
+                            EngineClock(3_100UL, 1_700_000_026u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(3_105UL, 1_700_000_026u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(3_108UL, 1_700_000_026u))
+                    runtime.inboundFrame(
+                        gen,
+                        byteArrayOf(0x85.toByte(), 0x01) + pkRoom.copyOfRange(0, 6) + byteArrayOf(0x01, 0x02),
+                        EngineClock(3_110UL, 1_700_000_026u),
+                    )
+                    job.await()
+                }
+                assertEquals(SecretScope.REMOTE_ADMIN, adminOutcome.scope)
+                assertFalse(adminOutcome.id.contentEquals(joinOutcome.id))
+                assertEquals("member-pw", secrets.getString(SecretScope.ROOM_MEMBER, roomPublicKey))
+                assertEquals("admin-pw", secrets.getString(SecretScope.REMOTE_ADMIN, roomPublicKey))
+
+                val connectedRooms = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioId, true))
+                val connectedAdmins = runtime.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByRadio(radioId, true))
+                assertEquals(1, connectedRooms.size)
+                assertTrue(connectedRooms[0].isConnected)
+                assertArrayEquals(joinOutcome.id, connectedRooms[0].membership.id)
+                assertEquals(1, connectedAdmins.size)
+                assertTrue(connectedAdmins[0].isConnected)
+                assertArrayEquals(adminOutcome.id, connectedAdmins[0].target.id)
+
+                // BackupManifest reports split roomMembershipCount and remoteAdminTargetCount
+                val backupFile = File(tmp, "split.mc1backup")
+                val cancel = FfiCancelToken()
+                val exported = runtime.exportBackupToPath(
+                    backupFile.absolutePath,
+                    1_700_000_030.0,
+                    "2.0.0",
+                    "200",
+                    null,
+                    cancel,
+                )
+                assertEquals(1UL, exported.manifest.roomMembershipCount)
+                assertEquals(1UL, exported.manifest.remoteAdminTargetCount)
+
+                // StatusTail + fetchNodeStatusSnapshotHistory + fetchLatestNodeStatusSnapshotByKind
+                val status = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.requestRemoteStatus(
+                            FfiRemoteTarget(roomPublicKey, isBackground = false, allowFloodFallback = false),
+                            3u,
+                            EngineClock(3_200UL, 1_700_000_035u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(3_205UL, 1_700_000_035u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(3_208UL, 1_700_000_035u))
+                    val statusPayload = ByteArray(52)
+                    System.arraycopy(putU16Le(3950u), 0, statusPayload, 0, 2)
+                    System.arraycopy(putU32Le(3600u), 0, statusPayload, 20, 4)
+                    System.arraycopy(putU16Le(7u), 0, statusPayload, 48, 2)
+                    System.arraycopy(putU16Le(5u), 0, statusPayload, 50, 2)
+                    val statusResp = byteArrayOf(0x87.toByte(), 0x00) + pkRoom.copyOfRange(0, 6) + statusPayload
+                    runtime.inboundFrame(gen, statusResp, EngineClock(3_210UL, 1_700_000_035u))
+                    job.await()
+                }
+                assertEquals(StatusTail.Room52(7u, 5u), status.tail)
+
+                val fullHist = runtime.fetchNodeStatusSnapshotHistory(pkRoom, null)
+                assertTrue(fullHist.hasAnyHistory)
+                assertEquals(1, fullHist.snapshots.size)
+                val emptyHist = runtime.fetchNodeStatusSnapshotHistory(pkRoom, 1_700_099_000.0)
+                assertTrue(emptyHist.snapshots.isEmpty())
+                assertTrue(emptyHist.hasAnyHistory)
+                val latestStatus = runtime.fetchLatestNodeStatusSnapshotByKind(pkRoom, SnapshotSampleKind.STATUS)!!
+                assertEquals(3950u.toUShort(), latestStatus.batteryMillivolts)
+                assertNull(runtime.fetchLatestNodeStatusSnapshotByKind(pkRoom, SnapshotSampleKind.TELEMETRY))
+
+                // Disconnect and DeleteDevice: orphaned secrets in both scopes must be deleted.
+                runtime.transportDisconnected(gen, EngineClock(4_000UL, 1_700_000_040u))
+                assertNotNull(observer.waitFor { it is PushEvent.ConnectionStateChanged && it.v1 is EngineConnectionState.Disconnected })
+                runtime.applyEngineMutation(EngineStoreMutation.DeleteDevice(radioId), 4_100UL, 1_700_000_041u)
+                assertNull(secrets.getString(SecretScope.ROOM_MEMBER, roomPublicKey))
+                assertNull(secrets.getString(SecretScope.REMOTE_ADMIN, roomPublicKey))
             } finally {
                 runtime.shutdown()
                 runtime.close()

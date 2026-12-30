@@ -207,7 +207,8 @@ impl AppEngine {
         }
         let existing = self
             .store
-            .fetch_contact_without_avatar_by_prefix(radio_id.0, &msg.sender_public_key_prefix)?;
+            .fetch_contact_without_avatar_by_prefix(radio_id.0, &msg.sender_public_key_prefix)?
+            .into_unique();
         self.admit_direct_message_resolved(msg, ctx, existing, cx.clock, cx.fx)
     }
 
@@ -233,9 +234,11 @@ impl AppEngine {
             msg.text_type.as_byte(),
             &msg.text,
         );
-        let rx_entry = self
-            .store
-            .find_rx_log_entry(radio_id.0, None, msg.sender_timestamp_secs)?;
+        let rx_entry = self.store.find_dm_rx_log_entry(
+            radio_id.0,
+            msg.sender_timestamp_secs,
+            &msg.sender_public_key_prefix,
+        )?;
         let mut dto = new_incoming_message_dto(
             mc1_store::codec::uuid_v4::new_uuid_v4()?,
             radio_id,

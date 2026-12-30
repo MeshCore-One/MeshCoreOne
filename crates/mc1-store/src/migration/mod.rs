@@ -19,7 +19,7 @@ pub use records::{
 pub use records_local::{
     BlockedChannelSenderMigrationRow, DiscoveredNodeMigrationRow, LinkPreviewDataMigrationRow,
     NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, RoomMessageMigrationRow,
-    SavedTracePathMigrationRow, TextRuleMigrationEntry, TextRulesKeyMigrationEntry,
-    TextRulesMigrationRow, TextRulesSelectionMigrationEntry, TracePathRunMigrationRow,
-    pack_ack_codes, unpack_ack_codes,
+    SavedTracePathMigrationRow, TelemetrySnapshotEntryMigrationRow, TextRuleMigrationEntry,
+    TextRulesKeyMigrationEntry, TextRulesMigrationRow, TextRulesSelectionMigrationEntry,
+    TracePathRunMigrationRow, pack_ack_codes, unpack_ack_codes,
 };

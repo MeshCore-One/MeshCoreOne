@@ -10,7 +10,7 @@ use crate::observer::{
 use crate::ops::{FfiConfigImportProgressObserver, FfiFloodRetryObserver};
 use mc1_app::{
     AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput, OpCompletion, PushEvent,
-    RemoteOpId, SecretStore, SecretStoreError, SecretString, TransportDirective,
+    RemoteOpId, SecretScope, SecretStore, SecretStoreError, SecretString, TransportDirective,
     is_secret_cli_command,
 };
 use mc1_codecs::{MonotonicMillis, PublicKey, UnixSeconds};
@@ -82,9 +82,14 @@ impl From<FfiSecretLoadResult> for Result<Option<SecretString>, SecretStoreError
 
 #[uniffi::export(with_foreign)]
 pub trait FfiSecretStore: Send + Sync {
-    fn load_secret(&self, public_key: PublicKey) -> FfiSecretLoadResult;
-    fn save_secret(&self, public_key: PublicKey, secret_utf8: Vec<u8>) -> FfiSecretWriteResult;
-    fn delete_secret(&self, public_key: PublicKey) -> FfiSecretWriteResult;
+    fn load_secret(&self, scope: SecretScope, public_key: PublicKey) -> FfiSecretLoadResult;
+    fn save_secret(
+        &self,
+        scope: SecretScope,
+        public_key: PublicKey,
+        secret_utf8: Vec<u8>,
+    ) -> FfiSecretWriteResult;
+    fn delete_secret(&self, scope: SecretScope, public_key: PublicKey) -> FfiSecretWriteResult;
 }
 
 struct FfiSecretStoreAdapter {
@@ -98,24 +103,33 @@ fn call_cb<T>(f: impl FnOnce() -> T) -> Result<T, SecretStoreError> {
 }
 
 impl SecretStore for FfiSecretStoreAdapter {
-    fn load_secret(&self, pk: PublicKey) -> Result<Option<SecretString>, SecretStoreError> {
+    fn load_secret(
+        &self,
+        scope: SecretScope,
+        pk: PublicKey,
+    ) -> Result<Option<SecretString>, SecretStoreError> {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
-        call_cb(|| self.inner.load_secret(pk))?.into()
+        call_cb(|| self.inner.load_secret(scope, pk))?.into()
     }
-    fn save_secret(&self, pk: PublicKey, secret: &SecretString) -> Result<(), SecretStoreError> {
+    fn save_secret(
+        &self,
+        scope: SecretScope,
+        pk: PublicKey,
+        secret: &SecretString,
+    ) -> Result<(), SecretStoreError> {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
         let bytes = secret.as_str().as_bytes().to_vec();
-        call_cb(|| self.inner.save_secret(pk, bytes))?.into()
+        call_cb(|| self.inner.save_secret(scope, pk, bytes))?.into()
     }
-    fn delete_secret(&self, pk: PublicKey) -> Result<(), SecretStoreError> {
+    fn delete_secret(&self, scope: SecretScope, pk: PublicKey) -> Result<(), SecretStoreError> {
         if lock_unpoisoned(&self.control.state).device_locked {
             return Err(SecretStoreError::DeviceLocked);
         }
-        call_cb(|| self.inner.delete_secret(pk))?.into()
+        call_cb(|| self.inner.delete_secret(scope, pk))?.into()
     }
 }
 
@@ -448,7 +462,8 @@ pub struct Mc1Runtime {
     pub(crate) store: RwLock<Option<Arc<SqliteStore>>>,
     pub(crate) paths: StoragePaths,
     next_op_id: AtomicU64,
-    connected_sessions: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_room_memberships: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_remote_admin_targets: Arc<RwLock<BTreeSet<UuidBytes>>>,
     control: Arc<RuntimeControl>,
     dispatcher: Arc<EventDispatcher>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -549,18 +564,24 @@ fn deliver_completed(completed: Vec<CompletedOp>) {
 
 struct WorkerState {
     engine: AppEngine,
+    secret_store: Arc<dyn SecretStore>,
     last_deadline: Option<u64>,
-    connected_sessions: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_room_memberships: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_remote_admin_targets: Arc<RwLock<BTreeSet<UuidBytes>>>,
     control: Arc<RuntimeControl>,
     dispatcher: Arc<EventDispatcher>,
 }
 
 impl WorkerState {
     fn sync_sessions(&self) {
-        self.connected_sessions
+        self.connected_room_memberships
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .clone_from(self.engine.connected_sessions());
+            .clone_from(self.engine.connected_room_memberships());
+        self.connected_remote_admin_targets
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone_from(self.engine.connected_remote_admin_targets());
     }
 
     fn finish(&mut self, effects: Vec<EngineEffect>) {
@@ -930,8 +951,14 @@ impl Mc1Runtime {
             cancel_on_drop,
         }
     }
-    pub(crate) fn connected_sessions_snapshot(&self) -> BTreeSet<UuidBytes> {
-        self.connected_sessions
+    pub(crate) fn connected_room_memberships_snapshot(&self) -> BTreeSet<UuidBytes> {
+        self.connected_room_memberships
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    pub(crate) fn connected_remote_admin_targets_snapshot(&self) -> BTreeSet<UuidBytes> {
+        self.connected_remote_admin_targets
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -950,13 +977,12 @@ impl Mc1Runtime {
             }),
             ..RuntimeControl::default()
         });
-        let mut engine = AppEngine::with_secret_store(
-            Arc::clone(&store),
-            Arc::new(FfiSecretStoreAdapter {
-                inner: secret_store,
-                control: Arc::clone(&control),
-            }),
-        );
+        let secret_adapter: Arc<dyn SecretStore> = Arc::new(FfiSecretStoreAdapter {
+            inner: secret_store,
+            control: Arc::clone(&control),
+        });
+        let mut engine =
+            AppEngine::with_secret_store(Arc::clone(&store), Arc::clone(&secret_adapter));
         if let Ok(pref) = store.fetch_text_rules_preference() {
             let _ = engine.step(
                 EngineInput::SetTextRulesPreference(Some(pref)),
@@ -964,15 +990,18 @@ impl Mc1Runtime {
             );
         }
         let last_deadline = engine.next_deadline().map(|d| d.0);
-        let connected_sessions = Arc::new(RwLock::new(BTreeSet::new()));
+        let connected_room_memberships = Arc::new(RwLock::new(BTreeSet::new()));
+        let connected_remote_admin_targets = Arc::new(RwLock::new(BTreeSet::new()));
         let dispatcher = Arc::new(EventDispatcher::start(
             observer,
             Arc::clone(&control.lock_epoch),
         ));
         let ws = WorkerState {
             engine,
+            secret_store: secret_adapter,
             last_deadline,
-            connected_sessions: Arc::clone(&connected_sessions),
+            connected_room_memberships: Arc::clone(&connected_room_memberships),
+            connected_remote_admin_targets: Arc::clone(&connected_remote_admin_targets),
             control: Arc::clone(&control),
             dispatcher: Arc::clone(&dispatcher),
         };
@@ -982,7 +1011,8 @@ impl Mc1Runtime {
             store: RwLock::new(Some(store)),
             paths,
             next_op_id: AtomicU64::new(1),
-            connected_sessions,
+            connected_room_memberships,
+            connected_remote_admin_targets,
             control,
             dispatcher,
             worker: Mutex::new(Some(handle)),
@@ -1055,8 +1085,13 @@ impl Mc1Runtime {
     ) -> Result<(), FfiError> {
         let clock = make_clock(monotonic_ms, unix_secs);
         self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
-            let (dirty, mut effects) =
-                execute_engine_store_mutation(store, &mut state.engine, mutation, clock)?;
+            let (dirty, mut effects) = execute_engine_store_mutation(
+                store,
+                &mut state.engine,
+                &*state.secret_store,
+                mutation,
+                clock,
+            )?;
             if !dirty.is_empty() {
                 effects.push(EngineEffect::Dirty(dirty));
             }
@@ -1298,6 +1333,7 @@ mod tests {
         save_res: Mutex<FfiSecretWriteResult>,
         delete_res: Mutex<FfiSecretWriteResult>,
         delete_calls: AtomicU64,
+        deleted_scopes: Mutex<Vec<(SecretScope, PublicKey)>>,
     }
 
     impl StubSecretStore {
@@ -1306,24 +1342,27 @@ mod tests {
                 save_res: Mutex::new(FfiSecretWriteResult::Ok),
                 delete_res: Mutex::new(FfiSecretWriteResult::Ok),
                 delete_calls: AtomicU64::new(0),
+                deleted_scopes: Mutex::new(Vec::new()),
             })
         }
     }
 
     impl FfiSecretStore for StubSecretStore {
-        fn load_secret(&self, _public_key: PublicKey) -> FfiSecretLoadResult {
+        fn load_secret(&self, _scope: SecretScope, _public_key: PublicKey) -> FfiSecretLoadResult {
             FfiSecretLoadResult::NotFound
         }
         fn save_secret(
             &self,
+            _scope: SecretScope,
             _public_key: PublicKey,
             mut secret_utf8: Vec<u8>,
         ) -> FfiSecretWriteResult {
             secret_utf8.zeroize();
             lock_unpoisoned(&self.save_res).clone()
         }
-        fn delete_secret(&self, _public_key: PublicKey) -> FfiSecretWriteResult {
+        fn delete_secret(&self, scope: SecretScope, public_key: PublicKey) -> FfiSecretWriteResult {
             self.delete_calls.fetch_add(1, Ordering::AcqRel);
+            lock_unpoisoned(&self.deleted_scopes).push((scope, public_key));
             lock_unpoisoned(&self.delete_res).clone()
         }
     }
@@ -1374,13 +1413,21 @@ mod tests {
         let pk = PublicKey([0x22; 32]);
         let secret = SecretString::new("admin-secret");
 
-        assert!(adapter.save_secret(pk, &secret).is_ok());
-        assert!(adapter.delete_secret(pk).is_ok());
+        assert!(
+            adapter
+                .save_secret(SecretScope::RemoteAdmin, pk, &secret)
+                .is_ok()
+        );
+        assert!(adapter.delete_secret(SecretScope::RoomMember, pk).is_ok());
         assert_eq!(stub.delete_calls.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *lock_unpoisoned(&stub.deleted_scopes),
+            vec![(SecretScope::RoomMember, pk)]
+        );
 
         *lock_unpoisoned(&stub.save_res) = FfiSecretWriteResult::DeviceLocked;
         assert!(matches!(
-            adapter.save_secret(pk, &secret),
+            adapter.save_secret(SecretScope::RemoteAdmin, pk, &secret),
             Err(SecretStoreError::DeviceLocked)
         ));
 
@@ -1388,7 +1435,7 @@ mod tests {
             message: "keystore full".into(),
         };
         assert!(matches!(
-            adapter.save_secret(pk, &secret),
+            adapter.save_secret(SecretScope::RemoteAdmin, pk, &secret),
             Err(SecretStoreError::StorageUnavailable(ref msg)) if msg == "keystore full"
         ));
 
@@ -1396,14 +1443,14 @@ mod tests {
             message: "delete io".into(),
         };
         assert!(matches!(
-            adapter.delete_secret(pk),
+            adapter.delete_secret(SecretScope::RemoteAdmin, pk),
             Err(SecretStoreError::StorageUnavailable(ref msg)) if msg == "delete io"
         ));
 
         let calls_before_lock = stub.delete_calls.load(Ordering::Acquire);
         lock_unpoisoned(&control.state).device_locked = true;
         assert!(matches!(
-            adapter.delete_secret(pk),
+            adapter.delete_secret(SecretScope::RemoteAdmin, pk),
             Err(SecretStoreError::DeviceLocked)
         ));
         assert_eq!(stub.delete_calls.load(Ordering::Acquire), calls_before_lock);

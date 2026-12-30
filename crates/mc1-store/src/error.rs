@@ -38,8 +38,10 @@ pub enum StorageError {
     ChannelNotFound,
     #[error("message not found")]
     MessageNotFound,
-    #[error("remote node session not found")]
-    RemoteNodeSessionNotFound,
+    #[error("room membership not found")]
+    RoomMembershipNotFound,
+    #[error("remote admin target not found")]
+    RemoteAdminTargetNotFound,
     #[error("radio erase pending")]
     RadioErasePending,
     #[error("operation not allowed on virtual local CLI contact")]

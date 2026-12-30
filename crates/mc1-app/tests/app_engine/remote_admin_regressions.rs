@@ -13,7 +13,10 @@ use mc1_codecs::{LinkGeneration, PublicKey};
 use mc1_store::backup::dto::{BroadcastDeliveryStatus, RoomMessageStatus};
 use mc1_store::db::StoragePaths;
 use mc1_store::db::pool::SqliteStore;
-use mc1_store::store::rooms::{REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_SENSOR};
+use mc1_store::store::rooms::{
+    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+    ROOM_PERMISSION_ADMIN, RemoteAdminTargetPresentation,
+};
 use meshcore::{CommandCode, ContactType, ErrorCode, ResponseCode, TextType};
 use std::sync::Arc;
 
@@ -48,10 +51,10 @@ fn login_session(
                 op_id: id,
                 result: Ok(o),
                 ..
-            }) if *id == RemoteOpId(op_id) => Some(o.session_id),
+            }) if *id == RemoteOpId(op_id) => Some(o.id),
             _ => None,
         })
-        .expect("session_id")
+        .expect("record id")
 }
 
 #[test]
@@ -99,7 +102,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         .step(
             EngineInput::SendRoomMessage {
                 op_id: RemoteOpId(2),
-                session_id,
+                room_membership_id: session_id,
                 message_id: post_a,
                 text: "post A".into(),
             },
@@ -123,7 +126,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         .step(
             EngineInput::SendRoomMessage {
                 op_id: RemoteOpId(3),
-                session_id,
+                room_membership_id: session_id,
                 message_id: post_b,
                 text: "post B".into(),
             },
@@ -198,7 +201,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         .step(
             EngineInput::ReconnectRoom {
                 op_id: RemoteOpId(5),
-                session_id,
+                room_membership_id: session_id,
                 use_flood_override: false,
             },
             clk(6_000, 60),
@@ -209,11 +212,29 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
     let _ = rx(&mut engine, g2, login_ok_frame(room_p6), clk(6_020, 60));
     assert!(retry_ts(&mut engine, 6, 6_100, 60, true) > BASE_UNIX + 60);
 
+    let room_admin_target = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid.0,
+            public_key: room_pk.to_vec(),
+            name: "TownSquare".into(),
+            role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(
+            room_admin_target.id,
+            ROOM_PERMISSION_ADMIN,
+            Some(f64::from(BASE_UNIX + 60)),
+        )
+        .unwrap();
+
     let fx_cli = engine
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(7),
-                session_id,
+                target_id: room_admin_target.id,
                 command: SecretString::new("get name"),
                 timeout_ms: Some(2_000),
                 accepts_any_response: false,
@@ -278,7 +299,7 @@ fn device_lock_cancels_active_remote_cli_flood_recovery_login() {
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(2),
-                session_id,
+                target_id: session_id,
                 command: SecretString::new("get name"),
                 timeout_ms: Some(1_000),
                 accepts_any_response: false,
@@ -386,7 +407,7 @@ fn sensor_160b_cli_and_flood_login_error_surfacing() {
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(902),
-                session_id,
+                target_id: session_id,
                 command: SecretString::new(&cmd_160),
                 timeout_ms: Some(1_000),
                 accepts_any_response: false,
@@ -418,7 +439,7 @@ fn sensor_160b_cli_and_flood_login_error_surfacing() {
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(903),
-                session_id,
+                target_id: session_id,
                 command: SecretString::new("a".repeat(161)),
                 timeout_ms: Some(1_000),
                 accepts_any_response: false,
@@ -439,7 +460,7 @@ fn sensor_160b_cli_and_flood_login_error_surfacing() {
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(904),
-                session_id,
+                target_id: session_id,
                 command: SecretString::new("get name"),
                 timeout_ms: Some(1_000),
                 accepts_any_response: false,
@@ -639,7 +660,7 @@ fn remote_cli_rejects_region_load_upfront_and_allows_space_only_terminator_on_se
                 RemoteOpId(961 + idx as u64),
                 EngineInput::SendRemoteCliCommand {
                     op_id: RemoteOpId(961 + idx as u64),
-                    session_id: sid,
+                    target_id: sid,
                     command: SecretString::new(cmd),
                     timeout_ms: None,
                     accepts_any_response: false,
@@ -667,7 +688,7 @@ fn remote_cli_rejects_region_load_upfront_and_allows_space_only_terminator_on_se
         .step(
             EngineInput::SendRemoteCliCommand {
                 op_id: RemoteOpId(980),
-                session_id: sid,
+                target_id: sid,
                 command: SecretString::new(" "),
                 timeout_ms: None,
                 accepts_any_response: false,
@@ -799,13 +820,30 @@ fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_posi
 
         let mut min_prior_ts = login_ts;
         if run_cli {
+            let admin_target = store
+                .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                    radio_id: rid.0,
+                    public_key: room_pk.to_vec(),
+                    name: "DriftRoom".into(),
+                    role: REMOTE_NODE_ROLE_ROOM_SERVER,
+                    latitude: 0.0,
+                    longitude: 0.0,
+                })
+                .unwrap();
+            store
+                .update_remote_admin_target_login(
+                    admin_target.id,
+                    ROOM_PERMISSION_ADMIN,
+                    Some(f64::from(BASE_UNIX)),
+                )
+                .unwrap();
             let cli_ts = companion_next_unique(companion_rtc_at_op);
             min_prior_ts = min_prior_ts.max(cli_ts);
             let fx_cli = engine
                 .step(
                     EngineInput::SendRemoteCliCommand {
                         op_id: RemoteOpId(1002),
-                        session_id,
+                        target_id: admin_target.id,
                         command: SecretString::new("get name"),
                         timeout_ms: Some(2_000),
                         accepts_any_response: false,
@@ -841,7 +879,7 @@ fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_posi
             .step(
                 EngineInput::SendRoomMessage {
                     op_id: RemoteOpId(1003),
-                    session_id,
+                    room_membership_id: session_id,
                     message_id: post_id,
                     text: "hello after login and cli".into(),
                 },
@@ -1270,7 +1308,7 @@ fn same_second_status_request_advances_room_login_and_post_wire_timestamp() {
         .step(
             EngineInput::SendRoomMessage {
                 op_id: RemoteOpId(1203),
-                session_id,
+                room_membership_id: session_id,
                 message_id: post_id,
                 text: "same second after status and login".into(),
             },

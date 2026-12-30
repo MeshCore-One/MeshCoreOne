@@ -1,20 +1,69 @@
 use crate::custom_types::UuidBytes;
 use crate::error::FfiError;
 use crate::runtime::Mc1Runtime;
-use mc1_app::{AppEngine, DirtyScopes, EngineClock, EngineEffect, EngineInput, SendPurgeFilter};
+use mc1_app::{
+    AppEngine, ContactLocalFieldsUpdate, ContactOcvConfig, DirtyScopes, EngineClock, EngineEffect,
+    EngineInput, FieldPatch, SecretStore, SendPurgeFilter, mc1_log,
+};
 use mc1_codecs::{ChannelId, PublicKey, RadioId};
 use mc1_store::backup::dto::{
     BlockedChannelSenderDto, BluetoothAddress, DeviceDto, RadioEndpoint, TelemetrySnapshotEntryDto,
     TracePathRunDto,
 };
 use mc1_store::db::SqliteStore;
-use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::message_search::SearchConversationKind;
 use mc1_store::store::{
-    BlockTransition, ChannelFloodScope, ContactNicknameUpdate, DebugLogEntryDto,
-    LinkPreviewDataDto, TextRule, TextRulesKey, TextRulesKind, TextRulesPreference,
-    TextRulesSelection,
+    BlockTransition, ChannelFloodScope, DebugLogEntryDto, LinkPreviewDataDto, TextRule,
+    TextRulesKey, TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
+use tracing::Level;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum FfiStringPatch {
+    #[default]
+    Unchanged,
+    Clear,
+    Set {
+        value: String,
+    },
+}
+
+impl From<FfiStringPatch> for FieldPatch<String> {
+    fn from(patch: FfiStringPatch) -> Self {
+        match patch {
+            FfiStringPatch::Unchanged => Self::Unchanged,
+            FfiStringPatch::Clear => Self::Clear,
+            FfiStringPatch::Set { value } => Self::Set(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum FfiOcvPatch {
+    #[default]
+    Unchanged,
+    Clear,
+    Set {
+        preset: Option<String>,
+        custom_array: Option<String>,
+    },
+}
+
+impl From<FfiOcvPatch> for FieldPatch<ContactOcvConfig> {
+    fn from(patch: FfiOcvPatch) -> Self {
+        match patch {
+            FfiOcvPatch::Unchanged => Self::Unchanged,
+            FfiOcvPatch::Clear => Self::Clear,
+            FfiOcvPatch::Set {
+                preset,
+                custom_array,
+            } => Self::Set(ContactOcvConfig {
+                preset,
+                custom_array,
+            }),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiConversationMutationKey {
@@ -26,7 +75,7 @@ pub enum FfiConversationMutationKey {
         channel_id: ChannelId,
     },
     Room {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
 }
 
@@ -66,7 +115,7 @@ pub enum PureStoreMutation {
         level: u8,
     },
     SetRoomNotificationLevel {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         level: u8,
     },
 
@@ -181,23 +230,20 @@ pub enum EngineStoreMutation {
         target: DirectOrChannelTarget,
     },
     ClearRoomConversation {
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
     },
     DeleteContact {
         contact_id: UuidBytes,
     },
     UpdateContactLocalFields {
         contact_id: UuidBytes,
-        update_nickname: bool,
-        nickname: Option<String>,
+        nickname: FfiStringPatch,
         is_blocked: Option<bool>,
         is_favorite: Option<bool>,
         clear_remote_cli: bool,
         is_pinned: Option<bool>,
         is_muted: Option<bool>,
-        update_ocv: bool,
-        ocv_preset: Option<String>,
-        ocv_custom_array: Option<String>,
+        ocv: FfiOcvPatch,
     },
     RemoveContactFromWatchlist {
         radio_id: RadioId,
@@ -390,7 +436,7 @@ pub(crate) fn execute_pure_store_mutation(
             id,
             is_pinned,
         } => {
-            store.set_session_pinned(id, is_pinned)?;
+            store.set_room_pinned(id, is_pinned)?;
             ROOM
         }
         M::MarkFailedSendsSeen {
@@ -409,17 +455,20 @@ pub(crate) fn execute_pure_store_mutation(
             MSG
         }
         M::MarkFailedSendsSeen {
-            target: C::Room { session_id },
+            target: C::Room { room_membership_id },
         } => {
-            store.mark_failed_sends_seen_for_room(session_id)?;
+            store.mark_failed_sends_seen_for_room(room_membership_id)?;
             ROOM
         }
         M::SetChannelNotificationLevel { channel_id, level } => {
             store.set_channel_notification_level(channel_id.0, level)?;
             CHAN
         }
-        M::SetRoomNotificationLevel { session_id, level } => {
-            store.set_session_notification_level(session_id, level)?;
+        M::SetRoomNotificationLevel {
+            room_membership_id,
+            level,
+        } => {
+            store.set_room_notification_level(room_membership_id, level)?;
             ROOM
         }
         M::ClearContactUnreadMentions { contact_id } => {
@@ -609,6 +658,7 @@ pub(crate) fn execute_pure_store_mutation(
 pub(crate) fn execute_engine_store_mutation(
     store: &SqliteStore,
     engine: &mut AppEngine,
+    secret_store: &dyn SecretStore,
     mutation: EngineStoreMutation,
     clock: EngineClock,
 ) -> Result<(DirtyScopes, Vec<EngineEffect>), FfiError> {
@@ -659,11 +709,12 @@ pub(crate) fn execute_engine_store_mutation(
             store.clear_channel_conversation(radio_id.0, channel_id.0)?;
             MSG | CHAN
         }
-        M::ClearRoomConversation { session_id } => {
-            effects.extend(
-                engine.purge_sends(SendPurgeFilter::RoomConversation { session_id }, clock)?,
-            );
-            store.clear_room_conversation(session_id)?;
+        M::ClearRoomConversation { room_membership_id } => {
+            effects.extend(engine.purge_sends(
+                SendPurgeFilter::RoomConversation { room_membership_id },
+                clock,
+            )?);
+            store.clear_room_conversation(room_membership_id)?;
             ROOM
         }
         M::DeleteContact { contact_id } => {
@@ -685,33 +736,24 @@ pub(crate) fn execute_engine_store_mutation(
         }
         M::UpdateContactLocalFields {
             contact_id,
-            update_nickname,
             nickname,
             is_blocked,
             is_favorite,
             clear_remote_cli,
             is_pinned,
             is_muted,
-            update_ocv,
-            ocv_preset,
-            ocv_custom_array,
+            ocv,
         } => {
-            let nickname = match (update_nickname, nickname) {
-                (false, _) => ContactNicknameUpdate::Unchanged,
-                (true, Some(n)) => ContactNicknameUpdate::Set(n),
-                (true, None) => ContactNicknameUpdate::Clear,
-            };
-            let ocv = update_ocv.then_some((ocv_preset.as_deref(), ocv_custom_array.as_deref()));
-            let patch = ContactLocalFieldsPatch {
-                nickname,
+            let update = ContactLocalFieldsUpdate {
+                nickname: nickname.into(),
                 is_blocked,
                 is_favorite,
                 clear_remote_cli,
                 is_pinned,
                 is_muted,
-                ocv,
+                ocv: ocv.into(),
             };
-            let c = store.update_contact_local_fields(contact_id, patch)?;
+            let c = store.update_contact_local_fields(contact_id, update.as_store_patch())?;
             maybe_refresh_blocked(engine, c.block_transition, clock, &mut dirty, &mut effects)?;
             0
         }
@@ -757,7 +799,19 @@ pub(crate) fn execute_engine_store_mutation(
         }
         M::DeleteDevice { radio_id } => {
             ensure_not_active_radio(engine, radio_id, "delete")?;
-            flag(store.delete_device(radio_id.0)?, DEV | SET)
+            let outcome = store.delete_device(radio_id.0)?;
+            for orphan in &outcome.orphaned_secrets {
+                if let Ok(pk_bytes) = <[u8; 32]>::try_from(orphan.public_key.as_slice())
+                    && let Err(err) = secret_store.delete_secret(orphan.scope, PublicKey(pk_bytes))
+                {
+                    mc1_log!(
+                        Level::WARN,
+                        "failed to delete orphaned remote secret on device deletion",
+                        pub error = ?err
+                    );
+                }
+            }
+            flag(outcome.deleted, DEV | SET)
         }
     };
     dirty |= DirtyScopes::from_bits(bits);

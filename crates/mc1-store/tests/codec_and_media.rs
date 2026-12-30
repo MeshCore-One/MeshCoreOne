@@ -36,7 +36,7 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
             tx.execute("INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state) VALUES (?1,?2,'R',10,'1.0','M','2026',100,8,915000,250000,10,5,20,20,0.0,0.0,0,0,2,2,0,0,0,1.0,0,'paired')", rusqlite::params![&rid[..], vec![4u8; 32]])?;
             tx.execute("INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, is_blocked, unread_count) VALUES (?1,?2,?3,'Alice',1,0,255,X'',0,0.0,0.0,0,0,0)", rusqlite::params![&cid[..], &rid[..], vec![5u8; 32]])?;
             tx.execute("INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, notification_level) VALUES (?1,?2,'Ops',?3,?3,'private',1,0,2)", rusqlite::params![&ch_id[..], &rid[..], vec![0x15u8; 16]])?;
-            tx.execute("INSERT INTO remote_node_sessions (id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level, neighbor_count, last_sync_timestamp) VALUES (?1,?2,?3,'Ops Room',3,0.0,0.0,1,10.0,0,2,0,0)", rusqlite::params![&room_id[..], &rid[..], vec![6u8; 32]])?;
+            tx.execute("INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_date, unread_count, notification_level) VALUES (?1,?2,?3,'Ops Room',0.0,0.0,1,10.0,0,2)", rusqlite::params![&room_id[..], &rid[..], vec![6u8; 32]])?;
             let mut ms = tx.prepare("INSERT INTO messages (admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at, sort_date, direction_raw_value, status, text_type_raw_value, path_length, sender_node_name) VALUES (?6,?1,?2,?3,?4,?5,?6,?7,?7,0,'received',0,0,?8)")?;
             for (mid, c, ch, txt, ts, sn) in [
                 (pure_dm, Some(&cid[..]), None, titled.as_str(), 100u32, None),
@@ -47,7 +47,7 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
             ] {
                 ms.execute(rusqlite::params![&mid[..], &rid[..], c, ch, txt, ts, f64::from(ts), sn])?;
             }
-            let mut rs = tx.prepare("INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen) VALUES (?5,?1,?2,?3,'Scout',?4,?5,?6,0,?7,'received',0,0,0)")?;
+            let mut rs = tx.prepare("INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen) VALUES (?5,?1,?2,'remote',?3,'Scout',?4,?5,?6,?7,'received',0,0,0)")?;
             for (mid, txt, ts) in [(pure_rm, titled.as_str(), 300u32), (mixed_rm, mixed.as_str(), 310)] {
                 rs.execute(rusqlite::params![&mid[..], &room_id[..], vec![0xAAu8; 4], txt, ts, f64::from(ts), format!("sq-{ts}")])?;
             }

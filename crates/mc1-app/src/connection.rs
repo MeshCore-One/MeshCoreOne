@@ -176,6 +176,7 @@ impl AppEngine {
         let outcome =
             self.store
                 .connect_radio(endpoint, &self_info, &caps, f64::from(clock.unix.0))?;
+        self.delete_orphaned_secrets(&outcome.orphaned_secrets);
         let selected = outcome.device;
         if let Some(prev_pk) = outcome.previous_public_key
             && prev_pk != self_info.public_key
@@ -400,7 +401,7 @@ impl AppEngine {
                             )?;
                             crate::room_server::emit_room_status(
                                 fx,
-                                room_msg.session_id,
+                                room_msg.room_membership_id,
                                 room_message_id,
                                 RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed),
                             );
@@ -413,7 +414,7 @@ impl AppEngine {
                     }
                     queued_room_posts.push(crate::send_queue::QueuedRoomSend {
                         pending_send_id: Some(row.id),
-                        session_id: room_msg.session_id,
+                        room_membership_id: room_msg.room_membership_id,
                         message_id: room_message_id,
                         text: room_msg.text,
                         wire_timestamp: room_msg.timestamp,
@@ -454,7 +455,7 @@ pub(crate) mod tests {
     use mc1_codecs::{MonotonicMillis, UnixSeconds};
     use mc1_store::codec::uuid_v4::UuidBytes;
     use mc1_store::db::{SqliteStore, StoragePaths};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, ROOM_PERMISSION_READ_WRITE};
+    use mc1_store::store::rooms::ROOM_PERMISSION_READ_WRITE;
     use meshcore::{
         CommandCode, ContactFlags, ContactType, MeshContact, MeshPath, ResponseCode, encode_command,
     };
@@ -1034,34 +1035,27 @@ pub(crate) mod tests {
         let (_dir, store, mut e, g, rid) = ready_engine(pk(0x11), false);
         let room_pk = pk(0x77);
         let _ = save_contact(&store, rid, room_pk, ContactType::Room);
-        let session = store
-            .reuse_or_create_remote_node_session(
-                &mc1_store::store::rooms::RoomSessionPresentation {
-                    radio_id: rid.0,
-                    public_key: room_pk.to_vec(),
-                    name: "Room".into(),
-                    role: REMOTE_NODE_ROLE_ROOM_SERVER,
-                    latitude: 0.0,
-                    longitude: 0.0,
-                },
-            )
+        let membership = store
+            .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
+                radio_id: rid.0,
+                public_key: room_pk.to_vec(),
+                name: "Room".into(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
             .unwrap();
-        let sid = session.id;
+        let mid = membership.id;
         store
-            .update_remote_node_session_login(
-                sid,
-                ROOM_PERMISSION_READ_WRITE,
-                Some(1_700_000_000.0),
-            )
+            .update_room_membership_login(mid, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_000.0))
             .unwrap();
-        e.mark_session_connected(sid);
+        e.mark_room_membership_connected(mid);
 
         let m_fail = uid(0x81);
         let fx_a0 = e
             .step(
                 EngineInput::SendRoomMessage {
                     op_id: crate::RemoteOpId(1),
-                    session_id: sid,
+                    room_membership_id: mid,
                     message_id: m_fail,
                     text: "flood-fail".into(),
                 },
@@ -1107,7 +1101,7 @@ pub(crate) mod tests {
             .step(
                 EngineInput::SendRoomMessage {
                     op_id: crate::RemoteOpId(2),
-                    session_id: sid,
+                    room_membership_id: mid,
                     message_id: m_ok,
                     text: "flood-then-direct".into(),
                 },

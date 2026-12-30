@@ -2,7 +2,6 @@ use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, blob_uuid, opt_blob_uuid, query_all, query_exists};
 use crate::error::StorageError;
 use crate::store::messages::MESSAGE_DIRECTION_OUTGOING;
-use crate::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER;
 use crate::store::{CHUNK_BIND_LIMIT, clamp_sql_limit};
 use mc1_codecs::media::{is_mco_image_text, prose_excluding_sequences};
 use meshcore::{ContactType, encode_hex_upper};
@@ -15,8 +14,8 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 200;
 const MECP_LIM: usize = 200;
 const SEARCH_SQL_SCAN_MULTIPLIER: usize = 8;
 const MAX_SEARCH_SQL_SCAN_LIMIT: usize = 2_000;
-const MCOLS: &str = "m.id, m.contact_id, m.channel_id, m.text, m.sort_date, m.timestamp, m.created_at, m.direction_raw_value, m.status, m.sender_node_name, m.reaction_target_message_id, m.searchable_text";
-const RCOLS: &str = "rm.id, rm.session_id, rm.text, rm.author_name, rm.author_key_prefix, rm.timestamp, rm.created_at, rm.is_from_self, rm.searchable_text";
+const MCOLS: &str = "m.id, m.contact_id, m.channel_id, m.text, m.sort_date, m.timestamp, m.created_at, m.direction_raw_value, m.status, m.sender_node_name, m.searchable_text";
+const RCOLS: &str = "rm.id, rm.room_membership_id, rm.text, rm.author_name, rm.author_kind, rm.author_key_prefix, rm.timestamp, rm.created_at, rm.searchable_text";
 const M_ORD: &str = "ORDER BY m.sort_date DESC, m.timestamp DESC, m.created_at DESC, m.id DESC";
 const R_ORD: &str = "ORDER BY rm.timestamp DESC, rm.created_at DESC, rm.id DESC";
 
@@ -67,7 +66,6 @@ struct RawRow {
     is_out: bool,
     sender: Option<String>,
     prefix: Option<Vec<u8>>,
-    hidden: bool,
     is_room: bool,
 }
 
@@ -75,13 +73,11 @@ impl RawRow {
     fn from_msg(r: &Row<'_>) -> Result<Self, StorageError> {
         let ch_id = opt_blob_uuid(r, 2)?;
         let (text, dir): (String, i64) = (r.get(3)?, r.get(7)?);
-        let target = opt_blob_uuid(r, 10)?;
-        let searchable_text: String = r.get(11)?;
+        let searchable_text: String = r.get(10)?;
         Ok(Self {
             id: blob_uuid(r, 0)?,
             conv_id: opt_blob_uuid(r, 1)?,
             ch_id,
-            hidden: target.is_some(),
             text,
             searchable_text,
             key: (r.get(4)?, r.get(5)?, r.get(6)?),
@@ -93,18 +89,18 @@ impl RawRow {
     }
 
     fn from_room(r: &Row<'_>) -> Result<Self, StorageError> {
-        let ts: u32 = r.get(5)?;
+        let author_kind: String = r.get(4)?;
+        let ts: u32 = r.get(6)?;
         Ok(Self {
             id: blob_uuid(r, 0)?,
             conv_id: Some(blob_uuid(r, 1)?),
             ch_id: None,
             text: r.get(2)?,
             searchable_text: r.get(8)?,
-            key: (f64::from(ts), ts, r.get(6)?),
-            is_out: r.get(7)?,
+            key: (f64::from(ts), ts, r.get(7)?),
+            is_out: author_kind == "self_local",
             sender: r.get(3)?,
-            prefix: Some(r.get(4)?),
-            hidden: false,
+            prefix: r.get(5)?,
             is_room: true,
         })
     }
@@ -124,11 +120,13 @@ impl RawRow {
             return None;
         }
         if self.is_room {
-            (!self.is_out).then(|| {
+            if self.is_out {
+                None
+            } else {
                 self.sender
                     .clone()
-                    .unwrap_or_else(|| encode_hex_upper(self.prefix.as_deref().unwrap_or(&[])))
-            })
+                    .or_else(|| self.prefix.as_deref().map(encode_hex_upper))
+            }
         } else {
             self.sender.clone()
         }
@@ -474,7 +472,7 @@ impl<'a> Ctx<'a> {
         out.seen.clear();
         for chunk in room_ids.chunks(CHUNK_BIND_LIMIT) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let filter = format!("rm.session_id IN ({ph})");
+            let filter = format!("rm.room_membership_id IN ({ph})");
             let vals: Vec<Value> = chunk.iter().map(|id| Value::Blob(id.to_vec())).collect();
             self.query_table(
                 conn,
@@ -498,7 +496,7 @@ fn eval_conv(
     is_dm: bool,
     blocked: &HashSet<String>,
 ) -> Option<(bool, SortKey, ConversationSearchHit)> {
-    if c.hidden || (!c.is_room && !is_dm && c.blocked(blocked)) {
+    if !c.is_room && !is_dm && c.blocked(blocked) {
         return None;
     }
     let keep = c.is_room || !is_dm;
@@ -532,8 +530,11 @@ impl SqliteStore {
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_id IS NULL AND m.reaction_target_message_id IS NULL",
-                    vals: vec![Value::Blob(contact_id.to_vec()), Value::Blob(radio_id.to_vec())],
+                    filter: "m.contact_id = ?1 AND +m.radio_id = ?2 AND +m.channel_id IS NULL",
+                    vals: vec![
+                        Value::Blob(contact_id.to_vec()),
+                        Value::Blob(radio_id.to_vec()),
+                    ],
                     fts_col: Some("searchable_text"),
                 },
                 &mut hits,
@@ -576,8 +577,11 @@ impl SqliteStore {
                 tx,
                 TableQuery {
                     spec: &MESSAGES_SPEC,
-                    filter: "m.channel_id = ?1 AND +m.radio_id = ?2 AND m.reaction_target_message_id IS NULL",
-                    vals: vec![Value::Blob(channel_id.to_vec()), Value::Blob(radio_id.to_vec())],
+                    filter: "m.channel_id = ?1 AND +m.radio_id = ?2",
+                    vals: vec![
+                        Value::Blob(channel_id.to_vec()),
+                        Value::Blob(radio_id.to_vec()),
+                    ],
                     fts_col: None,
                 },
                 &mut hits,
@@ -591,7 +595,7 @@ impl SqliteStore {
     pub fn search_room_messages(
         &self,
         radio_id: UuidBytes,
-        session_id: UuidBytes,
+        room_membership_id: UuidBytes,
         raw_query: &str,
         include_mecp_candidates: bool,
         limit: usize,
@@ -603,13 +607,10 @@ impl SqliteStore {
         let empty = HashSet::new();
         let hits = self.with_read_tx(|tx| {
             let mut hits = HitCollector::default();
-            let sql = "SELECT EXISTS(SELECT 1 FROM remote_node_sessions WHERE id = ?1 AND radio_id = ?2 AND role_raw_value = ?3);";
-            if query_exists(
-                tx,
-                sql,
-                params![&session_id[..], &radio_id[..], REMOTE_NODE_ROLE_ROOM_SERVER],
-            )? {
-                ctx.query_rooms(tx, &[session_id], &mut hits, |r| {
+            let sql =
+                "SELECT EXISTS(SELECT 1 FROM room_memberships WHERE id = ?1 AND radio_id = ?2);";
+            if query_exists(tx, sql, params![&room_membership_id[..], &radio_id[..]])? {
+                ctx.query_rooms(tx, &[room_membership_id], &mut hits, |r| {
                     eval_conv(&ctx, r, false, &empty)
                 })?;
             }
@@ -663,15 +664,12 @@ impl SqliteStore {
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_id IS NULL AND m.reaction_target_message_id IS NULL",
+                        filter: "m.radio_id = ?1 AND m.channel_id IS NULL",
                         vals: vec![Value::Blob(radio_id.to_vec())],
                         fts_col: Some("searchable_text"),
                     },
                     &mut hits,
                     |c| {
-                        if c.hidden {
-                            return None;
-                        }
                         let cid = c.conv_id?;
                         let title = contacts.get(&cid)?.clone();
                         let matched = ctx.matches(&c.text, &c.searchable_text, None, None);
@@ -686,13 +684,13 @@ impl SqliteStore {
                     tx,
                     TableQuery {
                         spec: &MESSAGES_SPEC,
-                        filter: "m.radio_id = ?1 AND m.channel_id IS NOT NULL AND m.reaction_target_message_id IS NULL",
+                        filter: "m.radio_id = ?1 AND m.channel_id IS NOT NULL",
                         vals: vec![Value::Blob(radio_id.to_vec())],
                         fts_col: None,
                     },
                     &mut hits,
                     |c| {
-                        if c.hidden || c.blocked(&blocked) {
+                        if c.blocked(&blocked) {
                             return None;
                         }
                         let ch_id = c.ch_id?;
@@ -789,8 +787,8 @@ fn fetch_rooms(
 ) -> Result<HashMap<UuidBytes, String>, StorageError> {
     Ok(query_all(
         conn,
-        "SELECT id, name FROM remote_node_sessions WHERE radio_id = ?1 AND role_raw_value = ?2;",
-        params![&rid[..], REMOTE_NODE_ROLE_ROOM_SERVER],
+        "SELECT id, name FROM room_memberships WHERE radio_id = ?1;",
+        [&rid[..]],
         |r| Ok((blob_uuid(r, 0)?, r.get::<_, String>(1)?)),
     )?
     .into_iter()

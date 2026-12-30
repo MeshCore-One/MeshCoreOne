@@ -5,7 +5,10 @@ use crate::backup::dto::{
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, blob_uuid, query_all, query_exists, query_opt};
 use crate::error::StorageError;
-use crate::store::{PendingRadioEraseDto, UnreadCounts, check_finite};
+use crate::store::{
+    DeleteDeviceOutcome, OrphanedSecret, PendingRadioEraseDto, SecretScope, UnreadCounts,
+    check_finite,
+};
 use meshcore::{DeviceCapabilities, SelfInfo};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::collections::BTreeSet;
@@ -23,6 +26,13 @@ pub struct ConnectRadioOutcome {
     pub device: DeviceDto,
     pub previous_radio_id: Option<UuidBytes>,
     pub previous_public_key: Option<[u8; 32]>,
+    pub orphaned_secrets: Vec<OrphanedSecret>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportIdentityOutcome {
+    pub device: DeviceDto,
+    pub orphaned_secrets: Vec<OrphanedSecret>,
 }
 
 pub(crate) fn map_radio_row(row: &Row<'_>) -> Result<DeviceDto, StorageError> {
@@ -426,7 +436,8 @@ fn radio_has_persisted_history_tx(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE radio_id = ?1)
              OR EXISTS(SELECT 1 FROM contacts WHERE radio_id = ?1)
              OR EXISTS(SELECT 1 FROM channels WHERE radio_id = ?1)
-             OR EXISTS(SELECT 1 FROM remote_node_sessions WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM room_memberships WHERE radio_id = ?1)
+             OR EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1)
              OR EXISTS(SELECT 1 FROM saved_trace_paths WHERE radio_id = ?1)
              OR EXISTS(SELECT 1 FROM blocked_channel_senders WHERE radio_id = ?1)
              OR EXISTS(SELECT 1 FROM discovered_nodes WHERE radio_id = ?1)
@@ -439,6 +450,7 @@ struct ReconciledRadioIdentity {
     radio_id: RadioId,
     previous_radio_id: Option<RadioId>,
     previous_public_key: Option<PublicKey32>,
+    orphaned_secrets: Vec<OrphanedSecret>,
 }
 
 fn displace_bluetooth_endpoint_tx(
@@ -502,15 +514,17 @@ fn reconcile_endpoint_collision_tx(
             radio_id: RadioId(target.radio_id),
             previous_radio_id: Some(RadioId(cur.radio_id)),
             previous_public_key: prev_pk,
+            orphaned_secrets: Vec::new(),
         });
     }
     copy_missing_local_presets(cur, &mut target);
     apply_handshake_fields(&mut target, self_info, caps, now_secs);
-    adopt_ghost_tx(tx, cur, &target)?;
+    let orphaned_secrets = adopt_ghost_tx(tx, cur, &target)?;
     Ok(ReconciledRadioIdentity {
         radio_id: RadioId(target.radio_id),
         previous_radio_id: Some(RadioId(cur.radio_id)),
         previous_public_key: prev_pk,
+        orphaned_secrets,
     })
 }
 
@@ -635,7 +649,7 @@ impl SqliteStore {
         })
     }
 
-    pub fn delete_device(&self, radio_id: UuidBytes) -> Result<bool, StorageError> {
+    pub fn delete_device(&self, radio_id: UuidBytes) -> Result<DeleteDeviceOutcome, StorageError> {
         let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
@@ -648,16 +662,22 @@ impl SqliteStore {
             "SELECT EXISTS(SELECT 1 FROM radios WHERE radio_id = ?1);",
             [&radio_id[..]],
         )? {
-            return Ok(false);
+            return Ok(DeleteDeviceOutcome {
+                deleted: false,
+                orphaned_secrets: Vec::new(),
+            });
         }
         if is_radio_erase_pending_tx(&tx, &radio_id)? {
             return Err(StorageError::RadioErasePending);
         }
-        let _ = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
+        let orphaned_secrets = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
         tx.commit()?;
         pre_advert_log_rx_hops.clear_for_radio(&radio_id);
         rx_log_inserts.remove(&radio_id);
-        Ok(true)
+        Ok(DeleteDeviceOutcome {
+            deleted: true,
+            orphaned_secrets,
+        })
     }
 
     pub fn update_device_pre_repeat_settings(
@@ -777,34 +797,36 @@ impl SqliteStore {
                 None
             };
 
-            let (radio_id, previous_radio_id, previous_public_key) = match (by_endpoint, by_pk) {
-                (None, None) => {
-                    let radio_id = new_uuid_v4()?;
-                    let fresh = fresh_handshake_dto(radio_id, self_info, caps, now_secs);
-                    upsert_radio_row_tx(tx, &fresh)?;
-                    (radio_id, None, None)
-                }
-                (Some(cur), Some(target)) if cur.radio_id != target.radio_id => {
-                    let reconciled = reconcile_endpoint_collision_tx(
-                        tx, &cur, target, self_info, caps, now_secs,
-                    )?;
-                    (
-                        reconciled.radio_id.0,
-                        reconciled.previous_radio_id.map(|r| r.0),
-                        reconciled.previous_public_key.map(|k| k.0),
-                    )
-                }
-                (Some(mut row), _) | (None, Some(mut row)) => {
-                    if is_radio_erase_pending_tx(tx, &row.radio_id)? {
-                        return Err(StorageError::RadioErasePending);
+            let (radio_id, previous_radio_id, previous_public_key, orphaned_secrets) =
+                match (by_endpoint, by_pk) {
+                    (None, None) => {
+                        let radio_id = new_uuid_v4()?;
+                        let fresh = fresh_handshake_dto(radio_id, self_info, caps, now_secs);
+                        upsert_radio_row_tx(tx, &fresh)?;
+                        (radio_id, None, None, Vec::new())
                     }
-                    let prev_pk = <[u8; 32]>::try_from(row.public_key.as_slice()).ok();
-                    let rid = row.radio_id;
-                    apply_handshake_fields(&mut row, self_info, caps, now_secs);
-                    upsert_radio_row_tx(tx, &row)?;
-                    (rid, Some(rid), prev_pk)
-                }
-            };
+                    (Some(cur), Some(target)) if cur.radio_id != target.radio_id => {
+                        let reconciled = reconcile_endpoint_collision_tx(
+                            tx, &cur, target, self_info, caps, now_secs,
+                        )?;
+                        (
+                            reconciled.radio_id.0,
+                            reconciled.previous_radio_id.map(|r| r.0),
+                            reconciled.previous_public_key.map(|k| k.0),
+                            reconciled.orphaned_secrets,
+                        )
+                    }
+                    (Some(mut row), _) | (None, Some(mut row)) => {
+                        if is_radio_erase_pending_tx(tx, &row.radio_id)? {
+                            return Err(StorageError::RadioErasePending);
+                        }
+                        let prev_pk = <[u8; 32]>::try_from(row.public_key.as_slice()).ok();
+                        let rid = row.radio_id;
+                        apply_handshake_fields(&mut row, self_info, caps, now_secs);
+                        upsert_radio_row_tx(tx, &row)?;
+                        (rid, Some(rid), prev_pk, Vec::new())
+                    }
+                };
 
             if pending_endpoint_matched
                 || pending.is_some_and(|(pending_rid, target_pk)| {
@@ -828,6 +850,7 @@ impl SqliteStore {
                 device,
                 previous_radio_id,
                 previous_public_key,
+                orphaned_secrets,
             })
         })
     }
@@ -928,11 +951,10 @@ impl SqliteStore {
             )?;
             let rooms: i64 = conn.query_row(
                 "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
-                 FROM remote_node_sessions
+                 FROM room_memberships
                  WHERE radio_id = ?1
                    AND notification_level != 0
-                   AND (unread_count > 0 OR has_unread_reminder != 0)
-                   AND role_raw_value = 3;",
+                   AND (unread_count > 0 OR has_unread_reminder != 0);",
                 [&radio_id[..]],
                 |r| r.get(0),
             )?;
@@ -974,7 +996,7 @@ fn adopt_ghost_tx(
     tx: &Transaction<'_>,
     cur: &DeviceDto,
     updated_ghost: &DeviceDto,
-) -> Result<(), StorageError> {
+) -> Result<Vec<OrphanedSecret>, StorageError> {
     if is_radio_erase_pending_tx(tx, &cur.radio_id)? {
         return Err(StorageError::RadioErasePending);
     }
@@ -992,9 +1014,10 @@ fn adopt_ghost_tx(
         "UPDATE node_status_snapshots SET self_radio_id = ?2 WHERE self_radio_id = ?1;",
         params![&cur.radio_id[..], &updated_ghost.radio_id[..]],
     )?;
-    let _ = delete_radio_and_cleanup_shared_tx(tx, &cur.radio_id)?;
+    let orphaned_secrets = delete_radio_and_cleanup_shared_tx(tx, &cur.radio_id)?;
     upsert_radio_row_tx(tx, updated_ghost)?;
-    replace_radio_endpoints_tx(tx, &updated_ghost.radio_id, &merged_endpoints)
+    replace_radio_endpoints_tx(tx, &updated_ghost.radio_id, &merged_endpoints)?;
+    Ok(orphaned_secrets)
 }
 
 fn copy_missing_local_presets(cur: &DeviceDto, target: &mut DeviceDto) {
@@ -1098,7 +1121,7 @@ impl SqliteStore {
         self_info: &SelfInfo,
         endpoint: Option<RadioEndpoint>,
         now_secs: Option<f64>,
-    ) -> Result<Option<DeviceDto>, StorageError> {
+    ) -> Result<Option<ImportIdentityOutcome>, StorageError> {
         check_finite(self_info.latitude(), "latitude")?;
         check_finite(self_info.longitude(), "longitude")?;
         if let Some(now) = now_secs {
@@ -1111,19 +1134,19 @@ impl SqliteStore {
                 return Ok(None);
             };
 
-            let target_radio_id =
+            let (target_radio_id, orphaned_secrets) =
                 match query_device_opt(tx, "public_key = ?1", &&self_info.public_key[..])? {
                     Some(ghost) if ghost.radio_id != cur.radio_id => {
                         let mut updated = adopted_metadata_from_current(&cur, &ghost);
                         apply_self_info_fields(&mut updated, self_info);
-                        adopt_ghost_tx(tx, &cur, &updated)?;
-                        ghost.radio_id
+                        let orphaned = adopt_ghost_tx(tx, &cur, &updated)?;
+                        (ghost.radio_id, orphaned)
                     }
                     _ => {
                         cur.pairing_state = PairingState::Paired;
                         apply_self_info_fields(&mut cur, self_info);
                         upsert_radio_row_tx(tx, &cur)?;
-                        cur.radio_id
+                        (cur.radio_id, Vec::new())
                     }
                 };
 
@@ -1144,7 +1167,12 @@ impl SqliteStore {
                 )?;
             }
             clear_pending_identity_import_for_radio_tx(tx, &expected_radio_id)?;
-            query_device_opt(tx, "radio_id = ?1", &&target_radio_id[..])
+            let device = query_device_opt(tx, "radio_id = ?1", &&target_radio_id[..])?
+                .ok_or(StorageError::DeviceNotFound)?;
+            Ok(Some(ImportIdentityOutcome {
+                device,
+                orphaned_secrets,
+            }))
         })
     }
 }
@@ -1184,7 +1212,7 @@ pub(crate) fn is_radio_erase_pending_tx(
 pub(crate) fn delete_radio_and_cleanup_shared_tx(
     tx: &Transaction<'_>,
     radio_id: &UuidBytes,
-) -> Result<Vec<Vec<u8>>, StorageError> {
+) -> Result<Vec<OrphanedSecret>, StorageError> {
     let pks_of = |tbl: &str| {
         query_all(
             tx,
@@ -1196,8 +1224,9 @@ pub(crate) fn delete_radio_and_cleanup_shared_tx(
         )
     };
     let unique_contact_keys: BTreeSet<Vec<u8>> = pks_of("contacts")?.into_iter().collect();
-    let unique_session_keys: BTreeSet<Vec<u8>> =
-        pks_of("remote_node_sessions")?.into_iter().collect();
+    let unique_room_keys: BTreeSet<Vec<u8>> = pks_of("room_memberships")?.into_iter().collect();
+    let unique_admin_keys: BTreeSet<Vec<u8>> =
+        pks_of("remote_admin_targets")?.into_iter().collect();
     let preview_urls: Vec<String> = query_all(
         tx,
         "SELECT DISTINCT link_preview_url FROM messages WHERE radio_id = ?1 AND link_preview_url IS NOT NULL;",
@@ -1224,17 +1253,34 @@ pub(crate) fn delete_radio_and_cleanup_shared_tx(
         }
     }
 
-    let mut orphaned_session_keys = Vec::new();
+    let mut orphaned_secrets = Vec::new();
+    for pk in &unique_room_keys {
+        if !has_pk("room_memberships", pk)? {
+            orphaned_secrets.push(OrphanedSecret {
+                scope: SecretScope::RoomMember,
+                public_key: pk.clone(),
+            });
+        }
+    }
+    for pk in &unique_admin_keys {
+        if !has_pk("remote_admin_targets", pk)? {
+            orphaned_secrets.push(OrphanedSecret {
+                scope: SecretScope::RemoteAdmin,
+                public_key: pk.clone(),
+            });
+        }
+    }
+
     for pk in unique_contact_keys
         .into_iter()
-        .chain(unique_session_keys.iter().cloned())
+        .chain(unique_room_keys)
+        .chain(unique_admin_keys)
         .collect::<BTreeSet<_>>()
     {
-        let in_sessions = has_pk("remote_node_sessions", &pk)?;
-        if !in_sessions && unique_session_keys.contains(&pk) {
-            orphaned_session_keys.push(pk.clone());
-        }
-        if !in_sessions && !has_pk("contacts", &pk)? {
+        if !has_pk("contacts", &pk)?
+            && !has_pk("room_memberships", &pk)?
+            && !has_pk("remote_admin_targets", &pk)?
+        {
             tx.execute(
                 "DELETE FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL;",
                 [pk.as_slice()],
@@ -1254,7 +1300,7 @@ pub(crate) fn delete_radio_and_cleanup_shared_tx(
             )?;
         }
     }
-    Ok(orphaned_session_keys)
+    Ok(orphaned_secrets)
 }
 
 impl SqliteStore {
@@ -1338,7 +1384,10 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn complete_radio_erase(&self, radio_id: UuidBytes) -> Result<Vec<Vec<u8>>, StorageError> {
+    pub fn complete_radio_erase(
+        &self,
+        radio_id: UuidBytes,
+    ) -> Result<Vec<OrphanedSecret>, StorageError> {
         let mut writer = self.lock_writer()?;
         let crate::db::pool::WriterState {
             conn,
@@ -1349,7 +1398,7 @@ impl SqliteStore {
         if !is_radio_erase_pending_tx(&tx, &radio_id)? {
             return Ok(Vec::new());
         }
-        let orphaned_session_keys = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
+        let orphaned_secrets = delete_radio_and_cleanup_shared_tx(&tx, &radio_id)?;
         tx.execute(
             "DELETE FROM pending_radio_erases WHERE radio_id = ?1;",
             [&radio_id[..]],
@@ -1357,6 +1406,6 @@ impl SqliteStore {
         tx.commit()?;
         pre_advert_log_rx_hops.clear_for_radio(&radio_id);
         rx_log_inserts.remove(&radio_id);
-        Ok(orphaned_session_keys)
+        Ok(orphaned_secrets)
     }
 }

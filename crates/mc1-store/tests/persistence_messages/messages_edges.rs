@@ -15,7 +15,6 @@ use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::OutgoingReactionInput;
 use mc1_store::store::diagnostics::SNAPSHOT_RETENTION_SECS;
 use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
-use mc1_store::store::rooms::REMOTE_NODE_ROLE_ROOM_SERVER;
 use meshcore::ContactType;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -492,17 +491,19 @@ fn snapshot_cutoffs_reject_future_and_expired_neighbors_and_bound_telemetry_batt
 
     let volt = vec![TelemetrySnapshotEntryDto {
         channel: 1,
-        entry_type: "Voltage".to_owned(),
+        is_mcu_temperature: false,
+        sensor_type: mc1_store::backup::dto::LppSensorType::Voltage,
         value: 3.92,
     }];
     let temp = vec![TelemetrySnapshotEntryDto {
         channel: 1,
-        entry_type: "Temperature".to_owned(),
+        is_mcu_temperature: false,
+        sensor_type: mc1_store::backup::dto::LppSensorType::Temperature,
         value: 22.5,
     }];
     let good_id = store
-        .record_node_status_snapshot(&pk, None, Some(&volt), None, None, now - 120.0)
-        .unwrap();
+        .record_node_status_snapshot(&pk, None, Some(&volt), None, None, now - 1_200.0)
+        .unwrap()[0];
     store
         .record_node_status_snapshot(&pk, None, Some(&temp), None, None, now - 30.0)
         .unwrap();
@@ -525,6 +526,7 @@ fn snapshot_cutoffs_reject_future_and_expired_neighbors_and_bound_telemetry_batt
         .fetch_latest_telemetry_battery_snapshots(std::slice::from_ref(&pk))
         .unwrap();
     assert_eq!(found.get(&pk).map(|s| s.id), Some(good_id));
+    assert_eq!(found[&pk].battery_millivolts, Some(3_920));
 }
 
 #[test]
@@ -600,27 +602,20 @@ fn orphan_dm_adoption_uses_sender_timestamp_adopts_reactions_and_room_session_do
     assert_eq!(alice.last_message_date, Some(seed_date(500)));
 
     let sess = store
-        .reuse_or_create_remote_node_session(&mc1_store::store::rooms::RoomSessionPresentation {
+        .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
             radio_id: rid,
             public_key: seed_pubkey(0x63, 0).to_vec(),
             name: "OpsRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
         .unwrap();
-    let session_id = sess.id;
+    let room_membership_id = sess.id;
     store
-        .with_write_tx(|tx| {
-            tx.execute(
-                "UPDATE remote_node_sessions SET last_sync_timestamp = ?2 WHERE id = ?1;",
-                rusqlite::params![&session_id[..], 1_700_000_999u32],
-            )?;
-            Ok(())
-        })
+        .update_room_sync_cursor(room_membership_id, 1_700_000_999)
         .unwrap();
     let loaded = store
-        .fetch_remote_node_session_by_id(session_id)
+        .fetch_room_membership_by_id(room_membership_id)
         .unwrap()
         .unwrap();
     assert_eq!(loaded.last_sync_timestamp, 1_700_000_999);
@@ -995,21 +990,6 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
     );
     top.sort_date = seed_date(999);
     store.save_message(&top).unwrap();
-    let m_rx = seed_uuid(962);
-    let mut hidden_rx = make_msg(
-        m_rx,
-        rid,
-        Some(cid),
-        None,
-        "👍",
-        1_700_001_200,
-        seed_date(1200),
-        MESSAGE_DIRECTION_OUTGOING,
-        MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
-    );
-    hidden_rx.sort_date = seed_date(1200);
-    hidden_rx.reaction_target_message_id = Some(m_vis);
-    store.save_message(&hidden_rx).unwrap();
 
     let (deleted, _, _) = store.delete_message_with_parent_recompute(m_top).unwrap();
     assert_eq!(deleted.len(), 1);
@@ -1026,9 +1006,9 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
 #[test]
 fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
     use mc1_codecs::ChannelSlotIndex;
-    use mc1_store::backup::dto::RoomMessageDto;
+    use mc1_store::backup::dto::{RoomMessageDto, RoomPostAuthor};
     use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
-    use mc1_store::store::rooms::{REMOTE_NODE_ROLE_ROOM_SERVER, RoomSessionPresentation};
+    use mc1_store::store::rooms::RoomMembershipPresentation;
     use std::collections::BTreeSet;
     use std::sync::atomic::AtomicBool;
 
@@ -1068,11 +1048,10 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
         .id
         .0;
     let room = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: seed_pubkey(0x99, 0).to_vec(),
             name: "Room".into(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -1113,13 +1092,14 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                 &RoomMessageDto {
                     admitted_seq: 0,
                     id: rm_old_id,
-                    session_id: room.id,
-                    author_key_prefix: vec![1, 2, 3, 4],
+                    room_membership_id: room.id,
+                    author: RoomPostAuthor::Remote {
+                        prefix: Some([1, 2, 3, 4]),
+                    },
                     author_name: Some("Alice".into()),
                     text: "hi beacon room".into(),
                     timestamp: 1_000,
                     created_at: 1_000.0,
-                    is_from_self: false,
                     deduplication_key: "rm-old".into(),
                     status: RoomMessageStatus::Received,
                     ack_code: None,
@@ -1145,8 +1125,8 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
                  VALUES (?8, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 0, 'received', 0, 0, 0, 1, 0, 4, 0, 0, 0, 0, '[]', 0);",
             )?;
             let mut r_stmt = tx.prepare(
-                "INSERT INTO room_messages (admitted_seq, id, session_id, author_key_prefix, author_name, text, timestamp, created_at, is_from_self, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen)
-                 VALUES (?6, ?1, ?2, X'01020304', 'Bob', 'only beacon distractor', ?3, ?4, 0, ?5, 'received', 0, 4, 0);",
+                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen)
+                 VALUES (?6, ?1, ?2, 'remote', X'01020304', 'Bob', 'only beacon distractor', ?3, ?4, ?5, 'received', 0, 4, 0);",
             )?;
             for i in 0..2_050u32 {
                 let ts = 2_000 + i;
@@ -1317,10 +1297,11 @@ fn dm_blocked_by_text_rule_stays_suppressed_on_replay_after_rule_removed() {
 
 #[test]
 fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_and_room() {
+    use mc1_store::backup::dto::RoomPostAuthor;
     use mc1_store::backup::dto::{NOTIFICATION_LEVEL_MENTIONS_ONLY, RoomMessageDto};
     use mc1_store::store::UnreadCounts;
     use mc1_store::store::messages::DirectMessageAdmission;
-    use mc1_store::store::rooms::RoomSessionPresentation;
+    use mc1_store::store::rooms::RoomMembershipPresentation;
 
     let (_dir, store) = open_temp_store();
     let rid = seed_uuid(1300);
@@ -1350,11 +1331,10 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         .id
         .0;
     let room = store
-        .reuse_or_create_remote_node_session(&RoomSessionPresentation {
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
             radio_id: rid,
             public_key: seed_pubkey(0xA4, 0).to_vec(),
             name: "OpsRoom".to_owned(),
-            role: REMOTE_NODE_ROLE_ROOM_SERVER,
             latitude: 0.0,
             longitude: 0.0,
         })
@@ -1487,18 +1467,19 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0x11, 0x22, 0x33, 0x44]),
+                },
                 author_name: None,
                 created_at: seed_date(120),
                 deduplication_key: "rm-1".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: rm1_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: room.id,
                 round_trip_time: None,
-                session_id: room.id,
                 status: RoomMessageStatus::Received,
                 text: "room-1".to_owned(),
                 timestamp: 1_700_010_020,
@@ -1511,19 +1492,13 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     let rm_seq1 = rm1_adm.saved.unwrap().admitted_seq;
     assert!(rm_seq1 > ch_seq1);
     store.reset_room_unread_count(room.id).unwrap();
-    let rm_read = store
-        .fetch_remote_node_session_by_id(room.id)
-        .unwrap()
-        .unwrap();
+    let rm_read = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(rm_read.last_read_watermark, Some(rm_seq1));
     assert_eq!(rm_read.unread_count, 0);
     assert!(!rm_read.has_unread_reminder);
 
     store.set_room_read_state(room.id, false).unwrap();
-    let rm_rem = store
-        .fetch_remote_node_session_by_id(room.id)
-        .unwrap()
-        .unwrap();
+    let rm_rem = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(rm_rem.unread_count, 0);
     assert_eq!(rm_rem.last_read_watermark, Some(rm_seq1));
     assert!(rm_rem.has_unread_reminder);
@@ -1576,10 +1551,7 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         ),
         (0, 0, None, false)
     );
-    let rm_cleared = store
-        .fetch_remote_node_session_by_id(room.id)
-        .unwrap()
-        .unwrap();
+    let rm_cleared = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(
         (
             rm_cleared.unread_count,
@@ -1703,18 +1675,19 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
             &RoomMessageDto {
                 ack_code: None,
                 admitted_seq: 0,
-                author_key_prefix: vec![0x11, 0x22, 0x33, 0x44],
+                author: RoomPostAuthor::Remote {
+                    prefix: Some([0x11, 0x22, 0x33, 0x44]),
+                },
                 author_name: None,
                 created_at: seed_date(133),
                 deduplication_key: "rm-after-clear".to_owned(),
                 failure_seen: false,
                 has_inline_media: false,
                 id: rm2_id,
-                is_from_self: false,
                 max_retry_attempts: 0,
                 retry_attempt: 0,
+                room_membership_id: room.id,
                 round_trip_time: None,
-                session_id: room.id,
                 status: RoomMessageStatus::Received,
                 text: "room-after-clear".to_owned(),
                 timestamp: 1_700_010_033,
@@ -1726,10 +1699,7 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         .unwrap();
     let rm_seq2 = rm2_adm.saved.unwrap().admitted_seq;
     assert!(rm_seq2 > ch_seq3);
-    let rm_after_clear = store
-        .fetch_remote_node_session_by_id(room.id)
-        .unwrap()
-        .unwrap();
+    let rm_after_clear = store.fetch_room_membership_by_id(room.id).unwrap().unwrap();
     assert_eq!(rm_after_clear.unread_count, 1);
     assert_eq!(rm_after_clear.last_read_watermark, None);
 }

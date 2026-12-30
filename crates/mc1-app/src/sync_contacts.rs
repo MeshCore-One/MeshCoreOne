@@ -305,11 +305,7 @@ impl AppEngine {
                     .store
                     .delete_contacts(radio_id.0, &plan.orphan_public_keys)?;
                 self.cancel_watchlist_for_contacts_into(radio_id, &deleted_ids, cx)?;
-                for sess in self.store.fetch_remote_node_sessions(radio_id.0)? {
-                    if plan.orphan_public_keys.contains(&sess.public_key) {
-                        self.remove_remote_node_session_internal(sess.id, cx)?;
-                    }
-                }
+                self.remove_remote_records_for_public_keys(radio_id, &plan.orphan_public_keys, cx)?;
                 if !deleted_ids.is_empty() {
                     cx.fx.push(EngineEffect::Push(
                         crate::types::PushEvent::ContactsDeleted {

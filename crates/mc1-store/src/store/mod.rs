@@ -13,8 +13,9 @@ pub mod text_rules;
 pub mod watchlist;
 
 pub use crate::backup::dto::{
-    BroadcastDeliveryStatus, DmDeliveryStatus, MessagePayloadKind, MessageStatus, ReactionStatus,
-    RoomMessageStatus,
+    BroadcastDeliveryStatus, DmDeliveryStatus, LppSensorType, MessagePayloadKind, MessageStatus,
+    ReactionStatus, RemoteAdminTargetDto, RoomMembershipDto, RoomMessageStatus, RoomPostAuthor,
+    SnapshotSampleKind,
 };
 pub(crate) use crate::db::{blob_uuid, opt_blob_uuid};
 pub use crate::text_rules::{
@@ -22,6 +23,8 @@ pub use crate::text_rules::{
     TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
 pub use channels::{UnassignedChannelFrame, UnassignedChannelMessage};
+pub use contacts::PrefixMatch;
+pub use diagnostics::NodeStatusSnapshotHistory;
 pub use mc1_codecs::reactions::ReactionSummaryEntry;
 pub use message_window::MAX_INITIAL_PAGE_SIZE;
 pub use reactions::{AdmittedOutgoingReaction, OutgoingReactionInput, ReactionStatusUpdate};
@@ -313,6 +316,27 @@ store_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct UnreadCounts { contacts: i64, channels: i64, rooms: i64 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum SecretScope {
+    RoomMember,
+    RemoteAdmin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OrphanedSecret {
+    pub scope: SecretScope,
+    pub public_key: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DeleteDeviceOutcome {
+    pub deleted: bool,
+    pub orphaned_secrets: Vec<OrphanedSecret>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -907,13 +907,22 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     }
 
     assert_eq!(
-        conn.query_row::<(i64, i64, i64, i64, Option<f64>, Option<i64>), _, _>(
-            "SELECT role_raw_value, permission_level_raw_value, unread_count, notification_level, last_connected_date, last_battery_millivolts FROM remote_node_sessions LIMIT 1",
+        conn.query_row::<(i64, i64, i64, Option<f64>, bool), _, _>(
+            "SELECT permission_level_raw_value, unread_count, notification_level, last_connected_date, is_pinned FROM room_memberships LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         )
         .unwrap(),
-        (3, 2, 4, 2, Some(DISTANT_PAST), Some(3950))
+        (2, 4, 2, Some(DISTANT_PAST), true)
+    );
+    assert_eq!(
+        conn.query_row::<(i64, i64, Option<f64>, String), _, _>(
+            "SELECT role_raw_value, permission_level_raw_value, last_connected_date, name FROM remote_admin_targets LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        )
+        .unwrap(),
+        (3, 2, Some(DISTANT_PAST), "AdminRoom".to_owned())
     );
 
     let mut neg_notif_ch = v1_dirty.clone();
@@ -957,7 +966,8 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
             "messageRepeatCount": 0,
             "nodeStatusSnapshotCount": 0,
             "reactionCount": 1,
-            "remoteNodeSessionCount": 0,
+            "remoteAdminTargetCount": 0,
+            "roomMembershipCount": 0,
             "roomMessageCount": 0,
             "savedTracePathCount": 0
         },
@@ -1020,7 +1030,8 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "receivedAt": 501.0
             }
         ],
-        "remoteNodeSessions": [],
+        "remoteAdminTargets": [],
+        "roomMemberships": [],
         "roomMessages": [],
         "savedTracePaths": [],
         "blockedChannelSenders": [],
@@ -1095,9 +1106,7 @@ fn v3_message_json_omits_deduplication_key_and_preserves_media_and_reaction_stat
         path_nodes: None,
         payload_kind: MessagePayloadKind::McoImage,
         radio_id: [0x33; 16],
-        reaction_sender_name: None,
         reaction_summary: None,
-        reaction_target_message_id: None,
         region_scope: None,
         region_scope_matches: Vec::new(),
         reply_to_id: None,
@@ -1362,12 +1371,11 @@ fn stage_upcasts_v1_v2_split_delivery_statuses_and_rejects_v3_contradictions() {
 
     let v3_bad_rm = json!({
         "id": "F4000000-0000-4000-8000-000000000010",
-        "sessionID": sess_id,
-        "authorKeyPrefix": "AQIDBA==",
+        "roomMembershipID": sess_id,
+        "author": { "remote": { "prefix": "AQIDBA==" } },
         "text": "bad",
         "timestamp": 200,
         "createdAt": 200.0,
-        "isFromSelf": false,
         "deduplicationKey": "rm-bad",
         "status": { "outgoing": "sent" },
         "retryAttempt": 0,
@@ -1378,12 +1386,11 @@ fn stage_upcasts_v1_v2_split_delivery_statuses_and_rejects_v3_contradictions() {
 
     let v3_ok_rm = json!({
         "id": "F4000000-0000-4000-8000-000000000011",
-        "sessionID": sess_id,
-        "authorKeyPrefix": "AQIDBA==",
+        "roomMembershipID": sess_id,
+        "author": "selfLocal",
         "text": "ok",
         "timestamp": 200,
         "createdAt": 200.0,
-        "isFromSelf": true,
         "deduplicationKey": "rm-ok",
         "status": { "outgoing": "sent" },
         "retryAttempt": 0,
@@ -1395,4 +1402,273 @@ fn stage_upcasts_v1_v2_split_delivery_statuses_and_rejects_v3_contradictions() {
         rm_ok.status,
         RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
+    assert_eq!(
+        rm_ok.author,
+        mc1_store::backup::dto::RoomPostAuthor::SelfLocal
+    );
+}
+
+#[test]
+fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejections() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let rid = "A5000000-0000-4000-8000-000000000001";
+    let admin_room_id = "E5000000-0000-4000-8000-000000000001";
+    let guest_room_id = "E5000000-0000-4000-8000-000000000002";
+    let rep_id = "E5000000-0000-4000-8000-000000000003";
+    let sensor_id = "E5000000-0000-4000-8000-000000000004";
+
+    let v2_env = json!({
+        "version": 2,
+        "exportDate": 1_750_000_000.0,
+        "appVersion": "1.9.0",
+        "appBuild": "90",
+        "manifest": {
+            "blockedChannelSenderCount": 0,
+            "channelCount": 0,
+            "contactCount": 0,
+            "deviceCount": 0,
+            "discoveredNodeCount": 0,
+            "messageCount": 0,
+            "messageRepeatCount": 0,
+            "nodeStatusSnapshotCount": 0,
+            "reactionCount": 0,
+            "remoteNodeSessionCount": 4,
+            "roomMessageCount": 3,
+            "savedTracePathCount": 0
+        },
+        "devices": [],
+        "contacts": [],
+        "channels": [],
+        "messages": [],
+        "messageRepeats": [],
+        "reactions": [],
+        "remoteNodeSessions": [
+            {
+                "id": admin_room_id, "radioID": rid, "publicKey": B64.encode([0x11u8; 32]),
+                "name": "AdminRoom", "role": 3, "latitude": 1.0, "longitude": 2.0,
+                "isConnected": false, "permissionLevel": 2, "lastConnectedDate": 500.0,
+                "unreadCount": 2, "isPinned": true, "neighborCount": 0, "lastSyncTimestamp": 42
+            },
+            {
+                "id": guest_room_id, "radioID": rid, "publicKey": B64.encode([0x22u8; 32]),
+                "name": "GuestRoom", "role": 3, "latitude": 0.0, "longitude": 0.0,
+                "isConnected": false, "permissionLevel": 0,
+                "unreadCount": 0, "neighborCount": 0, "lastSyncTimestamp": 0
+            },
+            {
+                "id": rep_id, "radioID": rid, "publicKey": B64.encode([0x33u8; 32]),
+                "name": "Repeater", "role": 2, "latitude": 3.0, "longitude": 4.0,
+                "isConnected": false, "permissionLevel": 2, "lastConnectedDate": 600.0,
+                "unreadCount": 0, "neighborCount": 1, "lastSyncTimestamp": 0
+            },
+            {
+                "id": sensor_id, "radioID": rid, "publicKey": B64.encode([0x44u8; 32]),
+                "name": "Sensor", "role": 4, "latitude": 5.0, "longitude": 6.0,
+                "isConnected": false, "permissionLevel": 0,
+                "unreadCount": 0, "neighborCount": 0, "lastSyncTimestamp": 0
+            }
+        ],
+        "roomMessages": [
+            {
+                "id": "F5000000-0000-4000-8000-000000000001",
+                "sessionID": admin_room_id,
+                "authorKeyPrefix": B64.encode([0x01u8, 0x02, 0x03, 0x04]),
+                "authorName": "Me",
+                "text": "self-legacy",
+                "timestamp": 100,
+                "createdAt": 100.0,
+                "isFromSelf": true,
+                "deduplicationKey": "dk-1",
+                "statusRawValue": 2,
+                "retryAttempt": 0,
+                "maxRetryAttempts": 0
+            },
+            {
+                "id": "F5000000-0000-4000-8000-000000000002",
+                "sessionID": admin_room_id,
+                "authorKeyPrefix": B64.encode([0u8; 4]),
+                "text": "unsigned-legacy",
+                "timestamp": 101,
+                "createdAt": 101.0,
+                "isFromSelf": false,
+                "deduplicationKey": "dk-2",
+                "statusRawValue": 2,
+                "retryAttempt": 0,
+                "maxRetryAttempts": 0
+            },
+            {
+                "id": "F5000000-0000-4000-8000-000000000003",
+                "sessionID": admin_room_id,
+                "authorKeyPrefix": B64.encode([0xDEu8, 0xAD, 0xBE, 0xEF]),
+                "authorName": "Bob",
+                "text": "signed-legacy",
+                "timestamp": 102,
+                "createdAt": 102.0,
+                "isFromSelf": false,
+                "deduplicationKey": "dk-3",
+                "statusRawValue": 2,
+                "retryAttempt": 0,
+                "maxRetryAttempts": 0
+            }
+        ],
+        "savedTracePaths": [],
+        "blockedChannelSenders": [],
+        "nodeStatusSnapshots": [],
+        "discoveredNodes": []
+    });
+
+    let staged = stage_val(&v2_env, tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.manifest.room_membership_count, 2);
+    assert_eq!(staged.manifest.remote_admin_target_count, 3);
+    let conn = Connection::open(staged.staging_path().unwrap()).unwrap();
+    let self_row: (String, Option<Vec<u8>>, Option<String>, String) = conn
+        .query_row(
+            "SELECT author_kind, author_key_prefix, author_name, status FROM room_messages WHERE text = 'self-legacy';",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(self_row, ("self_local".into(), None, None, "sent".into()));
+    let unsigned_row: (String, Option<Vec<u8>>, Option<String>) = conn
+        .query_row(
+            "SELECT author_kind, author_key_prefix, author_name FROM room_messages WHERE text = 'unsigned-legacy';",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(unsigned_row, ("remote".into(), None, None));
+    let signed_row: (String, Option<Vec<u8>>, Option<String>) = conn
+        .query_row(
+            "SELECT author_kind, author_key_prefix, author_name FROM room_messages WHERE text = 'signed-legacy';",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        signed_row,
+        (
+            "remote".into(),
+            Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+            Some("Bob".into())
+        )
+    );
+
+    let mut v2_with_v3_key = v2_env.clone();
+    v2_with_v3_key
+        .as_object_mut()
+        .unwrap()
+        .insert("roomMemberships".into(), json!([]));
+    assert!(matches!(
+        stage_val(&v2_with_v3_key, tmp.path(), &cancel),
+        Err(BackupError::InvalidFile)
+    ));
+
+    let v3_base = json!({
+        "version": 3,
+        "exportDate": 1_750_000_000.0,
+        "appVersion": "2.0.0",
+        "appBuild": "200",
+        "manifest": {
+            "blockedChannelSenderCount": 0,
+            "channelCount": 0,
+            "contactCount": 0,
+            "deviceCount": 0,
+            "discoveredNodeCount": 0,
+            "messageCount": 0,
+            "messageRepeatCount": 0,
+            "nodeStatusSnapshotCount": 0,
+            "reactionCount": 0,
+            "remoteAdminTargetCount": 0,
+            "roomMembershipCount": 0,
+            "roomMessageCount": 0,
+            "savedTracePathCount": 0
+        },
+        "devices": [],
+        "contacts": [],
+        "channels": [],
+        "messages": [],
+        "messageRepeats": [],
+        "reactions": [],
+        "remoteAdminTargets": [],
+        "roomMemberships": [],
+        "roomMessages": [],
+        "savedTracePaths": [],
+        "blockedChannelSenders": [],
+        "nodeStatusSnapshots": [],
+        "discoveredNodes": []
+    });
+    assert!(stage_val(&v3_base, tmp.path(), &cancel).is_ok());
+
+    let mut v3_with_legacy_key = v3_base.clone();
+    v3_with_legacy_key
+        .as_object_mut()
+        .unwrap()
+        .insert("remoteNodeSessions".into(), json!([]));
+    assert!(matches!(
+        stage_val(&v3_with_legacy_key, tmp.path(), &cancel),
+        Err(BackupError::InvalidFile)
+    ));
+
+    let mut v3_missing_admin_key = v3_base.clone();
+    v3_missing_admin_key
+        .as_object_mut()
+        .unwrap()
+        .remove("remoteAdminTargets");
+    assert!(matches!(
+        stage_val(&v3_missing_admin_key, tmp.path(), &cancel),
+        Err(BackupError::InvalidFile)
+    ));
+
+    let mut v3_mixed_manifest = v3_base.clone();
+    v3_mixed_manifest["manifest"]
+        .as_object_mut()
+        .unwrap()
+        .insert("remoteNodeSessionCount".into(), json!(0));
+    assert!(matches!(
+        stage_val(&v3_mixed_manifest, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+
+    let mut v3_self_me = v3_base.clone();
+    v3_self_me["manifest"]["roomMessageCount"] = json!(1);
+    v3_self_me["roomMessages"] = json!([{
+        "id": "F5000000-0000-4000-8000-000000000010",
+        "roomMembershipID": admin_room_id,
+        "author": "selfLocal",
+        "authorName": "Me",
+        "text": "bad",
+        "timestamp": 100,
+        "createdAt": 100.0,
+        "deduplicationKey": "dk-bad-me",
+        "status": { "outgoing": "sent" },
+        "retryAttempt": 0,
+        "maxRetryAttempts": 0
+    }]);
+    assert!(matches!(
+        stage_val(&v3_self_me, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+
+    let mut v3_zero_prefix = v3_base;
+    v3_zero_prefix["manifest"]["roomMessageCount"] = json!(1);
+    v3_zero_prefix["roomMessages"] = json!([{
+        "id": "F5000000-0000-4000-8000-000000000011",
+        "roomMembershipID": admin_room_id,
+        "author": { "remote": { "prefix": B64.encode([0u8; 4]) } },
+        "text": "bad",
+        "timestamp": 100,
+        "createdAt": 100.0,
+        "deduplicationKey": "dk-bad-zero",
+        "status": "received",
+        "retryAttempt": 0,
+        "maxRetryAttempts": 0
+    }]);
+    assert!(matches!(
+        stage_val(&v3_zero_prefix, tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
 }

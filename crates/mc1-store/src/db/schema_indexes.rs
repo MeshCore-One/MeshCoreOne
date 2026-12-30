@@ -19,8 +19,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_radio_sender_sts
     ON messages(radio_id, sender_key_prefix, sender_timestamp) WHERE sender_key_prefix IS NOT NULL AND sender_timestamp IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_radio_sender_ts
     ON messages(radio_id, sender_key_prefix, timestamp) WHERE sender_key_prefix IS NOT NULL AND sender_timestamp IS NULL;
-CREATE INDEX IF NOT EXISTS idx_messages_reaction_target
-    ON messages(reaction_target_message_id) WHERE reaction_target_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_dedup_key
     ON messages(deduplication_key) WHERE deduplication_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_contact_admitted_seq
@@ -44,17 +42,18 @@ CREATE INDEX IF NOT EXISTS idx_reactions_failed_unseen
     ON reactions(contact_id, radio_id, message_id)
     WHERE status_raw_value = 4 AND failure_seen = 0;
 
-CREATE INDEX IF NOT EXISTS idx_remote_sessions_radio_id ON remote_node_sessions(radio_id);
+CREATE INDEX IF NOT EXISTS idx_room_memberships_radio_id ON room_memberships(radio_id);
+CREATE INDEX IF NOT EXISTS idx_remote_admin_targets_radio_id ON remote_admin_targets(radio_id);
 
-CREATE INDEX IF NOT EXISTS idx_room_messages_session_page
-    ON room_messages(session_id, timestamp DESC, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_room_messages_session_dedup
-    ON room_messages(session_id, deduplication_key);
-CREATE INDEX IF NOT EXISTS idx_room_messages_session_admitted_seq
-    ON room_messages(session_id, admitted_seq);
+CREATE INDEX IF NOT EXISTS idx_room_messages_membership_page
+    ON room_messages(room_membership_id, timestamp DESC, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_room_messages_membership_dedup
+    ON room_messages(room_membership_id, deduplication_key);
+CREATE INDEX IF NOT EXISTS idx_room_messages_membership_admitted_seq
+    ON room_messages(room_membership_id, admitted_seq);
 CREATE INDEX IF NOT EXISTS idx_room_messages_failed_unseen
-    ON room_messages(session_id)
-    WHERE status = 'failed' AND is_from_self != 0 AND failure_seen = 0;
+    ON room_messages(room_membership_id)
+    WHERE status = 'failed' AND author_kind = 'self_local' AND failure_seen = 0;
 
 CREATE INDEX IF NOT EXISTS idx_saved_trace_paths_key ON saved_trace_paths(radio_id, path_bytes, hash_size);
 CREATE INDEX IF NOT EXISTS idx_saved_trace_paths_radio_created
@@ -64,8 +63,15 @@ CREATE INDEX IF NOT EXISTS idx_trace_path_runs_saved_path_date
 CREATE INDEX IF NOT EXISTS idx_recently_blocked_arrived_id
     ON recently_blocked_messages(arrived_at DESC, id DESC);
 
+CREATE INDEX IF NOT EXISTS idx_node_status_pk_kind_ts
+    ON node_status_snapshots(node_public_key, sample_kind, timestamp);
+CREATE INDEX IF NOT EXISTS idx_node_status_pk_ts
+    ON node_status_snapshots(node_public_key, timestamp);
 CREATE INDEX IF NOT EXISTS idx_node_status_timestamp
     ON node_status_snapshots(timestamp);
+CREATE INDEX IF NOT EXISTS idx_node_status_latest_battery
+    ON node_status_snapshots(node_public_key, timestamp DESC, battery_millivolts)
+    WHERE self_radio_id IS NULL AND battery_millivolts IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_discovered_nodes_radio_heard
     ON discovered_nodes(radio_id, last_heard);
 CREATE INDEX IF NOT EXISTS idx_link_preview_data_fetched_at
@@ -108,7 +114,7 @@ CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_ad AFTER DELETE ON room_messa
     INSERT INTO room_messages_fts(room_messages_fts, rowid, searchable_text, author_name, author_hex)
     VALUES ('delete', OLD.rowid, OLD.searchable_text, OLD.author_name, OLD.author_hex);
 END;
-CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_au AFTER UPDATE OF text, searchable_text_override, author_name, author_key_prefix ON room_messages BEGIN
+CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_au AFTER UPDATE OF text, searchable_text_override, author_kind, author_name, author_key_prefix ON room_messages BEGIN
     INSERT INTO room_messages_fts(room_messages_fts, rowid, searchable_text, author_name, author_hex)
     VALUES ('delete', OLD.rowid, OLD.searchable_text, OLD.author_name, OLD.author_hex);
     INSERT INTO room_messages_fts(rowid, searchable_text, author_name, author_hex)
@@ -158,7 +164,7 @@ CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_ad AFTER DELETE ON room_messa
     INSERT INTO room_messages_fts(room_messages_fts, rowid, searchable_text, author_name, author_hex)
     VALUES ('delete', OLD.rowid, OLD.searchable_text, OLD.author_name, OLD.author_hex);
 END;
-CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_au AFTER UPDATE OF text, searchable_text_override, author_name, author_key_prefix ON room_messages BEGIN
+CREATE TRIGGER IF NOT EXISTS trg_room_messages_fts_au AFTER UPDATE OF text, searchable_text_override, author_kind, author_name, author_key_prefix ON room_messages BEGIN
     INSERT INTO room_messages_fts(room_messages_fts, rowid, searchable_text, author_name, author_hex)
     VALUES ('delete', OLD.rowid, OLD.searchable_text, OLD.author_name, OLD.author_hex);
     INSERT INTO room_messages_fts(rowid, searchable_text, author_name, author_hex)

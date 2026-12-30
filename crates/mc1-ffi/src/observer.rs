@@ -434,26 +434,36 @@ mod tests {
     #[test]
     fn rx_log_burst_preserves_all_state_lane_events_and_keeps_newest_rx_ring() {
         let mut q = DispatcherQueue::default();
-        let sess_removed = [0xAA; 16];
-        let sess_updated = [0xBB; 16];
+        let room_removed = [0xAA; 16];
+        let room_updated = [0xBB; 16];
+        let admin_removed = [0xA1; 16];
+        let admin_updated = [0xB1; 16];
         let msg_resolved = [0xCC; 16];
         let msg_retrying = [0xDD; 16];
         let msg_resent = [0xEE; 16];
         let contact_routed = [0xFF; 16];
 
         push_rx(&mut q, 0..250);
-        q.enqueue_push(PushEvent::RemoteSessionRemoved {
-            session_id: sess_removed,
+        q.enqueue_push(PushEvent::RoomMembershipRemoved {
+            room_membership_id: room_removed,
+        });
+        q.enqueue_push(PushEvent::RemoteAdminTargetRemoved {
+            target_id: admin_removed,
         });
         q.enqueue_push(PushEvent::ContactsDeleted {
             radio_id: RadioId([1; 16]),
             contact_ids: vec![[0x77; 16]],
             clear_storage_full: false,
         });
-        q.enqueue_push(PushEvent::RemoteSessionUpdated {
-            session_id: sess_updated,
+        q.enqueue_push(PushEvent::RoomMembershipUpdated {
+            room_membership_id: room_updated,
             is_connected: true,
             permission_level: 3,
+        });
+        q.enqueue_push(PushEvent::RemoteAdminTargetUpdated {
+            target_id: admin_updated,
+            is_connected: true,
+            permission_level: 2,
         });
         q.enqueue_push(PushEvent::MessageStatusResolved {
             message_id: msg_resolved,
@@ -475,25 +485,35 @@ mod tests {
         push_rx(&mut q, 250..500);
 
         let (batch, _, _) = q.drain_batch();
-        let removed_pos = batch
-            .events
-            .iter()
-            .position(|e| matches!(e, PushEvent::RemoteSessionRemoved { session_id } if *session_id == sess_removed));
+        let removed_pos = batch.events.iter().position(|e| {
+            matches!(e, PushEvent::RoomMembershipRemoved { room_membership_id } if *room_membership_id == room_removed)
+        });
+        let admin_removed_pos = batch.events.iter().position(|e| {
+            matches!(e, PushEvent::RemoteAdminTargetRemoved { target_id } if *target_id == admin_removed)
+        });
         let deleted_pos = batch
             .events
             .iter()
             .position(|e| matches!(e, PushEvent::ContactsDeleted { .. }));
         assert!(
-            matches!((removed_pos, deleted_pos), (Some(r), Some(d)) if r < d),
+            matches!((removed_pos, admin_removed_pos, deleted_pos), (Some(r), Some(a), Some(d)) if r < a && a < d),
             "lossless control/state events must preserve FIFO causal order"
         );
         assert!(batch.events.iter().any(|e| matches!(
             e,
-            PushEvent::RemoteSessionUpdated {
-                session_id,
+            PushEvent::RoomMembershipUpdated {
+                room_membership_id,
                 is_connected: true,
                 permission_level: 3,
-            } if *session_id == sess_updated
+            } if *room_membership_id == room_updated
+        )));
+        assert!(batch.events.iter().any(|e| matches!(
+            e,
+            PushEvent::RemoteAdminTargetUpdated {
+                target_id,
+                is_connected: true,
+                permission_level: 2,
+            } if *target_id == admin_updated
         )));
         assert!(batch.events.iter().any(|e| matches!(
             e,

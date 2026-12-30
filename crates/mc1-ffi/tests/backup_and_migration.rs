@@ -41,6 +41,8 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         .unwrap();
     assert_eq!(manifest.version, 3);
     assert_eq!(manifest.manifest.device_count, 1);
+    assert_eq!(manifest.manifest.room_membership_count, 0);
+    assert_eq!(manifest.manifest.remote_admin_target_count, 0);
     assert_eq!(manifest.user_defaults.as_ref(), Some(&exported_defaults));
 
     #[cfg(unix)]
@@ -157,6 +159,16 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
         .commit_staged_backup(staged2, UNIX + 2300, None, Arc::clone(&c))
         .unwrap();
     assert!(import_no_defaults.total_inserted >= 1);
+    assert!(
+        import_no_defaults
+            .counts_by_model
+            .contains_key(&mc1_store::backup::dto::BackupModelKind::RoomMemberships)
+    );
+    assert!(
+        import_no_defaults
+            .counts_by_model
+            .contains_key(&mc1_store::backup::dto::BackupModelKind::RemoteAdminTargets)
+    );
     assert_eq!(
         import_no_defaults.restored_devices,
         vec![mc1_store::ImportedDeviceSummary {
@@ -421,9 +433,7 @@ fn build_large_backup_file(
                 path_nodes: None,
                 payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
                 radio_id,
-                reaction_sender_name: None,
                 reaction_summary: None,
-                reaction_target_message_id: None,
                 region_scope: None,
                 region_scope_matches: vec![],
                 reply_to_id: None,

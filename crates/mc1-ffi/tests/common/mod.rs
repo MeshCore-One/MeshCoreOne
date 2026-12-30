@@ -5,7 +5,7 @@ pub mod frames;
 
 pub use frames::ok_frame;
 
-use mc1_app::{EngineClock, WriteOutcome};
+use mc1_app::{EngineClock, SecretScope, WriteOutcome};
 use mc1_codecs::{ChannelId, MonotonicMillis, PublicKey, RadioId, UnixSeconds};
 use mc1_ffi::custom_types::UuidBytes;
 use mc1_ffi::error::FfiError;
@@ -108,10 +108,10 @@ pub fn conv_ch(radio_id: RadioId, channel_id: ChannelId) -> FfiConversationKey {
         channel_id,
     }
 }
-pub fn conv_room(radio_id: RadioId, session_id: UuidBytes) -> FfiConversationKey {
+pub fn conv_room(radio_id: RadioId, room_membership_id: UuidBytes) -> FfiConversationKey {
     FfiConversationKey::Room {
         radio_id,
-        session_id,
+        room_membership_id,
     }
 }
 
@@ -282,34 +282,45 @@ pub struct ConnectedRadio {
 }
 
 #[derive(Default)]
-pub struct TestSecretStore(Mutex<BTreeMap<[u8; 32], String>>);
+pub struct TestSecretStore(Mutex<BTreeMap<(SecretScope, [u8; 32]), String>>);
 
 impl TestSecretStore {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
-    pub fn insert(&self, pk: [u8; 32], secret: &str) {
-        self.0.lock().unwrap().insert(pk, secret.to_owned());
+    pub fn insert(&self, scope: SecretScope, pk: [u8; 32], secret: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert((scope, pk), secret.to_owned());
+    }
+    pub fn get(&self, scope: SecretScope, pk: [u8; 32]) -> Option<String> {
+        self.0.lock().unwrap().get(&(scope, pk)).cloned()
     }
 }
 
 impl FfiSecretStore for TestSecretStore {
-    fn load_secret(&self, pk: PublicKey) -> FfiSecretLoadResult {
+    fn load_secret(&self, scope: SecretScope, pk: PublicKey) -> FfiSecretLoadResult {
         self.0
             .lock()
             .unwrap()
-            .get(&pk.0)
+            .get(&(scope, pk.0))
             .map_or(FfiSecretLoadResult::NotFound, |s| {
                 FfiSecretLoadResult::Found {
                     secret_utf8: s.as_bytes().to_vec(),
                 }
             })
     }
-    fn save_secret(&self, pk: PublicKey, mut secret_utf8: Vec<u8>) -> FfiSecretWriteResult {
+    fn save_secret(
+        &self,
+        scope: SecretScope,
+        pk: PublicKey,
+        mut secret_utf8: Vec<u8>,
+    ) -> FfiSecretWriteResult {
         use zeroize::Zeroize;
         let res = match std::str::from_utf8(&secret_utf8) {
             Ok(s) => {
-                self.0.lock().unwrap().insert(pk.0, s.to_owned());
+                self.0.lock().unwrap().insert((scope, pk.0), s.to_owned());
                 FfiSecretWriteResult::Ok
             }
             Err(_) => FfiSecretWriteResult::IoError {
@@ -319,8 +330,8 @@ impl FfiSecretStore for TestSecretStore {
         secret_utf8.zeroize();
         res
     }
-    fn delete_secret(&self, pk: PublicKey) -> FfiSecretWriteResult {
-        self.0.lock().unwrap().remove(&pk.0);
+    fn delete_secret(&self, scope: SecretScope, pk: PublicKey) -> FfiSecretWriteResult {
+        self.0.lock().unwrap().remove(&(scope, pk.0));
         FfiSecretWriteResult::Ok
     }
 }
