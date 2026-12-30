@@ -828,7 +828,13 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         )
         .unwrap(),
-        ("Public".to_owned(), vec![0u8; 16], 1, 2, Some(DISTANT_PAST_MS))
+        (
+            "Public".to_owned(),
+            mc1_store::PUBLIC_CHANNEL_SECRET.to_vec(),
+            1,
+            2,
+            Some(DISTANT_PAST_MS)
+        )
     );
     assert_eq!(
         conn.query_row::<(String, Vec<u8>, i64), _, _>(
@@ -868,22 +874,22 @@ fn stage_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         DISTANT_PAST_MS
     );
     assert_eq!(
-        conn.query_row::<(String, i64, String, bool, bool, bool, Option<String>, Option<String>), _, _>(
-            "SELECT text, transport_raw_value, payload_kind, media_blob IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key, searchable_text_override FROM messages WHERE text = ?1",
+        conn.query_row::<(String, i64, String, bool, bool, bool, bool, Option<String>), _, _>(
+            "SELECT text, transport_raw_value, payload_kind, media_sha256 IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key IS NOT NULL, searchable_text_override FROM messages WHERE text = ?1",
             [VALID_IM4],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         )
         .unwrap(),
-        (VALID_IM4.to_owned(), 1, "mco_image".to_owned(), true, false, false, None, Some(String::new()))
+        (VALID_IM4.to_owned(), 1, "mco_image".to_owned(), true, false, false, true, Some(String::new()))
     );
     assert_eq!(
-        conn.query_row::<(String, i64, String, bool, bool, bool, Option<String>, Option<String>), _, _>(
-            "SELECT text, transport_raw_value, payload_kind, media_blob IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key, searchable_text_override FROM messages WHERE text = ?1",
+        conn.query_row::<(String, i64, String, bool, bool, bool, bool, Option<String>), _, _>(
+            "SELECT text, transport_raw_value, payload_kind, media_sha256 IS NOT NULL, has_wire_send_time, has_inline_media, deduplication_key IS NOT NULL, searchable_text_override FROM messages WHERE text = ?1",
             [VALID_SQ1],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         )
         .unwrap(),
-        (VALID_SQ1.to_owned(), 2, "mesh_seq".to_owned(), true, true, false, None, Some(String::new()))
+        (VALID_SQ1.to_owned(), 2, "mesh_seq".to_owned(), true, true, false, true, Some(String::new()))
     );
     for (text, expected_status, expected_sender) in [
         ("r:11223344:👍", "sent", Some("Me".to_owned())),
@@ -950,7 +956,7 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
     let msg_id = "D3000000-0000-4000-8000-000000000001";
     let v3_env = json!({
         "version": 3,
-        "exportDate": 1_750_000_000.0,
+        "exportDateMs": 1_750_000_000_000_i64,
         "appVersion": "2.0.0",
         "appBuild": "200",
         "manifest": {
@@ -959,16 +965,28 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
             "contactCount": 0,
             "deviceCount": 0,
             "discoveredNodeCount": 0,
+            "mediaBlobCount": 0,
             "messageCount": 1,
             "messageRepeatCount": 0,
             "nodeStatusSnapshotCount": 0,
+            "radioChannelSlotCount": 0,
+            "radioKeyAliasCount": 0,
+            "radioWifiEndpointCount": 0,
             "reactionCount": 1,
             "remoteAdminTargetCount": 0,
             "roomMembershipCount": 0,
             "roomMessageCount": 0,
-            "savedTracePathCount": 0
+            "savedTracePathCount": 0,
+            "textRuleCount": 0,
+            "userPreferenceCount": 0
         },
         "devices": [],
+        "radioKeyAliases": [],
+        "radioWifiEndpoints": [],
+        "radioChannelSlots": [],
+        "mediaBlobs": [],
+        "textRules": [],
+        "userPreferences": [],
         "contacts": [],
         "channels": [
             {
@@ -977,7 +995,9 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "name": "Public",
                 "secret": B64.encode(mc1_store::PUBLIC_CHANNEL_SECRET),
                 "kind": "public",
-                "isEnabled": true,
+                "floodScope": { "mode": "inherit" },
+                "isPinned": false,
+                "notificationLevel": 2,
                 "unreadCount": 0
             },
             {
@@ -986,7 +1006,9 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "name": "Ops",
                 "secret": B64.encode([0x44u8; 16]),
                 "kind": "private",
-                "isEnabled": true,
+                "floodScope": { "mode": "inherit" },
+                "isPinned": false,
+                "notificationLevel": 2,
                 "unreadCount": 1
             }
         ],
@@ -997,8 +1019,9 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "channelID": ch2,
                 "text": "v3 channel msg",
                 "timestamp": 500,
-                "createdAt": 500.0,
-                "sortDate": 500.0,
+                "createdAtMs": 500_000_i64,
+                "sortDateMs": 500_000_i64,
+                "deduplicationKey": "ch-dk-v3-1",
                 "direction": 0,
                 "status": "received",
                 "textType": 0,
@@ -1007,7 +1030,6 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "sendCount": 1,
                 "retryAttempt": 0,
                 "maxRetryAttempts": 0,
-                "linkPreviewFetched": false,
                 "containsSelfMention": false,
                 "mentionSeen": false,
                 "failureSeen": false,
@@ -1024,7 +1046,7 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
                 "senderName": "Alice",
                 "messageHash": "deadbeef",
                 "rawText": "r:deadbeef:👍",
-                "receivedAt": 501.0
+                "receivedAtMs": 501_000_i64
             }
         ],
         "remoteAdminTargets": [],
@@ -1060,7 +1082,7 @@ fn stage_v3_channels_without_index_and_messages_with_channel_id() {
     v3_with_legacy_idx["channels"][0]["index"] = json!(0);
     assert!(matches!(
         stage_val(&v3_with_legacy_idx, tmp.path(), &cancel),
-        Err(BackupError::InvalidFile)
+        Err(BackupError::Json(_))
     ));
 
     let mut mixed_msg = v3_env;
@@ -1573,7 +1595,7 @@ fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejec
 
     let v3_base = json!({
         "version": 3,
-        "exportDate": 1_750_000_000.0,
+        "exportDateMs": 1_750_000_000_000_i64,
         "appVersion": "2.0.0",
         "appBuild": "200",
         "manifest": {
@@ -1582,16 +1604,28 @@ fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejec
             "contactCount": 0,
             "deviceCount": 0,
             "discoveredNodeCount": 0,
+            "mediaBlobCount": 0,
             "messageCount": 0,
             "messageRepeatCount": 0,
             "nodeStatusSnapshotCount": 0,
+            "radioChannelSlotCount": 0,
+            "radioKeyAliasCount": 0,
+            "radioWifiEndpointCount": 0,
             "reactionCount": 0,
             "remoteAdminTargetCount": 0,
             "roomMembershipCount": 0,
             "roomMessageCount": 0,
-            "savedTracePathCount": 0
+            "savedTracePathCount": 0,
+            "textRuleCount": 0,
+            "userPreferenceCount": 0
         },
         "devices": [],
+        "radioKeyAliases": [],
+        "radioWifiEndpoints": [],
+        "radioChannelSlots": [],
+        "mediaBlobs": [],
+        "textRules": [],
+        "userPreferences": [],
         "contacts": [],
         "channels": [],
         "messages": [],
@@ -1646,7 +1680,7 @@ fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejec
         "authorName": "Me",
         "text": "bad",
         "timestamp": 100,
-        "createdAt": 100.0,
+        "createdAtMs": 100_000_i64,
         "deduplicationKey": "dk-bad-me",
         "status": { "outgoing": "sent" },
         "retryAttempt": 0,
@@ -1665,7 +1699,7 @@ fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejec
         "author": { "remote": { "prefix": B64.encode([0u8; 4]) } },
         "text": "bad",
         "timestamp": 100,
-        "createdAt": 100.0,
+        "createdAtMs": 100_000_i64,
         "deduplicationKey": "dk-bad-zero",
         "status": "received",
         "retryAttempt": 0,
@@ -1922,7 +1956,7 @@ fn stage_upcasts_v1_v2_trace_paths_flood_scopes_and_preferences_and_enforces_ver
     let v3_base = |ud_val: Value, trace_val: Value| -> Value {
         json!({
             "version": 3,
-            "exportDate": 1_750_000_000.0,
+            "exportDateMs": 1_750_000_000_000_i64,
             "appVersion": "2.0",
             "appBuild": "200",
             "manifest": {
@@ -1931,16 +1965,28 @@ fn stage_upcasts_v1_v2_trace_paths_flood_scopes_and_preferences_and_enforces_ver
                 "contactCount": 0,
                 "deviceCount": 0,
                 "discoveredNodeCount": 0,
+                "mediaBlobCount": 0,
                 "messageCount": 0,
                 "messageRepeatCount": 0,
                 "nodeStatusSnapshotCount": 0,
+                "radioChannelSlotCount": 0,
+                "radioKeyAliasCount": 0,
+                "radioWifiEndpointCount": 0,
                 "reactionCount": 0,
                 "remoteAdminTargetCount": 0,
                 "roomMembershipCount": 0,
                 "roomMessageCount": 0,
-                "savedTracePathCount": 1
+                "savedTracePathCount": 1,
+                "textRuleCount": 0,
+                "userPreferenceCount": 0
             },
             "devices": [],
+            "radioKeyAliases": [],
+            "radioWifiEndpoints": [],
+            "radioChannelSlots": [],
+            "mediaBlobs": [],
+            "textRules": [],
+            "userPreferences": [],
             "contacts": [],
             "channels": [],
             "messages": [],
@@ -1964,7 +2010,7 @@ fn stage_upcasts_v1_v2_trace_paths_flood_scopes_and_preferences_and_enforces_ver
         "pathBytes": B64.encode([0xAAu8, 0xBB]),
         "hashWidth": "fourByte",
         "isAutoReturn": true,
-        "createdDate": 200.0,
+        "createdAtMs": 200_000_i64,
         "runs": []
     });
 

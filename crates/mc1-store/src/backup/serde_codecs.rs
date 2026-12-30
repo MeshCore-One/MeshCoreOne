@@ -139,6 +139,79 @@ pub mod opt_base64_bytes_4 {
     }
 }
 
+pub mod base64_bytes_32 {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+        let bytes = decode_base64(&String::deserialize(d)?)?;
+        bytes
+            .try_into()
+            .map_err(|_| de::Error::custom("expected 32 base64 bytes"))
+    }
+}
+
+pub mod opt_base64_bytes_32 {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(val: &Option<[u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(bytes) => s.serialize_str(&BASE64_STANDARD.encode(bytes)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[u8; 32]>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .as_deref()
+            .map(|raw| {
+                let bytes = decode_base64(raw)?;
+                bytes
+                    .try_into()
+                    .map_err(|_| de::Error::custom("expected 32 base64 bytes"))
+            })
+            .transpose()
+    }
+}
+
+pub mod finite_f64_vec {
+    use super::*;
+    use serde::ser::SerializeSeq;
+
+    struct FiniteF64(f64);
+
+    impl<'de> Deserialize<'de> for FiniteF64 {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            deserialize_finite_number(d).map(Self)
+        }
+    }
+
+    pub fn serialize<S: Serializer>(vals: &[f64], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(vals.len()))?;
+        for &v in vals {
+            if !v.is_finite() {
+                return Err(S::Error::custom("cannot serialize non-finite float"));
+            }
+            if v == 0.0 {
+                seq.serialize_element(&0i64)?;
+            } else if v.fract() == 0.0 && v >= (i64::MIN as f64) && v <= (i64::MAX as f64) {
+                seq.serialize_element(&(v as i64))?;
+            } else {
+                seq.serialize_element(&v)?;
+            }
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+        let raw = Vec::<FiniteF64>::deserialize(d)?;
+        Ok(raw.into_iter().map(|v| v.0).collect())
+    }
+}
+
 struct FiniteNumberVisitor;
 
 impl Visitor<'_> for FiniteNumberVisitor {

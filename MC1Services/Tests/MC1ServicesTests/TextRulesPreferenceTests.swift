@@ -33,8 +33,11 @@ struct TextRulesPreferenceTests {
       .appendingPathComponent("mc1-text-rules-sqlite-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
-    let radioID = UUID()
-    let contactID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let contactPK = Data(repeating: 0x22, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: contactPK)
     let publicChannelID = UUID()
     let ruleA = TextRulesPreference.Rule(phrase: " alert ", lookIn: .message, match: .contains)
     let ruleB = TextRulesPreference.Rule(phrase: "SPAMBOT", lookIn: .sender, match: .wholeField)
@@ -44,9 +47,9 @@ struct TextRulesPreferenceTests {
       let runtime = try TestRustRuntime(rootDirectory: root)
       defer { runtime.shutdown(removeDirectory: false) }
       try await runtime.seedBackup(
-        devices: [.init(radioID: radioID)],
-        contacts: [.init(id: contactID, radioID: radioID, name: "Alice")],
-        channels: [.init(id: publicChannelID, radioID: radioID, index: 0, name: "Public")]
+        devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
+        contacts: [.init(id: UUID(), radioID: rawRadioID, publicKey: contactPK, name: "Alice")],
+        channels: [.init(id: publicChannelID, radioID: rawRadioID, index: 0, name: "Public")]
       )
 
       let store = RustDataStore(host: runtime.host)

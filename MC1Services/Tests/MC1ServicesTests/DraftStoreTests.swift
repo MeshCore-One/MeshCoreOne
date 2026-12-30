@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 @testable import MC1TestSupport
 import Testing
@@ -177,21 +178,46 @@ struct DraftStoreTests {
   @Test
   func `migrateLegacyChannelDrafts upcasts bound 1.x slot drafts, preserves DMs and existing 2.0 drafts, and runs once`() async throws {
     let defaults = makeDefaults()
-    let radioA = UUID()
-    let radioB = UUID()
-    let chA0 = UUID()
-    let chA2 = UUID()
-    let chB1 = UUID()
+    let radioAPK = Data(repeating: 0x11, count: 32)
+    let radioBPK = Data(repeating: 0x22, count: 32)
+    let rawRadioA = UUID()
+    let rawRadioB = UUID()
+    let opsSecret = Data(repeating: 0x41, count: 16)
+    let fieldSecret = Data(repeating: 0x42, count: 16)
+
+    let radioA = try #require(try UUID(ffiBytes: migrationDeriveRadioId(publicKey: radioAPK, legacyRadioId: rawRadioA.ffiBytes)))
+    let radioB = try #require(try UUID(ffiBytes: migrationDeriveRadioId(publicKey: radioBPK, legacyRadioId: rawRadioB.ffiBytes)))
+    let chA0Bytes = try #require(try migrationDeriveChannelId(
+      canonicalRadioId: radioA.ffiBytes,
+      slotIndex: 0,
+      name: "Public",
+      rawSecret: ChannelService.publicChannelSecret
+    ))
+    let chA0 = try #require(UUID(ffiBytes: chA0Bytes))
+    let chA2Bytes = try #require(try migrationDeriveChannelId(
+      canonicalRadioId: radioA.ffiBytes,
+      slotIndex: 2,
+      name: "Ops",
+      rawSecret: opsSecret
+    ))
+    let chA2 = try #require(UUID(ffiBytes: chA2Bytes))
+    let chB1Bytes = try #require(try migrationDeriveChannelId(
+      canonicalRadioId: radioB.ffiBytes,
+      slotIndex: 1,
+      name: "Field",
+      rawSecret: fieldSecret
+    ))
+    let chB1 = try #require(UUID(ffiBytes: chB1Bytes))
 
     let (runtime, dataStore) = try TestRustSeed.open(
       devices: [
-        .init(radioID: radioA, publicKey: Data(repeating: 0x11, count: 32)),
-        .init(radioID: radioB, publicKey: Data(repeating: 0x22, count: 32), isActive: false)
+        .init(radioID: rawRadioA, publicKey: radioAPK),
+        .init(radioID: rawRadioB, publicKey: radioBPK, isActive: false)
       ],
       channels: [
-        .init(id: chA0, radioID: radioA, index: 0, name: "Public", secret: ChannelService.publicChannelSecret),
-        .init(id: chA2, radioID: radioA, index: 2, name: "Ops", secret: Data(repeating: 0x41, count: 16)),
-        .init(id: chB1, radioID: radioB, index: 1, name: "Field", secret: Data(repeating: 0x42, count: 16))
+        .init(id: UUID(), radioID: rawRadioA, index: 0, name: "Public", secret: ChannelService.publicChannelSecret),
+        .init(id: UUID(), radioID: rawRadioA, index: 2, name: "Ops", secret: opsSecret),
+        .init(id: UUID(), radioID: rawRadioB, index: 1, name: "Field", secret: fieldSecret)
       ]
     )
     defer { runtime.shutdown() }
@@ -234,6 +260,130 @@ struct DraftStoreTests {
     let reloaded = DraftStore(defaults: defaults)
     #expect(reloaded.draft(for: channel(radioA, chA0)) == "migrated-a0")
     #expect(try await !reloaded.migrateLegacyChannelDrafts(using: dataStore))
+  }
+
+  @Test
+  func `remapDraftDictionary remaps DMs, legacy slots, UUID channels, collapsed duplicates, vacated targets, and preserves unrelated keys`() {
+    let oldRadioA = UUID()
+    let oldRadioB = UUID()
+    let canonicalRadio = UUID()
+    let unknownRadio = UUID()
+    let unknownContact = UUID()
+
+    let oldContactA = UUID()
+    let oldContactB = UUID()
+    let canonicalContact = UUID()
+    let deletedContact = UUID()
+
+    let oldChannelA = UUID()
+    let canonicalChannelA = UUID()
+    let canonicalUUIDChannelA = UUID()
+    let canonicalOpsChannel = UUID()
+    let canonicalAlreadyID = UUID()
+
+    let drafts: [String: String] = [
+      dm(oldRadioA, oldContactA).draftStorageKey: "active-dm-draft",
+      dm(oldRadioB, oldContactB).draftStorageKey: "duplicate-dm-draft",
+      dm(oldRadioA, deletedContact).draftStorageKey: "deleted-contact-draft",
+      dm(unknownRadio, unknownContact).draftStorageKey: "unknown-radio-dm",
+      dm(canonicalRadio, canonicalContact).draftStorageKey: "already-canonical-dm",
+      ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioA, channelIndex: 1): "slot-1-general",
+      ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioB, channelIndex: 1): "slot-1-ops",
+      ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioA, channelIndex: 7): "vacated-slot",
+      channel(oldRadioA, oldChannelA).draftStorageKey: "uuid-channel-remapped",
+      channel(canonicalRadio, canonicalAlreadyID).draftStorageKey: "already-canonical-ch",
+      "custom|other": "keep-unrelated",
+      "malformed": "keep-malformed"
+    ]
+
+    let outcome = DraftStore.remapDraftDictionary(
+      drafts,
+      radioIDRemap: [oldRadioA: canonicalRadio, oldRadioB: canonicalRadio, canonicalRadio: canonicalRadio],
+      contactIDRemap: [oldContactA: canonicalContact, oldContactB: canonicalContact],
+      perRadioContactIDRemap: [
+        .init(radioID: oldRadioA, contactID: oldContactA): canonicalContact,
+        .init(radioID: oldRadioB, contactID: oldContactB): canonicalContact
+      ],
+      channelSlotRemap: [
+        .init(radioID: oldRadioA, slotIndex: 1): canonicalChannelA,
+        .init(radioID: oldRadioB, slotIndex: 1): canonicalOpsChannel
+      ],
+      channelIDRemap: [oldChannelA: canonicalUUIDChannelA],
+      radioIDPriority: [oldRadioA, oldRadioB]
+    )
+
+    #expect(outcome.didChange)
+    #expect(!outcome.hasRemainingLegacyChannelSlotDrafts)
+    // Existing canonical destination takes precedence over colliding rewrites.
+    #expect(outcome.drafts[dm(canonicalRadio, canonicalContact).draftStorageKey] == "already-canonical-dm")
+    #expect(outcome.drafts[dm(oldRadioA, deletedContact).draftStorageKey] == nil)
+    #expect(outcome.drafts[dm(unknownRadio, unknownContact).draftStorageKey] == "unknown-radio-dm")
+    #expect(outcome.drafts[channel(canonicalRadio, canonicalChannelA).draftStorageKey] == "slot-1-general")
+    #expect(outcome.drafts[channel(canonicalRadio, canonicalOpsChannel).draftStorageKey] == "slot-1-ops")
+    #expect(outcome.drafts[ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioA, channelIndex: 7)] == nil)
+    #expect(outcome.drafts[channel(oldRadioA, oldChannelA).draftStorageKey] == nil)
+    #expect(outcome.drafts[channel(canonicalRadio, canonicalUUIDChannelA).draftStorageKey] == "uuid-channel-remapped")
+    #expect(outcome.drafts[channel(canonicalRadio, canonicalAlreadyID).draftStorageKey] == "already-canonical-ch")
+    #expect(outcome.drafts["custom|other"] == "keep-unrelated")
+    #expect(outcome.drafts["malformed"] == "keep-malformed")
+
+    let priorityOutcome = DraftStore.remapDraftDictionary(
+      [
+        dm(oldRadioA, oldContactA).draftStorageKey: "from-priority-a",
+        dm(oldRadioB, oldContactB).draftStorageKey: "from-duplicate-b"
+      ],
+      radioIDRemap: [oldRadioA: canonicalRadio, oldRadioB: canonicalRadio],
+      contactIDRemap: [oldContactA: canonicalContact, oldContactB: canonicalContact],
+      channelSlotRemap: [:],
+      radioIDPriority: [oldRadioA, oldRadioB]
+    )
+    #expect(priorityOutcome.drafts == [dm(canonicalRadio, canonicalContact).draftStorageKey: "from-priority-a"])
+  }
+
+  @Test
+  func `remapMigratedDrafts persists updates, sets migration flag, and reload refreshes cached drafts`() {
+    let defaults = makeDefaults()
+    let oldRadio = UUID()
+    let canonicalRadio = UUID()
+    let oldContact = UUID()
+    let canonicalContact = UUID()
+    let canonicalChannel = UUID()
+    let oldChannel = UUID()
+    let canonicalUUIDChannel = UUID()
+
+    let store = DraftStore(defaults: defaults)
+    store.setDraft("pre-existing", for: dm(oldRadio, oldContact))
+
+    defaults.set(
+      [
+        dm(oldRadio, oldContact).draftStorageKey: "migrated-dm",
+        ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadio, channelIndex: 2): "migrated-slot",
+        channel(oldRadio, oldChannel).draftStorageKey: "migrated-uuid-ch"
+      ],
+      forKey: DraftStore.storageKey
+    )
+
+    store.reload()
+    #expect(store.draft(for: dm(oldRadio, oldContact)) == "migrated-dm")
+
+    let changed = store.remapMigratedDrafts(
+      radioIDRemap: [oldRadio: canonicalRadio],
+      contactIDRemap: [oldContact: canonicalContact],
+      channelSlotRemap: [.init(radioID: oldRadio, slotIndex: 2): canonicalChannel],
+      channelIDRemap: [oldChannel: canonicalUUIDChannel],
+      radioIDPriority: [oldRadio]
+    )
+    #expect(changed)
+    #expect(defaults.bool(forKey: DraftStore.channelIDMigrationKey))
+    #expect(store.draft(for: dm(canonicalRadio, canonicalContact)) == "migrated-dm")
+    #expect(store.draft(for: channel(canonicalRadio, canonicalChannel)) == "migrated-slot")
+    #expect(store.draft(for: channel(canonicalRadio, canonicalUUIDChannel)) == "migrated-uuid-ch")
+    #expect(store.draft(for: dm(oldRadio, oldContact)) == nil)
+
+    let fresh = DraftStore(defaults: defaults)
+    #expect(fresh.draft(for: dm(canonicalRadio, canonicalContact)) == "migrated-dm")
+    #expect(fresh.draft(for: channel(canonicalRadio, canonicalChannel)) == "migrated-slot")
+    #expect(fresh.draft(for: channel(canonicalRadio, canonicalUUIDChannel)) == "migrated-uuid-ch")
   }
 
   // MARK: - Pinned key encoding

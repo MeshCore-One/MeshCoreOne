@@ -12,32 +12,33 @@ use crate::channel_slots::{
     ChannelKind, canonical_channel_secret, is_empty_zero_secret_channel,
     normalize_legacy_channel_secret,
 };
-use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
-use crate::codec::uuid_v5::{ms_to_unix_secs_floor, outgoing_message_dedup_key};
+use crate::codec::uuid_v4::UuidBytes;
+use crate::codec::uuid_v5::{
+    NS_BLOCKED_SENDER, NS_DISCOVERED_NODE, NS_MESSAGE_REPEAT, NS_RADIO, NS_ROOM_MESSAGE,
+    NS_TRACE_PATH, derive_blocked_channel_sender_id, derive_channel_id, derive_contact_id,
+    derive_discovered_node_id, derive_message_id, derive_message_repeat_id, derive_reaction_id,
+    derive_remote_admin_target_id, derive_room_membership_id, derive_room_message_id,
+    derive_trace_path_id, ms_to_unix_secs_floor, outgoing_message_dedup_key,
+    outgoing_room_message_dedup_key, uuid_v5_parts,
+};
 use crate::db::{
     SqliteStore,
     schema_indexes::{MESSAGES_FTS_TRIGGERS_DDL, ROOM_MESSAGES_FTS_TRIGGERS_DDL},
 };
 use crate::error::{BackupError, StorageError};
 use crate::store::{
-    channels::CHANNEL_STAGE_COLS,
-    contacts::CONTACT_STAGE_COLS,
     devices::{insert_radio_endpoints_with_updated_at_tx, insert_radio_regions_with_updated_at_tx},
     diagnostics::SNAPSHOT_SELECT_COLS,
     discovered_nodes::{DISCOVERED_NODE_SELECT_COLS, MAX_DISCOVERED_NODES},
     messages::{
-        MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, MESSAGE_INSERT_COLS,
-        MESSAGE_REPEAT_SELECT_COLS,
+        MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING, MESSAGE_REPEAT_SELECT_COLS,
     },
     reactions::REACTION_SELECT_COLS,
-    rooms::{
-        REMOTE_ADMIN_TARGET_STAGE_COLS, ROOM_MEMBERSHIP_STAGE_COLS, ROOM_MESSAGE_INSERT_COLS,
-        ROOM_MESSAGE_REPLAY_SQL,
-    },
-    sync_meta::{sha256_bytes, upsert_media_blob_tx},
+    sync_meta::sha256_bytes,
 };
 use crate::{
-    BackupDeviceCandidate, FloodScope, RadioIdMappingPlan, build_radio_id_mapping, remap_radio_id,
+    BackupDeviceCandidate, FloodScope, RadioIdMappingPlan,
+    backup_mapping::build_radio_id_mapping_with_aliases, remap_radio_id,
 };
 use mc1_codecs::media::{
     MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport,
@@ -46,7 +47,7 @@ use mc1_codecs::media::{
 use mc1_codecs::reactions::{ReactionSummaryEntry, format_reaction_summary_entries};
 use mc1_codecs::{
     PublicKey, RadioId, channel_datagram_dedup_key, channel_text_dedup_key,
-    direct_message_dedup_key, format_uuid_upper, zc_vcontact_public_key,
+    direct_message_dedup_key, format_uuid_upper, parse_uuid, zc_vcontact_public_key,
 };
 use meshcore::{
     ContactFlags, MAX_PATH_BYTES, MeshPath, encode_hex_lower,
@@ -155,10 +156,6 @@ fn main_blob_16(row: &Row<'_>, idx: usize) -> Result<UuidBytes, BackupError> {
     Ok(crate::db::blob_uuid(row, idx)?)
 }
 
-fn main_opt_blob_16(row: &Row<'_>, idx: usize) -> Result<Option<UuidBytes>, BackupError> {
-    Ok(crate::db::opt_blob_uuid(row, idx)?)
-}
-
 fn main_blob_32(row: &Row<'_>, idx: usize) -> Result<[u8; 32], BackupError> {
     let v: Vec<u8> = row.get(idx)?;
     v.try_into().map_err(|bad: Vec<u8>| {
@@ -181,6 +178,10 @@ fn staged_opt_blob_16(row: &Row<'_>, idx: usize) -> Result<Option<UuidBytes>, Ba
 fn staged_blob_32(row: &Row<'_>, idx: usize) -> Result<[u8; 32], BackupError> {
     let v: Vec<u8> = row.get(idx)?;
     v.try_into().map_err(|_| BackupError::InvalidFile)
+}
+
+fn staged_opt_sha256(row: &Row<'_>, idx: usize) -> Result<Option<[u8; 32]>, BackupError> {
+    crate::db::opt_blob_sha256(row, idx).map_err(map_staged_col_err)
 }
 
 struct CommitCtx<'a> {
@@ -220,109 +221,72 @@ fn for_each_row(
     Ok(())
 }
 
-enum OwnedIdResolution {
-    SameOwner,
-    Use(UuidBytes),
-}
-
-struct IdResolver<'tx> {
-    exists: rusqlite::Statement<'tx>,
-    owner: Option<rusqlite::Statement<'tx>>,
-}
-
-impl<'tx> IdResolver<'tx> {
-    fn new(tx: &'tx Transaction<'_>, table: &str) -> Result<Self, BackupError> {
-        let sql = format!("SELECT EXISTS(SELECT 1 FROM main.{table} WHERE id = ?1);");
-        Ok(Self {
-            exists: tx.prepare(&sql)?,
-            owner: None,
-        })
-    }
-
-    fn with_owner(
-        tx: &'tx Transaction<'_>,
-        table: &str,
-        owner_col: &str,
-    ) -> Result<Self, BackupError> {
-        let exists_sql = format!("SELECT EXISTS(SELECT 1 FROM main.{table} WHERE id = ?1);");
-        let owner_sql = format!("SELECT {owner_col} FROM main.{table} WHERE id = ?1;");
-        Ok(Self {
-            exists: tx.prepare(&exists_sql)?,
-            owner: Some(tx.prepare(&owner_sql)?),
-        })
-    }
-
-    fn fresh(&mut self, mut candidate: UuidBytes) -> Result<UuidBytes, BackupError> {
-        while self
-            .exists
-            .query_row([&candidate[..]], |r| r.get::<_, bool>(0))?
-        {
-            candidate = new_uuid_v4()?;
-        }
-        Ok(candidate)
-    }
-
-    fn remint(&mut self) -> Result<UuidBytes, BackupError> {
-        self.fresh(new_uuid_v4()?)
-    }
-
-    fn owner(&mut self, id: &UuidBytes) -> Result<Option<UuidBytes>, BackupError> {
-        let stmt = self.owner.as_mut().ok_or(BackupError::CorruptedManifest)?;
-        Ok(stmt
-            .query_row([&id[..]], |r| crate::db::blob_uuid(r, 0))
-            .optional()?)
-    }
-
-    fn opt_owner(&mut self, id: &UuidBytes) -> Result<OptOwnerLookup, BackupError> {
-        let stmt = self.owner.as_mut().ok_or(BackupError::CorruptedManifest)?;
-        Ok(
-            match stmt
-                .query_row([&id[..]], |r| crate::db::opt_blob_uuid(r, 0))
-                .optional()?
-            {
-                Some(existing) => OptOwnerLookup::Present(existing),
-                None => OptOwnerLookup::Missing,
-            },
-        )
-    }
-
-    fn resolve_owned(
-        &mut self,
-        id: UuidBytes,
-        expected_owner: UuidBytes,
-    ) -> Result<OwnedIdResolution, BackupError> {
-        match self.owner(&id)? {
-            Some(existing) if existing == expected_owner => Ok(OwnedIdResolution::SameOwner),
-            Some(_) => Ok(OwnedIdResolution::Use(self.remint()?)),
-            None => Ok(OwnedIdResolution::Use(id)),
-        }
-    }
-
-    fn resolve_opt_owned(
-        &mut self,
-        id: UuidBytes,
-        expected_owner: Option<UuidBytes>,
-    ) -> Result<OwnedIdResolution, BackupError> {
-        match self.opt_owner(&id)? {
-            OptOwnerLookup::Present(existing) if existing == expected_owner => {
-                Ok(OwnedIdResolution::SameOwner)
-            }
-            OptOwnerLookup::Present(_) => Ok(OwnedIdResolution::Use(self.remint()?)),
-            OptOwnerLookup::Missing => Ok(OwnedIdResolution::Use(id)),
-        }
-    }
-}
-
-enum OptOwnerLookup {
-    Missing,
-    Present(Option<UuidBytes>),
-}
-
 fn remap_dm_contact(cid: &mut Option<UuidBytes>, contact_id_map: &HashMap<UuidBytes, UuidBytes>) {
     if let Some(old_c) = *cid
         && let Some(&new_c) = contact_id_map.get(&old_c)
     {
         *cid = Some(new_c);
+    }
+}
+
+fn disambiguate_id(
+    exists_stmt: &mut rusqlite::Statement<'_>,
+    namespace: &UuidBytes,
+    mut candidate: UuidBytes,
+) -> Result<UuidBytes, BackupError> {
+    let mut salt = 1u64;
+    while exists_stmt.query_row([&candidate[..]], |r| r.get::<_, bool>(0))? {
+        candidate = uuid_v5_parts(namespace, &[&candidate, &salt.to_be_bytes()]);
+        salt = salt.wrapping_add(1);
+    }
+    Ok(candidate)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct StagedReadState {
+    last_read_sort_date_ms: Option<i64>,
+    last_read_message_id: Option<UuidBytes>,
+    has_unread_reminder: bool,
+}
+
+impl StagedReadState {
+    fn merge_from(&mut self, other: Self) {
+        let (next_sort, next_id) = merge_read_watermark(
+            (self.last_read_sort_date_ms, self.last_read_message_id),
+            (other.last_read_sort_date_ms, other.last_read_message_id),
+        );
+        self.has_unread_reminder = match (self.last_read_sort_date_ms, other.last_read_sort_date_ms)
+        {
+            (Some(a), Some(b)) if b > a => other.has_unread_reminder,
+            (Some(a), Some(b)) if a > b => self.has_unread_reminder,
+            (None, Some(_)) => other.has_unread_reminder,
+            (Some(_), None) => self.has_unread_reminder,
+            _ => self.has_unread_reminder || other.has_unread_reminder,
+        };
+        self.last_read_sort_date_ms = next_sort;
+        self.last_read_message_id = next_id;
+    }
+}
+
+fn merge_read_watermark(
+    local: (Option<i64>, Option<UuidBytes>),
+    staged: (Option<i64>, Option<UuidBytes>),
+) -> (Option<i64>, Option<UuidBytes>) {
+    match (local.0, staged.0) {
+        (None, None) => (None, None),
+        (Some(ls), None) => (Some(ls), local.1),
+        (None, Some(ss)) => (Some(ss), staged.1),
+        (Some(ls), Some(ss)) if ss > ls => (Some(ss), staged.1),
+        (Some(ls), Some(ss)) if ls > ss => (Some(ls), local.1),
+        (Some(s), Some(_)) => {
+            let mid = match (local.1, staged.1) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            (Some(s), mid)
+        }
     }
 }
 
@@ -480,7 +444,7 @@ fn execute_import_dag(
         return Err(StorageError::RadioErasePending.into());
     }
     let mut result = ImportResult::default();
-    let (radio_plan, _max_ch_by_radio, valid_radios) = commit_devices(tx, cancel, &mut result)?;
+    let (radio_plan, max_ch_by_radio, valid_radios) = commit_devices(tx, cancel, &mut result)?;
     let mut ctx = CommitCtx {
         radio_map: &radio_plan.mapping,
         valid_radios: &valid_radios,
@@ -489,18 +453,15 @@ fn execute_import_dag(
         result,
     };
 
+    commit_radio_key_aliases(tx, &mut ctx)?;
+    commit_radio_wifi_endpoints(tx, &mut ctx)?;
     let contacts = commit_contacts_and_avatars(tx, &mut ctx, now_unix)?;
     let ch_res = commit_channels_and_dropped(tx, &mut ctx)?;
+    commit_radio_channel_slots(tx, &mut ctx, &max_ch_by_radio, &ch_res)?;
     let room_memberships = commit_room_memberships(tx, &mut ctx)?;
     commit_remote_admin_targets(tx, &mut ctx)?;
-    let msg_out = commit_messages(
-        tx,
-        &mut ctx,
-        &contacts.id_map,
-        &contacts.valid_ids,
-        &contacts.meta_by_id,
-        &ch_res,
-    )?;
+    commit_media_blobs(tx, &mut ctx)?;
+    let msg_out = commit_messages(tx, &mut ctx, &contacts.id_map, &contacts.valid_ids, &ch_res)?;
     commit_repeats_and_reactions(
         tx,
         &mut ctx,
@@ -509,23 +470,32 @@ fn execute_import_dag(
         &ch_res,
         &msg_out,
     )?;
-    let room_max_dates = commit_room_messages(
+    let rm_out = commit_room_messages(
         tx,
         &mut ctx,
         &room_memberships.id_map,
         &room_memberships.all_ids,
-        &room_memberships.meta_by_id,
+    )?;
+    reconcile_conversation_read_states_and_stats(
+        tx,
+        &mut ctx,
+        &contacts,
+        &ch_res,
+        &room_memberships,
+        &msg_out,
+        &rm_out,
     )?;
     commit_saved_trace_paths(tx, &mut ctx)?;
     commit_blocked_senders(tx, &mut ctx)?;
+    commit_text_rules_and_preferences(
+        tx,
+        &mut ctx,
+        &contacts.id_map,
+        &ch_res.by_staged_id,
+        &room_memberships.id_map,
+    )?;
     commit_node_snapshots(tx, &mut ctx)?;
     commit_discovered_nodes(tx, &mut ctx)?;
-    reconcile_last_message_dates(
-        tx,
-        &msg_out.contact_max_dates,
-        &msg_out.channel_max_dates,
-        &room_max_dates,
-    )?;
     if ctx.result.restored_devices.is_empty() && ctx.result.total_restored_record_count() > 0 {
         for radio_id in ctx.seen_radios {
             ctx.result.restored_devices.push(ImportedDeviceSummary {
@@ -625,8 +595,12 @@ fn commit_devices(
         last_connected_ms: i64,
     }
 
-    let (mut local_by_pk, mut local_radios, mut max_ch_by_radio) =
-        (BTreeMap::new(), BTreeSet::new(), HashMap::new());
+    let (mut local_by_pk, mut local_aliases_by_pk, mut local_radios, mut max_ch_by_radio) = (
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeSet::new(),
+        HashMap::new(),
+    );
     for_each_row(
         tx,
         "SELECT public_key, radio_id, max_channels FROM main.radios;",
@@ -642,6 +616,16 @@ fn commit_devices(
             if max_ch > 0 {
                 max_ch_by_radio.entry(rid.0).or_insert(max_ch);
             }
+            Ok(())
+        },
+    )?;
+    for_each_row(
+        tx,
+        "SELECT public_key, radio_id FROM main.radio_key_aliases;",
+        [],
+        |r| {
+            let (pk, rid) = (main_blob_32(r, 0)?, RadioId(main_blob_16(r, 1)?));
+            local_aliases_by_pk.entry(PublicKey(pk)).or_insert(rid);
             Ok(())
         },
     )?;
@@ -673,8 +657,13 @@ fn commit_devices(
         },
     )?;
 
-    let plan = build_radio_id_mapping(&candidates, &local_by_pk, &local_radios)
-        .map_err(|_| BackupError::CorruptedManifest)?;
+    let plan = build_radio_id_mapping_with_aliases(
+        &candidates,
+        &local_by_pk,
+        &local_aliases_by_pk,
+        &local_radios,
+    )
+    .map_err(|_| BackupError::CorruptedManifest)?;
 
     for dev in &staging_rows {
         let local_r = remap_radio_id(&plan.mapping, RadioId(dev.rid)).0;
@@ -693,16 +682,18 @@ fn commit_devices(
              pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate,
              manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks,
              telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env,
-             advert_location_policy, ocv_preset, applied_radio_preset_id, custom_ocv_array_string
+             advert_location_policy, ocv_preset, applied_radio_preset_id, custom_ocv_array_string,
+             config_updated_at_ms, user_updated_at_ms
          )
          SELECT ?1, public_key, node_name, firmware_version, firmware_version_string,
-                manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth,
-                spreading_factor, coding_rate, tx_power, max_tx_power, 0.0, 0.0,
-                client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency,
-                pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate,
-                manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks,
-                telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env,
-                advert_location_policy, ocv_preset, applied_radio_preset_id, custom_ocv_array_string
+                manufacturer_name, build_date, max_contacts, max_channels, 915000, 250000,
+                10, 5, 20, 20, 0.0, 0.0,
+                0, 0, default_flood_scope_name, NULL,
+                NULL, NULL, NULL,
+                0, 0, 0, 2,
+                2, 0, 0,
+                0, ocv_preset, NULL, custom_ocv_array_string,
+                config_updated_at_ms, user_updated_at_ms
          FROM staging.devices WHERE rowid = ?2;",
     )?;
     let mut insert_state_stmt = tx.prepare(
@@ -729,7 +720,9 @@ fn commit_devices(
     let mut merge_ocv_stmt = tx.prepare(
         "UPDATE main.radios SET
              ocv_preset = COALESCE(main.radios.ocv_preset, s.ocv_preset),
-             custom_ocv_array_string = COALESCE(main.radios.custom_ocv_array_string, s.custom_ocv_array_string)
+             custom_ocv_array_string = COALESCE(main.radios.custom_ocv_array_string, s.custom_ocv_array_string),
+             config_updated_at_ms = MAX(main.radios.config_updated_at_ms, s.config_updated_at_ms),
+             user_updated_at_ms = MAX(main.radios.user_updated_at_ms, s.user_updated_at_ms)
          FROM staging.devices s
          WHERE main.radios.radio_id = ?1 AND s.rowid = ?2 AND (
              (main.radios.ocv_preset IS NULL AND s.ocv_preset IS NOT NULL)
@@ -738,7 +731,10 @@ fn commit_devices(
     )?;
     let mut merged_matched_radios = HashSet::new();
     for (idx, dev) in staging_rows.iter().enumerate() {
-        if unmatched_set.contains(&idx) || !local_by_pk.contains_key(&PublicKey(dev.pk)) {
+        let pk_key = PublicKey(dev.pk);
+        if unmatched_set.contains(&idx)
+            || (!local_by_pk.contains_key(&pk_key) && !local_aliases_by_pk.contains_key(&pk_key))
+        {
             continue;
         }
         let target_rid = remap_radio_id(&plan.mapping, RadioId(dev.rid)).0;
@@ -773,42 +769,106 @@ fn commit_devices(
     Ok((plan, max_ch_by_radio, valid_radios))
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct LocalReadWatermark {
-    sort_date_ms: Option<i64>,
-    message_id: Option<UuidBytes>,
+fn commit_radio_key_aliases(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+) -> Result<(), BackupError> {
+    let mut find_radio_owner =
+        tx.prepare("SELECT radio_id FROM main.radios WHERE public_key = ?1 LIMIT 1;")?;
+    let mut find_alias_owner =
+        tx.prepare("SELECT radio_id FROM main.radio_key_aliases WHERE public_key = ?1 LIMIT 1;")?;
+    let mut upsert = tx.prepare(
+        "INSERT INTO main.radio_key_aliases (public_key, radio_id, recorded_at_ms)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(public_key) DO UPDATE SET
+             recorded_at_ms = MAX(main.radio_key_aliases.recorded_at_ms, excluded.recorded_at_ms)
+         WHERE main.radio_key_aliases.radio_id = excluded.radio_id;",
+    )?;
+    for_each_row(
+        tx,
+        "SELECT public_key, radio_id, recorded_at_ms FROM staging.radio_key_aliases ORDER BY rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let pk: Vec<u8> = r.get(0)?;
+            if pk.len() != 32 {
+                return Ok(());
+            }
+            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 1)?) else {
+                return Ok(());
+            };
+            let recorded_at_ms: i64 = r.get(2)?;
+            if let Some(owner) = find_radio_owner
+                .query_row([pk.as_slice()], |x| crate::db::blob_uuid(x, 0))
+                .optional()?
+                && owner != rid
+            {
+                return Ok(());
+            }
+            if let Some(owner) = find_alias_owner
+                .query_row([pk.as_slice()], |x| crate::db::blob_uuid(x, 0))
+                .optional()?
+                && owner != rid
+            {
+                return Ok(());
+            }
+            upsert.execute(params![pk.as_slice(), &rid[..], recorded_at_ms])?;
+            Ok(())
+        },
+    )
 }
 
-impl LocalReadWatermark {
-    fn is_row_unread(self, row_sort_ms: i64, row_id: UuidBytes) -> bool {
-        match (self.sort_date_ms, self.message_id) {
-            (None, _) => true,
-            (Some(ws), Some(wid)) => row_sort_ms > ws || (row_sort_ms == ws && row_id > wid),
-            (Some(ws), None) => row_sort_ms > ws,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct StagedConversationMeta {
-    existed_locally: bool,
-    pre_local_watermark: LocalReadWatermark,
-    staged_unread_count: i64,
-    staged_unread_mention_count: i64,
-}
-
-struct StagedIncomingTrack {
-    target_id: UuidBytes,
-    newly_inserted: bool,
-    staged_is_read: Option<bool>,
-}
-
-struct MainConversationRow {
-    id: UuidBytes,
-    sort_date_ms: i64,
-    is_incoming: bool,
-    contains_self_mention: bool,
-    mention_seen: bool,
+fn commit_radio_wifi_endpoints(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+) -> Result<(), BackupError> {
+    let mut upsert = tx.prepare(
+        "INSERT INTO main.radio_wifi_endpoints (
+             radio_id, host, host_norm, port, display_name, sort_order, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(radio_id, host_norm, port) DO UPDATE SET
+             display_name = COALESCE(main.radio_wifi_endpoints.display_name, excluded.display_name),
+             updated_at_ms = MAX(main.radio_wifi_endpoints.updated_at_ms, excluded.updated_at_ms);",
+    )?;
+    for_each_row(
+        tx,
+        "SELECT radio_id, host, host_norm, port, display_name, sort_order, updated_at_ms
+         FROM staging.radio_wifi_endpoints ORDER BY rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 0)?) else {
+                return Ok(());
+            };
+            let host: String = r.get(1)?;
+            let raw_norm: String = r.get(2)?;
+            let host_norm = if raw_norm.trim().is_empty() {
+                host.trim().to_lowercase()
+            } else {
+                raw_norm.trim().to_lowercase()
+            };
+            if host_norm.is_empty() {
+                return Ok(());
+            }
+            let port: i64 = r.get(3)?;
+            if !(0..=65535).contains(&port) {
+                return Ok(());
+            }
+            let display_name: Option<String> = r.get(4)?;
+            let sort_order: i64 = r.get(5)?;
+            let updated_at_ms: i64 = r.get(6)?;
+            upsert.execute(params![
+                &rid[..],
+                &host,
+                &host_norm,
+                port,
+                display_name.as_deref(),
+                sort_order,
+                updated_at_ms,
+            ])?;
+            Ok(())
+        },
+    )
 }
 
 fn read_admitted_seq_high_water_tx(tx: &Transaction<'_>) -> Result<i64, BackupError> {
@@ -834,186 +894,39 @@ fn bump_admitted_seq_high_water_tx(
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
-fn plan_conversation_resequence(
-    meta: StagedConversationMeta,
-    has_staged_header: bool,
-    all_rows: &[MainConversationRow],
-    newly_inserted_ids: &HashSet<UuidBytes>,
-    staged_in: &[StagedIncomingTrack],
-    next_seq: &mut i64,
-) -> (
-    Vec<(UuidBytes, i64)>,
-    Vec<(UuidBytes, i64)>,
-    LocalReadWatermark,
-    i64,
-    i64,
-) {
-    let clamped_staged_unread = meta.staged_unread_count.max(0);
-    let target_staged_unread = usize::try_from(clamped_staged_unread).unwrap_or(usize::MAX);
-    let mut staged_unread_ids = HashSet::new();
-    if has_staged_header {
-        if target_staged_unread > 0 {
-            let has_v1_v2_flags = staged_in.iter().any(|s| s.staged_is_read.is_some());
-            let flagged_unread = staged_in
-                .iter()
-                .filter(|s| s.staged_is_read == Some(false))
-                .count();
-            if has_v1_v2_flags && flagged_unread == target_staged_unread {
-                for s in staged_in {
-                    if s.newly_inserted && s.staged_is_read == Some(false) {
-                        staged_unread_ids.insert(s.target_id);
-                    }
-                }
-            } else {
-                let tail = target_staged_unread.min(staged_in.len());
-                for s in &staged_in[staged_in.len() - tail..] {
-                    if s.newly_inserted {
-                        staged_unread_ids.insert(s.target_id);
-                    }
-                }
-            }
-        }
-    } else {
-        for s in staged_in {
-            if s.newly_inserted && s.staged_is_read == Some(false) {
-                staged_unread_ids.insert(s.target_id);
-            }
-        }
-    }
-
-    let mut is_unread = vec![false; all_rows.len()];
-    let mut has_pre_existing_local = false;
-    for (i, r) in all_rows.iter().enumerate() {
-        let is_new = newly_inserted_ids.contains(&r.id);
-        if !is_new {
-            has_pre_existing_local = true;
-        }
-        if !r.is_incoming {
-            continue;
-        }
-        is_unread[i] = if is_new {
-            staged_unread_ids.contains(&r.id)
-        } else {
-            meta.pre_local_watermark.is_row_unread(r.sort_date_ms, r.id)
-        };
-    }
-
-    let first_unread = is_unread.iter().position(|&flag| flag);
-    let contiguous = first_unread.is_none_or(|fu| {
-        !all_rows
-            .iter()
-            .enumerate()
-            .any(|(i, r)| i > fu && r.is_incoming && !is_unread[i])
-    });
-
-    let mut updates = Vec::new();
-    let new_watermark = if meta.existed_locally || !contiguous {
-        updates.reserve(all_rows.len());
-        let mut last_read_idx = None;
-        for (i, r) in all_rows.iter().enumerate() {
-            if !is_unread[i] {
-                *next_seq += 1;
-                updates.push((r.id, *next_seq));
-                last_read_idx = Some(i);
-            }
-        }
-        for (i, r) in all_rows.iter().enumerate() {
-            if is_unread[i] {
-                *next_seq += 1;
-                updates.push((r.id, *next_seq));
-            }
-        }
-        match last_read_idx {
-            Some(idx) => LocalReadWatermark {
-                sort_date_ms: Some(all_rows[idx].sort_date_ms),
-                message_id: Some(all_rows[idx].id),
-            },
-            None => meta.pre_local_watermark,
-        }
-    } else {
-        match first_unread {
-            None if clamped_staged_unread == 0 => {
-                all_rows
-                    .last()
-                    .map_or_else(LocalReadWatermark::default, |r| LocalReadWatermark {
-                        sort_date_ms: Some(r.sort_date_ms),
-                        message_id: Some(r.id),
-                    })
-            }
-            None | Some(0) => LocalReadWatermark::default(),
-            Some(fu) => LocalReadWatermark {
-                sort_date_ms: Some(all_rows[fu - 1].sort_date_ms),
-                message_id: Some(all_rows[fu - 1].id),
-            },
-        }
-    };
-
-    let mut sort_bumps = Vec::new();
-    if let Some(wm_ms) = new_watermark.sort_date_ms {
-        let bumped_ms = wm_ms.saturating_add(1);
-        for (i, r) in all_rows.iter().enumerate() {
-            if is_unread[i]
-                && r.sort_date_ms.div_euclid(1_000) == wm_ms.div_euclid(1_000)
-                && r.sort_date_ms <= wm_ms
-            {
-                sort_bumps.push((r.id, bumped_ms));
-            }
-        }
-    }
-
-    let derived_unread = is_unread.iter().filter(|&&flag| flag).count() as i64;
-    let derived_mentions = all_rows
-        .iter()
-        .enumerate()
-        .filter(|&(i, r)| is_unread[i] && r.contains_self_mention && !r.mention_seen)
-        .count() as i64;
-    let (final_unread, final_mention) =
-        if has_pre_existing_local || target_staged_unread <= staged_in.len() {
-            (derived_unread, derived_mentions)
-        } else {
-            (
-                clamped_staged_unread.max(derived_unread),
-                meta.staged_unread_mention_count
-                    .max(0)
-                    .max(derived_mentions),
-            )
-        };
-    (
-        updates,
-        sort_bumps,
-        new_watermark,
-        final_unread,
-        final_mention,
-    )
-}
-
 struct CommittedRoomMemberships {
     id_map: HashMap<UuidBytes, UuidBytes>,
     all_ids: HashSet<UuidBytes>,
-    meta_by_id: HashMap<UuidBytes, StagedConversationMeta>,
+    staged_read_state: HashMap<UuidBytes, StagedReadState>,
+    touched_ids: BTreeSet<UuidBytes>,
 }
 
 struct CommittedContacts {
     id_map: HashMap<UuidBytes, UuidBytes>,
     valid_ids: HashSet<UuidBytes>,
-    meta_by_id: HashMap<UuidBytes, StagedConversationMeta>,
+    staged_read_state: HashMap<UuidBytes, StagedReadState>,
+    touched_ids: BTreeSet<UuidBytes>,
 }
 
 fn commit_room_memberships(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
 ) -> Result<CommittedRoomMemberships, BackupError> {
-    let ins_sql = format!(
-        "INSERT INTO main.room_memberships ({ROOM_MEMBERSHIP_STAGE_COLS})
-         SELECT ?3, ?2, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms
-         FROM staging.room_memberships WHERE rowid = ?1
-         ON CONFLICT(radio_id, public_key) DO NOTHING;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
-    let mut ids = IdResolver::new(tx, "room_memberships")?;
+    let mut exists_id =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.room_memberships WHERE id = ?1);")?;
     let mut find_id = tx.prepare(
-        "SELECT id, last_read_sort_date_ms, last_read_message_id FROM main.room_memberships WHERE radio_id = ?1 AND public_key = ?2;",
+        "SELECT id FROM main.room_memberships WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",
+    )?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.room_memberships (
+             id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value,
+             last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms,
+             text_rules_override, user_updated_at_ms
+         )
+         SELECT ?3, ?2, public_key, name, latitude, longitude, permission_level_raw_value,
+                last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms,
+                text_rules_override, user_updated_at_ms
+         FROM staging.room_memberships WHERE rowid = ?1;",
     )?;
     let mut upd = tx.prepare(
         "UPDATE main.room_memberships SET
@@ -1022,7 +935,9 @@ fn commit_room_memberships(
              is_pinned = CASE WHEN s.is_pinned != 0 THEN 1 ELSE main.room_memberships.is_pinned END,
              permission_level_raw_value = MAX(main.room_memberships.permission_level_raw_value, s.permission_level_raw_value),
              last_connected_ms = CASE WHEN s.last_connected_ms IS NOT NULL AND (main.room_memberships.last_connected_ms IS NULL OR main.room_memberships.last_connected_ms < s.last_connected_ms) THEN s.last_connected_ms ELSE main.room_memberships.last_connected_ms END,
-             last_message_date_ms = CASE WHEN s.last_message_date_ms IS NOT NULL AND (main.room_memberships.last_message_date_ms IS NULL OR main.room_memberships.last_message_date_ms < s.last_message_date_ms) THEN s.last_message_date_ms ELSE main.room_memberships.last_message_date_ms END
+             last_message_date_ms = CASE WHEN s.last_message_date_ms IS NOT NULL AND (main.room_memberships.last_message_date_ms IS NULL OR main.room_memberships.last_message_date_ms < s.last_message_date_ms) THEN s.last_message_date_ms ELSE main.room_memberships.last_message_date_ms END,
+             text_rules_override = COALESCE(main.room_memberships.text_rules_override, s.text_rules_override),
+             user_updated_at_ms = MAX(main.room_memberships.user_updated_at_ms, s.user_updated_at_ms)
          FROM staging.room_memberships s
          WHERE main.room_memberships.id = ?1 AND s.rowid = ?2 AND (
              main.room_memberships.unread_count < s.unread_count
@@ -1031,68 +946,88 @@ fn commit_room_memberships(
              OR main.room_memberships.permission_level_raw_value < s.permission_level_raw_value
              OR (s.last_connected_ms IS NOT NULL AND (main.room_memberships.last_connected_ms IS NULL OR main.room_memberships.last_connected_ms < s.last_connected_ms))
              OR (s.last_message_date_ms IS NOT NULL AND (main.room_memberships.last_message_date_ms IS NULL OR main.room_memberships.last_message_date_ms < s.last_message_date_ms))
+             OR (main.room_memberships.text_rules_override IS NULL AND s.text_rules_override IS NOT NULL)
          );",
+    )?;
+    let mut upsert_cursor = tx.prepare(
+        "INSERT INTO main.local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs)
+         VALUES (?1, ?2)
+         ON CONFLICT(room_membership_id) DO UPDATE SET
+             last_sync_timestamp_secs = MAX(main.local_room_sync_cursors.last_sync_timestamp_secs, excluded.last_sync_timestamp_secs)
+         WHERE excluded.last_sync_timestamp_secs > main.local_room_sync_cursors.last_sync_timestamp_secs;",
     )?;
 
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
-    let (mut id_map, mut all_ids, mut meta_by_id) =
-        (HashMap::new(), HashSet::new(), HashMap::new());
+    let (mut id_map, mut all_ids, mut staged_read_state, mut touched_ids) = (
+        HashMap::new(),
+        HashSet::new(),
+        HashMap::new(),
+        BTreeSet::new(),
+    );
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, public_key, unread_count FROM staging.room_memberships ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, public_key, last_read_sort_date_ms, last_read_message_id, has_unread_reminder, last_sync_timestamp_secs
+         FROM staging.room_memberships ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
-            let (rowid, bid, pk, b_unread): (i64, UuidBytes, Vec<u8>, i64) =
-                (r.get(0)?, staged_blob_16(r, 1)?, r.get(3)?, r.get(4)?);
-            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+            let rowid: i64 = r.get(0)?;
+            let bid = staged_blob_16(r, 1)?;
+            let staged_rid = staged_blob_16(r, 2)?;
+            let pk: Vec<u8> = r.get(3)?;
+            let Some(rid) = ctx.resolve_radio(staged_rid) else {
                 skipped += 1;
                 return Ok(());
             };
-            let target_id = ids.fresh(bid)?;
-            if ins.execute(params![rowid, &rid[..], &target_id[..]])? > 0 {
-                all_ids.insert(target_id);
-                meta_by_id.insert(
-                    target_id,
-                    StagedConversationMeta {
-                        existed_locally: false,
-                        pre_local_watermark: LocalReadWatermark::default(),
-                        staged_unread_count: b_unread.max(0),
-                        staged_unread_mention_count: 0,
-                    },
-                );
-                if target_id != bid {
-                    id_map.insert(bid, target_id);
+            let read_state = StagedReadState {
+                last_read_sort_date_ms: r.get(4)?,
+                last_read_message_id: staged_opt_blob_16(r, 5)?,
+                has_unread_reminder: r.get(6)?,
+            };
+            let sync_cursor_secs = clamp_u32(r.get::<_, i64>(7)?);
+
+            let loc_id = if let Some(existing_id) = find_id
+                .query_row(params![&rid[..], &pk], |x| crate::db::blob_uuid(x, 0))
+                .optional()?
+            {
+                let mut changed = upd.execute(params![&existing_id[..], rowid])? > 0;
+                if sync_cursor_secs > 0
+                    && upsert_cursor.execute(params![&existing_id[..], i64::from(sync_cursor_secs)])?
+                        > 0
+                {
+                    changed = true;
+                }
+                if changed {
+                    merged += 1;
+                } else {
+                    skipped += 1;
+                }
+                existing_id
+            } else {
+                let candidate = if rid == staged_rid
+                    && !exists_id.query_row([&bid[..]], |x| x.get::<_, bool>(0))?
+                {
+                    bid
+                } else {
+                    let derived = derive_room_membership_id(&rid, &pk);
+                    disambiguate_id(&mut exists_id, &crate::codec::uuid_v5::NS_ROOM, derived)?
+                };
+                ins.execute(params![rowid, &rid[..], &candidate[..]])?;
+                if sync_cursor_secs > 0 {
+                    upsert_cursor.execute(params![&candidate[..], i64::from(sync_cursor_secs)])?;
                 }
                 inserted += 1;
-                return Ok(());
-            }
-            let (loc_id, pre_wm) = find_id.query_row(params![&rid[..], &pk], |x| {
-                Ok((
-                    crate::db::blob_uuid(x, 0)?,
-                    LocalReadWatermark {
-                        sort_date_ms: x.get(1)?,
-                        message_id: crate::db::opt_blob_uuid(x, 2)?,
-                    },
-                ))
-            })?;
-            meta_by_id
-                .entry(loc_id)
-                .and_modify(|m| {
-                    m.staged_unread_count = m.staged_unread_count.max(b_unread.max(0));
-                })
-                .or_insert(StagedConversationMeta {
-                    existed_locally: true,
-                    pre_local_watermark: pre_wm,
-                    staged_unread_count: b_unread.max(0),
-                    staged_unread_mention_count: 0,
-                });
-            if upd.execute(params![&loc_id[..], rowid])? > 0 {
-                merged += 1;
-            } else {
-                skipped += 1;
-            }
+                candidate
+            };
+
             all_ids.insert(loc_id);
+            touched_ids.insert(loc_id);
+            if read_state.last_read_sort_date_ms.is_some() || read_state.has_unread_reminder {
+                staged_read_state
+                    .entry(loc_id)
+                    .and_modify(|s: &mut StagedReadState| s.merge_from(read_state))
+                    .or_insert(read_state);
+            }
             if loc_id != bid {
                 id_map.insert(bid, loc_id);
             }
@@ -1109,7 +1044,8 @@ fn commit_room_memberships(
     Ok(CommittedRoomMemberships {
         id_map,
         all_ids,
-        meta_by_id,
+        staged_read_state,
+        touched_ids,
     })
 }
 
@@ -1117,21 +1053,25 @@ fn commit_remote_admin_targets(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
 ) -> Result<(), BackupError> {
-    let ins_sql = format!(
-        "INSERT INTO main.remote_admin_targets ({REMOTE_ADMIN_TARGET_STAGE_COLS})
-         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms
-         FROM staging.remote_admin_targets WHERE rowid = ?1
-         ON CONFLICT(radio_id, public_key) DO NOTHING;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
-    let mut ids = IdResolver::new(tx, "remote_admin_targets")?;
+    let mut exists_id =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.remote_admin_targets WHERE id = ?1);")?;
     let mut find_id = tx.prepare(
-        "SELECT id FROM main.remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2;",
+        "SELECT id FROM main.remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;",
+    )?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.remote_admin_targets (
+             id, radio_id, public_key, name, role_raw_value, latitude, longitude,
+             permission_level_raw_value, last_connected_ms, updated_at_ms
+         )
+         SELECT ?3, ?2, public_key, name, role_raw_value, latitude, longitude,
+                permission_level_raw_value, last_connected_ms, updated_at_ms
+         FROM staging.remote_admin_targets WHERE rowid = ?1;",
     )?;
     let mut upd = tx.prepare(
         "UPDATE main.remote_admin_targets SET
              permission_level_raw_value = MAX(main.remote_admin_targets.permission_level_raw_value, s.permission_level_raw_value),
-             last_connected_ms = CASE WHEN s.last_connected_ms IS NOT NULL AND (main.remote_admin_targets.last_connected_ms IS NULL OR main.remote_admin_targets.last_connected_ms < s.last_connected_ms) THEN s.last_connected_ms ELSE main.remote_admin_targets.last_connected_ms END
+             last_connected_ms = CASE WHEN s.last_connected_ms IS NOT NULL AND (main.remote_admin_targets.last_connected_ms IS NULL OR main.remote_admin_targets.last_connected_ms < s.last_connected_ms) THEN s.last_connected_ms ELSE main.remote_admin_targets.last_connected_ms END,
+             updated_at_ms = MAX(main.remote_admin_targets.updated_at_ms, s.updated_at_ms)
          FROM staging.remote_admin_targets s
          WHERE main.remote_admin_targets.id = ?1 AND s.rowid = ?2 AND (
              main.remote_admin_targets.permission_level_raw_value < s.permission_level_raw_value
@@ -1146,23 +1086,34 @@ fn commit_remote_admin_targets(
         [],
         |r| {
             ctx.check_cancel()?;
-            let (rowid, bid, pk): (i64, UuidBytes, Vec<u8>) =
-                (r.get(0)?, staged_blob_16(r, 1)?, r.get(3)?);
-            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+            let rowid: i64 = r.get(0)?;
+            let bid = staged_blob_16(r, 1)?;
+            let staged_rid = staged_blob_16(r, 2)?;
+            let pk: Vec<u8> = r.get(3)?;
+            let Some(rid) = ctx.resolve_radio(staged_rid) else {
                 skipped += 1;
                 return Ok(());
             };
-            let target_id = ids.fresh(bid)?;
-            if ins.execute(params![rowid, &rid[..], &target_id[..]])? > 0 {
-                inserted += 1;
-                return Ok(());
-            }
-            let loc_id =
-                find_id.query_row(params![&rid[..], &pk], |x| crate::db::blob_uuid(x, 0))?;
-            if upd.execute(params![&loc_id[..], rowid])? > 0 {
-                merged += 1;
+            if let Some(loc_id) = find_id
+                .query_row(params![&rid[..], &pk], |x| crate::db::blob_uuid(x, 0))
+                .optional()?
+            {
+                if upd.execute(params![&loc_id[..], rowid])? > 0 {
+                    merged += 1;
+                } else {
+                    skipped += 1;
+                }
             } else {
-                skipped += 1;
+                let target_id = if rid == staged_rid
+                    && !exists_id.query_row([&bid[..]], |x| x.get::<_, bool>(0))?
+                {
+                    bid
+                } else {
+                    let derived = derive_remote_admin_target_id(&rid, &pk);
+                    disambiguate_id(&mut exists_id, &crate::codec::uuid_v5::NS_ADMIN, derived)?
+                };
+                ins.execute(params![rowid, &rid[..], &target_id[..]])?;
+                inserted += 1;
             }
             Ok(())
         },
@@ -1191,16 +1142,23 @@ fn commit_contacts_and_avatars(
         valid_ids.insert(main_blob_16(r, 0)?);
         Ok(())
     })?;
-    let ins_sql = format!(
-        "INSERT INTO main.contacts ({CONTACT_STAGE_COLS})
-         SELECT ?6, ?2, public_key, name, type_raw_value, ?3, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, ?4, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, ?5, my_node_firmware_version
-         FROM staging.contacts WHERE rowid = ?1
-         ON CONFLICT(radio_id, public_key) DO NOTHING;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
-    let mut ids = IdResolver::new(tx, "contacts")?;
-    let mut find_id = tx.prepare(
-        "SELECT id, last_read_sort_date_ms, last_read_message_id FROM main.contacts WHERE radio_id = ?1 AND public_key = ?2;",
+    let mut exists_id = tx.prepare("SELECT EXISTS(SELECT 1 FROM main.contacts WHERE id = ?1);")?;
+    let mut find_id = tx
+        .prepare("SELECT id FROM main.contacts WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;")?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.contacts (
+             id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+             last_advert_timestamp, latitude, longitude, rf_last_modified_secs,
+             last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms,
+             unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node,
+             my_node_firmware_version, text_rules_override, user_updated_at_ms
+         )
+         SELECT ?6, ?2, public_key, name, type_raw_value, ?3, out_path_length, out_path,
+                last_advert_timestamp, latitude, longitude, rf_last_modified_secs,
+                ?4, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms,
+                unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, ?5,
+                my_node_firmware_version, text_rules_override, user_updated_at_ms
+         FROM staging.contacts WHERE rowid = ?1;",
     )?;
     let mut upd = tx.prepare(
         "UPDATE main.contacts SET
@@ -1216,7 +1174,9 @@ fn commit_contacts_and_avatars(
              custom_ocv_array_string = COALESCE(main.contacts.custom_ocv_array_string, s.custom_ocv_array_string),
              is_my_node = CASE WHEN ?4 != 0 THEN 0 WHEN s.is_my_node != 0 THEN 1 ELSE main.contacts.is_my_node END,
              my_node_firmware_version = COALESCE(main.contacts.my_node_firmware_version, s.my_node_firmware_version),
-             last_heard_timestamp = MAX(main.contacts.last_heard_timestamp, ?3)
+             last_heard_timestamp = MAX(main.contacts.last_heard_timestamp, ?3),
+             text_rules_override = COALESCE(main.contacts.text_rules_override, s.text_rules_override),
+             user_updated_at_ms = MAX(main.contacts.user_updated_at_ms, s.user_updated_at_ms)
          FROM staging.contacts s
          WHERE main.contacts.id = ?1 AND s.rowid = ?2 AND (
              (main.contacts.nickname IS NULL AND s.nickname IS NOT NULL)
@@ -1233,10 +1193,12 @@ fn commit_contacts_and_avatars(
              OR (?4 = 0 AND main.contacts.is_my_node = 0 AND s.is_my_node != 0)
              OR (main.contacts.my_node_firmware_version IS NULL AND s.my_node_firmware_version IS NOT NULL)
              OR main.contacts.last_heard_timestamp < ?3
+             OR (main.contacts.text_rules_override IS NULL AND s.text_rules_override IS NOT NULL)
          );",
     )?;
-    let mut sel_avatar =
-        tx.prepare("SELECT avatar_image_data FROM staging.contacts WHERE rowid = ?1;")?;
+    let mut sel_avatar = tx.prepare(
+        "SELECT avatar_image_data, avatar_updated_at_ms FROM staging.contacts WHERE rowid = ?1;",
+    )?;
     let mut ins_avatar = tx.prepare(
         "INSERT OR IGNORE INTO main.contact_avatars (public_key, image_sha256, updated_at_ms, image_data)
          VALUES (?1, ?2, ?3, ?4);",
@@ -1247,35 +1209,35 @@ fn commit_contacts_and_avatars(
     let upper_heard = now_unix.saturating_add(LAST_HEARD_CLAMP_WINDOW_SECONDS);
     let now_ms = i64::from(now_unix) * 1_000;
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
-    let (mut contact_id_map, mut contact_meta) = (HashMap::new(), HashMap::new());
+    let (mut contact_id_map, mut staged_read_state, mut touched_ids) =
+        (HashMap::new(), HashMap::new(), BTreeSet::new());
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, public_key, flags, last_heard_timestamp, is_my_node, is_favorite, unread_count, unread_mention_count FROM staging.contacts ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, public_key, flags, last_heard_timestamp, is_my_node, is_favorite,
+                last_read_sort_date_ms, last_read_message_id, has_unread_reminder
+         FROM staging.contacts ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
-            let (rowid, bid, pk): (i64, UuidBytes, Vec<u8>) =
-                (r.get(0)?, staged_blob_16(r, 1)?, r.get(3)?);
-            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+            let rowid: i64 = r.get(0)?;
+            let bid = staged_blob_16(r, 1)?;
+            let staged_rid = staged_blob_16(r, 2)?;
+            let pk: Vec<u8> = r.get(3)?;
+            let Some(rid) = ctx.resolve_radio(staged_rid) else {
                 skipped += 1;
                 return Ok(());
             };
-            let (b_flags, b_heard, b_is_my_node, b_is_favorite, b_unread, b_mention): (
-                i64,
-                u32,
-                bool,
-                bool,
-                i64,
-                i64,
-            ) = (
-                r.get(4)?,
-                r.get::<_, Option<i64>>(5)?
-                    .map_or(0u32, |v| clamp_u32(v).min(upper_heard)),
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-            );
+            let b_flags: i64 = r.get(4)?;
+            let b_heard: u32 = r
+                .get::<_, Option<i64>>(5)?
+                .map_or(0u32, |v| clamp_u32(v).min(upper_heard));
+            let b_is_my_node: bool = r.get(6)?;
+            let b_is_favorite: bool = r.get(7)?;
+            let read_state = StagedReadState {
+                last_read_sort_date_ms: r.get(8)?,
+                last_read_message_id: staged_opt_blob_16(r, 9)?,
+                has_unread_reminder: r.get(10)?,
+            };
             let merged_flags = (b_flags | if b_is_favorite { fav_bit } else { 0 }) & !cli_mask;
             let is_v = v_keys
                 .get(&rid)
@@ -1283,83 +1245,71 @@ fn commit_contacts_and_avatars(
             let mut try_insert_avatar = || -> Result<bool, BackupError> {
                 if pk.len() == 32
                     && let Some(&win_rowid) = avatar_winners.get(&pk)
-                    && let Some(img_bytes) = sel_avatar
-                        .query_row([win_rowid], |x| x.get::<_, Option<Vec<u8>>>(0))
+                    && let Some((Some(img_bytes), av_updated_ms)) = sel_avatar
+                        .query_row([win_rowid], |x| {
+                            Ok((x.get::<_, Option<Vec<u8>>>(0)?, x.get::<_, Option<i64>>(1)?))
+                        })
                         .optional()?
-                        .flatten()
                     && !img_bytes.is_empty()
                 {
                     let sha = sha256_bytes(&img_bytes);
+                    let updated_ms = av_updated_ms.unwrap_or(now_ms);
                     return Ok(ins_avatar.execute(params![
                         pk.as_slice(),
                         &sha[..],
-                        now_ms,
+                        updated_ms,
                         &img_bytes
                     ])? > 0);
                 }
                 Ok(false)
             };
-            let target_id = ids.fresh(bid)?;
-            if ins.execute(params![
-                rowid,
-                &rid[..],
-                merged_flags,
-                i64::from(b_heard),
-                !is_v && b_is_my_node,
-                &target_id[..],
-            ])? > 0
+
+            let loc_id = if let Some(existing_id) = find_id
+                .query_row(params![&rid[..], &pk], |x| crate::db::blob_uuid(x, 0))
+                .optional()?
             {
-                valid_ids.insert(target_id);
-                let _ = try_insert_avatar()?;
-                contact_meta.insert(
-                    target_id,
-                    StagedConversationMeta {
-                        existed_locally: false,
-                        pre_local_watermark: LocalReadWatermark::default(),
-                        staged_unread_count: b_unread.max(0),
-                        staged_unread_mention_count: b_mention.max(0),
-                    },
-                );
-                if target_id != bid {
-                    contact_id_map.insert(bid, target_id);
+                let changed = upd.execute(params![
+                    &existing_id[..],
+                    rowid,
+                    i64::from(b_heard),
+                    is_v,
+                    fav_bit
+                ])? > 0;
+                if try_insert_avatar()? || changed {
+                    merged += 1;
+                } else {
+                    skipped += 1;
                 }
-                inserted += 1;
-                return Ok(());
-            }
-            let (loc_id, pre_wm) = find_id.query_row(params![&rid[..], &pk], |x| {
-                Ok((
-                    crate::db::blob_uuid(x, 0)?,
-                    LocalReadWatermark {
-                        sort_date_ms: x.get(1)?,
-                        message_id: crate::db::opt_blob_uuid(x, 2)?,
-                    },
-                ))
-            })?;
-            valid_ids.insert(loc_id);
-            contact_meta
-                .entry(loc_id)
-                .and_modify(|m| {
-                    m.staged_unread_count = m.staged_unread_count.max(b_unread.max(0));
-                    m.staged_unread_mention_count =
-                        m.staged_unread_mention_count.max(b_mention.max(0));
-                })
-                .or_insert(StagedConversationMeta {
-                    existed_locally: true,
-                    pre_local_watermark: pre_wm,
-                    staged_unread_count: b_unread.max(0),
-                    staged_unread_mention_count: b_mention.max(0),
-                });
-            let changed = upd.execute(params![
-                &loc_id[..],
-                rowid,
-                i64::from(b_heard),
-                is_v,
-                fav_bit
-            ])? > 0;
-            if try_insert_avatar()? || changed {
-                merged += 1;
+                existing_id
             } else {
-                skipped += 1;
+                let target_id = if rid == staged_rid
+                    && !exists_id.query_row([&bid[..]], |x| x.get::<_, bool>(0))?
+                {
+                    bid
+                } else {
+                    let derived = derive_contact_id(&rid, &pk);
+                    disambiguate_id(&mut exists_id, &crate::codec::uuid_v5::NS_CONTACT, derived)?
+                };
+                ins.execute(params![
+                    rowid,
+                    &rid[..],
+                    merged_flags,
+                    i64::from(b_heard),
+                    !is_v && b_is_my_node,
+                    &target_id[..],
+                ])?;
+                let _ = try_insert_avatar()?;
+                inserted += 1;
+                target_id
+            };
+
+            valid_ids.insert(loc_id);
+            touched_ids.insert(loc_id);
+            if read_state.last_read_sort_date_ms.is_some() || read_state.has_unread_reminder {
+                staged_read_state
+                    .entry(loc_id)
+                    .and_modify(|s: &mut StagedReadState| s.merge_from(read_state))
+                    .or_insert(read_state);
             }
             if loc_id != bid {
                 contact_id_map.insert(bid, loc_id);
@@ -1373,7 +1323,8 @@ fn commit_contacts_and_avatars(
     Ok(CommittedContacts {
         id_map: contact_id_map,
         valid_ids,
-        meta_by_id: contact_meta,
+        staged_read_state,
+        touched_ids,
     })
 }
 
@@ -1381,7 +1332,8 @@ fn commit_contacts_and_avatars(
 struct StagedChannelResolution {
     by_staged_id: HashMap<(UuidBytes, UuidBytes), UuidBytes>,
     by_legacy_slot: HashMap<(UuidBytes, u8), UuidBytes>,
-    meta_by_id: HashMap<UuidBytes, StagedConversationMeta>,
+    staged_read_state: HashMap<UuidBytes, StagedReadState>,
+    touched_ids: BTreeSet<UuidBytes>,
 }
 
 fn commit_channels_and_dropped(
@@ -1391,6 +1343,7 @@ fn commit_channels_and_dropped(
     struct ChMeta {
         id: UuidBytes,
         rid: UuidBytes,
+        staged_rid: UuidBytes,
         raw_rid: UuidBytes,
         legacy_idx: Option<u8>,
         name: String,
@@ -1401,49 +1354,55 @@ fn commit_channels_and_dropped(
         notif: i64,
         pinned: bool,
         flood_scope: FloodScope,
+        text_rules_override: Option<String>,
+        user_updated_at_ms: i64,
+        read_state: StagedReadState,
     }
-    let read_meta = |r: &Row<'_>,
-                     id: UuidBytes,
-                     rid: UuidBytes,
-                     raw_rid: UuidBytes,
-                     legacy_idx: Option<u8>|
-     -> Result<ChMeta, BackupError> {
-        let scope_raw: String = r.get(10)?;
-        let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
-        Ok(ChMeta {
-            id,
-            rid,
-            raw_rid,
-            legacy_idx,
-            name: r.get(3)?,
-            secret: r.get(4)?,
-            last_msg_ms: r.get(5)?,
-            unread: r.get(6)?,
-            mention: r.get(7)?,
-            notif: r.get(8)?,
-            pinned: r.get(9)?,
-            flood_scope,
-        })
-    };
 
     let (mut staged, mut staged_radios) = (Vec::new(), HashSet::new());
     let mut skipped_orphan_radios = 0usize;
     for_each_row(
         tx,
-        "SELECT rowid, radio_id, id, name, secret, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, legacy_channel_index FROM staging.channels ORDER BY rowid ASC;",
+        "SELECT rowid, radio_id, raw_radio_id, id, name, secret, last_message_date_ms, unread_count,
+                unread_mention_count, notification_level, is_pinned, flood_scope, legacy_channel_index,
+                text_rules_override, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id,
+                has_unread_reminder
+         FROM staging.channels ORDER BY rowid ASC;",
         [],
         |r| {
-            let raw_rid = staged_blob_16(r, 1)?;
-            let Some(rid) = ctx.resolve_radio(raw_rid) else {
+            let staged_rid = staged_blob_16(r, 1)?;
+            let raw_rid = staged_blob_16(r, 2)?;
+            let Some(rid) = ctx.resolve_radio(staged_rid) else {
                 skipped_orphan_radios += 1;
                 return Ok(());
             };
             staged_radios.insert(rid);
-            let staged_id = staged_blob_16(r, 2)?;
-            let legacy_idx = r.get::<_, Option<i64>>(11)?.map(|v| v as u8);
+            let scope_raw: String = r.get(11)?;
+            let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
             staged.push((
                 r.get::<_, i64>(0)?,
-                read_meta(r, staged_id, rid, raw_rid, legacy_idx)?,
+                ChMeta {
+                    id: staged_blob_16(r, 3)?,
+                    rid,
+                    staged_rid,
+                    raw_rid,
+                    legacy_idx: r.get::<_, Option<i64>>(12)?.map(|v| v as u8),
+                    name: r.get(4)?,
+                    secret: r.get(5)?,
+                    last_msg_ms: r.get(6)?,
+                    unread: r.get(7)?,
+                    mention: r.get(8)?,
+                    notif: r.get(9)?,
+                    pinned: r.get(10)?,
+                    flood_scope,
+                    text_rules_override: r.get(13)?,
+                    user_updated_at_ms: r.get(14)?,
+                    read_state: StagedReadState {
+                        last_read_sort_date_ms: r.get(15)?,
+                        last_read_message_id: staged_opt_blob_16(r, 16)?,
+                        has_unread_reminder: r.get(17)?,
+                    },
+                },
             ));
             Ok(())
         },
@@ -1457,11 +1416,13 @@ fn commit_channels_and_dropped(
     }
     staged.sort_by_key(|(rowid, c)| (c.rid, c.legacy_idx, *rowid));
 
-    let (mut by_secret, mut locals, mut used_ids, mut pre_existing_wm) =
-        (HashMap::new(), Vec::new(), HashSet::new(), HashMap::new());
+    let (mut by_secret, mut locals, mut used_ids) = (HashMap::new(), Vec::new(), HashSet::new());
     for_each_row(
         tx,
-        "SELECT id, radio_id, id, name, canonical_secret, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, last_read_sort_date_ms, last_read_message_id FROM main.channels;",
+        "SELECT id, radio_id, name, canonical_secret, last_message_date_ms, unread_count,
+                unread_mention_count, notification_level, is_pinned, flood_scope,
+                text_rules_override, user_updated_at_ms
+         FROM main.channels;",
         [],
         |r| {
             let id = main_blob_16(r, 0)?;
@@ -1470,24 +1431,51 @@ fn commit_channels_and_dropped(
             if !staged_radios.contains(&rid) {
                 return Ok(());
             }
-            let wm = LocalReadWatermark {
-                sort_date_ms: r.get(11)?,
-                message_id: main_opt_blob_16(r, 12)?,
-            };
-            pre_existing_wm.insert(id, wm);
-            let c = read_meta(r, id, rid, rid, None)?;
+            let scope_raw: String = r.get(9)?;
+            let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
+            let secret: Vec<u8> = r.get(3)?;
             let pos = locals.len();
-            by_secret.insert((rid, canonical_channel_secret(&c.secret).to_vec()), pos);
-            locals.push(c);
+            by_secret.insert((rid, canonical_channel_secret(&secret).to_vec()), pos);
+            locals.push(ChMeta {
+                id,
+                rid,
+                staged_rid: rid,
+                raw_rid: rid,
+                legacy_idx: None,
+                name: r.get(2)?,
+                secret,
+                last_msg_ms: r.get(4)?,
+                unread: r.get(5)?,
+                mention: r.get(6)?,
+                notif: r.get(7)?,
+                pinned: r.get(8)?,
+                flood_scope,
+                text_rules_override: r.get(10)?,
+                user_updated_at_ms: r.get(11)?,
+                read_state: StagedReadState::default(),
+            });
             Ok(())
         },
     )?;
 
-    let mut upd = tx.prepare("UPDATE main.channels SET last_message_date_ms = ?2, unread_count = ?3, unread_mention_count = ?4, notification_level = ?5, is_pinned = ?6, flood_scope = ?7 WHERE id = ?1;")?;
-    let ins_sql = format!(
-        "INSERT INTO main.channels ({CHANNEL_STAGE_COLS}) SELECT ?1, ?2, name, ?4, ?4, ?5, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope FROM staging.channels WHERE rowid = ?3;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
+    let mut upd = tx.prepare(
+        "UPDATE main.channels
+         SET last_message_date_ms = ?2, unread_count = ?3, unread_mention_count = ?4,
+             notification_level = ?5, is_pinned = ?6, flood_scope = ?7,
+             text_rules_override = ?8, user_updated_at_ms = ?9
+         WHERE id = ?1;",
+    )?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.channels (
+             id, radio_id, name, secret, canonical_secret, kind, last_message_date_ms,
+             unread_count, unread_mention_count, notification_level, is_pinned, flood_scope,
+             text_rules_override, user_updated_at_ms
+         )
+         SELECT ?1, ?2, name, ?4, ?4, ?5, last_message_date_ms, unread_count,
+                unread_mention_count, notification_level, is_pinned, flood_scope,
+                text_rules_override, user_updated_at_ms
+         FROM staging.channels WHERE rowid = ?3;",
+    )?;
 
     let (mut inserted, mut merged, mut skipped, mut dropped) =
         (0usize, 0usize, skipped_orphan_radios, 0usize);
@@ -1526,6 +1514,12 @@ fn commit_channels_and_dropped(
                 loc.flood_scope = c.flood_scope.clone();
                 changed = true;
             }
+            if loc.text_rules_override.is_none() && c.text_rules_override.is_some() {
+                loc.text_rules_override = c.text_rules_override.clone();
+                changed = true;
+            }
+            let next_updated = loc.user_updated_at_ms.max(c.user_updated_at_ms);
+            loc.user_updated_at_ms = next_updated;
             if changed {
                 let flood_scope_sql = loc.flood_scope.to_sql_string();
                 upd.execute(params![
@@ -1536,46 +1530,39 @@ fn commit_channels_and_dropped(
                     loc.notif,
                     loc.pinned,
                     &flood_scope_sql,
+                    loc.text_rules_override.as_deref(),
+                    loc.user_updated_at_ms,
                 ])?;
                 merged += 1;
             } else {
                 skipped += 1;
             }
-            res.meta_by_id
-                .entry(loc.id)
-                .and_modify(|m| {
-                    m.staged_unread_count = m.staged_unread_count.max(c.unread.max(0));
-                    m.staged_unread_mention_count =
-                        m.staged_unread_mention_count.max(c.mention.max(0));
-                })
-                .or_insert_with(|| {
-                    let existed_locally = pre_existing_wm.contains_key(&loc.id);
-                    StagedConversationMeta {
-                        existed_locally,
-                        pre_local_watermark: pre_existing_wm
-                            .get(&loc.id)
-                            .copied()
-                            .unwrap_or_default(),
-                        staged_unread_count: c.unread.max(0),
-                        staged_unread_mention_count: c.mention.max(0),
-                    }
-                });
-            res.by_staged_id.insert((c.raw_rid, staged_id), loc.id);
+            res.touched_ids.insert(loc.id);
+            if c.read_state.last_read_sort_date_ms.is_some() || c.read_state.has_unread_reminder {
+                res.staged_read_state
+                    .entry(loc.id)
+                    .and_modify(|s| s.merge_from(c.read_state))
+                    .or_insert(c.read_state);
+            }
+            res.by_staged_id.insert((c.staged_rid, staged_id), loc.id);
             if let Some(idx) = c.legacy_idx {
                 res.by_legacy_slot.insert((c.raw_rid, idx), loc.id);
             }
             continue;
         }
-        let target_id = if used_ids.insert(staged_id) {
+        let mut target_id = if c.rid == c.staged_rid && !used_ids.contains(&staged_id) {
             staged_id
         } else {
-            loop {
-                let fresh = new_uuid_v4()?;
-                if used_ids.insert(fresh) {
-                    break fresh;
-                }
-            }
+            derive_channel_id(&c.rid, &norm_secret)
         };
+        let mut salt = 1u64;
+        while !used_ids.insert(target_id) {
+            target_id = uuid_v5_parts(
+                &crate::codec::uuid_v5::NS_CHANNEL,
+                &[&target_id, &salt.to_be_bytes()],
+            );
+            salt = salt.wrapping_add(1);
+        }
         ins.execute(params![
             &target_id[..],
             &c.rid[..],
@@ -1585,16 +1572,12 @@ fn commit_channels_and_dropped(
         ])?;
         let pos = locals.len();
         by_secret.insert((c.rid, norm_secret.clone()), pos);
-        res.meta_by_id.insert(
-            target_id,
-            StagedConversationMeta {
-                existed_locally: false,
-                pre_local_watermark: LocalReadWatermark::default(),
-                staged_unread_count: c.unread.max(0),
-                staged_unread_mention_count: c.mention.max(0),
-            },
-        );
-        res.by_staged_id.insert((c.raw_rid, staged_id), target_id);
+        res.touched_ids.insert(target_id);
+        if c.read_state.last_read_sort_date_ms.is_some() || c.read_state.has_unread_reminder {
+            res.staged_read_state.insert(target_id, c.read_state);
+        }
+        res.by_staged_id
+            .insert((c.staged_rid, staged_id), target_id);
         if let Some(idx) = c.legacy_idx {
             res.by_legacy_slot.insert((c.raw_rid, idx), target_id);
         }
@@ -1613,6 +1596,107 @@ fn commit_channels_and_dropped(
     Ok(res)
 }
 
+fn commit_radio_channel_slots(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+    max_ch_by_radio: &HashMap<UuidBytes, u8>,
+    ch_res: &StagedChannelResolution,
+) -> Result<(), BackupError> {
+    let mut occupied_slots: HashSet<(UuidBytes, u8)> = HashSet::new();
+    let mut slotted_channels: HashSet<(UuidBytes, UuidBytes)> = HashSet::new();
+    for_each_row(
+        tx,
+        "SELECT radio_id, slot_index, channel_id FROM main.radio_channel_slots;",
+        [],
+        |r| {
+            let rid = main_blob_16(r, 0)?;
+            let slot_index = u8::try_from(r.get::<_, i64>(1)?).unwrap_or(u8::MAX);
+            let ch_id = main_blob_16(r, 2)?;
+            occupied_slots.insert((rid, slot_index));
+            slotted_channels.insert((rid, ch_id));
+            Ok(())
+        },
+    )?;
+
+    let mut ch_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.channels WHERE id = ?1 AND radio_id = ?2);")?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.radio_channel_slots (radio_id, slot_index, channel_id, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4);",
+    )?;
+
+    for_each_row(
+        tx,
+        "SELECT radio_id, slot_index, channel_id, updated_at_ms
+         FROM staging.radio_channel_slots ORDER BY rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let staged_rid = staged_blob_16(r, 0)?;
+            let Some(resolved_rid) = ctx.resolve_radio(staged_rid) else {
+                return Ok(());
+            };
+            let raw_slot: i64 = r.get(1)?;
+            let Ok(slot_index) = u8::try_from(raw_slot) else {
+                return Ok(());
+            };
+            if let Some(&max_ch) = max_ch_by_radio.get(&resolved_rid)
+                && slot_index >= max_ch
+            {
+                return Ok(());
+            }
+            let staged_ch_id = staged_blob_16(r, 2)?;
+            let resolved_ch_id = match ch_res
+                .by_staged_id
+                .get(&(staged_rid, staged_ch_id))
+                .copied()
+            {
+                Some(id) => id,
+                None => {
+                    if ch_exists.query_row(params![&staged_ch_id[..], &resolved_rid[..]], |x| {
+                        x.get::<_, bool>(0)
+                    })? {
+                        staged_ch_id
+                    } else {
+                        return Ok(());
+                    }
+                }
+            };
+            if occupied_slots.contains(&(resolved_rid, slot_index))
+                || slotted_channels.contains(&(resolved_rid, resolved_ch_id))
+            {
+                return Ok(());
+            }
+            let updated_at_ms: i64 = r.get(3)?;
+            ins.execute(params![
+                &resolved_rid[..],
+                i64::from(slot_index),
+                &resolved_ch_id[..],
+                updated_at_ms,
+            ])?;
+            occupied_slots.insert((resolved_rid, slot_index));
+            slotted_channels.insert((resolved_rid, resolved_ch_id));
+            ctx.result
+                .channel_slots_affected_by_import
+                .entry(resolved_rid)
+                .or_default()
+                .insert(slot_index);
+            Ok(())
+        },
+    )
+}
+
+fn commit_media_blobs(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Result<(), BackupError> {
+    ctx.check_cancel()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO main.media_blobs (sha256, media_kind, byte_len, created_at_ms, data)
+         SELECT sha256, media_kind, byte_len, created_at_ms, data
+         FROM staging.media_blobs;",
+        [],
+    )?;
+    Ok(())
+}
+
 struct SkippedIncomingPath {
     local_id: UuidBytes,
     created_at_ms: i64,
@@ -1623,7 +1707,6 @@ struct SkippedIncomingPath {
 }
 
 struct LiftedReactionCarrier {
-    id: UuidBytes,
     radio_id: UuidBytes,
     contact_id: Option<UuidBytes>,
     channel_id: Option<UuidBytes>,
@@ -1646,6 +1729,8 @@ struct CommitMessagesOutput {
     lifted_reactions: Vec<LiftedReactionCarrier>,
     contact_max_dates: HashMap<UuidBytes, i64>,
     channel_max_dates: HashMap<UuidBytes, i64>,
+    touched_contacts: BTreeSet<UuidBytes>,
+    touched_channels: BTreeSet<UuidBytes>,
 }
 
 fn record_visible_message_sort_date(
@@ -1795,7 +1880,6 @@ fn commit_messages(
     ctx: &mut CommitCtx<'_>,
     contact_id_map: &HashMap<UuidBytes, UuidBytes>,
     valid_contacts: &HashSet<UuidBytes>,
-    contact_meta: &HashMap<UuidBytes, StagedConversationMeta>,
     ch_res: &StagedChannelResolution,
 ) -> Result<CommitMessagesOutput, BackupError> {
     let channel_secrets = load_channel_secrets(tx)?;
@@ -1813,12 +1897,6 @@ fn commit_messages(
     );
     let (mut inserted, mut skipped, mut dropped) = (0usize, 0usize, 0usize);
     let mut seq = read_admitted_seq_high_water_tx(tx)?;
-    let mut staged_incoming_by_contact: HashMap<UuidBytes, Vec<StagedIncomingTrack>> =
-        HashMap::new();
-    let mut staged_incoming_by_channel: HashMap<UuidBytes, Vec<StagedIncomingTrack>> =
-        HashMap::new();
-    let mut newly_inserted_by_contact: BTreeMap<UuidBytes, HashSet<UuidBytes>> = BTreeMap::new();
-    let mut newly_inserted_by_channel: BTreeMap<UuidBytes, HashSet<UuidBytes>> = BTreeMap::new();
 
     let pre_existing_main_rows = table_row_count(tx, "SELECT COUNT(*) FROM main.messages;")?;
     let staged_rows = table_row_count(tx, "SELECT COUNT(*) FROM staging.messages;")?;
@@ -1831,7 +1909,11 @@ fn commit_messages(
         )?;
     }
 
-    let mut msg_ids = IdResolver::with_owner(tx, "messages", "radio_id")?;
+    let mut msg_owner = tx.prepare("SELECT radio_id FROM main.messages WHERE id = ?1 LIMIT 1;")?;
+    let mut msg_exists = tx.prepare("SELECT EXISTS(SELECT 1 FROM main.messages WHERE id = ?1);")?;
+    let mut find_by_dk = tx.prepare(
+        "SELECT id FROM main.messages WHERE radio_id = ?1 AND deduplication_key = ?2 LIMIT 1;",
+    )?;
     let mut find_matching_outgoing = tx.prepare(
         "SELECT id FROM main.messages
          WHERE radio_id = ?1
@@ -1849,30 +1931,57 @@ fn commit_messages(
     let mut dk_exists_stmt = tx.prepare(
         "SELECT EXISTS(SELECT 1 FROM main.messages WHERE radio_id = ?1 AND deduplication_key = ?2);",
     )?;
-    let ins_sql = format!(
-        "INSERT INTO main.messages ({MESSAGE_INSERT_COLS})
-         SELECT ?8, ?7, ?2, ?3, ?4, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, rssi, path_nodes, sender_key_prefix, sender_node_name, ?5, round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ?6, link_preview_url, link_preview_title, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary, route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value, payload_kind, ?9, has_wire_send_time, has_inline_media, searchable_text_override
-         FROM staging.messages WHERE rowid = ?1;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
+    let mut media_data_stmt =
+        tx.prepare("SELECT data FROM main.media_blobs WHERE sha256 = ?1 LIMIT 1;")?;
+    let mut ins = tx.prepare(
+        "INSERT INTO main.messages (
+             admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms,
+             sort_date_ms, direction_raw_value, status, text_type_raw_value, ack_code, path_length,
+             snr, rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id,
+             round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts,
+             deduplication_key, link_preview_url, link_preview_title, contains_self_mention,
+             mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary,
+             route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value,
+             payload_kind, media_sha256, has_wire_send_time, has_inline_media,
+             searchable_text_override, updated_at_ms
+         )
+         SELECT ?8, ?7, ?2, ?3, ?4, text, timestamp, created_at_ms,
+                sort_date_ms, direction_raw_value, status, text_type_raw_value, ack_code, path_length,
+                snr, rssi, path_nodes, sender_key_prefix, sender_node_name, ?5,
+                round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts,
+                ?6, link_preview_url, link_preview_title, contains_self_mention,
+                mention_seen, failure_seen, timestamp_corrected, sender_timestamp, reaction_summary,
+                route_type_raw_value, region_scope, region_scope_matches_json, transport_raw_value,
+                payload_kind, media_sha256, has_wire_send_time, has_inline_media,
+                searchable_text_override, updated_at_ms
+         FROM staging.messages WHERE rowid = ?1;",
+    )?;
 
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, direction_raw_value, path_length, snr, rssi, path_nodes, sender_node_name, sender_timestamp, reaction_target_message_id, reaction_sender_name, reply_to_id, sort_date_ms, status, legacy_channel_index, text_type_raw_value, sender_key_prefix, failure_seen, payload_kind, media_blob, has_wire_send_time, is_read FROM staging.messages ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC;",
+        "SELECT rowid, id, radio_id, raw_radio_id, contact_id, channel_id, text, timestamp,
+                created_at_ms, direction_raw_value, path_length, snr, rssi, path_nodes,
+                sender_node_name, sender_timestamp, reaction_target_message_id,
+                reaction_sender_name, reply_to_id, sort_date_ms, status, legacy_channel_index,
+                text_type_raw_value, sender_key_prefix, failure_seen, payload_kind, media_sha256,
+                has_wire_send_time, deduplication_key
+         FROM staging.messages
+         ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
             let (rowid, id) = (r.get::<_, i64>(0)?, staged_blob_16(r, 1)?);
-            let raw_rid = staged_blob_16(r, 2)?;
-            let Some(rid) = ctx.resolve_radio(raw_rid) else {
+            let staged_rid = staged_blob_16(r, 2)?;
+            let raw_rid = staged_blob_16(r, 3)?;
+            let Some(rid) = ctx.resolve_radio(staged_rid) else {
                 skipped += 1;
                 return Ok(());
             };
-            let mut cid = staged_opt_blob_16(r, 3)?;
-            let staged_ch_id = staged_opt_blob_16(r, 4)?;
-            let legacy_ch_idx = r.get::<_, Option<i64>>(20)?.map(|v| v as u8);
+            let mut cid = staged_opt_blob_16(r, 4)?;
+            let staged_ch_id = staged_opt_blob_16(r, 5)?;
+            let legacy_ch_idx = r.get::<_, Option<i64>>(21)?.map(|v| v as u8);
             let ch_id = if let Some(scid) = staged_ch_id {
-                let Some(&mapped) = ch_res.by_staged_id.get(&(raw_rid, scid)) else {
+                let Some(&mapped) = ch_res.by_staged_id.get(&(staged_rid, scid)) else {
                     out.dropped_message_ids.insert(id);
                     dropped += 1;
                     return Ok(());
@@ -1891,41 +2000,41 @@ fn commit_messages(
             if ch_id.is_some() {
                 cid = None;
             }
-            let text: String = r.get(5)?;
+            let text: String = r.get(6)?;
             let (ts, created_at_ms, dir) = (
-                clamp_u32(r.get(6)?),
-                r.get::<_, i64>(7)?,
+                clamp_u32(r.get(7)?),
                 r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
             );
             let (path_len, snr, rssi, path_nodes): (
                 i64,
                 Option<f64>,
                 Option<i64>,
                 Option<Vec<u8>>,
-            ) = (r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?);
-            let sender: Option<String> = r.get(13)?;
-            let sts = r.get::<_, Option<i64>>(14)?.map(clamp_u32);
+            ) = (r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?);
+            let sender: Option<String> = r.get(14)?;
+            let sts = r.get::<_, Option<i64>>(15)?.map(clamp_u32);
             let (rx_target, rx_sender, reply_to): (
                 Option<UuidBytes>,
                 Option<String>,
                 Option<UuidBytes>,
             ) = (
-                staged_opt_blob_16(r, 15)?,
-                r.get(16)?,
-                staged_opt_blob_16(r, 17)?,
+                staged_opt_blob_16(r, 16)?,
+                r.get(17)?,
+                staged_opt_blob_16(r, 18)?,
             );
-            let (sort_date_ms, status_raw): (i64, String) = (r.get(18)?, r.get(19)?);
+            let (sort_date_ms, status_raw): (i64, String) = (r.get(19)?, r.get(20)?);
             let status = MessageStatus::from_sql(dir, ch_id.is_some(), &status_raw)
                 .map_err(|_| BackupError::InvalidFile)?;
-            let text_type = u8::try_from(r.get::<_, i64>(21)?).unwrap_or(0);
-            let sender_key_prefix: Option<Vec<u8>> = r.get(22)?;
-            let failure_seen: bool = r.get(23)?;
-            let payload_kind_raw: String = r.get(24)?;
+            let text_type = u8::try_from(r.get::<_, i64>(22)?).unwrap_or(0);
+            let sender_key_prefix: Option<Vec<u8>> = r.get(23)?;
+            let failure_seen: bool = r.get(24)?;
+            let payload_kind_raw: String = r.get(25)?;
             let payload_kind = MessagePayloadKind::from_sql_str(&payload_kind_raw)
                 .map_err(|_| BackupError::InvalidFile)?;
-            let media_blob: Option<Vec<u8>> = r.get(25)?;
-            let has_wire_send_time: bool = r.get(26)?;
-            let staged_is_read: Option<bool> = r.get(27)?;
+            let media_sha256 = staged_opt_sha256(r, 26)?;
+            let has_wire_send_time: bool = r.get(27)?;
+            let staged_dk: Option<String> = r.get(28)?;
 
             remap_dm_contact(&mut cid, contact_id_map);
             if cid.is_some_and(|c| !valid_contacts.contains(&c)) {
@@ -1936,7 +2045,6 @@ fn commit_messages(
             {
                 if let Some(raw_target_message_id) = rx_target {
                     out.lifted_reactions.push(LiftedReactionCarrier {
-                        id,
                         radio_id: rid,
                         contact_id: cid,
                         channel_id: ch_id,
@@ -1960,6 +2068,13 @@ fn commit_messages(
                 return Ok(());
             }
 
+            let media_blob: Option<Vec<u8>> = if let Some(sha) = media_sha256 {
+                media_data_stmt
+                    .query_row([&sha[..]], |mr| mr.get::<_, Vec<u8>>(0))
+                    .optional()?
+            } else {
+                None
+            };
             let effective_ts = if ts == 0 {
                 ms_to_unix_secs_floor(created_at_ms)
             } else {
@@ -1992,83 +2107,103 @@ fn commit_messages(
             );
             let incoming_base_dk = if dir == MESSAGE_DIRECTION_INCOMING {
                 Some(canonical_dk.clone().unwrap_or_else(|| {
-                    fallback_incoming_message_dedup_key(
-                        rid,
-                        cid,
-                        ch_id,
-                        sts.unwrap_or(effective_ts),
-                        text_type,
-                        sender_key_prefix.as_deref(),
-                        sender.as_deref(),
-                        &text,
-                        media_blob.as_deref(),
-                    )
+                    staged_dk
+                        .as_deref()
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            fallback_incoming_message_dedup_key(
+                                rid,
+                                cid,
+                                ch_id,
+                                sts.unwrap_or(effective_ts),
+                                text_type,
+                                sender_key_prefix.as_deref(),
+                                sender.as_deref(),
+                                &text,
+                                media_blob.as_deref(),
+                            )
+                        })
                 }))
             } else {
                 None
             };
             let is_clockless = payload_kind != MessagePayloadKind::Text && !has_wire_send_time;
 
-            let mut track_staged_incoming = |target_id: UuidBytes, newly_inserted: bool| {
-                if dir != MESSAGE_DIRECTION_INCOMING {
-                    return;
+            let (target_id, effective_dk) = if dir == MESSAGE_DIRECTION_OUTGOING {
+                if let Some(owner) = msg_owner
+                    .query_row([&id[..]], |x| crate::db::blob_uuid(x, 0))
+                    .optional()?
+                    && owner == rid
+                {
+                    out.all_message_ids.insert(id);
+                    skipped += 1;
+                    return Ok(());
                 }
-                let entry = StagedIncomingTrack {
-                    target_id,
-                    newly_inserted,
-                    staged_is_read,
-                };
-                if let Some(c_id) = ch_id {
-                    staged_incoming_by_channel
-                        .entry(c_id)
-                        .or_default()
-                        .push(entry);
-                } else if let Some(contact_id) = cid {
-                    staged_incoming_by_contact
-                        .entry(contact_id)
-                        .or_default()
-                        .push(entry);
+                if let Some(ref sdk) = staged_dk
+                    && !sdk.is_empty()
+                    && let Some(existing_id) = find_by_dk
+                        .query_row(params![&rid[..], sdk.as_str()], |x| {
+                            crate::db::blob_uuid(x, 0)
+                        })
+                        .optional()?
+                {
+                    if existing_id != id {
+                        out.message_id_map.insert(id, existing_id);
+                    }
+                    out.all_message_ids.insert(existing_id);
+                    skipped += 1;
+                    return Ok(());
                 }
-            };
+                if let Some(existing_id) = find_matching_outgoing
+                    .query_row(
+                        params![
+                            &rid[..],
+                            cid.as_ref().map(|b| &b[..]),
+                            ch_id.as_ref().map(|b| &b[..]),
+                            i64::from(ts),
+                            created_at_ms,
+                            &text,
+                        ],
+                        |x| crate::db::blob_uuid(x, 0),
+                    )
+                    .optional()?
+                {
+                    if existing_id != id {
+                        out.message_id_map.insert(id, existing_id);
+                    }
+                    out.all_message_ids.insert(existing_id);
+                    skipped += 1;
+                    return Ok(());
+                }
 
-            let target_id = if dir == MESSAGE_DIRECTION_OUTGOING {
-                match msg_ids.owner(&id)? {
-                    Some(owner) if owner == rid => {
-                        out.all_message_ids.insert(id);
-                        skipped += 1;
-                        return Ok(());
-                    }
-                    Some(_) => {
-                        if let Some(existing_id) = find_matching_outgoing
-                            .query_row(
-                                params![
-                                    &rid[..],
-                                    cid.as_ref().map(|b| &b[..]),
-                                    ch_id.as_ref().map(|b| &b[..]),
-                                    i64::from(ts),
-                                    created_at_ms,
-                                    &text,
-                                ],
-                                |x| crate::db::blob_uuid(x, 0),
-                            )
-                            .optional()?
-                        {
-                            if existing_id != id {
-                                out.message_id_map.insert(id, existing_id);
-                            }
-                            out.all_message_ids.insert(existing_id);
-                            skipped += 1;
-                            return Ok(());
-                        }
-                        let fresh = msg_ids.remint()?;
-                        out.message_id_map.insert(id, fresh);
-                        fresh
-                    }
-                    None => id,
+                let conv_id = cid.or(ch_id).unwrap_or(rid);
+                let base_dk = staged_dk
+                    .filter(|k| !k.is_empty())
+                    .or(canonical_dk)
+                    .unwrap_or_else(|| outgoing_message_dedup_key(&conv_id, created_at_ms, &id));
+                let mut eff_dk = base_dk.clone();
+                let mut disambig = 1u64;
+                while dk_exists_stmt
+                    .query_row(params![&rid[..], eff_dk.as_str()], |x| x.get::<_, bool>(0))?
+                {
+                    eff_dk = format!("{base_dk}:{disambig}");
+                    disambig = disambig.wrapping_add(1);
                 }
+                let candidate = if rid == staged_rid
+                    && !msg_exists.query_row([&id[..]], |x| x.get::<_, bool>(0))?
+                {
+                    id
+                } else {
+                    let derived = derive_message_id(&rid, &eff_dk);
+                    disambiguate_id(&mut msg_exists, &crate::codec::uuid_v5::NS_MESSAGE, derived)?
+                };
+                if candidate != id {
+                    out.message_id_map.insert(id, candidate);
+                }
+                (candidate, eff_dk)
             } else {
                 let mut skip_incoming = |win: UuidBytes| {
-                    track_staged_incoming(win, false);
                     if win != id {
                         out.message_id_map.insert(id, win);
                     }
@@ -2096,9 +2231,7 @@ fn commit_messages(
                         return Ok(());
                     }
                 }
-                if dir == MESSAGE_DIRECTION_INCOMING
-                    && let (Some(c_id), Some((dt, blob))) = (ch_id, dg.clone())
-                {
+                if let (Some(c_id), Some((dt, blob))) = (ch_id, dg.clone()) {
                     let bkey = (rid, c_id, dt, blob);
                     if let Entry::Vacant(e) = stored_dg.entry((rid, c_id)) {
                         e.insert(load_stored_datagrams(tx, &rid, c_id)?);
@@ -2125,70 +2258,44 @@ fn commit_messages(
                         return Ok(());
                     }
                 }
-                match msg_ids.resolve_owned(id, rid)? {
-                    OwnedIdResolution::SameOwner => {
-                        track_staged_incoming(id, false);
-                        out.all_message_ids.insert(id);
-                        skipped += 1;
-                        return Ok(());
-                    }
-                    OwnedIdResolution::Use(resolved) => {
-                        if resolved != id {
-                            out.message_id_map.insert(id, resolved);
-                        }
-                        resolved
-                    }
-                }
-            };
-
-            let effective_dk = if dir == MESSAGE_DIRECTION_OUTGOING {
-                if let Some(ref dk) = canonical_dk
-                    && !dk_exists_stmt
-                        .query_row(params![&rid[..], dk.as_str()], |x| x.get::<_, bool>(0))?
+                if !is_clockless
+                    && let Some(owner) = msg_owner
+                        .query_row([&id[..]], |x| crate::db::blob_uuid(x, 0))
+                        .optional()?
+                    && owner == rid
                 {
-                    dk.clone()
-                } else {
-                    let conv_id = cid.or(ch_id).unwrap_or(rid);
-                    let mut cand = outgoing_message_dedup_key(&conv_id, created_at_ms, &target_id);
-                    while dk_exists_stmt
-                        .query_row(params![&rid[..], cand.as_str()], |x| x.get::<_, bool>(0))?
-                    {
-                        let fresh = new_uuid_v4()?;
-                        cand = outgoing_message_dedup_key(&conv_id, created_at_ms, &fresh);
-                    }
-                    cand
+                    out.all_message_ids.insert(id);
+                    skipped += 1;
+                    return Ok(());
                 }
-            } else {
+
                 let base = incoming_base_dk.expect("incoming dedup key");
-                if !dk_exists_stmt
-                    .query_row(params![&rid[..], base.as_str()], |x| x.get::<_, bool>(0))?
+                let mut eff_dk = base.clone();
+                if dk_exists_stmt
+                    .query_row(params![&rid[..], eff_dk.as_str()], |x| x.get::<_, bool>(0))?
                 {
-                    base
-                } else {
-                    let mut cand = format!("{base}#{}", format_uuid_upper(&target_id));
+                    eff_dk = format!("{base}#ts:{effective_ts}");
+                    let mut disambig = 1u64;
                     while dk_exists_stmt
-                        .query_row(params![&rid[..], cand.as_str()], |x| x.get::<_, bool>(0))?
+                        .query_row(params![&rid[..], eff_dk.as_str()], |x| x.get::<_, bool>(0))?
                     {
-                        let fresh = new_uuid_v4()?;
-                        cand = format!("{base}#{}", format_uuid_upper(&fresh));
+                        eff_dk = format!("{base}#ts:{effective_ts}:{disambig}");
+                        disambig = disambig.wrapping_add(1);
                     }
-                    cand
                 }
-            };
-
-            let media_sha256: Option<[u8; 32]> = if let Some(bytes) = media_blob.as_deref() {
-                let media_kind_str = match payload_kind {
-                    MessagePayloadKind::MeshSeq => "mesh_seq",
-                    MessagePayloadKind::McoImage | MessagePayloadKind::Text => "mco_image",
+                let candidate = if rid == staged_rid
+                    && eff_dk == base
+                    && !msg_exists.query_row([&id[..]], |x| x.get::<_, bool>(0))?
+                {
+                    id
+                } else {
+                    let derived = derive_message_id(&rid, &eff_dk);
+                    disambiguate_id(&mut msg_exists, &crate::codec::uuid_v5::NS_MESSAGE, derived)?
                 };
-                Some(upsert_media_blob_tx(
-                    tx,
-                    media_kind_str,
-                    created_at_ms,
-                    bytes,
-                )?)
-            } else {
-                None
+                if candidate != id {
+                    out.message_id_map.insert(id, candidate);
+                }
+                (candidate, eff_dk)
             };
 
             seq += 1;
@@ -2203,19 +2310,11 @@ fn commit_messages(
                 effective_dk.as_str(),
                 &target_id[..],
                 admitted_seq,
-                media_sha256.as_ref().map(|h| &h[..]),
             ])?;
-            track_staged_incoming(target_id, true);
             if let Some(c_id) = ch_id {
-                newly_inserted_by_channel
-                    .entry(c_id)
-                    .or_default()
-                    .insert(target_id);
+                out.touched_channels.insert(c_id);
             } else if let Some(contact_id) = cid {
-                newly_inserted_by_contact
-                    .entry(contact_id)
-                    .or_default()
-                    .insert(target_id);
+                out.touched_contacts.insert(contact_id);
             }
             inserted += 1;
             record_visible_message_sort_date(&mut out, cid, ch_id, sort_date_ms);
@@ -2233,185 +2332,6 @@ fn commit_messages(
             Ok(())
         },
     )?;
-
-    if !newly_inserted_by_contact.is_empty() || !newly_inserted_by_channel.is_empty() {
-        let mut upd_msg_seq =
-            tx.prepare("UPDATE main.messages SET admitted_seq = ?2 WHERE id = ?1;")?;
-        let mut upd_msg_sort =
-            tx.prepare("UPDATE main.messages SET sort_date_ms = ?2 WHERE id = ?1;")?;
-        if !newly_inserted_by_contact.is_empty() {
-            let mut sel_contact_wm = tx.prepare(
-                "SELECT last_read_sort_date_ms, last_read_message_id FROM main.contacts WHERE id = ?1;",
-            )?;
-            let mut sel_contact_rows = tx.prepare(
-                "SELECT id, sort_date_ms, direction_raw_value, contains_self_mention, mention_seen
-                 FROM main.messages
-                 WHERE contact_id = ?1 AND channel_id IS NULL
-                 ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC;",
-            )?;
-            let mut upd_contact = tx.prepare(
-                "UPDATE main.contacts
-                 SET last_read_sort_date_ms = ?2,
-                     last_read_message_id = ?3,
-                     unread_count = CASE WHEN type_raw_value = 2 THEN 0 ELSE ?4 END,
-                     unread_mention_count = CASE WHEN type_raw_value = 2 THEN 0 ELSE ?5 END
-                 WHERE id = ?1;",
-            )?;
-            for (cid, newly_inserted_ids) in &newly_inserted_by_contact {
-                ctx.check_cancel()?;
-                let (meta, has_header) = match contact_meta.get(cid).copied() {
-                    Some(m) => (m, true),
-                    None => {
-                        let Some(pre_wm) = sel_contact_wm
-                            .query_row([&cid[..]], |r| {
-                                Ok(LocalReadWatermark {
-                                    sort_date_ms: r.get(0)?,
-                                    message_id: crate::db::opt_blob_uuid(r, 1)?,
-                                })
-                            })
-                            .optional()?
-                        else {
-                            continue;
-                        };
-                        (
-                            StagedConversationMeta {
-                                existed_locally: true,
-                                pre_local_watermark: pre_wm,
-                                staged_unread_count: 0,
-                                staged_unread_mention_count: 0,
-                            },
-                            false,
-                        )
-                    }
-                };
-                let mut all_rows = Vec::new();
-                let mut rows = sel_contact_rows.query([&cid[..]])?;
-                while let Some(r) = rows.next()? {
-                    all_rows.push(MainConversationRow {
-                        id: main_blob_16(r, 0)?,
-                        sort_date_ms: r.get(1)?,
-                        is_incoming: r.get::<_, i64>(2)? == MESSAGE_DIRECTION_INCOMING,
-                        contains_self_mention: r.get(3)?,
-                        mention_seen: r.get(4)?,
-                    });
-                }
-                drop(rows);
-                let staged_in = staged_incoming_by_contact
-                    .get(cid)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let (updates, sort_bumps, new_wm, final_unread, final_mention) =
-                    plan_conversation_resequence(
-                        meta,
-                        has_header,
-                        &all_rows,
-                        newly_inserted_ids,
-                        staged_in,
-                        &mut seq,
-                    );
-                for (mid, new_seq) in updates {
-                    upd_msg_seq.execute(params![&mid[..], new_seq])?;
-                }
-                for (mid, bumped_ms) in sort_bumps {
-                    upd_msg_sort.execute(params![&mid[..], bumped_ms])?;
-                    bump_max_date(&mut out.contact_max_dates, *cid, bumped_ms);
-                }
-                upd_contact.execute(params![
-                    &cid[..],
-                    new_wm.sort_date_ms,
-                    new_wm.message_id.as_ref().map(|b| &b[..]),
-                    final_unread,
-                    final_mention,
-                ])?;
-            }
-        }
-        if !newly_inserted_by_channel.is_empty() {
-            let mut sel_ch_wm = tx.prepare(
-                "SELECT last_read_sort_date_ms, last_read_message_id FROM main.channels WHERE id = ?1;",
-            )?;
-            let mut sel_ch_rows = tx.prepare(
-                "SELECT id, sort_date_ms, direction_raw_value, contains_self_mention, mention_seen
-                 FROM main.messages
-                 WHERE channel_id = ?1
-                 ORDER BY sort_date_ms ASC, timestamp ASC, created_at_ms ASC, id ASC;",
-            )?;
-            let mut upd_ch = tx.prepare(
-                "UPDATE main.channels
-                 SET last_read_sort_date_ms = ?2,
-                     last_read_message_id = ?3,
-                     unread_count = ?4,
-                     unread_mention_count = ?5
-                 WHERE id = ?1;",
-            )?;
-            for (ch_id, newly_inserted_ids) in &newly_inserted_by_channel {
-                ctx.check_cancel()?;
-                let (meta, has_header) = match ch_res.meta_by_id.get(ch_id).copied() {
-                    Some(m) => (m, true),
-                    None => {
-                        let Some(pre_wm) = sel_ch_wm
-                            .query_row([&ch_id[..]], |r| {
-                                Ok(LocalReadWatermark {
-                                    sort_date_ms: r.get(0)?,
-                                    message_id: crate::db::opt_blob_uuid(r, 1)?,
-                                })
-                            })
-                            .optional()?
-                        else {
-                            continue;
-                        };
-                        (
-                            StagedConversationMeta {
-                                existed_locally: true,
-                                pre_local_watermark: pre_wm,
-                                staged_unread_count: 0,
-                                staged_unread_mention_count: 0,
-                            },
-                            false,
-                        )
-                    }
-                };
-                let mut all_rows = Vec::new();
-                let mut rows = sel_ch_rows.query([&ch_id[..]])?;
-                while let Some(r) = rows.next()? {
-                    all_rows.push(MainConversationRow {
-                        id: main_blob_16(r, 0)?,
-                        sort_date_ms: r.get(1)?,
-                        is_incoming: r.get::<_, i64>(2)? == MESSAGE_DIRECTION_INCOMING,
-                        contains_self_mention: r.get(3)?,
-                        mention_seen: r.get(4)?,
-                    });
-                }
-                drop(rows);
-                let staged_in = staged_incoming_by_channel
-                    .get(ch_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let (updates, sort_bumps, new_wm, final_unread, final_mention) =
-                    plan_conversation_resequence(
-                        meta,
-                        has_header,
-                        &all_rows,
-                        newly_inserted_ids,
-                        staged_in,
-                        &mut seq,
-                    );
-                for (mid, new_seq) in updates {
-                    upd_msg_seq.execute(params![&mid[..], new_seq])?;
-                }
-                for (mid, bumped_ms) in sort_bumps {
-                    upd_msg_sort.execute(params![&mid[..], bumped_ms])?;
-                    bump_max_date(&mut out.channel_max_dates, *ch_id, bumped_ms);
-                }
-                upd_ch.execute(params![
-                    &ch_id[..],
-                    new_wm.sort_date_ms,
-                    new_wm.message_id.as_ref().map(|b| &b[..]),
-                    final_unread,
-                    final_mention,
-                ])?;
-            }
-        }
-    }
 
     if inserted > 0 {
         bump_admitted_seq_high_water_tx(tx, seq)?;
@@ -2449,8 +2369,9 @@ enum ReactionUpsertOutcome {
 #[allow(clippy::too_many_arguments)]
 fn upsert_reaction_monotonic(
     tx: &Transaction<'_>,
-    rx_ids: &mut IdResolver<'_>,
-    id: UuidBytes,
+    rx_exists: &mut rusqlite::Statement<'_>,
+    staged_id: Option<UuidBytes>,
+    same_parent_id: bool,
     mid: UuidBytes,
     rid: UuidBytes,
     cid: Option<UuidBytes>,
@@ -2497,8 +2418,15 @@ fn upsert_reaction_monotonic(
                 false
             };
             tx.execute(
-                "UPDATE main.reactions SET status_raw_value = ?2, failure_seen = ?3 WHERE id = ?1;",
-                params![&existing_id[..], coerced_status.as_i64(), next_failure_seen],
+                "UPDATE main.reactions
+                 SET status_raw_value = ?2, failure_seen = ?3, updated_at_ms = MAX(updated_at_ms, ?4)
+                 WHERE id = ?1;",
+                params![
+                    &existing_id[..],
+                    coerced_status.as_i64(),
+                    next_failure_seen,
+                    updated_at_ms,
+                ],
             )?;
             Ok(ReactionUpsertOutcome::Promoted {
                 status_changed: true,
@@ -2520,80 +2448,65 @@ fn upsert_reaction_monotonic(
         }
     };
 
-    match rx_ids.resolve_owned(id, mid)? {
-        OwnedIdResolution::SameOwner => {
-            let existing: Option<(i64, bool)> = tx
-                .query_row(
-                    "SELECT status_raw_value, failure_seen FROM main.reactions WHERE id = ?1 LIMIT 1;",
-                    [&id[..]],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((existing_raw, existing_failure_seen)) = existing else {
-                return Ok(ReactionUpsertOutcome::Skipped);
-            };
-            let existing_status = ReactionStatus::from_sql_i64(existing_raw)?;
-            promote_existing(
-                id,
-                existing_status,
-                existing_failure_seen,
-                incoming_status,
-                incoming_failure_seen,
-            )
-        }
-        OwnedIdResolution::Use(target_id) => {
-            let conflict: Option<(UuidBytes, i64, bool)> = tx
-                .query_row(
-                    "SELECT id, status_raw_value, failure_seen
-                     FROM main.reactions
-                     WHERE message_id = ?1 AND sender_name = ?2 AND emoji = ?3
-                     LIMIT 1;",
-                    params![&mid[..], sender, emoji],
-                    |r| Ok((crate::db::blob_uuid(r, 0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            if let Some((existing_id, existing_raw, existing_failure_seen)) = conflict {
-                let existing_status = ReactionStatus::from_sql_i64(existing_raw)?;
-                return promote_existing(
-                    existing_id,
-                    existing_status,
-                    existing_failure_seen,
-                    incoming_status,
-                    incoming_failure_seen,
-                );
-            }
-            let (final_status, final_failure_seen) =
-                if incoming_status == ReactionStatus::OutgoingPending {
-                    (ReactionStatus::OutgoingFailed, false)
-                } else {
-                    (
-                        incoming_status,
-                        incoming_status == ReactionStatus::OutgoingFailed && incoming_failure_seen,
-                    )
-                };
-            tx.execute(
-                &format!(
-                    "INSERT INTO main.reactions ({REACTION_SELECT_COLS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12);"
-                ),
-                params![
-                    &target_id[..],
-                    &mid[..],
-                    emoji,
-                    sender,
-                    mhash,
-                    raw_text,
-                    received_at_ms,
-                    cid.as_ref().map(|b| &b[..]),
-                    &rid[..],
-                    final_status.as_i64(),
-                    final_failure_seen,
-                    updated_at_ms,
-                ],
-            )?;
-            Ok(ReactionUpsertOutcome::Inserted)
-        }
+    let conflict: Option<(UuidBytes, i64, bool)> = tx
+        .query_row(
+            "SELECT id, status_raw_value, failure_seen
+             FROM main.reactions
+             WHERE message_id = ?1 AND sender_name = ?2 AND emoji = ?3
+             LIMIT 1;",
+            params![&mid[..], sender, emoji],
+            |r| Ok((crate::db::blob_uuid(r, 0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((existing_id, existing_raw, existing_failure_seen)) = conflict {
+        let existing_status = ReactionStatus::from_sql_i64(existing_raw)?;
+        return promote_existing(
+            existing_id,
+            existing_status,
+            existing_failure_seen,
+            incoming_status,
+            incoming_failure_seen,
+        );
     }
+
+    let target_id = if let Some(sid) = staged_id
+        && same_parent_id
+        && !rx_exists.query_row([&sid[..]], |r| r.get::<_, bool>(0))?
+    {
+        sid
+    } else {
+        let derived = derive_reaction_id(&mid, sender, emoji);
+        disambiguate_id(rx_exists, &crate::codec::uuid_v5::NS_REACTION, derived)?
+    };
+    let (final_status, final_failure_seen) = if incoming_status == ReactionStatus::OutgoingPending {
+        (ReactionStatus::OutgoingFailed, false)
+    } else {
+        (
+            incoming_status,
+            incoming_status == ReactionStatus::OutgoingFailed && incoming_failure_seen,
+        )
+    };
+    tx.execute(
+        &format!(
+            "INSERT INTO main.reactions ({REACTION_SELECT_COLS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12);"
+        ),
+        params![
+            &target_id[..],
+            &mid[..],
+            emoji,
+            sender,
+            mhash,
+            raw_text,
+            received_at_ms,
+            cid.as_ref().map(|b| &b[..]),
+            &rid[..],
+            final_status.as_i64(),
+            final_failure_seen,
+            updated_at_ms,
+        ],
+    )?;
+    Ok(ReactionUpsertOutcome::Inserted)
 }
 
 fn commit_reactions_and_recompute(
@@ -2606,7 +2519,7 @@ fn commit_reactions_and_recompute(
     affected_messages: &mut HashSet<UuidBytes>,
 ) -> Result<(), BackupError> {
     let (mut rx_ins, mut rx_merged, mut rx_skip, mut rx_drop) = (0usize, 0usize, 0usize, 0usize);
-    let mut rx_ids = IdResolver::with_owner(tx, "reactions", "message_id")?;
+    let mut rx_exists = tx.prepare("SELECT EXISTS(SELECT 1 FROM main.reactions WHERE id = ?1);")?;
     let radio_names = load_radio_node_names(tx)?;
 
     let sel_rx_sql = format!(
@@ -2614,6 +2527,7 @@ fn commit_reactions_and_recompute(
     );
     for_each_row(tx, &sel_rx_sql, [], |r| {
         ctx.check_cancel()?;
+        let staged_rx_id = staged_blob_16(r, 0)?;
         let raw_rid = staged_blob_16(r, 8)?;
         let Some(rid) = ctx.resolve_radio(raw_rid) else {
             rx_skip += 1;
@@ -2630,7 +2544,6 @@ fn commit_reactions_and_recompute(
             rx_drop += 1;
             return Ok(());
         }
-        let id = staged_blob_16(r, 0)?;
         let mid = remap_id(&msg_out.message_id_map, raw_mid);
         if !msg_out.all_message_ids.contains(&mid) {
             rx_skip += 1;
@@ -2649,8 +2562,9 @@ fn commit_reactions_and_recompute(
         }
         match upsert_reaction_monotonic(
             tx,
-            &mut rx_ids,
-            id,
+            &mut rx_exists,
+            Some(staged_rx_id),
+            mid == raw_mid,
             mid,
             rid,
             cid,
@@ -2725,8 +2639,9 @@ fn commit_reactions_and_recompute(
             map_legacy_carrier_status(carrier.direction, carrier.status, carrier.failure_seen);
         match upsert_reaction_monotonic(
             tx,
-            &mut rx_ids,
-            carrier.id,
+            &mut rx_exists,
+            None,
+            false,
             mid,
             carrier.radio_id,
             carrier.contact_id,
@@ -2805,30 +2720,549 @@ fn recompute_message_caches(
     Ok(())
 }
 
-fn reconcile_last_message_dates(
+fn recompute_contact_stats_after_commit(
     tx: &Transaction<'_>,
-    contact_max_dates: &HashMap<UuidBytes, i64>,
-    channel_max_dates: &HashMap<UuidBytes, i64>,
-    room_max_dates: &HashMap<UuidBytes, i64>,
+    contact_id: &UuidBytes,
+    existing_last_msg_ms: Option<i64>,
+    is_repeater_or_blocked: bool,
+    wm_sort: Option<i64>,
+    wm_id: Option<UuidBytes>,
 ) -> Result<(), BackupError> {
-    if !contact_max_dates.is_empty() {
-        let mut upd = tx.prepare("UPDATE main.contacts SET last_message_date_ms = ?2 WHERE id = ?1 AND (last_message_date_ms IS NULL OR last_message_date_ms < ?2);")?;
-        for (cid, dt) in contact_max_dates {
-            upd.execute(params![&cid[..], dt])?;
+    let has_msgs: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.messages WHERE contact_id = ?1 AND channel_id IS NULL);",
+        [&contact_id[..]],
+        |r| r.get(0),
+    )?;
+    if !has_msgs {
+        if is_repeater_or_blocked {
+            tx.execute(
+                "UPDATE main.contacts SET unread_count = 0, unread_mention_count = 0 WHERE id = ?1;",
+                [&contact_id[..]],
+            )?;
+        }
+        return Ok(());
+    }
+    let mut computed_last_msg_ms: Option<i64> = None;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sort_date_ms, payload_kind, text
+             FROM main.messages
+             WHERE contact_id = ?1 AND channel_id IS NULL
+             ORDER BY sort_date_ms DESC, id DESC;",
+        )?;
+        let mut rows = stmt.query([&contact_id[..]])?;
+        while let Some(r) = rows.next()? {
+            let sort_ms: i64 = r.get(0)?;
+            let kind: String = r.get(1)?;
+            let text: String = r.get(2)?;
+            if kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, true) {
+                continue;
+            }
+            computed_last_msg_ms = Some(sort_ms);
+            break;
         }
     }
-    if !channel_max_dates.is_empty() {
-        let mut upd = tx.prepare("UPDATE main.channels SET last_message_date_ms = ?2 WHERE id = ?1 AND (last_message_date_ms IS NULL OR last_message_date_ms < ?2);")?;
-        for (ch_id, dt) in channel_max_dates {
-            upd.execute(params![&ch_id[..], dt])?;
+    let merged_last_msg_ms = match (existing_last_msg_ms, computed_last_msg_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    let mut unread_count = 0i64;
+    let mut unread_mention_count = 0i64;
+    if !is_repeater_or_blocked {
+        let mut tally = |rows: &mut rusqlite::Rows<'_>| -> Result<(), BackupError> {
+            while let Some(r) = rows.next()? {
+                let kind: String = r.get(0)?;
+                let text: String = r.get(1)?;
+                let self_mention: i64 = r.get(2)?;
+                let mention_seen: i64 = r.get(3)?;
+                if !(kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, true)) {
+                    unread_count += 1;
+                }
+                if self_mention != 0 && mention_seen == 0 {
+                    unread_mention_count += 1;
+                }
+            }
+            Ok(())
+        };
+        match (wm_sort, wm_id) {
+            (Some(ws), Some(wid)) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM main.messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0
+                       AND (sort_date_ms > ?2 OR (sort_date_ms = ?2 AND id > ?3));",
+                )?;
+                let mut rows = stmt.query(params![&contact_id[..], ws, &wid[..]])?;
+                tally(&mut rows)?;
+            }
+            (Some(ws), None) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM main.messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0
+                       AND sort_date_ms > ?2;",
+                )?;
+                let mut rows = stmt.query(params![&contact_id[..], ws])?;
+                tally(&mut rows)?;
+            }
+            (None, _) => {
+                let mut stmt = tx.prepare(
+                    "SELECT payload_kind, text, contains_self_mention, mention_seen
+                     FROM main.messages
+                     WHERE contact_id = ?1 AND channel_id IS NULL AND direction_raw_value = 0;",
+                )?;
+                let mut rows = stmt.query([&contact_id[..]])?;
+                tally(&mut rows)?;
+            }
         }
     }
-    if !room_max_dates.is_empty() {
-        let mut upd = tx.prepare("UPDATE main.room_memberships SET last_message_date_ms = ?2 WHERE id = ?1 AND (last_message_date_ms IS NULL OR last_message_date_ms < ?2);")?;
-        for (sid, dt) in room_max_dates {
-            upd.execute(params![&sid[..], dt])?;
+    tx.execute(
+        "UPDATE main.contacts
+         SET last_message_date_ms = ?2, unread_count = ?3, unread_mention_count = ?4
+         WHERE id = ?1;",
+        params![
+            &contact_id[..],
+            merged_last_msg_ms,
+            unread_count,
+            unread_mention_count,
+        ],
+    )?;
+    Ok(())
+}
+
+fn recompute_channel_stats_after_commit(
+    tx: &Transaction<'_>,
+    channel_id: &UuidBytes,
+    existing_last_msg_ms: Option<i64>,
+    wm_sort: Option<i64>,
+    wm_id: Option<UuidBytes>,
+) -> Result<(), BackupError> {
+    let has_msgs: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.messages WHERE channel_id = ?1);",
+        [&channel_id[..]],
+        |r| r.get(0),
+    )?;
+    if !has_msgs {
+        return Ok(());
+    }
+    let mut computed_last_msg_ms: Option<i64> = None;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT sort_date_ms, direction_raw_value, payload_kind, text
+             FROM main.messages
+             WHERE channel_id = ?1
+             ORDER BY sort_date_ms DESC, id DESC;",
+        )?;
+        let mut rows = stmt.query([&channel_id[..]])?;
+        while let Some(r) = rows.next()? {
+            let sort_ms: i64 = r.get(0)?;
+            let dir: i64 = r.get(1)?;
+            let kind: String = r.get(2)?;
+            let text: String = r.get(3)?;
+            if dir == 1 && kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, false) {
+                continue;
+            }
+            computed_last_msg_ms = Some(sort_ms);
+            break;
         }
     }
+    let merged_last_msg_ms = match (existing_last_msg_ms, computed_last_msg_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    let mut unread_count = 0i64;
+    let mut unread_mention_count = 0i64;
+    let mut tally = |rows: &mut rusqlite::Rows<'_>| -> Result<(), BackupError> {
+        while let Some(r) = rows.next()? {
+            let kind: String = r.get(0)?;
+            let text: String = r.get(1)?;
+            let self_mention: i64 = r.get(2)?;
+            let mention_seen: i64 = r.get(3)?;
+            if !(kind == "text" && mc1_codecs::reactions::is_reaction_text(&text, false)) {
+                unread_count += 1;
+            }
+            if self_mention != 0 && mention_seen == 0 {
+                unread_mention_count += 1;
+            }
+        }
+        Ok(())
+    };
+    match (wm_sort, wm_id) {
+        (Some(ws), Some(wid)) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM main.messages
+                 WHERE channel_id = ?1 AND direction_raw_value = 0
+                   AND (sort_date_ms > ?2 OR (sort_date_ms = ?2 AND id > ?3));",
+            )?;
+            let mut rows = stmt.query(params![&channel_id[..], ws, &wid[..]])?;
+            tally(&mut rows)?;
+        }
+        (Some(ws), None) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM main.messages
+                 WHERE channel_id = ?1 AND direction_raw_value = 0
+                   AND sort_date_ms > ?2;",
+            )?;
+            let mut rows = stmt.query(params![&channel_id[..], ws])?;
+            tally(&mut rows)?;
+        }
+        (None, _) => {
+            let mut stmt = tx.prepare(
+                "SELECT payload_kind, text, contains_self_mention, mention_seen
+                 FROM main.messages
+                 WHERE channel_id = ?1 AND direction_raw_value = 0;",
+            )?;
+            let mut rows = stmt.query([&channel_id[..]])?;
+            tally(&mut rows)?;
+        }
+    }
+    tx.execute(
+        "UPDATE main.channels
+         SET last_message_date_ms = ?2, unread_count = ?3, unread_mention_count = ?4
+         WHERE id = ?1;",
+        params![
+            &channel_id[..],
+            merged_last_msg_ms,
+            unread_count,
+            unread_mention_count,
+        ],
+    )?;
+    Ok(())
+}
+
+fn recompute_room_stats_after_commit(
+    tx: &Transaction<'_>,
+    room_membership_id: &UuidBytes,
+    existing_last_msg_ms: Option<i64>,
+    wm_sort: Option<i64>,
+    wm_id: Option<UuidBytes>,
+) -> Result<(), BackupError> {
+    let has_msgs: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.room_messages WHERE room_membership_id = ?1);",
+        [&room_membership_id[..]],
+        |r| r.get(0),
+    )?;
+    if !has_msgs {
+        return Ok(());
+    }
+    let unread_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM (
+             SELECT
+                 (CASE
+                     WHEN timestamp > 0 AND created_at_ms >= timestamp * 1000 AND created_at_ms < (timestamp + 1) * 1000
+                         THEN created_at_ms
+                     WHEN timestamp > 0
+                         THEN timestamp * 1000
+                     ELSE created_at_ms
+                 END) AS sort_ms,
+                 id
+             FROM main.room_messages
+             WHERE room_membership_id = ?1 AND author_kind = 'remote'
+         )
+         WHERE ?2 IS NULL
+            OR sort_ms > ?2
+            OR (sort_ms = ?2 AND ?3 IS NOT NULL AND id > ?3);",
+        params![
+            &room_membership_id[..],
+            wm_sort,
+            wm_id.as_ref().map(|b| &b[..]),
+        ],
+        |r| r.get(0),
+    )?;
+    let newest_created_ms: Option<i64> = tx.query_row(
+        "SELECT MAX(created_at_ms) FROM main.room_messages WHERE room_membership_id = ?1;",
+        [&room_membership_id[..]],
+        |r| r.get(0),
+    )?;
+    let merged_last_msg_ms = match (existing_last_msg_ms, newest_created_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    tx.execute(
+        "UPDATE main.room_memberships
+         SET unread_count = ?2, last_message_date_ms = ?3
+         WHERE id = ?1;",
+        params![&room_membership_id[..], unread_count, merged_last_msg_ms],
+    )?;
+    Ok(())
+}
+
+fn reconcile_conversation_read_states_and_stats(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+    contacts: &CommittedContacts,
+    ch_res: &StagedChannelResolution,
+    room_memberships: &CommittedRoomMemberships,
+    msg_out: &CommitMessagesOutput,
+    rm_out: &CommitRoomMessagesOutput,
+) -> Result<(), BackupError> {
+    let mut contact_msg_exists = tx.prepare(
+        "SELECT EXISTS(SELECT 1 FROM main.messages WHERE id = ?1 AND contact_id = ?2 AND channel_id IS NULL);",
+    )?;
+    let mut channel_msg_exists = tx
+        .prepare("SELECT EXISTS(SELECT 1 FROM main.messages WHERE id = ?1 AND channel_id = ?2);")?;
+    let mut room_msg_exists = tx.prepare(
+        "SELECT EXISTS(SELECT 1 FROM main.room_messages WHERE id = ?1 AND room_membership_id = ?2);",
+    )?;
+
+    let mut all_contacts = contacts.touched_ids.clone();
+    all_contacts.extend(msg_out.touched_contacts.iter().copied());
+    for cid in all_contacts {
+        ctx.check_cancel()?;
+        let Some((local_sort, local_mid, local_rem, type_raw, is_blocked, mut last_msg_ms)) = tx
+            .query_row(
+                "SELECT last_read_sort_date_ms, last_read_message_id, has_unread_reminder,
+                        type_raw_value, is_blocked, last_message_date_ms
+                 FROM main.contacts WHERE id = ?1 LIMIT 1;",
+                [&cid[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?,
+                        crate::db::opt_blob_uuid(r, 1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, Option<i64>>(5)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        if let Some(&dt) = msg_out.contact_max_dates.get(&cid) {
+            last_msg_ms = Some(last_msg_ms.map_or(dt, |cur| cur.max(dt)));
+        }
+        let valid_local_mid = match local_mid {
+            Some(mid)
+                if contact_msg_exists
+                    .query_row(params![&mid[..], &cid[..]], |x| x.get::<_, bool>(0))? =>
+            {
+                Some(mid)
+            }
+            _ => None,
+        };
+        let (merged_sort, merged_mid, merged_rem) =
+            if let Some(staged) = contacts.staged_read_state.get(&cid) {
+                let remapped_mid = staged
+                    .last_read_message_id
+                    .map(|m| remap_id(&msg_out.message_id_map, m));
+                let valid_staged_mid = match remapped_mid {
+                    Some(mid)
+                        if contact_msg_exists
+                            .query_row(params![&mid[..], &cid[..]], |x| x.get::<_, bool>(0))? =>
+                    {
+                        Some(mid)
+                    }
+                    _ => None,
+                };
+                let (ms, mm) = merge_read_watermark(
+                    (local_sort, valid_local_mid),
+                    (staged.last_read_sort_date_ms, valid_staged_mid),
+                );
+                let mr = match (local_sort, staged.last_read_sort_date_ms) {
+                    (Some(a), Some(b)) if b > a => staged.has_unread_reminder,
+                    (Some(a), Some(b)) if a > b => local_rem,
+                    (None, Some(_)) => staged.has_unread_reminder,
+                    (Some(_), None) => local_rem,
+                    _ => local_rem || staged.has_unread_reminder,
+                };
+                (ms, mm, mr)
+            } else {
+                (local_sort, valid_local_mid, local_rem)
+            };
+        tx.execute(
+            "UPDATE main.contacts
+             SET last_read_sort_date_ms = ?2,
+                 last_read_message_id = ?3,
+                 has_unread_reminder = ?4,
+                 last_message_date_ms = ?5
+             WHERE id = ?1;",
+            params![
+                &cid[..],
+                merged_sort,
+                merged_mid.as_ref().map(|b| &b[..]),
+                i64::from(merged_rem),
+                last_msg_ms,
+            ],
+        )?;
+        recompute_contact_stats_after_commit(
+            tx,
+            &cid,
+            last_msg_ms,
+            type_raw == 2 || is_blocked,
+            merged_sort,
+            merged_mid,
+        )?;
+    }
+
+    let mut all_channels = ch_res.touched_ids.clone();
+    all_channels.extend(msg_out.touched_channels.iter().copied());
+    for ch_id in all_channels {
+        ctx.check_cancel()?;
+        let Some((local_sort, local_mid, local_rem, mut last_msg_ms)) = tx
+            .query_row(
+                "SELECT last_read_sort_date_ms, last_read_message_id, has_unread_reminder,
+                        last_message_date_ms
+                 FROM main.channels WHERE id = ?1 LIMIT 1;",
+                [&ch_id[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?,
+                        crate::db::opt_blob_uuid(r, 1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        if let Some(&dt) = msg_out.channel_max_dates.get(&ch_id) {
+            last_msg_ms = Some(last_msg_ms.map_or(dt, |cur| cur.max(dt)));
+        }
+        let valid_local_mid = match local_mid {
+            Some(mid)
+                if channel_msg_exists
+                    .query_row(params![&mid[..], &ch_id[..]], |x| x.get::<_, bool>(0))? =>
+            {
+                Some(mid)
+            }
+            _ => None,
+        };
+        let (merged_sort, merged_mid, merged_rem) = if let Some(staged) =
+            ch_res.staged_read_state.get(&ch_id)
+        {
+            let remapped_mid = staged
+                .last_read_message_id
+                .map(|m| remap_id(&msg_out.message_id_map, m));
+            let valid_staged_mid = match remapped_mid {
+                Some(mid)
+                    if channel_msg_exists
+                        .query_row(params![&mid[..], &ch_id[..]], |x| x.get::<_, bool>(0))? =>
+                {
+                    Some(mid)
+                }
+                _ => None,
+            };
+            let (ms, mm) = merge_read_watermark(
+                (local_sort, valid_local_mid),
+                (staged.last_read_sort_date_ms, valid_staged_mid),
+            );
+            let mr = match (local_sort, staged.last_read_sort_date_ms) {
+                (Some(a), Some(b)) if b > a => staged.has_unread_reminder,
+                (Some(a), Some(b)) if a > b => local_rem,
+                (None, Some(_)) => staged.has_unread_reminder,
+                (Some(_), None) => local_rem,
+                _ => local_rem || staged.has_unread_reminder,
+            };
+            (ms, mm, mr)
+        } else {
+            (local_sort, valid_local_mid, local_rem)
+        };
+        tx.execute(
+            "UPDATE main.channels
+             SET last_read_sort_date_ms = ?2,
+                 last_read_message_id = ?3,
+                 has_unread_reminder = ?4,
+                 last_message_date_ms = ?5
+             WHERE id = ?1;",
+            params![
+                &ch_id[..],
+                merged_sort,
+                merged_mid.as_ref().map(|b| &b[..]),
+                i64::from(merged_rem),
+                last_msg_ms,
+            ],
+        )?;
+        recompute_channel_stats_after_commit(tx, &ch_id, last_msg_ms, merged_sort, merged_mid)?;
+    }
+
+    let mut all_rooms = room_memberships.touched_ids.clone();
+    all_rooms.extend(rm_out.touched_rooms.iter().copied());
+    for rid in all_rooms {
+        ctx.check_cancel()?;
+        let Some((local_sort, local_mid, local_rem, mut last_msg_ms)) = tx
+            .query_row(
+                "SELECT last_read_sort_date_ms, last_read_message_id, has_unread_reminder,
+                        last_message_date_ms
+                 FROM main.room_memberships WHERE id = ?1 LIMIT 1;",
+                [&rid[..]],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?,
+                        crate::db::opt_blob_uuid(r, 1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        if let Some(&dt) = rm_out.room_max_dates.get(&rid) {
+            last_msg_ms = Some(last_msg_ms.map_or(dt, |cur| cur.max(dt)));
+        }
+        let valid_local_mid = match local_mid {
+            Some(mid)
+                if room_msg_exists
+                    .query_row(params![&mid[..], &rid[..]], |x| x.get::<_, bool>(0))? =>
+            {
+                Some(mid)
+            }
+            _ => None,
+        };
+        let (merged_sort, merged_mid, merged_rem) =
+            if let Some(staged) = room_memberships.staged_read_state.get(&rid) {
+                let remapped_mid = staged
+                    .last_read_message_id
+                    .map(|m| remap_id(&rm_out.room_message_id_map, m));
+                let valid_staged_mid = match remapped_mid {
+                    Some(mid)
+                        if room_msg_exists
+                            .query_row(params![&mid[..], &rid[..]], |x| x.get::<_, bool>(0))? =>
+                    {
+                        Some(mid)
+                    }
+                    _ => None,
+                };
+                let (ms, mm) = merge_read_watermark(
+                    (local_sort, valid_local_mid),
+                    (staged.last_read_sort_date_ms, valid_staged_mid),
+                );
+                let mr = match (local_sort, staged.last_read_sort_date_ms) {
+                    (Some(a), Some(b)) if b > a => staged.has_unread_reminder,
+                    (Some(a), Some(b)) if a > b => local_rem,
+                    (None, Some(_)) => staged.has_unread_reminder,
+                    (Some(_), None) => local_rem,
+                    _ => local_rem || staged.has_unread_reminder,
+                };
+                (ms, mm, mr)
+            } else {
+                (local_sort, valid_local_mid, local_rem)
+            };
+        tx.execute(
+            "UPDATE main.room_memberships
+             SET last_read_sort_date_ms = ?2,
+                 last_read_message_id = ?3,
+                 has_unread_reminder = ?4,
+                 last_message_date_ms = ?5
+             WHERE id = ?1;",
+            params![
+                &rid[..],
+                merged_sort,
+                merged_mid.as_ref().map(|b| &b[..]),
+                i64::from(merged_rem),
+                last_msg_ms,
+            ],
+        )?;
+        recompute_room_stats_after_commit(tx, &rid, last_msg_ms, merged_sort, merged_mid)?;
+    }
+
     Ok(())
 }
 
@@ -2893,6 +3327,10 @@ fn commit_repeats_and_reactions(
         "UPDATE main.messages SET path_nodes = ?2, path_length = ?3, rssi = ?4 WHERE id = ?1;",
     )?;
     let mut upd_msg_rssi = tx.prepare("UPDATE main.messages SET rssi = ?2 WHERE id = ?1;")?;
+    let mut rep_owner =
+        tx.prepare("SELECT message_id FROM main.message_repeats WHERE id = ?1 LIMIT 1;")?;
+    let mut rep_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.message_repeats WHERE id = ?1);")?;
     let ins_rep_sql = format!(
         "INSERT OR IGNORE INTO main.message_repeats ({MESSAGE_REPEAT_SELECT_COLS})
          VALUES (
@@ -2944,7 +3382,15 @@ fn commit_repeats_and_reactions(
         } else if let Some(fp) = &skipped.path_nodes
             && parent.extras.insert(fp.clone())
         {
-            let rid = new_uuid_v4()?;
+            let derived = derive_message_repeat_id(
+                &local_id,
+                (skipped.path_length as i8) as u8,
+                fp,
+                skipped.created_at_ms,
+                None,
+                0,
+            );
+            let rid = disambiguate_id(&mut rep_exists, &NS_MESSAGE_REPEAT, derived)?;
             ins_repeat.execute(params![
                 &rid[..],
                 &local_id[..],
@@ -2961,7 +3407,6 @@ fn commit_repeats_and_reactions(
     }
 
     let (mut rep_ins, mut rep_skip, mut rep_drop) = (0usize, 0usize, 0usize);
-    let mut rep_ids = IdResolver::with_owner(tx, "message_repeats", "message_id")?;
     let mut exists_matching_repeat = tx.prepare(
         "SELECT EXISTS(
              SELECT 1 FROM main.message_repeats
@@ -2986,23 +3431,26 @@ fn commit_repeats_and_reactions(
             rep_skip += 1;
             return Ok(());
         }
-        let needs_remint = match rep_ids.owner(&id)? {
+        let existing_owner: Option<UuidBytes> = rep_owner
+            .query_row([&id[..]], |x| crate::db::blob_uuid(x, 0))
+            .optional()?;
+        let owner_mismatch = match existing_owner {
             Some(owner_mid) if owner_mid == mid => {
                 rep_skip += 1;
                 return Ok(());
             }
-            Some(_) => {
-                if exists_matching_repeat.query_row(
-                    params![&mid[..], received_at_ms, &path_nodes, path_len],
-                    |x| x.get::<_, bool>(0),
-                )? {
-                    rep_skip += 1;
-                    return Ok(());
-                }
-                true
-            }
+            Some(_) => true,
             None => false,
         };
+        if (owner_mismatch || mid != raw_mid)
+            && exists_matching_repeat.query_row(
+                params![&mid[..], received_at_ms, &path_nodes, path_len],
+                |x| x.get::<_, bool>(0),
+            )?
+        {
+            rep_skip += 1;
+            return Ok(());
+        }
         if let Some(parent) = load_parent_info(&mut parent_cache, tx, mid)?
             && parent.is_incoming
         {
@@ -3016,7 +3464,19 @@ fn commit_repeats_and_reactions(
                 return Ok(());
             }
         }
-        let target_rep_id = if needs_remint { rep_ids.remint()? } else { id };
+        let target_rep_id = if !owner_mismatch && mid == raw_mid {
+            id
+        } else {
+            let derived = derive_message_repeat_id(
+                &mid,
+                (path_len as i8) as u8,
+                &path_nodes,
+                received_at_ms,
+                rx_id.as_ref(),
+                0,
+            );
+            disambiguate_id(&mut rep_exists, &NS_MESSAGE_REPEAT, derived)?
+        };
         if ins_repeat.execute(params![
             &target_rep_id[..],
             &mid[..],
@@ -3103,13 +3563,19 @@ fn load_stored_datagrams(
     Ok(buckets)
 }
 
+#[derive(Default)]
+struct CommitRoomMessagesOutput {
+    room_message_id_map: HashMap<UuidBytes, UuidBytes>,
+    room_max_dates: HashMap<UuidBytes, i64>,
+    touched_rooms: BTreeSet<UuidBytes>,
+}
+
 fn commit_room_messages(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
     membership_id_map: &HashMap<UuidBytes, UuidBytes>,
     all_membership_ids: &HashSet<UuidBytes>,
-    membership_meta: &HashMap<UuidBytes, StagedConversationMeta>,
-) -> Result<HashMap<UuidBytes, i64>, BackupError> {
+) -> Result<CommitRoomMessagesOutput, BackupError> {
     let pre_existing_main_rows = table_row_count(tx, "SELECT COUNT(*) FROM main.room_messages;")?;
     let staged_rows = table_row_count(tx, "SELECT COUNT(*) FROM staging.room_messages;")?;
     let bulk_fts = should_bulk_rebuild_fts(staged_rows, pre_existing_main_rows);
@@ -3121,24 +3587,36 @@ fn commit_room_messages(
         )?;
     }
 
-    let mut replay_stmt = tx.prepare(ROOM_MESSAGE_REPLAY_SQL)?;
+    let mut replay_stmt = tx.prepare(
+        "SELECT id, timestamp, author_kind, author_key_prefix, text
+         FROM main.room_messages
+         WHERE room_membership_id = ?1 AND deduplication_key = ?2;",
+    )?;
     let mut rm_dk_exists = tx.prepare(
         "SELECT EXISTS(SELECT 1 FROM main.room_messages WHERE room_membership_id = ?1 AND deduplication_key = ?2);",
     )?;
-    let mut rm_ids = IdResolver::with_owner(tx, "room_messages", "room_membership_id")?;
-    let ins_sql = format!(
-        "INSERT OR IGNORE INTO main.room_messages ({ROOM_MESSAGE_INSERT_COLS})
-         SELECT ?4, ?3, ?2, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, ?5, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override
-         FROM staging.room_messages WHERE rowid = ?1;"
-    );
-    let mut ins = tx.prepare(&ins_sql)?;
+    let mut rm_owner = tx.prepare(
+        "SELECT room_membership_id, deduplication_key FROM main.room_messages WHERE id = ?1 LIMIT 1;",
+    )?;
+    let mut rm_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.room_messages WHERE id = ?1);")?;
+    let mut ins = tx.prepare(
+        "INSERT OR IGNORE INTO main.room_messages (
+             admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name,
+             text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time,
+             retry_attempt, max_retry_attempts, failure_seen, has_inline_media,
+             searchable_text_override, updated_at_ms
+         )
+         SELECT ?4, ?3, ?2, author_kind, author_key_prefix, author_name,
+                text, timestamp, created_at_ms, ?5, status, ack_code, round_trip_time,
+                retry_attempt, max_retry_attempts, failure_seen, has_inline_media,
+                searchable_text_override, updated_at_ms
+         FROM staging.room_messages WHERE rowid = ?1;",
+    )?;
 
     let (mut inserted, mut skipped) = (0usize, 0usize);
     let mut seq = read_admitted_seq_high_water_tx(tx)?;
-    let mut room_max_dates = HashMap::new();
-    let mut staged_incoming_by_membership: HashMap<UuidBytes, Vec<StagedIncomingTrack>> =
-        HashMap::new();
-    let mut newly_inserted_by_membership: BTreeMap<UuidBytes, HashSet<UuidBytes>> = BTreeMap::new();
+    let mut out = CommitRoomMessagesOutput::default();
     for_each_row(
         tx,
         "SELECT rowid, id, room_membership_id, created_at_ms, deduplication_key, timestamp, author_kind, author_key_prefix, text FROM staging.room_messages ORDER BY timestamp ASC, created_at_ms ASC, id ASC;",
@@ -3147,7 +3625,8 @@ fn commit_room_messages(
             ctx.check_cancel()?;
             let rowid: i64 = r.get(0)?;
             let id = staged_blob_16(r, 1)?;
-            let mid = remap_id(membership_id_map, staged_blob_16(r, 2)?);
+            let raw_mid = staged_blob_16(r, 2)?;
+            let mid = remap_id(membership_id_map, raw_mid);
             let created_at_ms: i64 = r.get(3)?;
             let dedup_key: String = r.get(4)?;
             let ts: u32 = r.get(5)?;
@@ -3160,7 +3639,7 @@ fn commit_room_messages(
                 return Ok(());
             }
             let fallback_dk = if is_from_self {
-                crate::codec::uuid_v5::outgoing_room_message_dedup_key(&mid, created_at_ms, &id)
+                outgoing_room_message_dedup_key(&mid, created_at_ms, &id)
             } else {
                 crate::store::rooms::canonical_remote_room_dedup_key(
                     &mid,
@@ -3169,62 +3648,55 @@ fn commit_room_messages(
                     &text,
                 )
             };
-            let mut is_replay = false;
-            for probe_dk in if fallback_dk != dedup_key {
-                vec![dedup_key.as_str(), fallback_dk.as_str()]
-            } else {
-                vec![dedup_key.as_str()]
-            } {
-                let mut rows = replay_stmt.query(params![&mid[..], probe_dk])?;
+            let mut replay_id: Option<UuidBytes> = None;
+            let probes: [&str; 2] = [dedup_key.as_str(), fallback_dk.as_str()];
+            for (idx, probe_dk) in probes.iter().enumerate() {
+                if probe_dk.is_empty() || (idx == 1 && *probe_dk == probes[0]) {
+                    continue;
+                }
+                let mut rows = replay_stmt.query(params![&mid[..], *probe_dk])?;
                 while let Some(existing) = rows.next()? {
-                    let ex_ts: u32 = existing.get(0)?;
-                    let ex_kind: String = existing.get(1)?;
-                    let ex_prefix: Option<Vec<u8>> = existing.get(2)?;
-                    let ex_text: String = existing.get(3)?;
+                    let ex_id = main_blob_16(existing, 0)?;
+                    let ex_ts: u32 = existing.get(1)?;
+                    let ex_kind: String = existing.get(2)?;
+                    let ex_prefix: Option<Vec<u8>> = existing.get(3)?;
+                    let ex_text: String = existing.get(4)?;
                     if ex_ts == ts
                         && ex_kind == author_kind
                         && ex_prefix == author_prefix
                         && ex_text.as_bytes() == text.as_bytes()
                     {
-                        is_replay = true;
+                        replay_id = Some(ex_id);
                         break;
                     }
                 }
-                if is_replay {
+                if replay_id.is_some() {
                     break;
                 }
             }
-            if is_replay {
-                if !is_from_self {
-                    staged_incoming_by_membership.entry(mid).or_default().push(
-                        StagedIncomingTrack {
-                            target_id: id,
-                            newly_inserted: false,
-                            staged_is_read: None,
-                        },
-                    );
+            if let Some(ex_id) = replay_id {
+                if ex_id != id {
+                    out.room_message_id_map.insert(id, ex_id);
                 }
                 skipped += 1;
                 return Ok(());
             }
-            let target_id = match rm_ids.resolve_owned(id, mid)? {
-                OwnedIdResolution::SameOwner => {
-                    if !is_from_self {
-                        staged_incoming_by_membership.entry(mid).or_default().push(
-                            StagedIncomingTrack {
-                                target_id: id,
-                                newly_inserted: false,
-                                staged_is_read: None,
-                            },
-                        );
-                    }
+            let existing_by_id: Option<(UuidBytes, String)> = rm_owner
+                .query_row([&id[..]], |x| {
+                    Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, String>(1)?))
+                })
+                .optional()?;
+            let id_taken = match existing_by_id {
+                Some((owner_mid, existing_dk)) if owner_mid == mid && existing_dk != dedup_key => {
                     skipped += 1;
                     return Ok(());
                 }
-                OwnedIdResolution::Use(resolved) => resolved,
+                Some(_) => true,
+                None => false,
             };
-            let effective_dk = if !rm_dk_exists
-                .query_row(params![&mid[..], dedup_key.as_str()], |x| {
+            let effective_dk = if mid == raw_mid
+                && !dedup_key.is_empty()
+                && !rm_dk_exists.query_row(params![&mid[..], dedup_key.as_str()], |x| {
                     x.get::<_, bool>(0)
                 })? {
                 dedup_key
@@ -3232,15 +3704,29 @@ fn commit_room_messages(
                 x.get::<_, bool>(0)
             })? {
                 fallback_dk
+            } else if !dedup_key.is_empty()
+                && !rm_dk_exists.query_row(params![&mid[..], dedup_key.as_str()], |x| {
+                    x.get::<_, bool>(0)
+                })?
+            {
+                dedup_key
             } else {
-                let mut cand = format!("{fallback_dk}#{}", format_uuid_upper(&target_id));
-                while rm_dk_exists
-                    .query_row(params![&mid[..], cand.as_str()], |x| x.get::<_, bool>(0))?
-                {
-                    let fresh = new_uuid_v4()?;
-                    cand = format!("{fallback_dk}#{}", format_uuid_upper(&fresh));
+                let mut n = 1u32;
+                loop {
+                    let cand = format!("{fallback_dk}#dup:{n}");
+                    if !rm_dk_exists
+                        .query_row(params![&mid[..], cand.as_str()], |x| x.get::<_, bool>(0))?
+                    {
+                        break cand;
+                    }
+                    n = n.saturating_add(1);
                 }
-                cand
+            };
+            let target_id = if mid == raw_mid && !id_taken {
+                id
+            } else {
+                let derived = derive_room_message_id(&mid, &effective_dk);
+                disambiguate_id(&mut rm_exists, &NS_ROOM_MESSAGE, derived)?
             };
             seq += 1;
             let admitted_seq = seq;
@@ -3256,120 +3742,15 @@ fn commit_room_messages(
                 skipped += 1;
                 return Ok(());
             }
-            if !is_from_self {
-                staged_incoming_by_membership
-                    .entry(mid)
-                    .or_default()
-                    .push(StagedIncomingTrack {
-                        target_id,
-                        newly_inserted: true,
-                        staged_is_read: None,
-                    });
+            if target_id != id {
+                out.room_message_id_map.insert(id, target_id);
             }
-            newly_inserted_by_membership
-                .entry(mid)
-                .or_default()
-                .insert(target_id);
-            bump_max_date(&mut room_max_dates, mid, created_at_ms);
+            out.touched_rooms.insert(mid);
+            bump_max_date(&mut out.room_max_dates, mid, created_at_ms);
             inserted += 1;
             Ok(())
         },
     )?;
-
-    if !newly_inserted_by_membership.is_empty() {
-        let mut sel_room_wm = tx.prepare(
-            "SELECT last_read_sort_date_ms, last_read_message_id FROM main.room_memberships WHERE id = ?1;",
-        )?;
-        let mut sel_rm_rows = tx.prepare(
-            "SELECT id, timestamp, created_at_ms, author_kind
-             FROM main.room_messages
-             WHERE room_membership_id = ?1
-             ORDER BY timestamp ASC, created_at_ms ASC, id ASC;",
-        )?;
-        let mut upd_rm_seq =
-            tx.prepare("UPDATE main.room_messages SET admitted_seq = ?2 WHERE id = ?1;")?;
-        let mut upd_rm_created =
-            tx.prepare("UPDATE main.room_messages SET created_at_ms = ?2 WHERE id = ?1;")?;
-        let mut upd_room = tx.prepare(
-            "UPDATE main.room_memberships
-             SET last_read_sort_date_ms = ?2,
-                 last_read_message_id = ?3,
-                 unread_count = ?4
-             WHERE id = ?1;",
-        )?;
-        for (mid, newly_inserted_ids) in &newly_inserted_by_membership {
-            ctx.check_cancel()?;
-            let (meta, has_header) = match membership_meta.get(mid).copied() {
-                Some(m) => (m, true),
-                None => {
-                    let Some(pre_wm) = sel_room_wm
-                        .query_row([&mid[..]], |r| {
-                            Ok(LocalReadWatermark {
-                                sort_date_ms: r.get(0)?,
-                                message_id: crate::db::opt_blob_uuid(r, 1)?,
-                            })
-                        })
-                        .optional()?
-                    else {
-                        continue;
-                    };
-                    (
-                        StagedConversationMeta {
-                            existed_locally: true,
-                            pre_local_watermark: pre_wm,
-                            staged_unread_count: 0,
-                            staged_unread_mention_count: 0,
-                        },
-                        false,
-                    )
-                }
-            };
-            let mut all_rows = Vec::new();
-            let mut rows = sel_rm_rows.query([&mid[..]])?;
-            while let Some(r) = rows.next()? {
-                let ts: u32 = r.get(1)?;
-                let created_ms: i64 = r.get(2)?;
-                let author_kind: String = r.get(3)?;
-                all_rows.push(MainConversationRow {
-                    id: main_blob_16(r, 0)?,
-                    sort_date_ms: room_post_sort_ms(ts, created_ms),
-                    is_incoming: author_kind != "self_local",
-                    contains_self_mention: false,
-                    mention_seen: false,
-                });
-            }
-            drop(rows);
-            let staged_in = staged_incoming_by_membership
-                .get(mid)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let (updates, sort_bumps, new_wm, final_unread, _) = plan_conversation_resequence(
-                meta,
-                has_header,
-                &all_rows,
-                newly_inserted_ids,
-                staged_in,
-                &mut seq,
-            );
-            for (rm_id, new_seq) in updates {
-                upd_rm_seq.execute(params![&rm_id[..], new_seq])?;
-            }
-            if let Some(wm_ms) = new_wm.sort_date_ms {
-                for (rm_id, bumped_ms) in sort_bumps {
-                    if bumped_ms.div_euclid(1_000) == wm_ms.div_euclid(1_000) {
-                        upd_rm_created.execute(params![&rm_id[..], bumped_ms])?;
-                        bump_max_date(&mut room_max_dates, *mid, bumped_ms);
-                    }
-                }
-            }
-            upd_room.execute(params![
-                &mid[..],
-                new_wm.sort_date_ms,
-                new_wm.message_id.as_ref().map(|b| &b[..]),
-                final_unread,
-            ])?;
-        }
-    }
 
     if inserted > 0 {
         bump_admitted_seq_high_water_tx(tx, seq)?;
@@ -3385,7 +3766,7 @@ fn commit_room_messages(
     }
     ctx.result
         .record(BackupModelKind::RoomMessages, inserted, 0, skipped, 0);
-    Ok(room_max_dates)
+    Ok(out)
 }
 
 fn commit_saved_trace_paths(
@@ -3393,13 +3774,20 @@ fn commit_saved_trace_paths(
     ctx: &mut CommitCtx<'_>,
 ) -> Result<(), BackupError> {
     let mut find_existing_path = tx.prepare(
-        "SELECT id, is_auto_return FROM main.saved_trace_paths WHERE radio_id = ?1 AND path_bytes = ?2 AND hash_width = ?3 LIMIT 1;",
+        "SELECT id, is_auto_return, updated_at_ms FROM main.saved_trace_paths WHERE radio_id = ?1 AND path_bytes = ?2 AND hash_width = ?3 LIMIT 1;",
     )?;
-    let mut upd_auto_return = tx.prepare(
-        "UPDATE main.saved_trace_paths SET is_auto_return = 1 WHERE id = ?1 AND is_auto_return = 0;",
+    let mut upd_path_meta = tx.prepare(
+        "UPDATE main.saved_trace_paths
+         SET is_auto_return = CASE WHEN is_auto_return = 0 AND ?2 = 1 THEN 1 ELSE is_auto_return END,
+             updated_at_ms = MAX(updated_at_ms, ?3)
+         WHERE id = ?1;",
     )?;
-    let mut path_ids = IdResolver::new(tx, "saved_trace_paths")?;
-    let mut run_ids = IdResolver::with_owner(tx, "trace_path_runs", "saved_path_id")?;
+    let mut path_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.saved_trace_paths WHERE id = ?1);")?;
+    let mut run_owner =
+        tx.prepare("SELECT saved_path_id FROM main.trace_path_runs WHERE id = ?1 LIMIT 1;")?;
+    let mut run_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.trace_path_runs WHERE id = ?1);")?;
     let mut exists_matching_run = tx.prepare(
         "SELECT EXISTS(
              SELECT 1 FROM main.trace_path_runs r
@@ -3415,37 +3803,65 @@ fn commit_saved_trace_paths(
     let mut sel_runs = tx.prepare(
         "SELECT rowid, id FROM staging.trace_path_runs WHERE saved_path_id = ?1 ORDER BY rowid ASC;",
     )?;
-    let mut ins_path = tx.prepare("INSERT INTO main.saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms) SELECT ?3, ?2, name, path_bytes, hash_width, is_auto_return, created_at_ms FROM staging.saved_trace_paths WHERE rowid = ?1;")?;
-    let mut ins_run = tx.prepare("INSERT OR IGNORE INTO main.trace_path_runs (id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data, end_snr) SELECT ?3, ?2, run_at_ms, success, round_trip_ms, hops_data, end_snr FROM staging.trace_path_runs WHERE rowid = ?1;")?;
+    let mut ins_path = tx.prepare(
+        "INSERT INTO main.saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_at_ms, updated_at_ms)
+         SELECT ?3, ?2, name, path_bytes, hash_width, is_auto_return, created_at_ms, updated_at_ms
+         FROM staging.saved_trace_paths WHERE rowid = ?1;",
+    )?;
+    let mut ins_run = tx.prepare(
+        "INSERT OR IGNORE INTO main.trace_path_runs (id, saved_path_id, run_at_ms, success, round_trip_ms, hops_data, end_snr)
+         SELECT ?3, ?2, run_at_ms, success, round_trip_ms, hops_data, end_snr
+         FROM staging.trace_path_runs WHERE rowid = ?1;",
+    )?;
 
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, path_bytes, hash_width, is_auto_return FROM staging.saved_trace_paths ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, path_bytes, hash_width, is_auto_return, updated_at_ms FROM staging.saved_trace_paths ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
             let (rowid, id) = (r.get::<_, i64>(0)?, staged_blob_16(r, 1)?);
-            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+            let raw_rid = staged_blob_16(r, 2)?;
+            let Some(rid) = ctx.resolve_radio(raw_rid) else {
                 skipped += 1;
                 return Ok(());
             };
-            let (path_bytes, hash_width, staged_auto_return): (Vec<u8>, i64, bool) =
-                (r.get(3)?, r.get(4)?, r.get(5)?);
+            let (path_bytes, hash_width, staged_auto_return, staged_updated_ms): (
+                Vec<u8>,
+                i64,
+                bool,
+                i64,
+            ) = (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
             let existing = find_existing_path
                 .query_row(params![&rid[..], &path_bytes, hash_width], |x| {
-                    Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, bool>(1)?))
+                    Ok((
+                        crate::db::blob_uuid(x, 0)?,
+                        x.get::<_, bool>(1)?,
+                        x.get::<_, i64>(2)?,
+                    ))
                 })
                 .optional()?;
             let (target_path_id, is_existing, updated_meta) = match existing {
-                Some((eid, local_auto_return)) => {
-                    let upgraded = !local_auto_return
-                        && staged_auto_return
-                        && upd_auto_return.execute([&eid[..]])? > 0;
+                Some((eid, local_auto_return, local_updated_ms)) => {
+                    let upgraded = !local_auto_return && staged_auto_return;
+                    if upgraded || staged_updated_ms > local_updated_ms {
+                        upd_path_meta.execute(params![
+                            &eid[..],
+                            i64::from(staged_auto_return),
+                            staged_updated_ms
+                        ])?;
+                    }
                     (eid, true, upgraded)
                 }
                 None => {
-                    let target_id = path_ids.fresh(id)?;
+                    let id_taken: bool = path_exists.query_row([&id[..]], |x| x.get(0))?;
+                    let target_id = if rid == raw_rid && !id_taken {
+                        id
+                    } else {
+                        let derived = derive_trace_path_id(&rid, &path_bytes, hash_width as u8);
+                        disambiguate_id(&mut path_exists, &NS_TRACE_PATH, derived)?
+                    };
                     ins_path.execute(params![rowid, &rid[..], &target_id[..]])?;
                     inserted += 1;
                     (target_id, false, false)
@@ -3455,7 +3871,10 @@ fn commit_saved_trace_paths(
             while let Some(rr) = r_rows.next()? {
                 let run_rowid: i64 = rr.get(0)?;
                 let run_id = staged_blob_16(rr, 1)?;
-                let target_run_id = match run_ids.owner(&run_id)? {
+                let existing_run_owner: Option<UuidBytes> = run_owner
+                    .query_row([&run_id[..]], |x| crate::db::blob_uuid(x, 0))
+                    .optional()?;
+                let target_run_id = match existing_run_owner {
                     Some(owner) if owner == target_path_id => continue,
                     Some(_) => {
                         if exists_matching_run
@@ -3465,7 +3884,8 @@ fn commit_saved_trace_paths(
                         {
                             continue;
                         }
-                        run_ids.remint()?
+                        let derived = uuid_v5_parts(&NS_TRACE_PATH, &[&target_path_id, &run_id]);
+                        disambiguate_id(&mut run_exists, &NS_TRACE_PATH, derived)?
                     }
                     None => run_id,
                 };
@@ -3498,40 +3918,277 @@ fn commit_blocked_senders(
     tx: &Transaction<'_>,
     ctx: &mut CommitCtx<'_>,
 ) -> Result<(), BackupError> {
-    let mut ids = IdResolver::new(tx, "blocked_channel_senders")?;
+    let mut exists_id =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.blocked_channel_senders WHERE id = ?1);")?;
+    let mut find_existing = tx.prepare(
+        "SELECT id, blocked_at_ms FROM main.blocked_channel_senders WHERE radio_id = ?1 AND name = ?2 LIMIT 1;",
+    )?;
+    let mut upd_min =
+        tx.prepare("UPDATE main.blocked_channel_senders SET blocked_at_ms = ?2 WHERE id = ?1;")?;
     let mut ins = tx.prepare(
         "INSERT INTO main.blocked_channel_senders (id, name, radio_id, blocked_at_ms)
-         SELECT ?3, name, ?2, blocked_at_ms FROM staging.blocked_channel_senders WHERE rowid = ?1
-         ON CONFLICT(radio_id, name) DO NOTHING;",
+         VALUES (?1, ?2, ?3, ?4);",
     )?;
-    let (mut inserted, mut skipped) = (0usize, 0usize);
+    let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id FROM staging.blocked_channel_senders ORDER BY rowid ASC;",
+        "SELECT radio_id, name, blocked_at_ms FROM staging.blocked_channel_senders ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
-            let (rowid, bid) = (r.get::<_, i64>(0)?, staged_blob_16(r, 1)?);
-            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 2)?) else {
+            let Some(rid) = ctx.resolve_radio(staged_blob_16(r, 0)?) else {
                 skipped += 1;
                 return Ok(());
             };
-            let target_id = ids.fresh(bid)?;
-            if ins.execute(params![rowid, &rid[..], &target_id[..]])? > 0 {
-                inserted += 1;
-            } else {
-                skipped += 1;
+            let name: String = r.get(1)?;
+            let blocked_at_ms: i64 = r.get(2)?;
+            if let Some((existing_id, local_blocked_at_ms)) = find_existing
+                .query_row(params![&rid[..], &name], |x| {
+                    Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, i64>(1)?))
+                })
+                .optional()?
+            {
+                if blocked_at_ms < local_blocked_at_ms {
+                    upd_min.execute(params![&existing_id[..], blocked_at_ms])?;
+                    merged += 1;
+                } else {
+                    skipped += 1;
+                }
+                return Ok(());
             }
+            let derived = derive_blocked_channel_sender_id(&rid, &name);
+            let target_id = disambiguate_id(&mut exists_id, &NS_BLOCKED_SENDER, derived)?;
+            ins.execute(params![&target_id[..], &name, &rid[..], blocked_at_ms])?;
+            inserted += 1;
             Ok(())
         },
     )?;
     ctx.result.record(
         BackupModelKind::BlockedChannelSenders,
         inserted,
-        0,
+        merged,
         skipped,
         0,
     );
+    Ok(())
+}
+
+fn remap_text_rules_pref_value(
+    val: &mut serde_json::Value,
+    radio_map: &BTreeMap<RadioId, RadioId>,
+    contact_id_map: &HashMap<UuidBytes, UuidBytes>,
+    channel_by_staged_id: &HashMap<(UuidBytes, UuidBytes), UuidBytes>,
+    membership_id_map: &HashMap<UuidBytes, UuidBytes>,
+) -> bool {
+    let mut changed = false;
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                changed |= remap_text_rules_pref_value(
+                    item,
+                    radio_map,
+                    contact_id_map,
+                    channel_by_staged_id,
+                    membership_id_map,
+                );
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let mut resolved_radio: Option<UuidBytes> = None;
+            for key in ["radioId", "radio_id"] {
+                if let Some(serde_json::Value::String(raw)) = map.get_mut(key)
+                    && let Some(parsed) = parse_uuid(raw)
+                {
+                    let mapped = radio_map
+                        .get(&RadioId(parsed))
+                        .map(|r| r.0)
+                        .unwrap_or(parsed);
+                    resolved_radio = Some(mapped);
+                    if mapped != parsed {
+                        *raw = format_uuid_upper(&mapped);
+                        changed = true;
+                    }
+                }
+            }
+            for key in ["conversationId", "conversation_id"] {
+                if let Some(serde_json::Value::String(raw)) = map.get_mut(key)
+                    && let Some(parsed) = parse_uuid(raw)
+                {
+                    let remapped = contact_id_map
+                        .get(&parsed)
+                        .or_else(|| {
+                            resolved_radio.and_then(|rid| channel_by_staged_id.get(&(rid, parsed)))
+                        })
+                        .or_else(|| {
+                            channel_by_staged_id
+                                .iter()
+                                .find_map(|(&(_, cid), v)| (cid == parsed).then_some(v))
+                        })
+                        .or_else(|| membership_id_map.get(&parsed))
+                        .copied();
+                    if let Some(mapped) = remapped
+                        && mapped != parsed
+                    {
+                        *raw = format_uuid_upper(&mapped);
+                        changed = true;
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                changed |= remap_text_rules_pref_value(
+                    child,
+                    radio_map,
+                    contact_id_map,
+                    channel_by_staged_id,
+                    membership_id_map,
+                );
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn commit_text_rules_and_preferences(
+    tx: &Transaction<'_>,
+    ctx: &mut CommitCtx<'_>,
+    contact_id_map: &HashMap<UuidBytes, UuidBytes>,
+    channel_by_staged_id: &HashMap<(UuidBytes, UuidBytes), UuidBytes>,
+    membership_id_map: &HashMap<UuidBytes, UuidBytes>,
+) -> Result<(), BackupError> {
+    let mut next_sort_order: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM main.text_rules;",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut find_rule_by_id =
+        tx.prepare("SELECT updated_at_ms FROM main.text_rules WHERE id = ?1 LIMIT 1;")?;
+    let mut find_rule_by_natural = tx.prepare(
+        "SELECT id, updated_at_ms FROM main.text_rules
+         WHERE phrase = ?1 AND look_in = ?2 AND match_kind = ?3 LIMIT 1;",
+    )?;
+    let mut upd_rule_by_id = tx.prepare(
+        "UPDATE main.text_rules
+         SET phrase = ?2, look_in = ?3, match_kind = ?4, updated_at_ms = ?5
+         WHERE id = ?1;",
+    )?;
+    let mut upd_rule_ts =
+        tx.prepare("UPDATE main.text_rules SET updated_at_ms = ?2 WHERE id = ?1;")?;
+    let mut ins_rule = tx.prepare(
+        "INSERT INTO main.text_rules (id, phrase, look_in, match_kind, sort_order, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
+    )?;
+    for_each_row(
+        tx,
+        "SELECT id, phrase, look_in, match_kind, updated_at_ms FROM staging.text_rules ORDER BY sort_order ASC, rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let id = staged_blob_16(r, 0)?;
+            let phrase: String = r.get(1)?;
+            let look_in: String = r.get(2)?;
+            let match_kind: String = r.get(3)?;
+            let updated_at_ms: i64 = r.get(4)?;
+            if phrase.trim().is_empty()
+                || !matches!(look_in.as_str(), "message" | "sender" | "message_or_sender")
+                || !matches!(match_kind.as_str(), "contains" | "whole_field")
+            {
+                return Ok(());
+            }
+            if let Some(local_ts) = find_rule_by_id
+                .query_row([&id[..]], |x| x.get::<_, i64>(0))
+                .optional()?
+            {
+                if updated_at_ms > local_ts {
+                    upd_rule_by_id.execute(params![
+                        &id[..],
+                        &phrase,
+                        &look_in,
+                        &match_kind,
+                        updated_at_ms
+                    ])?;
+                }
+                return Ok(());
+            }
+            if let Some((existing_id, local_ts)) = find_rule_by_natural
+                .query_row(params![&phrase, &look_in, &match_kind], |x| {
+                    Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, i64>(1)?))
+                })
+                .optional()?
+            {
+                if updated_at_ms > local_ts {
+                    upd_rule_ts.execute(params![&existing_id[..], updated_at_ms])?;
+                }
+                return Ok(());
+            }
+            ins_rule.execute(params![
+                &id[..],
+                &phrase,
+                &look_in,
+                &match_kind,
+                next_sort_order,
+                updated_at_ms
+            ])?;
+            next_sort_order += 1;
+            Ok(())
+        },
+    )?;
+
+    let mut find_pref =
+        tx.prepare("SELECT updated_at_ms FROM main.user_preferences WHERE key = ?1 LIMIT 1;")?;
+    let mut ins_pref = tx.prepare(
+        "INSERT INTO main.user_preferences (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3);",
+    )?;
+    let mut upd_pref = tx.prepare(
+        "UPDATE main.user_preferences SET value_json = ?2, updated_at_ms = ?3 WHERE key = ?1;",
+    )?;
+    let mut del_legacy_meta = tx.prepare("DELETE FROM main.store_meta WHERE key = ?1;")?;
+    for_each_row(
+        tx,
+        "SELECT key, value_json, updated_at_ms FROM staging.user_preferences ORDER BY rowid ASC;",
+        [],
+        |r| {
+            ctx.check_cancel()?;
+            let key: String = r.get(0)?;
+            let raw_json: String = r.get(1)?;
+            let updated_at_ms: i64 = r.get(2)?;
+            if key.is_empty() {
+                return Ok(());
+            }
+            let value_json = if key.starts_with("text_rules")
+                && raw_json.trim_start().starts_with(['{', '['])
+                && let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw_json)
+                && remap_text_rules_pref_value(
+                    &mut parsed,
+                    ctx.radio_map,
+                    contact_id_map,
+                    channel_by_staged_id,
+                    membership_id_map,
+                ) {
+                serde_json::to_string(&parsed).unwrap_or(raw_json)
+            } else {
+                raw_json
+            };
+            let wrote = match find_pref
+                .query_row([key.as_str()], |x| x.get::<_, i64>(0))
+                .optional()?
+            {
+                None => {
+                    ins_pref.execute(params![&key, &value_json, updated_at_ms])?;
+                    true
+                }
+                Some(local_ts) if updated_at_ms > local_ts => {
+                    upd_pref.execute(params![&key, &value_json, updated_at_ms])?;
+                    true
+                }
+                Some(_) => false,
+            };
+            if wrote && key.starts_with("text_rules_selection.") {
+                del_legacy_meta.execute([key.as_str()])?;
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
@@ -3544,7 +4201,11 @@ fn is_valid_gps_fix(lat: f64, lon: f64) -> bool {
 }
 
 fn commit_node_snapshots(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Result<(), BackupError> {
-    let mut snap_ids = IdResolver::with_owner(tx, "local_node_status_snapshots", "self_radio_id")?;
+    let mut snap_owner = tx.prepare(
+        "SELECT self_radio_id FROM main.local_node_status_snapshots WHERE id = ?1 LIMIT 1;",
+    )?;
+    let mut snap_exists =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.local_node_status_snapshots WHERE id = ?1);")?;
     let mut find_by_ts = tx.prepare(
         "SELECT EXISTS(
              SELECT 1 FROM main.local_node_status_snapshots
@@ -3594,9 +4255,26 @@ fn commit_node_snapshots(tx: &Transaction<'_>, ctx: &mut CommitCtx<'_>) -> Resul
             if duplicate {
                 return Ok(());
             }
-            let target_id = match snap_ids.resolve_opt_owned(id, owner)? {
-                OwnedIdResolution::SameOwner => return Ok(()),
-                OwnedIdResolution::Use(resolved) => resolved,
+            let existing_owner: Option<Option<UuidBytes>> = snap_owner
+                .query_row([&id[..]], |x| crate::db::opt_blob_uuid(x, 0))
+                .optional()?;
+            let target_id = match existing_owner {
+                Some(ex_owner) if ex_owner == owner => return Ok(()),
+                Some(_) => {
+                    let owner_bytes = owner.as_ref().map(|b| b.as_slice()).unwrap_or(&[]);
+                    let derived = uuid_v5_parts(
+                        &NS_RADIO,
+                        &[
+                            &id,
+                            owner_bytes,
+                            &pk,
+                            &ts_key.to_be_bytes(),
+                            sample_kind.as_bytes(),
+                        ],
+                    );
+                    disambiguate_id(&mut snap_exists, &NS_RADIO, derived)?
+                }
+                None => id,
             };
             ins.execute(params![rowid, owner_param, &target_id[..]])?;
             inserted += 1;
@@ -3619,6 +4297,7 @@ fn commit_discovered_nodes(
 ) -> Result<(), BackupError> {
     struct StagedDiscovered {
         rowid: i64,
+        pk: Vec<u8>,
         name: String,
         last_heard_ms: i64,
         lat: f64,
@@ -3664,6 +4343,7 @@ fn commit_discovered_nodes(
             }
             let candidate = StagedDiscovered {
                 rowid,
+                pk: pk.clone(),
                 name,
                 last_heard_ms,
                 lat,
@@ -3711,6 +4391,8 @@ fn commit_discovered_nodes(
     for ((rid, _), node) in best_new_by_key {
         new_by_radio.entry(rid).or_default().push(node);
     }
+    let mut exists_dn =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM main.local_discovered_nodes WHERE id = ?1);")?;
     let ins_sql = format!(
         "INSERT INTO main.local_discovered_nodes ({DISCOVERED_NODE_SELECT_COLS})
          SELECT ?1, ?2, public_key, ?3, type_raw_value, last_heard_ms, last_advert_timestamp, ?4, ?5, ?6, ?7, inbound_hop_count, inbound_hop_advert_timestamp
@@ -3731,7 +4413,8 @@ fn commit_discovered_nodes(
         items.sort_by_key(|n| n.rowid);
         for node in items {
             ctx.check_cancel()?;
-            let new_id = new_uuid_v4()?;
+            let derived = derive_discovered_node_id(&rid, &node.pk);
+            let new_id = disambiguate_id(&mut exists_dn, &NS_DISCOVERED_NODE, derived)?;
             ins.execute(params![
                 &new_id[..],
                 &rid[..],
@@ -3753,4 +4436,1044 @@ fn commit_discovered_nodes(
         dropped,
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::{
+        export::{ExportMetadata, export_backup},
+        stage::{BackupLimits, stage_backup_reader_with_limits},
+    };
+    use crate::channel_slots::PUBLIC_CHANNEL_SECRET;
+    use crate::codec::uuid_v5::{
+        derive_blocked_channel_sender_id, derive_channel_id, derive_contact_id, derive_radio_id,
+        derive_remote_admin_target_id, derive_room_membership_id,
+    };
+    use crate::db::StoragePaths;
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+    use serde_json::{Value, json};
+    use std::io::{Cursor, Read, Write};
+    use tempfile::TempDir;
+
+    fn deflate_json(val: &Value) -> Vec<u8> {
+        let raw = serde_json::to_vec(val).unwrap();
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn inflate_bytes(compressed: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        DeflateDecoder::new(compressed)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn assert_raw_json_keys_sorted(bytes: &[u8]) {
+        let s = std::str::from_utf8(bytes).unwrap();
+        let mut stack: Vec<Option<String>> = Vec::new();
+        let mut chars = s.chars().peekable();
+        let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+            while it.peek().is_some_and(|c| c.is_whitespace()) {
+                it.next();
+            }
+        };
+        let read_str = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| -> String {
+            assert_eq!(it.next(), Some('"'));
+            let mut out = String::new();
+            while let Some(c) = it.next() {
+                if c == '\\' {
+                    if let Some(esc) = it.next() {
+                        out.push(esc);
+                    }
+                } else if c == '"' {
+                    break;
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let mut expect_key = false;
+        while let Some(&c) = chars.peek() {
+            match c {
+                '{' => {
+                    chars.next();
+                    stack.push(None);
+                    skip_ws(&mut chars);
+                    expect_key = chars.peek() != Some(&'}');
+                }
+                '}' => {
+                    chars.next();
+                    stack.pop();
+                    expect_key = false;
+                }
+                ',' => {
+                    chars.next();
+                    skip_ws(&mut chars);
+                    if stack.last().is_some() && chars.peek() == Some(&'"') {
+                        let mut clone = chars.clone();
+                        let _ = read_str(&mut clone);
+                        skip_ws(&mut clone);
+                        expect_key = clone.peek() == Some(&':');
+                    } else {
+                        expect_key = false;
+                    }
+                }
+                '"' if expect_key => {
+                    let key = read_str(&mut chars);
+                    skip_ws(&mut chars);
+                    assert_eq!(chars.next(), Some(':'));
+                    if let Some(prev) = stack.last_mut().unwrap().replace(key.clone()) {
+                        assert!(
+                            prev < key,
+                            "v3 JSON key order violated: {prev:?} before {key:?}"
+                        );
+                    }
+                    expect_key = false;
+                }
+                '"' => {
+                    let _ = read_str(&mut chars);
+                }
+                _ => {
+                    chars.next();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v3_export_stage_commit_roundtrip_all_new_tables_ms_precision_and_no_admitted_seq_rewrite() {
+        let tmp = TempDir::new().unwrap();
+        let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        let pk_new = [0x11u8; 32];
+        let pk_old = [0x22u8; 32];
+        let radio_id = derive_radio_id(&pk_new);
+        let contact_pk = [0x33u8; 32];
+        let contact_id = derive_contact_id(&radio_id, &contact_pk);
+        let ops_secret = [0xAAu8; 16];
+        let pub_ch_id = derive_channel_id(&radio_id, &PUBLIC_CHANNEL_SECRET);
+        let ops_ch_id = derive_channel_id(&radio_id, &ops_secret);
+        let room_pk = [0x44u8; 32];
+        let room_id = derive_room_membership_id(&radio_id, &room_pk);
+        let dm_msg_id = derive_message_id(&radio_id, "dm:pk33:1700000010:hello");
+        let media_bytes = b"mco-image-binary-payload-v3".to_vec();
+        let media_sha = sha256_bytes(&media_bytes);
+        let ch_msg_id = derive_message_id(&radio_id, "ch:ops:1700000011:img");
+        let room_msg_id = derive_room_message_id(&room_id, "rm:1700000012:hi");
+        let blocked_id = derive_blocked_channel_sender_id(&radio_id, "SpamBot");
+        let rule_id = [0x77u8; 16];
+
+        src.with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (
+                    radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                    manufacturer_name, build_date, max_contacts, max_channels, frequency,
+                    bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                    latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base,
+                    telemetry_mode_loc, telemetry_mode_env, advert_location_policy,
+                    config_updated_at_ms, user_updated_at_ms
+                 ) VALUES (?1, ?2, 'OpsRadio', 14, 'v1.19', 'Heltec', '2026-01-01', 100, 8, 869525, 250000, 10, 5, 14, 20, 37.77, -122.42, 0, 2, 2, 0, 0, 0, 1700000002345, 1700000003456);",
+                params![&radio_id[..], &pk_new[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_radio_state (radio_id, pairing_state, ble_pin, last_connected_ms, last_contact_sync_secs)
+                 VALUES (?1, 'paired', 987654, 1700000001234, 1700000000);",
+                params![&radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_key_aliases (public_key, radio_id, recorded_at_ms) VALUES (?1, ?2, 1700000000123);",
+                params![&pk_old[..], &radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_radio_ble_endpoints (radio_id, transport_kind, ble_address, display_name)
+                 VALUES (?1, 'bluetooth_mac', X'AABBCCDDEEFF', 'SecretBLE');",
+                params![&radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_wifi_endpoints (radio_id, host, host_norm, port, display_name, sort_order, updated_at_ms)
+                 VALUES (?1, '192.168.4.1', '192.168.4.1', 5000, 'OpsWiFi', 0, 1700000004567);",
+                params![&radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO contacts (
+                    id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+                    last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp,
+                    is_blocked, is_muted, is_pinned, last_message_date_ms, unread_count, unread_mention_count,
+                    text_rules_override, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder
+                 ) VALUES (?1, ?2, ?3, 'Alice', 1, 0, 255, X'', 1700000000, 0.0, 0.0, 1700000000, 1700000000, 0, 0, 0, 1700000010789, 0, 0, 'on', 1700000009999, 1700000010789, ?4, 1);",
+                params![&contact_id[..], &radio_id[..], &contact_pk[..], &dm_msg_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (
+                    id, radio_id, name, secret, canonical_secret, kind, last_message_date_ms,
+                    unread_count, unread_mention_count, notification_level, is_pinned, flood_scope,
+                    text_rules_override, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder
+                 ) VALUES (?1, ?2, 'Public', ?3, ?3, 'public', NULL, 0, 0, 2, 0, 'inherit', NULL, 100, NULL, NULL, 0);",
+                params![&pub_ch_id[..], &radio_id[..], &PUBLIC_CHANNEL_SECRET[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (
+                    id, radio_id, name, secret, canonical_secret, kind, last_message_date_ms,
+                    unread_count, unread_mention_count, notification_level, is_pinned, flood_scope,
+                    text_rules_override, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder
+                 ) VALUES (?1, ?2, '#ops', ?3, ?3, 'private', 1700000011456, 0, 0, 1, 1, 'inherit', 'on', 200, 1700000011456, ?4, 0);",
+                params![&ops_ch_id[..], &radio_id[..], &ops_secret[..], &ch_msg_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_channel_slots (radio_id, slot_index, channel_id, updated_at_ms)
+                 VALUES (?1, 0, ?2, 1700000001111), (?1, 1, ?3, 1700000002222);",
+                params![&radio_id[..], &pub_ch_id[..], &ops_ch_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO room_memberships (
+                    id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value,
+                    last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms,
+                    text_rules_override, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder
+                 ) VALUES (?1, ?2, ?3, 'Lobby', 0.0, 0.0, 1, 1700000003333, 0, 2, 0, 1700000012654, 'on', 300, 1700000012654, ?4, 0);",
+                params![&room_id[..], &radio_id[..], &room_pk[..], &room_msg_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs) VALUES (?1, 42000);",
+                params![&room_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO media_blobs (sha256, media_kind, byte_len, created_at_ms, data)
+                 VALUES (?1, 'mco_image', ?2, 1700000011456, ?3);",
+                params![&media_sha[..], media_bytes.len() as i64, &media_bytes[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO messages (
+                    admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms,
+                    sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length,
+                    heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key,
+                    contains_self_mention, mention_seen, failure_seen, timestamp_corrected,
+                    region_scope_matches_json, transport_raw_value, payload_kind, media_sha256,
+                    has_wire_send_time, has_inline_media, updated_at_ms
+                 ) VALUES (1, ?1, ?2, ?3, NULL, 'hello dm', 1700000010, 1700000010789, 1700000010789, 0, 'received', 0, 1, 0, 1, 0, 0, 'dm:pk33:1700000010:hello', 0, 0, 0, 0, '[]', 0, 'text', NULL, 0, 0, 1700000010789);",
+                params![&dm_msg_id[..], &radio_id[..], &contact_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO messages (
+                    admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms,
+                    sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length,
+                    heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key,
+                    contains_self_mention, mention_seen, failure_seen, timestamp_corrected,
+                    region_scope_matches_json, transport_raw_value, payload_kind, media_sha256,
+                    has_wire_send_time, has_inline_media, updated_at_ms
+                 ) VALUES (2, ?1, ?2, NULL, ?3, '', 1700000011, 1700000011456, 1700000011456, 0, 'received', 0, 1, 0, 1, 0, 0, 'ch:ops:1700000011:img', 0, 0, 0, 0, '[]', 1, 'mco_image', ?4, 1, 0, 1700000011456);",
+                params![&ch_msg_id[..], &radio_id[..], &ops_ch_id[..], &media_sha[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO room_messages (
+                    admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name,
+                    text, timestamp, created_at_ms, deduplication_key, status, retry_attempt,
+                    max_retry_attempts, failure_seen, has_inline_media, updated_at_ms
+                 ) VALUES (3, ?1, ?2, 'remote', X'01020304', 'Bob', 'hi room', 1700000012, 1700000012654, 'rm:1700000012:hi', 'received', 0, 0, 0, 0, 1700000012654);",
+                params![&room_msg_id[..], &room_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO blocked_channel_senders (id, name, radio_id, blocked_at_ms)
+                 VALUES (?1, 'SpamBot', ?2, 1700000005321);",
+                params![&blocked_id[..], &radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO text_rules (id, phrase, look_in, match_kind, sort_order, updated_at_ms)
+                 VALUES (?1, 'ALERT', 'message', 'contains', 0, 1700000006789);",
+                params![&rule_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO user_preferences (key, value_json, updated_at_ms)
+                 VALUES ('text_rules_selection.public_channel', '\"fixed\"', 1700000007890),
+                        ('custom.theme', '\"dark\"', 1700000007891);",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let meta = ExportMetadata {
+            export_date: 1_750_000_000.5,
+            app_version: "2.0.0".to_owned(),
+            app_build: "100".to_owned(),
+            user_defaults: None,
+        };
+        let mut exported = Vec::new();
+        export_backup(&src, &mut exported, &meta, &cancel).unwrap();
+        let raw_json = inflate_bytes(&exported);
+        assert_raw_json_keys_sorted(&raw_json);
+
+        let root: Value = serde_json::from_slice(&raw_json).unwrap();
+        assert_eq!(root["version"], 3);
+        assert_eq!(root["exportDateMs"], 1_750_000_000_500i64);
+        assert!(root.get("exportDate").is_none());
+        let dev0 = root["devices"][0].as_object().unwrap();
+        for stripped in [
+            "blePin",
+            "frequency",
+            "txPower",
+            "bandwidth",
+            "latitude",
+            "longitude",
+            "endpoints",
+            "pairingState",
+        ] {
+            assert!(
+                !dev0.contains_key(stripped),
+                "v3 device must strip {stripped}"
+            );
+        }
+        assert_eq!(dev0["lastConnectedMs"], 1_700_000_001_234i64);
+        assert_eq!(root["radioKeyAliases"].as_array().unwrap().len(), 1);
+        assert_eq!(root["radioWifiEndpoints"].as_array().unwrap().len(), 1);
+        assert_eq!(root["radioChannelSlots"].as_array().unwrap().len(), 2);
+        assert_eq!(root["mediaBlobs"].as_array().unwrap().len(), 1);
+        assert_eq!(root["textRules"].as_array().unwrap().len(), 1);
+        assert_eq!(root["userPreferences"].as_array().unwrap().len(), 2);
+
+        let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst"))).unwrap();
+        let staged = stage_backup_reader_with_limits(
+            Cursor::new(&exported),
+            tmp.path(),
+            &cancel,
+            BackupLimits::default(),
+        )
+        .unwrap();
+        let res = commit_staged_backup(&dst, staged, 1_750_000_010, None, &cancel).unwrap();
+        assert_eq!(
+            res.channel_slots_affected_by_import
+                .get(&radio_id)
+                .cloned()
+                .unwrap_or_default(),
+            BTreeSet::from([0u8, 1u8])
+        );
+
+        dst.with_read(|conn| {
+            let alias_ts: i64 = conn.query_row(
+                "SELECT recorded_at_ms FROM radio_key_aliases WHERE public_key = ?1 AND radio_id = ?2;",
+                params![&pk_old[..], &radio_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(alias_ts, 1_700_000_000_123);
+            let ble_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM local_radio_ble_endpoints;", [], |r| r.get(0))?;
+            assert_eq!(ble_cnt, 0);
+            let wifi_host: String = conn.query_row(
+                "SELECT host FROM radio_wifi_endpoints WHERE radio_id = ?1;",
+                [&radio_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(wifi_host, "192.168.4.1");
+            let cursor_secs: i64 = conn.query_row(
+                "SELECT last_sync_timestamp_secs FROM local_room_sync_cursors WHERE room_membership_id = ?1;",
+                [&room_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(cursor_secs, 42_000);
+            let dm_created: i64 = conn.query_row(
+                "SELECT created_at_ms FROM messages WHERE id = ?1;",
+                [&dm_msg_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(dm_created, 1_700_000_010_789);
+            let blob_len: i64 = conn.query_row(
+                "SELECT byte_len FROM media_blobs WHERE sha256 = ?1;",
+                [&media_sha[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(blob_len, media_bytes.len() as i64);
+            let (c_wm, c_mid, c_rem): (Option<i64>, Option<Vec<u8>>, i64) = conn.query_row(
+                "SELECT last_read_sort_date_ms, last_read_message_id, has_unread_reminder FROM contacts WHERE id = ?1;",
+                [&contact_id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(c_wm, Some(1_700_000_010_789));
+            assert_eq!(c_mid.as_deref(), Some(&dm_msg_id[..]));
+            assert_eq!(c_rem, 1);
+            let blocked_ts: i64 = conn.query_row(
+                "SELECT blocked_at_ms FROM blocked_channel_senders WHERE id = ?1;",
+                [&blocked_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(blocked_ts, 1_700_000_005_321);
+            let rule_phrase: String = conn.query_row(
+                "SELECT phrase FROM text_rules WHERE id = ?1;",
+                [&rule_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(rule_phrase, "ALERT");
+            let pref_val: String = conn.query_row(
+                "SELECT value_json FROM user_preferences WHERE key = 'text_rules_selection.public_channel';",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(pref_val, "\"fixed\"");
+            Ok(())
+        })
+        .unwrap();
+
+        let dst2 =
+            SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("dst2"))).unwrap();
+        let existing_dm_id = derive_message_id(&radio_id, "dm:local:existing");
+        let existing_rm_id = derive_room_message_id(&room_id, "rm:local:existing");
+        let local_slot0_ch = derive_channel_id(&radio_id, &[0xBBu8; 16]);
+        dst2.with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (
+                    radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                    manufacturer_name, build_date, max_contacts, max_channels, frequency,
+                    bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                    latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base,
+                    telemetry_mode_loc, telemetry_mode_env, advert_location_policy
+                 ) VALUES (?1, ?2, 'LocalRadio', 14, 'v1.19', 'Heltec', '', 100, 8, 915000, 250000, 10, 5, 20, 20, 0.0, 0.0, 0, 2, 2, 0, 0, 0);",
+                params![&radio_id[..], &pk_new[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_radio_state (radio_id, pairing_state, ble_pin, last_connected_ms, last_contact_sync_secs)
+                 VALUES (?1, 'paired', 0, 1700000099000, 0);",
+                params![&radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp, is_blocked, is_muted, is_pinned, unread_count, unread_mention_count, last_read_sort_date_ms, last_read_message_id)
+                 VALUES (?1, ?2, ?3, 'Alice', 1, 0, 255, X'', 0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 1700000099999, ?4);",
+                params![&contact_id[..], &radio_id[..], &contact_pk[..], &existing_dm_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO messages (admitted_seq, id, radio_id, contact_id, text, timestamp, created_at_ms, sort_date_ms, direction_raw_value, status, text_type_raw_value, path_length, heard_repeats, send_count, retry_attempt, max_retry_attempts, deduplication_key, contains_self_mention, mention_seen, failure_seen, timestamp_corrected, region_scope_matches_json, transport_raw_value, payload_kind, has_wire_send_time, has_inline_media)
+                 VALUES (41, ?1, ?2, ?3, 'newer local dm', 1700000099, 1700000099999, 1700000099999, 0, 'received', 0, 1, 0, 1, 0, 0, 'dm:local:existing', 0, 0, 0, 0, '[]', 0, 'text', 0, 0);",
+                params![&existing_dm_id[..], &radio_id[..], &contact_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope)
+                 VALUES (?1, ?2, 'LocalSlot0', ?3, ?3, 'private', 0, 0, 2, 0, 'inherit'),
+                        (?4, ?2, '#ops', ?5, ?5, 'private', 0, 0, 2, 0, 'inherit');",
+                params![&local_slot0_ch[..], &radio_id[..], &[0xBBu8; 16][..], &ops_ch_id[..], &ops_secret[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_channel_slots (radio_id, slot_index, channel_id, updated_at_ms)
+                 VALUES (?1, 0, ?2, 100), (?1, 3, ?3, 100);",
+                params![&radio_id[..], &local_slot0_ch[..], &ops_ch_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO room_memberships (id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, unread_count, notification_level, is_pinned)
+                 VALUES (?1, ?2, ?3, 'Lobby', 0.0, 0.0, 1, 0, 2, 0);",
+                params![&room_id[..], &radio_id[..], &room_pk[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_room_sync_cursors (room_membership_id, last_sync_timestamp_secs) VALUES (?1, 10000);",
+                params![&room_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, retry_attempt, max_retry_attempts, failure_seen, has_inline_media)
+                 VALUES (42, ?1, ?2, 'remote', X'05060708', 'Carol', 'newer local room', 1700000099, 1700000099999, 'rm:local:existing', 'received', 0, 0, 0, 0);",
+                params![&existing_rm_id[..], &room_id[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO blocked_channel_senders (id, name, radio_id, blocked_at_ms)
+                 VALUES (?1, 'SpamBot', ?2, 1700000999000);",
+                params![&blocked_id[..], &radio_id[..]],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('admitted_seq_high_water', '42');",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let staged2 = stage_backup_reader_with_limits(
+            Cursor::new(&exported),
+            tmp.path(),
+            &cancel,
+            BackupLimits::default(),
+        )
+        .unwrap();
+        let res2 = commit_staged_backup(&dst2, staged2, 1_750_000_020, None, &cancel).unwrap();
+        assert!(
+            res2.channel_slots_affected_by_import.is_empty(),
+            "occupied slot 0 and already-slotted #ops must not be overwritten or marked affected"
+        );
+        dst2.with_read(|conn| {
+            let existing_dm_seq: i64 = conn.query_row(
+                "SELECT admitted_seq FROM messages WHERE id = ?1;",
+                [&existing_dm_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(existing_dm_seq, 41, "existing message admitted_seq must never be rewritten");
+            let existing_rm_seq: i64 = conn.query_row(
+                "SELECT admitted_seq FROM room_messages WHERE id = ?1;",
+                [&existing_rm_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(existing_rm_seq, 42, "existing room message admitted_seq must never be rewritten");
+            let c_wm: Option<i64> = conn.query_row(
+                "SELECT last_read_sort_date_ms FROM contacts WHERE id = ?1;",
+                [&contact_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(c_wm, Some(1_700_000_099_999), "MAX watermark merge keeps newer local");
+            let cursor_secs: i64 = conn.query_row(
+                "SELECT last_sync_timestamp_secs FROM local_room_sync_cursors WHERE room_membership_id = ?1;",
+                [&room_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(cursor_secs, 42_000, "MAX cursor merge advances from 10000 to 42000");
+            let blocked_ts: i64 = conn.query_row(
+                "SELECT blocked_at_ms FROM blocked_channel_senders WHERE id = ?1;",
+                [&blocked_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(blocked_ts, 1_700_000_005_321, "MIN blocked_at_ms merge preserves earliest block");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v3_media_blob_integrity_rejections() {
+        let tmp = TempDir::new().unwrap();
+        let cancel = AtomicBool::new(false);
+        let data = b"hello-blob".to_vec();
+        let good_sha = sha256_bytes(&data);
+        let bad_sha = [0xFFu8; 32];
+        let rid = format_uuid_upper(&derive_radio_id(&[0x55u8; 32]));
+        let mid = format_uuid_upper(&derive_message_id(&derive_radio_id(&[0x55u8; 32]), "dk:1"));
+
+        let base = |blobs: Value, msgs: Value| {
+            json!({
+                "appBuild": "1",
+                "appVersion": "2.0.0",
+                "blockedChannelSenders": [],
+                "channels": [],
+                "contacts": [],
+                "devices": [],
+                "discoveredNodes": [],
+                "exportDateMs": 1_750_000_000_000i64,
+                "manifest": {
+                    "blockedChannelSenderCount": 0,
+                    "channelCount": 0,
+                    "contactCount": 0,
+                    "deviceCount": 0,
+                    "discoveredNodeCount": 0,
+                    "mediaBlobCount": blobs.as_array().unwrap().len(),
+                    "messageCount": msgs.as_array().unwrap().len(),
+                    "messageRepeatCount": 0,
+                    "nodeStatusSnapshotCount": 0,
+                    "radioChannelSlotCount": 0,
+                    "radioKeyAliasCount": 0,
+                    "radioWifiEndpointCount": 0,
+                    "reactionCount": 0,
+                    "remoteAdminTargetCount": 0,
+                    "roomMembershipCount": 0,
+                    "roomMessageCount": 0,
+                    "savedTracePathCount": 0,
+                    "textRuleCount": 0,
+                    "userPreferenceCount": 0
+                },
+                "mediaBlobs": blobs,
+                "messageRepeats": [],
+                "messages": msgs,
+                "nodeStatusSnapshots": [],
+                "radioChannelSlots": [],
+                "radioKeyAliases": [],
+                "radioWifiEndpoints": [],
+                "reactions": [],
+                "remoteAdminTargets": [],
+                "roomMemberships": [],
+                "roomMessages": [],
+                "savedTracePaths": [],
+                "textRules": [],
+                "userPreferences": [],
+                "version": 3
+            })
+        };
+
+        let sha_mismatch = base(
+            json!([{
+                "byteLen": data.len(),
+                "createdAtMs": 1000,
+                "data": B64.encode(&data),
+                "mediaKind": "mco_image",
+                "sha256": B64.encode(bad_sha)
+            }]),
+            json!([]),
+        );
+        assert!(matches!(
+            stage_backup_reader_with_limits(
+                Cursor::new(deflate_json(&sha_mismatch)),
+                tmp.path(),
+                &cancel,
+                BackupLimits::default(),
+            ),
+            Err(BackupError::CorruptedManifest)
+        ));
+
+        let len_mismatch = base(
+            json!([{
+                "byteLen": data.len() + 1,
+                "createdAtMs": 1000,
+                "data": B64.encode(&data),
+                "mediaKind": "mco_image",
+                "sha256": B64.encode(good_sha)
+            }]),
+            json!([]),
+        );
+        assert!(matches!(
+            stage_backup_reader_with_limits(
+                Cursor::new(deflate_json(&len_mismatch)),
+                tmp.path(),
+                &cancel,
+                BackupLimits::default(),
+            ),
+            Err(BackupError::CorruptedManifest)
+        ));
+
+        let bad_kind = base(
+            json!([{
+                "byteLen": data.len(),
+                "createdAtMs": 1000,
+                "data": B64.encode(&data),
+                "mediaKind": "png",
+                "sha256": B64.encode(good_sha)
+            }]),
+            json!([]),
+        );
+        assert!(matches!(
+            stage_backup_reader_with_limits(
+                Cursor::new(deflate_json(&bad_kind)),
+                tmp.path(),
+                &cancel,
+                BackupLimits::default(),
+            ),
+            Err(BackupError::InvalidFile)
+        ));
+
+        let msg_with_sha = json!([{
+            "containsSelfMention": false,
+            "createdAtMs": 1000,
+            "deduplicationKey": "dk:1",
+            "direction": 0,
+            "heardRepeats": 0,
+            "id": mid,
+            "maxRetryAttempts": 0,
+            "mediaSha256": B64.encode(good_sha),
+            "mentionSeen": false,
+            "pathLength": 1,
+            "payloadKind": "mcoImage",
+            "radioID": rid,
+            "retryAttempt": 0,
+            "sendCount": 1,
+            "sortDateMs": 1000,
+            "status": "received",
+            "text": "",
+            "textType": 0,
+            "timestamp": 1,
+            "timestampCorrected": false
+        }]);
+        let valid_with_blob = base(
+            json!([{
+                "byteLen": data.len(),
+                "createdAtMs": 1000,
+                "data": B64.encode(&data),
+                "mediaKind": "mco_image",
+                "sha256": B64.encode(good_sha)
+            }]),
+            msg_with_sha.clone(),
+        );
+        assert!(
+            stage_backup_reader_with_limits(
+                Cursor::new(deflate_json(&valid_with_blob)),
+                tmp.path(),
+                &cancel,
+                BackupLimits::default(),
+            )
+            .is_ok(),
+            "positive witness: matching valid blob must stage cleanly"
+        );
+
+        let dangling_ref = base(json!([]), msg_with_sha);
+        assert!(matches!(
+            stage_backup_reader_with_limits(
+                Cursor::new(deflate_json(&dangling_ref)),
+                tmp.path(),
+                &cancel,
+                BackupLimits::default(),
+            ),
+            Err(BackupError::CorruptedManifest)
+        ));
+    }
+
+    #[test]
+    fn v1_v2_canonical_uuid_v5_pre_collapse_slots_alias_restore_and_media_upcast() {
+        let tmp = TempDir::new().unwrap();
+        let cancel = AtomicBool::new(false);
+        let pk_old = [0x61u8; 32];
+        let pk_new = [0x62u8; 32];
+        let dev_old_raw = "11111111-1111-4111-8111-111111111111";
+        let dev_new_raw = "22222222-2222-4222-8222-222222222222";
+        let secret_a = [0xA1u8; 16];
+        let secret_b = [0xB2u8; 16];
+        let room_pk = [0x73u8; 32];
+        let room_raw = "33333333-3333-4333-8333-333333333333";
+
+        let v2_env = json!({
+            "version": 2,
+            "exportDate": 1_750_000_000.0,
+            "appVersion": "1.9.0",
+            "appBuild": "99",
+            "manifest": {
+                "deviceCount": 2,
+                "contactCount": 0,
+                "channelCount": 3,
+                "messageCount": 4,
+                "messageRepeatCount": 0,
+                "reactionCount": 0,
+                "remoteNodeSessionCount": 1,
+                "roomMessageCount": 0,
+                "savedTracePathCount": 0,
+                "blockedChannelSenderCount": 0,
+                "nodeStatusSnapshotCount": 0,
+                "discoveredNodeCount": 0
+            },
+            "devices": [
+                {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "radioID": dev_old_raw,
+                    "publicKey": B64.encode(pk_old),
+                    "nodeName": "OldCopy",
+                    "firmwareVersion": 14,
+                    "firmwareVersionString": "v1.19",
+                    "buildDate": "2025-12-01",
+                    "manufacturerName": "Heltec",
+                    "maxContacts": 100,
+                    "maxChannels": 8,
+                    "frequency": 915000,
+                    "bandwidth": 250000,
+                    "spreadingFactor": 10,
+                    "codingRate": 5,
+                    "txPower": 20,
+                    "maxTxPower": 20,
+                    "latitude": 0.0,
+                    "longitude": 0.0,
+                    "blePin": 0,
+                    "manualAddContacts": false,
+                    "multiAcks": 2,
+                    "telemetryModeBase": 2,
+                    "telemetryModeLoc": 0,
+                    "telemetryModeEnv": 0,
+                    "advertLocationPolicy": 0,
+                    "lastConnected": 100.0,
+                    "lastContactSync": 100,
+                    "isActive": false,
+                    "connectionMethods": []
+                },
+                {
+                    "id": "00000000-0000-4000-8000-000000000002",
+                    "radioID": dev_new_raw,
+                    "publicKey": B64.encode(pk_old),
+                    "nodeName": "WinnerCopy",
+                    "firmwareVersion": 14,
+                    "firmwareVersionString": "v1.19",
+                    "buildDate": "2026-01-01",
+                    "manufacturerName": "Heltec",
+                    "maxContacts": 100,
+                    "maxChannels": 8,
+                    "frequency": 915000,
+                    "bandwidth": 250000,
+                    "spreadingFactor": 10,
+                    "codingRate": 5,
+                    "txPower": 20,
+                    "maxTxPower": 20,
+                    "latitude": 0.0,
+                    "longitude": 0.0,
+                    "blePin": 0,
+                    "manualAddContacts": false,
+                    "multiAcks": 2,
+                    "telemetryModeBase": 2,
+                    "telemetryModeLoc": 0,
+                    "telemetryModeEnv": 0,
+                    "advertLocationPolicy": 0,
+                    "lastConnected": 200.0,
+                    "lastContactSync": 200,
+                    "isActive": true,
+                    "connectionMethods": []
+                }
+            ],
+            "contacts": [],
+            "channels": [
+                {
+                    "id": "44444444-4444-4444-8444-444444444400",
+                    "radioID": dev_old_raw,
+                    "index": 0,
+                    "name": "Public",
+                    "secret": B64.encode([0u8; 16]),
+                    "isEnabled": true,
+                    "unreadCount": 0,
+                    "isPinned": false
+                },
+                {
+                    "id": "44444444-4444-4444-8444-444444444401",
+                    "radioID": dev_old_raw,
+                    "index": 1,
+                    "name": "#alpha",
+                    "secret": B64.encode(secret_a),
+                    "isEnabled": true,
+                    "unreadCount": 1,
+                    "isPinned": false
+                },
+                {
+                    "id": "44444444-4444-4444-8444-444444444402",
+                    "radioID": dev_new_raw,
+                    "index": 1,
+                    "name": "#beta",
+                    "secret": B64.encode(secret_b),
+                    "isEnabled": true,
+                    "unreadCount": 0,
+                    "isPinned": false
+                }
+            ],
+            "messages": [
+                {
+                    "id": "55555555-5555-4555-8555-555555555501",
+                    "radioID": dev_old_raw,
+                    "channelIndex": 1,
+                    "text": "belongs to alpha read",
+                    "timestamp": 1_700_000_100u32,
+                    "createdAt": 1_700_000_100.0,
+                    "sortDate": 1_700_000_100.0,
+                    "direction": 0,
+                    "status": 3,
+                    "textType": 0,
+                    "pathLength": 1,
+                    "isRead": true,
+                    "heardRepeats": 0,
+                    "sendCount": 1,
+                    "retryAttempt": 0,
+                    "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false,
+                    "containsSelfMention": false,
+                    "mentionSeen": false,
+                    "failureSeen": false,
+                    "timestampCorrected": false
+                },
+                {
+                    "id": "55555555-5555-4555-8555-555555555502",
+                    "radioID": dev_old_raw,
+                    "channelIndex": 1,
+                    "text": "belongs to alpha unread",
+                    "timestamp": 1_700_000_110u32,
+                    "createdAt": 1_700_000_110.0,
+                    "sortDate": 1_700_000_110.0,
+                    "direction": 0,
+                    "status": 3,
+                    "textType": 0,
+                    "pathLength": 1,
+                    "isRead": false,
+                    "heardRepeats": 0,
+                    "sendCount": 1,
+                    "retryAttempt": 0,
+                    "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false,
+                    "containsSelfMention": false,
+                    "mentionSeen": false,
+                    "failureSeen": false,
+                    "timestampCorrected": false
+                },
+                {
+                    "id": "55555555-5555-4555-8555-555555555503",
+                    "radioID": dev_old_raw,
+                    "channelIndex": 1,
+                    "text": "outgoing after unread",
+                    "timestamp": 1_700_000_120u32,
+                    "createdAt": 1_700_000_120.0,
+                    "sortDate": 1_700_000_120.0,
+                    "direction": 1,
+                    "status": 1,
+                    "textType": 0,
+                    "pathLength": 255,
+                    "isRead": true,
+                    "heardRepeats": 0,
+                    "sendCount": 1,
+                    "retryAttempt": 0,
+                    "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false,
+                    "containsSelfMention": false,
+                    "mentionSeen": false,
+                    "failureSeen": false,
+                    "timestampCorrected": false
+                },
+                {
+                    "id": "55555555-5555-4555-8555-555555555504",
+                    "radioID": dev_new_raw,
+                    "channelIndex": 1,
+                    "text": "im3:g/5WjAL`NA",
+                    "senderNodeName": "Ada",
+                    "senderTimestamp": 0,
+                    "deduplicationKey": "ch-1-mcoimg-03416461137a018d0042be01",
+                    "timestamp": 1_700_000_130u32,
+                    "createdAt": 1_700_000_130.0,
+                    "sortDate": 1_700_000_130.0,
+                    "direction": 0,
+                    "status": 3,
+                    "textType": 0,
+                    "pathLength": 1,
+                    "isRead": true,
+                    "heardRepeats": 0,
+                    "sendCount": 1,
+                    "retryAttempt": 0,
+                    "maxRetryAttempts": 0,
+                    "linkPreviewFetched": false,
+                    "containsSelfMention": false,
+                    "mentionSeen": false,
+                    "failureSeen": false,
+                    "timestampCorrected": false
+                }
+            ],
+            "messageRepeats": [],
+            "reactions": [],
+            "remoteNodeSessions": [
+                {
+                    "id": room_raw,
+                    "radioID": dev_new_raw,
+                    "publicKey": B64.encode(room_pk),
+                    "name": "DualAdminRoom",
+                    "role": 3,
+                    "latitude": 0.0,
+                    "longitude": 0.0,
+                    "isConnected": false,
+                    "permissionLevel": 2,
+                    "unreadCount": 0,
+                    "neighborCount": 0,
+                    "lastSyncTimestamp": 77777
+                }
+            ],
+            "roomMessages": [],
+            "savedTracePaths": [],
+            "blockedChannelSenders": [],
+            "nodeStatusSnapshots": [],
+            "discoveredNodes": []
+        });
+
+        let fresh =
+            SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("fresh"))).unwrap();
+        let staged = stage_backup_reader_with_limits(
+            Cursor::new(deflate_json(&v2_env)),
+            tmp.path(),
+            &cancel,
+            BackupLimits::default(),
+        )
+        .unwrap();
+        let res = commit_staged_backup(&fresh, staged, 1_750_000_010, None, &cancel).unwrap();
+        let canon_rid = derive_radio_id(&pk_old);
+        let alpha_id = derive_channel_id(&canon_rid, &secret_a);
+        let beta_id = derive_channel_id(&canon_rid, &secret_b);
+        let pub_id = derive_channel_id(&canon_rid, &PUBLIC_CHANNEL_SECRET);
+        let room_id = derive_room_membership_id(&canon_rid, &room_pk);
+        let admin_id = derive_remote_admin_target_id(&canon_rid, &room_pk);
+        assert_eq!(
+            res.channel_slots_affected_by_import.get(&canon_rid),
+            Some(&BTreeSet::from([0u8, 1u8]))
+        );
+
+        fresh.with_read(|conn| {
+            let slot1_ch: Vec<u8> = conn.query_row(
+                "SELECT channel_id FROM radio_channel_slots WHERE radio_id = ?1 AND slot_index = 1;",
+                [&canon_rid[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(slot1_ch, beta_id.to_vec(), "winning device's slot 1 (#beta) binds slot 1");
+            let slot0_ch: Vec<u8> = conn.query_row(
+                "SELECT channel_id FROM radio_channel_slots WHERE radio_id = ?1 AND slot_index = 0;",
+                [&canon_rid[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(slot0_ch, pub_id.to_vec(), "slot 0 Public heals to PUBLIC_CHANNEL_SECRET");
+            let alpha_cnt: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE channel_id = ?1;",
+                [&alpha_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(alpha_cnt, 3, "dev_old slot 1 messages must bind to #alpha pre-collapse");
+            let alpha_unread: i64 = conn.query_row(
+                "SELECT unread_count FROM channels WHERE id = ?1;",
+                [&alpha_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(alpha_unread, 1, "outgoing isRead:true must not mark unread incoming as read");
+            let (beta_cnt, has_media_sha): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COUNT(media_sha256) FROM messages WHERE channel_id = ?1;",
+                [&beta_id[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((beta_cnt, has_media_sha), (1, 1), "inline im3: image upcasts into media_blobs");
+            let blob_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM media_blobs WHERE media_kind = 'mco_image';", [], |r| r.get(0))?;
+            assert_eq!(blob_cnt, 1);
+            let cursor_secs: i64 = conn.query_row(
+                "SELECT last_sync_timestamp_secs FROM local_room_sync_cursors WHERE room_membership_id = ?1;",
+                [&room_id[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(cursor_secs, 77_777, "v1/v2 lastSyncTimestamp must be preserved");
+            let admin_exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE id = ?1);",
+                [&admin_id[..]],
+                |r| r.get(0),
+            )?;
+            assert!(admin_exists, "dual Room+Admin session upcasts to remote_admin_targets UUIDv5");
+            Ok(())
+        })
+        .unwrap();
+
+        let rotated =
+            SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("rotated"))).unwrap();
+        let local_rid = derive_radio_id(&pk_new);
+        rotated.with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (
+                    radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                    manufacturer_name, build_date, max_contacts, max_channels, frequency,
+                    bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power,
+                    latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base,
+                    telemetry_mode_loc, telemetry_mode_env, advert_location_policy
+                 ) VALUES (?1, ?2, 'RotatedLocal', 14, 'v1.19', 'Heltec', '', 100, 8, 915000, 250000, 10, 5, 20, 20, 0.0, 0.0, 0, 2, 2, 0, 0, 0);",
+                params![&local_rid[..], &pk_new[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO local_radio_state (radio_id, pairing_state, ble_pin, last_connected_ms, last_contact_sync_secs)
+                 VALUES (?1, 'paired', 0, 1700000999000, 0);",
+                params![&local_rid[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO radio_key_aliases (public_key, radio_id, recorded_at_ms) VALUES (?1, ?2, 1700000500000);",
+                params![&pk_old[..], &local_rid[..]],
+            )?;
+            Ok(())
+        }).unwrap();
+
+        let staged_alias = stage_backup_reader_with_limits(
+            Cursor::new(deflate_json(&v2_env)),
+            tmp.path(),
+            &cancel,
+            BackupLimits::default(),
+        )
+        .unwrap();
+        commit_staged_backup(&rotated, staged_alias, 1_750_000_020, None, &cancel).unwrap();
+        rotated.with_read(|conn| {
+            let radio_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM radios;", [], |r| r.get(0))?;
+            assert_eq!(radio_cnt, 1, "rotated radio alias reconciles pre-rotation backup into local radio_id");
+            let remapped_room = derive_room_membership_id(&local_rid, &room_pk);
+            let cursor_secs: i64 = conn.query_row(
+                "SELECT last_sync_timestamp_secs FROM local_room_sync_cursors WHERE room_membership_id = ?1;",
+                [&remapped_room[..]],
+                |r| r.get(0),
+            )?;
+            assert_eq!(cursor_secs, 77_777);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

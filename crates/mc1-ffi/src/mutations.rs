@@ -634,8 +634,8 @@ pub(crate) fn execute_pure_store_mutation(
             older_than,
             max_rows,
         } => {
-            let _ = secs_f64_to_ms(older_than, "older_than")?;
-            store.prune_debug_log_entries(max_rows as usize)?;
+            let older_than_ms = secs_f64_to_ms(older_than, "older_than")?;
+            store.prune_debug_log_entries_older_than(older_than_ms, max_rows as usize)?;
             0
         }
         M::ClearDebugLogEntries => {

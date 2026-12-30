@@ -56,8 +56,6 @@ macro_rules! room_membership_join_cols {
         "m.id, m.radio_id, m.public_key, m.name, m.latitude, m.longitude, m.permission_level_raw_value, m.last_connected_ms, m.unread_count, m.notification_level, m.is_pinned, m.last_message_date_ms, m.last_read_sort_date_ms, m.last_read_message_id, m.has_unread_reminder, m.user_updated_at_ms, COALESCE(rsc.last_sync_timestamp_secs, 0)"
     };
 }
-pub(crate) const ROOM_MEMBERSHIP_EXPORT_SELECT_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder, user_updated_at_ms, 0";
-pub(crate) const ROOM_MEMBERSHIP_STAGE_COLS: &str = "id, radio_id, public_key, name, latitude, longitude, permission_level_raw_value, last_connected_ms, unread_count, notification_level, is_pinned, last_message_date_ms";
 
 macro_rules! remote_admin_target_select_cols {
     () => {
@@ -65,7 +63,6 @@ macro_rules! remote_admin_target_select_cols {
     };
 }
 pub(crate) const REMOTE_ADMIN_TARGET_SELECT_COLS: &str = remote_admin_target_select_cols!();
-pub(crate) const REMOTE_ADMIN_TARGET_STAGE_COLS: &str = "id, radio_id, public_key, name, role_raw_value, latitude, longitude, permission_level_raw_value, last_connected_ms";
 
 const ROOM_MEMBERSHIP_FROM: &str = "FROM room_memberships m LEFT JOIN local_room_sync_cursors rsc ON rsc.room_membership_id = m.id";
 
@@ -120,43 +117,6 @@ const REMOTE_ADMIN_TARGET_BY_ID_SQL: &str = concat!(
     remote_admin_target_select_cols!(),
     " FROM remote_admin_targets WHERE id = ?1 LIMIT 1;"
 );
-
-macro_rules! room_membership_stage_params {
-    ($m:expr) => {
-        params![
-            &$m.id[..],
-            &$m.radio_id[..],
-            &$m.public_key,
-            &$m.name,
-            $m.latitude,
-            $m.longitude,
-            $m.permission_level,
-            $m.last_connected_ms,
-            $m.unread_count,
-            $m.notification_level,
-            $m.is_pinned,
-            $m.last_message_date_ms,
-        ]
-    };
-}
-pub(crate) use room_membership_stage_params;
-
-macro_rules! remote_admin_target_stage_params {
-    ($t:expr) => {
-        params![
-            &$t.id[..],
-            &$t.radio_id[..],
-            &$t.public_key,
-            &$t.name,
-            $t.role,
-            $t.latitude,
-            $t.longitude,
-            $t.permission_level,
-            $t.last_connected_ms,
-        ]
-    };
-}
-pub(crate) use remote_admin_target_stage_params;
 
 pub(crate) fn map_room_membership_row(row: &Row<'_>) -> Result<RoomMembershipDto, StorageError> {
     crate::db::row_dto!(row => RoomMembershipDto {
@@ -938,7 +898,7 @@ macro_rules! room_message_select_cols {
         "admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, updated_at_ms"
     };
 }
-pub(crate) const ROOM_MESSAGE_STAGE_COLS: &str = "id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override";
+#[cfg(feature = "apple-swiftdata-migration")]
 pub(crate) const ROOM_MESSAGE_INSERT_COLS: &str = "admitted_seq, id, room_membership_id, author_kind, author_key_prefix, author_name, text, timestamp, created_at_ms, deduplication_key, status, ack_code, round_trip_time, retry_attempt, max_retry_attempts, failure_seen, has_inline_media, searchable_text_override";
 
 const ROOM_MESSAGE_BY_ID_SQL: &str = concat!(
@@ -967,31 +927,6 @@ pub(crate) fn map_room_message_row(row: &Row<'_>) -> Result<RoomMessageDto, Stor
         updated_at_ms: g 17,
     })
 }
-
-macro_rules! room_message_stage_params {
-    ($m:expr, $has_inline_media:expr, $searchable_override:expr) => {
-        params![
-            &$m.id[..],
-            &$m.room_membership_id[..],
-            $m.author.sql_kind(),
-            $m.author.sql_prefix_bytes(),
-            $m.author_name.as_deref(),
-            &$m.text,
-            $m.timestamp,
-            $m.created_at_ms,
-            &$m.deduplication_key,
-            $m.status.as_sql_str(),
-            $m.ack_code,
-            $m.round_trip_time,
-            $m.retry_attempt,
-            $m.max_retry_attempts,
-            $m.failure_seen,
-            $has_inline_media,
-            $searchable_override,
-        ]
-    };
-}
-pub(crate) use room_message_stage_params;
 
 pub(crate) fn canonical_remote_room_dedup_key(
     room_membership_id: &UuidBytes,

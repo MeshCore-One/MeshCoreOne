@@ -23,8 +23,6 @@ use meshcore::{ContactFlags, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(crate) const CONTACT_STAGE_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, rf_last_modified_secs, last_heard_timestamp, nickname, is_blocked, is_muted, is_pinned, last_message_date_ms, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version";
-
 const CONTACT_SELECT_COLS_WITH_RADIO: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.rf_last_modified_secs, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, r.public_key";
 
 const CONTACT_SELECT_COLS_JOIN: &str = "c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.rf_last_modified_secs, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, r.public_key, (a.public_key IS NOT NULL), a.image_sha256, a.updated_at_ms";

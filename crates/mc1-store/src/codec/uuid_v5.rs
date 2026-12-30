@@ -204,6 +204,24 @@ pub fn derive_radio_id_or_legacy_fallback(
     }
 }
 
+pub fn derive_legacy_keyless_placeholder_public_key(canonical_radio_id: &UuidBytes) -> [u8; 32] {
+    let mut pk = [0u8; 32];
+    pk[..16].copy_from_slice(canonical_radio_id);
+    pk[16..].copy_from_slice(&uuid_v5(&NS_LEGACY_KEYLESS_RADIO, canonical_radio_id));
+    pk
+}
+
+pub fn normalize_migrated_radio_public_key(
+    public_key: &[u8],
+    canonical_radio_id: &UuidBytes,
+) -> Vec<u8> {
+    if public_key.len() == 32 && public_key.iter().any(|&b| b != 0) {
+        public_key.to_vec()
+    } else {
+        derive_legacy_keyless_placeholder_public_key(canonical_radio_id).to_vec()
+    }
+}
+
 pub fn derive_contact_id(radio_id: &UuidBytes, contact_public_key: &[u8]) -> UuidBytes {
     uuid_v5_parts(&NS_CONTACT, &[radio_id, contact_public_key])
 }

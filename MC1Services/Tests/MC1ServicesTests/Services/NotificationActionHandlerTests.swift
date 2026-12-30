@@ -91,19 +91,23 @@ struct NotificationActionHandlerTests {
   @Test
   @MainActor
   func `handleMarkAsRead clears DM unreads, mentions, and conversation notifications even without matching message`() async throws {
-    let radioID = UUID()
-    let contactID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let contactPK = Data(repeating: 0x22, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: contactPK)
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
       contacts: [
         .init(
-          id: contactID,
-          radioID: radioID,
+          id: UUID(),
+          radioID: rawRadioID,
+          publicKey: contactPK,
           unreadCount: 3,
           unreadMentionCount: 2
         )
@@ -142,20 +146,24 @@ struct NotificationActionHandlerTests {
   @Test
   @MainActor
   func `handleChannelMarkAsRead clears channel unreads, mentions, and conversation notifications by channelID`() async throws {
-    let radioID = UUID()
-    let channelID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let chSecret = Data(repeating: 0x33, count: 16)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let channelID = try TestRustSeed.canonicalChannelID(radioID: radioID, slotIndex: 2, name: "Channel", secret: chSecret)
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
       channels: [
         .init(
-          id: channelID,
-          radioID: radioID,
+          id: UUID(),
+          radioID: rawRadioID,
           index: 2,
+          secret: chSecret,
           unreadCount: 4,
           unreadMentionCount: 2
         )
@@ -192,20 +200,24 @@ struct NotificationActionHandlerTests {
   @Test
   @MainActor
   func `handleChannelMarkAsRead resolves pre-upgrade legacySlotIndex fallback via fetchChannel(radioID:index:)`() async throws {
-    let radioID = UUID()
-    let channelID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let chSecret = Data(repeating: 0x33, count: 16)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let channelID = try TestRustSeed.canonicalChannelID(radioID: radioID, slotIndex: 2, name: "Channel", secret: chSecret)
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
       channels: [
         .init(
-          id: channelID,
-          radioID: radioID,
+          id: UUID(),
+          radioID: rawRadioID,
           index: 2,
+          secret: chSecret,
           unreadCount: 3,
           unreadMentionCount: 1
         )
@@ -310,20 +322,23 @@ struct NotificationActionHandlerTests {
   @Test
   @MainActor
   func `handleRoomMarkAsRead resets room unread count directly and clears room notifications`() async throws {
-    let radioID = UUID()
-    let roomID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let roomPK = Data(repeating: 0xAA, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let roomID = TestRustSeed.canonicalRoomID(radioID: radioID, publicKey: roomPK)
     let recorder = ActionSystemRecorder()
     let notificationService = NotificationService(
       notificationDefaults: .standard,
       systemOperations: recorder.operations
     )
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
       remoteNodeSessions: [
         .init(
-          id: roomID,
-          radioID: radioID,
-          publicKey: Data(repeating: 0xAA, count: 32),
+          id: UUID(),
+          radioID: rawRadioID,
+          publicKey: roomPK,
           name: "Room",
           role: .roomServer,
           unreadCount: 5

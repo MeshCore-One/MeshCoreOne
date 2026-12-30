@@ -1,6 +1,7 @@
 use crate::backup::dto::{
-    BackupManifest, BluetoothAddress, BroadcastDeliveryStatus, ChannelDto, ChannelKind, DeviceDto,
-    DmDeliveryStatus, FloodScope, LppSensorType, MessageDto, MessagePayloadKind, MessageStatus,
+    BackupManifest, BlockedChannelSenderDto, BluetoothAddress, BroadcastDeliveryStatus, ChannelDto,
+    ChannelKind, ContactDto, DeviceDto, DiscoveredNodeDto, DmDeliveryStatus, FloodScope,
+    LppSensorType, MessageDto, MessagePayloadKind, MessageRepeatDto, MessageStatus,
     NOTIFICATION_LEVEL_ALL, NeighborSnapshotEntryDto, NodeStatusSnapshotDto, PairingState,
     RadioEndpoint, ReactionDto, ReactionStatus, RemoteAdminTargetDto, RoomMembershipDto,
     RoomMessageDto, RoomMessageStatus, RoomPostAuthor, SavedTracePathDto, SnapshotSampleKind,
@@ -12,6 +13,11 @@ use crate::backup::preferences::{
 };
 use crate::backup::serde_codecs::{
     base64_bytes, finite_ts, opt_finite_ts, opt_uuid_str, secs_f64_to_ms_clamped, uuid_str,
+};
+use crate::backup::wire_v3::{
+    WireBlockedChannelSenderV3, WireChannelV3, WireContactV3, WireDeviceV3, WireDiscoveredNodeV3,
+    WireManifestV3, WireMessageRepeatV3, WireMessageV3, WireNodeStatusSnapshotV3, WireReactionV3,
+    WireRoomMessageV3, WireSavedTracePathV3,
 };
 use crate::codec::uuid_v4::UuidBytes;
 use crate::store::diagnostics::telemetry_battery_millivolts;
@@ -227,15 +233,21 @@ pub(crate) enum StagedManifestWire {
         manifest: BackupManifest,
         remote_node_session_count: u64,
     },
-    V3(BackupManifest),
+    V3(WireManifestV3),
 }
 
 impl<'de> Deserialize<'de> for StagedManifestWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(d)?;
         let has_v1_v2 = map.contains_key("remoteNodeSessionCount");
-        let has_v3 =
-            map.contains_key("roomMembershipCount") || map.contains_key("remoteAdminTargetCount");
+        let has_v3 = map.contains_key("roomMembershipCount")
+            || map.contains_key("remoteAdminTargetCount")
+            || map.contains_key("mediaBlobCount")
+            || map.contains_key("radioChannelSlotCount")
+            || map.contains_key("radioKeyAliasCount")
+            || map.contains_key("radioWifiEndpointCount")
+            || map.contains_key("textRuleCount")
+            || map.contains_key("userPreferenceCount");
         if has_v1_v2 && has_v3 {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 manifest fields in backup",
@@ -263,7 +275,7 @@ impl<'de> Deserialize<'de> for StagedManifestWire {
                 remote_node_session_count: wire.remote_node_session_count,
             })
         } else {
-            let manifest: BackupManifest =
+            let manifest: WireManifestV3 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
             Ok(Self::V3(manifest))
         }
@@ -355,7 +367,7 @@ impl WireRemoteNodeSessionV1V2 {
                 last_message_date_ms,
                 last_read_message_id: None,
                 last_read_sort_date_ms: None,
-                last_sync_timestamp: 0,
+                last_sync_timestamp: self.last_sync_timestamp,
                 latitude: self.latitude,
                 longitude: self.longitude,
                 name: self.name.clone(),
@@ -426,8 +438,17 @@ impl<'de> Deserialize<'de> for StagedDeviceWire {
         let map = Map::<String, Value>::deserialize(d)?;
         let has_legacy = map.contains_key("id")
             || map.contains_key("isActive")
-            || map.contains_key("connectionMethods");
-        let has_v3 = map.contains_key("endpoints") || map.contains_key("pairingState");
+            || map.contains_key("connectionMethods")
+            || map.contains_key("lastConnected")
+            || map.contains_key("lastContactSync")
+            || map.contains_key("blePin")
+            || map.contains_key("frequency")
+            || map.contains_key("endpoints")
+            || map.contains_key("pairingState");
+        let has_v3 = map.contains_key("lastConnectedMs")
+            || map.contains_key("lastContactSyncSecs")
+            || map.contains_key("configUpdatedAtMs")
+            || map.contains_key("userUpdatedAtMs");
         if has_legacy && has_v3 {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 device fields in backup",
@@ -438,9 +459,46 @@ impl<'de> Deserialize<'de> for StagedDeviceWire {
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
             Ok(Self::V1V2(wire.into_domain()))
         } else {
-            let dto: DeviceDto =
+            let wire: WireDeviceV3 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-            Ok(Self::V3(dto))
+            Ok(Self::V3(wire.into_domain()))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StagedContactWire {
+    V1V2(ContactDto),
+    V3(WireContactV3),
+}
+
+impl<'de> Deserialize<'de> for StagedContactWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_legacy = map.contains_key("lastModified")
+            || map.contains_key("lastMessageDate")
+            || map.contains_key("isFavorite");
+        let has_v3 = map.contains_key("rfLastModifiedSecs")
+            || map.contains_key("lastMessageDateMs")
+            || map.contains_key("lastReadSortDateMs")
+            || map.contains_key("lastReadMessageID")
+            || map.contains_key("hasUnreadReminder")
+            || map.contains_key("textRulesOverride")
+            || map.contains_key("userUpdatedAtMs")
+            || map.contains_key("avatarUpdatedAtMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 contact fields in backup",
+            ));
+        }
+        if has_v3 {
+            let wire: WireContactV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V3(wire))
+        } else {
+            let dto: ContactDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V1V2(dto))
         }
     }
 }
@@ -536,21 +594,31 @@ impl WireChannelV1V2 {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StagedChannelWire {
-    pub(crate) dto: ChannelDto,
-    pub(crate) is_enabled: bool,
-    pub(crate) legacy_channel_index: Option<u8>,
-    pub(crate) saw_v1_v2: bool,
+pub(crate) enum StagedChannelWire {
+    V1V2 {
+        dto: ChannelDto,
+        is_enabled: bool,
+        legacy_channel_index: u8,
+    },
+    V3(WireChannelV3),
 }
 
 impl<'de> Deserialize<'de> for StagedChannelWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(d)?;
         let saw_v1_v2 = map.contains_key("index")
+            || map.contains_key("isEnabled")
             || map.contains_key("isFavorite")
             || map.contains_key("floodScopeModeRawValue")
-            || map.contains_key("regionScope");
-        let saw_v3 = map.contains_key("floodScope");
+            || map.contains_key("regionScope")
+            || map.contains_key("lastMessageDate");
+        let saw_v3 = map.contains_key("floodScope")
+            || map.contains_key("lastMessageDateMs")
+            || map.contains_key("lastReadSortDateMs")
+            || map.contains_key("lastReadMessageID")
+            || map.contains_key("hasUnreadReminder")
+            || map.contains_key("textRulesOverride")
+            || map.contains_key("userUpdatedAtMs");
         if saw_v1_v2 && saw_v3 {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 fields in backup channel",
@@ -561,39 +629,30 @@ impl<'de> Deserialize<'de> for StagedChannelWire {
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
             let is_enabled = wire.is_enabled;
             let (dto, idx) = wire.into_domain::<D::Error>()?;
-            Ok(Self {
+            Ok(Self::V1V2 {
                 dto,
                 is_enabled,
-                legacy_channel_index: Some(idx),
-                saw_v1_v2: true,
+                legacy_channel_index: idx,
             })
         } else {
-            let is_enabled = map
-                .get("isEnabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let dto: ChannelDto =
+            let wire: WireChannelV3 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-            Ok(Self {
-                dto,
-                is_enabled,
-                legacy_channel_index: None,
-                saw_v1_v2: false,
-            })
+            Ok(Self::V3(wire))
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StagedMessageWire {
-    pub(crate) dto: MessageDto,
-    pub(crate) legacy_channel_index: Option<u8>,
-    pub(crate) legacy_is_read: Option<bool>,
-    pub(crate) reaction_target_message_id: Option<UuidBytes>,
-    pub(crate) reaction_sender_name: Option<String>,
-    pub(crate) saw_v1_v2: bool,
-    pub(crate) saw_v3_message: bool,
-    pub(crate) saw_explicit_has_wire_send_time: bool,
+pub(crate) enum StagedMessageWire {
+    V1V2 {
+        dto: MessageDto,
+        legacy_channel_index: Option<u8>,
+        legacy_is_read: Option<bool>,
+        reaction_target_message_id: Option<UuidBytes>,
+        reaction_sender_name: Option<String>,
+        saw_explicit_has_wire_send_time: bool,
+    },
+    V3(WireMessageV3),
 }
 
 #[derive(Deserialize)]
@@ -602,16 +661,37 @@ struct OptUuidField(#[serde(with = "opt_uuid_str")] Option<UuidBytes>);
 impl<'de> Deserialize<'de> for StagedMessageWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut map = Map::<String, Value>::deserialize(d)?;
+        let has_legacy = map.contains_key("createdAt")
+            || map.contains_key("sortDate")
+            || map.contains_key("channelIndex")
+            || map.contains_key("isRead")
+            || map.contains_key("reactionTargetMessageID")
+            || map.contains_key("reactionSenderName")
+            || map.contains_key("mediaBlob")
+            || map.contains_key("linkPreviewFetched")
+            || matches!(map.get("status"), Some(Value::Number(_)));
+        let has_v3 = map.contains_key("createdAtMs")
+            || map.contains_key("sortDateMs")
+            || map.contains_key("mediaSha256")
+            || map.contains_key("updatedAtMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 fields in backup message",
+            ));
+        }
+        if has_v3 {
+            let wire: WireMessageV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            return Ok(Self::V3(wire));
+        }
         let has_legacy_ch = map.contains_key("channelIndex");
         let has_v3_ch = map.contains_key("channelID");
-        let saw_explicit_has_wire_send_time = map.contains_key("hasWireSendTime");
-        let has_legacy_reaction_target = map.contains_key("reactionTargetMessageID");
-        let has_legacy_reaction_sender = map.contains_key("reactionSenderName");
         if has_legacy_ch && has_v3_ch {
             return Err(D::Error::custom(
                 "mixed v1/v2 channelIndex and v3 channelID in backup message",
             ));
         }
+        let saw_explicit_has_wire_send_time = map.contains_key("hasWireSendTime");
         let legacy_channel_index = if let Some(raw_idx) = map.remove("channelIndex") {
             serde_json::from_value::<Option<u8>>(raw_idx).map_err(D::Error::custom)?
         } else {
@@ -642,53 +722,68 @@ impl<'de> Deserialize<'de> for StagedMessageWire {
         };
         let has_channel_scope =
             map.get("channelID").is_some_and(|v| !v.is_null()) || legacy_channel_index.is_some();
-        let (saw_legacy_status, saw_v3_status) = match map.get("status") {
-            Some(Value::Number(num)) => {
-                let raw_status = num
-                    .as_i64()
-                    .ok_or_else(|| D::Error::custom("invalid MessageStatus"))?;
-                let direction = map
-                    .get("direction")
-                    .and_then(Value::as_i64)
-                    .ok_or_else(|| D::Error::custom("invalid MessageDirection"))?;
-                let upcast =
-                    MessageStatus::from_legacy_i64(direction, has_channel_scope, raw_status)
-                        .ok_or_else(|| D::Error::custom("invalid MessageStatus"))?;
-                map.insert(
-                    "status".to_owned(),
-                    serde_json::to_value(upcast).map_err(D::Error::custom)?,
-                );
-                (true, false)
-            }
-            Some(_) => (false, true),
-            None => (false, false),
-        };
+        if let Some(Value::Number(num)) = map.get("status") {
+            let raw_status = num
+                .as_i64()
+                .ok_or_else(|| D::Error::custom("invalid MessageStatus"))?;
+            let direction = map
+                .get("direction")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| D::Error::custom("invalid MessageDirection"))?;
+            let upcast = MessageStatus::from_legacy_i64(direction, has_channel_scope, raw_status)
+                .ok_or_else(|| D::Error::custom("invalid MessageStatus"))?;
+            map.insert(
+                "status".to_owned(),
+                serde_json::to_value(upcast).map_err(D::Error::custom)?,
+            );
+        }
         let mut dto =
             deserialize_message_dto_with_scope(Value::Object(map), legacy_channel_index.is_some())
                 .map_err(D::Error::custom)?;
         dto.deduplication_key = legacy_deduplication_key;
-        Ok(Self {
+        Ok(Self::V1V2 {
             dto,
             legacy_channel_index,
             legacy_is_read,
             reaction_target_message_id,
             reaction_sender_name,
-            saw_v1_v2: has_legacy_ch
-                || legacy_is_read.is_some()
-                || saw_legacy_status
-                || has_legacy_reaction_target
-                || has_legacy_reaction_sender,
-            saw_v3_message: has_v3_ch || saw_v3_status,
             saw_explicit_has_wire_send_time,
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StagedRoomMessageWire {
-    pub(crate) dto: RoomMessageDto,
-    pub(crate) saw_v1_v2: bool,
-    pub(crate) saw_v3: bool,
+pub(crate) enum StagedMessageRepeatWire {
+    V1V2(MessageRepeatDto),
+    V3(WireMessageRepeatV3),
+}
+
+impl<'de> Deserialize<'de> for StagedMessageRepeatWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_legacy = map.contains_key("receivedAt");
+        let has_v3 = map.contains_key("receivedAtMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 messageRepeat fields in backup",
+            ));
+        }
+        if has_v3 {
+            let wire: WireMessageRepeatV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V3(wire))
+        } else {
+            let dto: MessageRepeatDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V1V2(dto))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StagedRoomMessageWire {
+    V1V2(RoomMessageDto),
+    V3(WireRoomMessageV3),
 }
 
 #[derive(Deserialize)]
@@ -714,63 +809,61 @@ pub fn upcast_legacy_room_post_author(is_from_self: bool, raw_prefix: &[u8]) -> 
 impl<'de> Deserialize<'de> for StagedRoomMessageWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut map = Map::<String, Value>::deserialize(d)?;
-        let has_legacy = map.contains_key("statusRawValue")
+        let has_legacy = map.contains_key("createdAt")
+            || map.contains_key("statusRawValue")
             || map.contains_key("sessionID")
             || map.contains_key("isFromSelf")
             || map.contains_key("authorKeyPrefix");
-        let has_v3 = map.contains_key("status")
+        let has_v3 = map.contains_key("createdAtMs")
+            || map.contains_key("status")
             || map.contains_key("roomMembershipID")
-            || map.contains_key("author");
+            || map.contains_key("author")
+            || map.contains_key("updatedAtMs");
         if has_legacy && has_v3 {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 room message fields in backup",
             ));
         }
-        let (saw_v1_v2, saw_v3) = if has_legacy {
-            let session_id_val = map
-                .remove("sessionID")
-                .ok_or_else(|| D::Error::custom("missing sessionID in legacy room message"))?;
-            map.insert("roomMembershipID".to_owned(), session_id_val);
-            let is_from_self = map
-                .remove("isFromSelf")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(|| D::Error::custom("missing or invalid isFromSelf"))?;
-            let raw_prefix_val = map.remove("authorKeyPrefix").ok_or_else(|| {
-                D::Error::custom("missing authorKeyPrefix in legacy room message")
-            })?;
-            let raw_prefix = serde_json::from_value::<Base64BytesField>(raw_prefix_val)
-                .map_err(D::Error::custom)?
-                .0;
-            let raw_status_val = map
-                .remove("statusRawValue")
-                .ok_or_else(|| D::Error::custom("missing statusRawValue in legacy room message"))?;
-            let raw_status: i64 =
-                serde_json::from_value(raw_status_val).map_err(D::Error::custom)?;
-            let upcast_status = RoomMessageStatus::from_legacy_i64(is_from_self, raw_status)
-                .ok_or_else(|| D::Error::custom("invalid RoomMessageStatus"))?;
-            map.insert(
-                "status".to_owned(),
-                serde_json::to_value(upcast_status).map_err(D::Error::custom)?,
-            );
-            let author = upcast_legacy_room_post_author(is_from_self, &raw_prefix);
-            if author.is_self() {
-                map.remove("authorName");
-            }
-            map.insert(
-                "author".to_owned(),
-                serde_json::to_value(author).map_err(D::Error::custom)?,
-            );
-            (true, false)
-        } else {
-            (false, has_v3)
-        };
+        if has_v3 {
+            let wire: WireRoomMessageV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            return Ok(Self::V3(wire));
+        }
+        let session_id_val = map
+            .remove("sessionID")
+            .ok_or_else(|| D::Error::custom("missing sessionID in legacy room message"))?;
+        map.insert("roomMembershipID".to_owned(), session_id_val);
+        let is_from_self = map
+            .remove("isFromSelf")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| D::Error::custom("missing or invalid isFromSelf"))?;
+        let raw_prefix_val = map
+            .remove("authorKeyPrefix")
+            .ok_or_else(|| D::Error::custom("missing authorKeyPrefix in legacy room message"))?;
+        let raw_prefix = serde_json::from_value::<Base64BytesField>(raw_prefix_val)
+            .map_err(D::Error::custom)?
+            .0;
+        let raw_status_val = map
+            .remove("statusRawValue")
+            .ok_or_else(|| D::Error::custom("missing statusRawValue in legacy room message"))?;
+        let raw_status: i64 = serde_json::from_value(raw_status_val).map_err(D::Error::custom)?;
+        let upcast_status = RoomMessageStatus::from_legacy_i64(is_from_self, raw_status)
+            .ok_or_else(|| D::Error::custom("invalid RoomMessageStatus"))?;
+        map.insert(
+            "status".to_owned(),
+            serde_json::to_value(upcast_status).map_err(D::Error::custom)?,
+        );
+        let author = upcast_legacy_room_post_author(is_from_self, &raw_prefix);
+        if author.is_self() {
+            map.remove("authorName");
+        }
+        map.insert(
+            "author".to_owned(),
+            serde_json::to_value(author).map_err(D::Error::custom)?,
+        );
         let dto: RoomMessageDto =
             serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-        Ok(Self {
-            dto,
-            saw_v1_v2,
-            saw_v3,
-        })
+        Ok(Self::V1V2(dto))
     }
 }
 
@@ -906,16 +999,29 @@ pub(crate) fn map_legacy_carrier_status(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StagedReactionWire {
-    pub(crate) dto: ReactionDto,
-    pub(crate) legacy_channel_index: Option<u8>,
-    pub(crate) saw_v1_v2: bool,
+pub(crate) enum StagedReactionWire {
+    V1V2 {
+        dto: ReactionDto,
+        legacy_channel_index: Option<u8>,
+    },
+    V3(WireReactionV3),
 }
 
 impl<'de> Deserialize<'de> for StagedReactionWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut map = Map::<String, Value>::deserialize(d)?;
-        let has_legacy = map.contains_key("channelIndex");
+        let has_legacy = map.contains_key("channelIndex") || map.contains_key("receivedAt");
+        let has_v3 = map.contains_key("receivedAtMs") || map.contains_key("updatedAtMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 reaction fields in backup",
+            ));
+        }
+        if has_v3 {
+            let wire: WireReactionV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            return Ok(Self::V3(wire));
+        }
         let legacy_channel_index = if let Some(raw_idx) = map.remove("channelIndex") {
             serde_json::from_value::<Option<u8>>(raw_idx).map_err(D::Error::custom)?
         } else {
@@ -923,10 +1029,9 @@ impl<'de> Deserialize<'de> for StagedReactionWire {
         };
         let dto: ReactionDto =
             serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
-        Ok(Self {
+        Ok(Self::V1V2 {
             dto,
             legacy_channel_index,
-            saw_v1_v2: has_legacy,
         })
     }
 }
@@ -1227,6 +1332,8 @@ impl<'de> Deserialize<'de> for StagedNodeStatusSnapshotWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(d)?;
         let has_sample_kind = map.contains_key("sampleKind");
+        let has_ts_ms = map.contains_key("timestampMs");
+        let has_ts_sec = map.contains_key("timestamp");
         let (saw_legacy_tel_key, saw_v3_tel_key) = match map.get("telemetryEntries") {
             Some(Value::Array(items)) => (
                 items
@@ -1240,14 +1347,45 @@ impl<'de> Deserialize<'de> for StagedNodeStatusSnapshotWire {
             ),
             _ => (false, false),
         };
-        if (has_sample_kind && saw_legacy_tel_key) || (!has_sample_kind && saw_v3_tel_key) {
+        let has_v3 = has_sample_kind || has_ts_ms || saw_v3_tel_key;
+        let has_legacy = has_ts_sec || saw_legacy_tel_key;
+        if has_v3 && has_legacy {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 fields in backup node status snapshot",
             ));
         }
-        if has_sample_kind {
-            let mut dto: NodeStatusSnapshotDto =
+        if has_v3 {
+            let wire: WireNodeStatusSnapshotV3 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            let mut dto = NodeStatusSnapshotDto {
+                altitude: wire.altitude,
+                battery_millivolts: wire.battery_millivolts,
+                direct_duplicates: wire.direct_duplicates,
+                flood_duplicates: wire.flood_duplicates,
+                id: wire.id,
+                last_rssi: wire.last_rssi,
+                last_snr: wire.last_snr,
+                latitude: wire.latitude,
+                longitude: wire.longitude,
+                neighbor_snapshots: wire.neighbor_snapshots,
+                node_public_key: wire.node_public_key,
+                noise_floor: wire.noise_floor,
+                packets_received: wire.packets_received,
+                packets_sent: wire.packets_sent,
+                post_push_count: wire.post_push_count,
+                posted_count: wire.posted_count,
+                receive_errors: wire.receive_errors,
+                received_direct: wire.received_direct,
+                received_flood: wire.received_flood,
+                rx_airtime_seconds: wire.rx_airtime_seconds,
+                sample_kind: wire.sample_kind,
+                self_radio_id: wire.self_radio_id,
+                sent_direct: wire.sent_direct,
+                sent_flood: wire.sent_flood,
+                telemetry_entries: wire.telemetry_entries,
+                timestamp_ms: wire.timestamp_ms,
+                uptime_seconds: wire.uptime_seconds,
+            };
             if dto.sample_kind == SnapshotSampleKind::Telemetry && dto.battery_millivolts.is_none()
             {
                 dto.battery_millivolts =
@@ -1314,8 +1452,11 @@ pub(crate) struct StagedSavedTracePathWire {
 impl<'de> Deserialize<'de> for StagedSavedTracePathWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(d)?;
-        let saw_v1_v2 = map.contains_key("hashSize");
-        let saw_v3 = map.contains_key("hashWidth") || map.contains_key("isAutoReturn");
+        let saw_v1_v2 = map.contains_key("hashSize") || map.contains_key("createdDate");
+        let saw_v3 = map.contains_key("hashWidth")
+            || map.contains_key("isAutoReturn")
+            || map.contains_key("createdAtMs")
+            || map.contains_key("updatedAtMs");
         if saw_v1_v2 && saw_v3 {
             return Err(D::Error::custom(
                 "mixed v1/v2 and v3 fields in backup savedTracePath",
@@ -1330,13 +1471,91 @@ impl<'de> Deserialize<'de> for StagedSavedTracePathWire {
                 saw_v3: false,
             })
         } else {
-            let dto: SavedTracePathDto =
+            let wire: WireSavedTracePathV3 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            let dto = SavedTracePathDto {
+                created_at_ms: wire.created_at_ms,
+                hash_width: wire.hash_width,
+                id: wire.id,
+                is_auto_return: wire.is_auto_return,
+                name: wire.name,
+                path_bytes: wire.path_bytes,
+                radio_id: wire.radio_id,
+                runs: wire
+                    .runs
+                    .into_iter()
+                    .map(|r| TracePathRunDto {
+                        run_at_ms: r.run_at_ms,
+                        end_snr: r.end_snr,
+                        hops_snr: r.hops_snr,
+                        id: r.id,
+                        round_trip_ms: r.round_trip_ms,
+                        success: r.success,
+                    })
+                    .collect(),
+                updated_at_ms: wire.updated_at_ms,
+            };
             Ok(Self {
                 dto,
                 saw_v1_v2: false,
                 saw_v3: true,
             })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StagedBlockedChannelSenderWire {
+    V1V2(BlockedChannelSenderDto),
+    V3(WireBlockedChannelSenderV3),
+}
+
+impl<'de> Deserialize<'de> for StagedBlockedChannelSenderWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_legacy = map.contains_key("dateBlocked");
+        let has_v3 = map.contains_key("blockedAtMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 blockedChannelSender fields in backup",
+            ));
+        }
+        if has_v3 {
+            let wire: WireBlockedChannelSenderV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V3(wire))
+        } else {
+            let dto: BlockedChannelSenderDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V1V2(dto))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StagedDiscoveredNodeWire {
+    V1V2(DiscoveredNodeDto),
+    V3(WireDiscoveredNodeV3),
+}
+
+impl<'de> Deserialize<'de> for StagedDiscoveredNodeWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let has_legacy = map.contains_key("lastHeard");
+        let has_v3 = map.contains_key("lastHeardMs");
+        if has_legacy && has_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 discoveredNode fields in backup",
+            ));
+        }
+        if has_v3 {
+            let wire: WireDiscoveredNodeV3 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V3(wire))
+        } else {
+            let dto: DiscoveredNodeDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self::V1V2(dto))
         }
     }
 }

@@ -128,6 +128,7 @@ pub const WITHOUT_ROWID_TABLES: &[&str] = &[
 macro_rules! staging_devices_cols_ddl {
     () => {
         r#"    radio_id BLOB NOT NULL,
+    raw_radio_id BLOB NOT NULL,
     public_key BLOB NOT NULL,
     node_name TEXT NOT NULL,
     firmware_version INTEGER NOT NULL,
@@ -167,7 +168,9 @@ macro_rules! staging_devices_cols_ddl {
     applied_radio_preset_id TEXT,
     custom_ocv_array_string TEXT,
     endpoints_json TEXT NOT NULL DEFAULT '[]',
-    known_regions_json TEXT NOT NULL DEFAULT '[]'"#
+    known_regions_json TEXT NOT NULL DEFAULT '[]',
+    config_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    user_updated_at_ms INTEGER NOT NULL DEFAULT 0"#
     };
 }
 
@@ -204,7 +207,7 @@ macro_rules! contacts_cols_ddl {
 
 macro_rules! staging_contacts_cols_ddl {
     () => {
-        r#"    id BLOB PRIMARY KEY NOT NULL,
+        r#"    id BLOB NOT NULL,
     radio_id BLOB NOT NULL,
     public_key BLOB NOT NULL,
     name TEXT NOT NULL,
@@ -229,7 +232,13 @@ macro_rules! staging_contacts_cols_ddl {
     custom_ocv_array_string TEXT,
     is_my_node INTEGER NOT NULL DEFAULT 0,
     my_node_firmware_version TEXT,
-    avatar_image_data BLOB"#
+    text_rules_override TEXT CHECK (text_rules_override IS NULL OR text_rules_override IN ('on', 'off')),
+    user_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    last_read_sort_date_ms INTEGER,
+    last_read_message_id BLOB,
+    has_unread_reminder INTEGER NOT NULL DEFAULT 0,
+    avatar_image_data BLOB,
+    avatar_updated_at_ms INTEGER"#
     };
 }
 
@@ -242,7 +251,7 @@ macro_rules! channels_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    radio_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n",
             channels_cols_ddl!(@tail)
         )
     };
@@ -315,7 +324,7 @@ macro_rules! messages_cols_ddl {
 
 macro_rules! staging_messages_cols_ddl {
     () => {
-        r#"    id BLOB PRIMARY KEY NOT NULL,
+        r#"    id BLOB NOT NULL,
     radio_id BLOB NOT NULL,
     contact_id BLOB,
     channel_id BLOB,
@@ -353,10 +362,11 @@ macro_rules! staging_messages_cols_ddl {
     region_scope_matches_json TEXT NOT NULL DEFAULT '[]',
     transport_raw_value INTEGER NOT NULL DEFAULT 0,
     payload_kind TEXT NOT NULL DEFAULT 'text' CHECK (payload_kind IN ('text', 'mco_image', 'mesh_seq')),
-    media_blob BLOB,
+    media_sha256 BLOB,
     has_wire_send_time INTEGER NOT NULL DEFAULT 0,
     has_inline_media INTEGER NOT NULL DEFAULT 0,
     searchable_text_override TEXT,
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
     reaction_target_message_id BLOB,
     reaction_sender_name TEXT"#
     };
@@ -371,7 +381,7 @@ macro_rules! message_repeats_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    message_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    message_id BLOB NOT NULL,\n",
             message_repeats_cols_ddl!(@tail)
         )
     };
@@ -396,7 +406,7 @@ macro_rules! reactions_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    message_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    message_id BLOB NOT NULL,\n",
             reactions_cols_ddl!(@mid),
             "    radio_id BLOB NOT NULL,\n",
             reactions_cols_ddl!(@tail)
@@ -421,7 +431,7 @@ macro_rules! room_memberships_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
             room_memberships_cols_ddl!(@tail)
         )
     };
@@ -449,7 +459,7 @@ macro_rules! remote_admin_targets_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
             remote_admin_targets_cols_ddl!(@tail)
         )
     };
@@ -473,7 +483,7 @@ macro_rules! room_messages_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    room_membership_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    room_membership_id BLOB NOT NULL,\n",
             room_messages_cols_ddl!(@tail)
         )
     };
@@ -506,7 +516,7 @@ macro_rules! saved_trace_paths_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    radio_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n",
             saved_trace_paths_cols_ddl!(@tail)
         )
     };
@@ -529,7 +539,7 @@ macro_rules! trace_path_runs_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    saved_path_id BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    saved_path_id BLOB NOT NULL,\n",
             trace_path_runs_cols_ddl!(@tail)
         )
     };
@@ -547,7 +557,7 @@ macro_rules! blocked_channel_senders_cols_ddl {
         "    id BLOB PRIMARY KEY NOT NULL CHECK (LENGTH(id) = 16),\n    name TEXT NOT NULL,\n    radio_id BLOB NOT NULL CHECK (LENGTH(radio_id) = 16),\n    blocked_at_ms INTEGER NOT NULL"
     };
     (staging) => {
-        "    id BLOB PRIMARY KEY NOT NULL,\n    name TEXT NOT NULL,\n    radio_id BLOB NOT NULL,\n    blocked_at_ms INTEGER NOT NULL"
+        "    id BLOB NOT NULL,\n    name TEXT NOT NULL,\n    radio_id BLOB NOT NULL,\n    blocked_at_ms INTEGER NOT NULL"
     };
 }
 
@@ -815,19 +825,31 @@ pub(crate) const STAGING_TABLES_DDL: &str = concat!(
     "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA foreign_keys = OFF;\n",
     "CREATE TABLE devices (\n",
     staging_devices_cols_ddl!(),
-    "\n);\nCREATE TABLE contacts (\n",
+    "\n);\nCREATE TABLE radio_key_aliases (\n",
+    "    public_key BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n    recorded_at_ms INTEGER NOT NULL DEFAULT 0\n",
+    ");\nCREATE TABLE radio_wifi_endpoints (\n",
+    "    radio_id BLOB NOT NULL,\n    host TEXT NOT NULL,\n    host_norm TEXT NOT NULL,\n    port INTEGER NOT NULL,\n    display_name TEXT,\n    sort_order INTEGER NOT NULL DEFAULT 0,\n    updated_at_ms INTEGER NOT NULL DEFAULT 0\n",
+    ");\nCREATE TABLE radio_channel_slots (\n",
+    "    radio_id BLOB NOT NULL,\n    slot_index INTEGER NOT NULL,\n    channel_id BLOB NOT NULL,\n    updated_at_ms INTEGER NOT NULL DEFAULT 0\n",
+    ");\nCREATE TABLE media_blobs (\n",
+    "    sha256 BLOB PRIMARY KEY NOT NULL CHECK (LENGTH(sha256) = 32),\n    media_kind TEXT NOT NULL CHECK (media_kind IN ('mco_image', 'mesh_seq')),\n    byte_len INTEGER NOT NULL CHECK (byte_len >= 0),\n    created_at_ms INTEGER NOT NULL,\n    data BLOB NOT NULL\n",
+    ");\nCREATE TABLE text_rules (\n",
+    "    id BLOB NOT NULL,\n    phrase TEXT NOT NULL,\n    look_in TEXT NOT NULL,\n    match_kind TEXT NOT NULL,\n    sort_order INTEGER NOT NULL,\n    updated_at_ms INTEGER NOT NULL DEFAULT 0\n",
+    ");\nCREATE TABLE user_preferences (\n",
+    "    key TEXT NOT NULL,\n    value_json TEXT NOT NULL,\n    updated_at_ms INTEGER NOT NULL DEFAULT 0\n",
+    ");\nCREATE TABLE contacts (\n",
     staging_contacts_cols_ddl!(),
     "\n);\nCREATE TABLE channels (\n",
     channels_cols_ddl!(staging),
-    ",\n    is_enabled INTEGER NOT NULL DEFAULT 1,\n    legacy_channel_index INTEGER,\n    UNIQUE (radio_id, legacy_channel_index)\n);\nCREATE TABLE messages (\n",
+    ",\n    last_read_sort_date_ms INTEGER,\n    last_read_message_id BLOB,\n    has_unread_reminder INTEGER NOT NULL DEFAULT 0,\n    raw_radio_id BLOB NOT NULL,\n    is_enabled INTEGER NOT NULL DEFAULT 1,\n    legacy_channel_index INTEGER,\n    UNIQUE (raw_radio_id, legacy_channel_index)\n);\nCREATE TABLE messages (\n",
     staging_messages_cols_ddl!(),
-    ",\n    is_read INTEGER,\n    legacy_channel_index INTEGER,\n    CHECK (\n        (direction_raw_value = 0 AND status = 'received')\n        OR (direction_raw_value = 1 AND channel_id IS NULL AND legacy_channel_index IS NULL AND status IN ('pending', 'sent', 'delivered', 'failed'))\n        OR (direction_raw_value = 1 AND (channel_id IS NOT NULL OR legacy_channel_index IS NOT NULL) AND status IN ('pending', 'sent', 'failed'))\n    )\n);\nCREATE TABLE message_repeats (\n",
+    ",\n    is_read INTEGER,\n    legacy_channel_index INTEGER,\n    raw_radio_id BLOB NOT NULL,\n    CHECK (\n        (direction_raw_value = 0 AND status = 'received')\n        OR (direction_raw_value = 1 AND channel_id IS NULL AND legacy_channel_index IS NULL AND status IN ('pending', 'sent', 'delivered', 'failed'))\n        OR (direction_raw_value = 1 AND (channel_id IS NOT NULL OR legacy_channel_index IS NOT NULL) AND status IN ('pending', 'sent', 'failed'))\n    )\n);\nCREATE TABLE message_repeats (\n",
     message_repeats_cols_ddl!(staging),
     "\n);\nCREATE TABLE reactions (\n",
     reactions_cols_ddl!(staging),
     ",\n    legacy_channel_index INTEGER\n);\nCREATE TABLE room_memberships (\n",
     room_memberships_cols_ddl!(staging),
-    "\n);\nCREATE TABLE remote_admin_targets (\n",
+    ",\n    last_read_sort_date_ms INTEGER,\n    last_read_message_id BLOB,\n    has_unread_reminder INTEGER NOT NULL DEFAULT 0,\n    last_sync_timestamp_secs INTEGER NOT NULL DEFAULT 0\n);\nCREATE TABLE remote_admin_targets (\n",
     remote_admin_targets_cols_ddl!(staging),
     "\n);\nCREATE TABLE room_messages (\n",
     room_messages_cols_ddl!(staging),

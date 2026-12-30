@@ -72,6 +72,7 @@ struct RustRuntimeHostTests {
 
     let seededRadioID = UUID()
     let seededRadioKey = Data(repeating: 0x31, count: TestMeshLink.publicKeyLength)
+    let canonicalSeededRadioID = try TestRustSeed.canonicalRadioID(publicKey: seededRadioKey, legacyRadioID: seededRadioID)
     let seededContactKey = Data(repeating: 0x42, count: TestMeshLink.publicKeyLength)
     let importResult = try await fixture.seedBackup(
       devices: [
@@ -96,7 +97,7 @@ struct RustRuntimeHostTests {
     #expect(importResult.restoredDevices.first?.nodeName == "SeededAlpha")
 
     let storedContacts = try await fixture.host.runRead { runtime in
-      try runtime.fetchContacts(radioId: RadioId(seededRadioID), filter: .all)
+      try runtime.fetchContacts(radioId: RadioId(canonicalSeededRadioID), filter: .all)
     }
     #expect(storedContacts.count == 1)
     #expect(storedContacts.first?.name == "RangerBob")
@@ -543,11 +544,13 @@ struct RustRuntimeHostTests {
     await first.host.notifyProtectedDataAvailable()
 
     let seededID = UUID()
+    let seededPK = Data(repeating: 0xC7, count: TestMeshLink.publicKeyLength)
+    let expectedRadioID = try TestRustSeed.canonicalRadioID(publicKey: seededPK, legacyRadioID: seededID)
     try await first.seedBackup(
       devices: [
         TestRustRuntime.SeedDevice(
           radioID: seededID,
-          publicKey: Data(repeating: 0xC7, count: TestMeshLink.publicKeyLength),
+          publicKey: seededPK,
           nodeName: "PersistentRadio"
         )
       ]
@@ -595,7 +598,7 @@ struct RustRuntimeHostTests {
     }
     #expect(devices.count == 1)
     #expect(devices.first?.nodeName == "PersistentRadio")
-    #expect(UUID(ffiBytes: devices.first?.radioId ?? Data()) == seededID)
+    #expect(UUID(ffiBytes: devices.first?.radioId ?? Data()) == expectedRadioID)
 
     withExtendedLifetime(first) {}
   }

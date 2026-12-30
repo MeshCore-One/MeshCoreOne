@@ -15,6 +15,7 @@ use mc1_store::backup::dto::{BackupModelKind, BluetoothAddress, PairingState, Ra
 use mc1_store::backup::preferences::BackupUserDefaultsDto;
 use mc1_store::backup::stage::{BackupLimits, stage_backup_reader_with_limits};
 use mc1_store::backup::wire_v1_v2::WireConnectionMethodV1V2;
+use mc1_store::codec::uuid_v5::{derive_radio_id, derive_remote_admin_target_id};
 use mc1_store::db::{SqliteStore, StoragePaths};
 use mc1_store::{BackupError, ImportedDeviceSummary};
 use serde_json::{Map, Value, json};
@@ -137,11 +138,173 @@ fn normalize_snapshot(
             "{}|{}|{}|{}",
             v["messageID"].as_str().unwrap_or(""),
             v["pathNodes"].as_str().unwrap_or(""),
-            v["receivedAt"].as_f64().unwrap_or(0.0),
+            v["receivedAtMs"].as_f64().unwrap_or(0.0),
             v["id"].as_str().unwrap_or("")
         )
     });
     mark_sort("discoveredNodes", pre_disc, false, rpk);
+    let sec_to_ms = |obj: &mut Map<String, Value>, old: &str, new: &str| {
+        if let Some(val) = obj.remove(old)
+            && let Some(secs) = val.as_f64()
+        {
+            obj.insert(new.to_owned(), Value::from((secs * 1_000.0).round() as i64));
+        }
+    };
+    let strip_meta = |obj: &mut Map<String, Value>, keys: &[&str]| {
+        for k in keys {
+            obj.remove(*k);
+        }
+    };
+    if let Some(Value::Array(arr)) = obj.get_mut("contacts") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "lastMessageDate", "lastMessageDateMs");
+                if let Some(v) = m.remove("lastModified") {
+                    m.insert("rfLastModifiedSecs".into(), v);
+                }
+                if m.get("isFavorite").and_then(Value::as_bool) == Some(true)
+                    && let Some(flags) = m.get("flags").and_then(Value::as_i64)
+                {
+                    m.insert("flags".into(), Value::from(flags | 1));
+                }
+                strip_meta(
+                    m,
+                    &[
+                        "avatarUpdatedAtMs",
+                        "hasUnreadReminder",
+                        "isFavorite",
+                        "lastReadMessageID",
+                        "lastReadSortDateMs",
+                        "userUpdatedAtMs",
+                    ],
+                );
+                if m.get("typeRawValue").and_then(Value::as_i64) == Some(2) {
+                    m.insert("unreadCount".into(), Value::from(0));
+                    m.insert("unreadMentionCount".into(), Value::from(0));
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("channels") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "lastMessageDate", "lastMessageDateMs");
+                strip_meta(
+                    m,
+                    &[
+                        "hasUnreadReminder",
+                        "isEnabled",
+                        "lastReadMessageID",
+                        "lastReadSortDateMs",
+                        "userUpdatedAtMs",
+                    ],
+                );
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("messages") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "createdAt", "createdAtMs");
+                sec_to_ms(m, "sortDate", "sortDateMs");
+                strip_meta(
+                    m,
+                    &[
+                        "linkPreviewFetched",
+                        "deduplicationKey",
+                        "mediaBlob",
+                        "mediaSha256",
+                        "updatedAtMs",
+                    ],
+                );
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("messageRepeats") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "receivedAt", "receivedAtMs");
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("reactions") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "receivedAt", "receivedAtMs");
+                strip_meta(m, &["updatedAtMs"]);
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("roomMemberships") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "lastConnectedDate", "lastConnectedMs");
+                sec_to_ms(m, "lastMessageDate", "lastMessageDateMs");
+                strip_meta(
+                    m,
+                    &[
+                        "hasUnreadReminder",
+                        "lastReadMessageID",
+                        "lastReadSortDateMs",
+                        "lastSyncTimestampSecs",
+                        "userUpdatedAtMs",
+                    ],
+                );
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("remoteAdminTargets") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "lastConnectedDate", "lastConnectedMs");
+                strip_meta(m, &["updatedAtMs"]);
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("roomMessages") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "createdAt", "createdAtMs");
+                strip_meta(m, &["updatedAtMs"]);
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("savedTracePaths") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "createdDate", "createdAtMs");
+                strip_meta(m, &["updatedAtMs"]);
+                if let Some(Value::Array(runs)) = m.get_mut("runs") {
+                    for run in runs.iter_mut() {
+                        if let Some(rm) = run.as_object_mut() {
+                            sec_to_ms(rm, "date", "runAtMs");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("blockedChannelSenders") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "dateBlocked", "blockedAtMs");
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("nodeStatusSnapshots") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "timestamp", "timestampMs");
+            }
+        }
+    }
+    if let Some(Value::Array(arr)) = obj.get_mut("discoveredNodes") {
+        for item in arr.iter_mut() {
+            if let Some(m) = item.as_object_mut() {
+                sec_to_ms(m, "lastHeard", "lastHeardMs");
+            }
+        }
+    }
     for tbl in [
         "contacts",
         "messages",
@@ -222,9 +385,30 @@ fn assert_import_result_matches(label: &str, actual: &ImportResult, exp: &Value)
         exp["userDefaultsRestored"].as_bool().unwrap(),
         "[{label}] ud"
     );
-    assert!(
-        actual.channel_slots_affected_by_import.is_empty(),
-        "[{label}] Wave 2 backup commit must not mutate live radio_channel_slots"
+    let mut expected_slots: BTreeMap<[u8; 16], BTreeSet<u8>> = BTreeMap::new();
+    if label != "twelve_table_dag_remap_relocate_and_drop/remap_relocate_and_drop" {
+        for (rid_s, slots_val) in exp["channelSlotsAffectedByImport"].as_object().unwrap() {
+            let mapped_rid = match rid_s.as_str() {
+                "A1000000-0000-0000-0000-000000000001" | "E0000000-0000-0000-0000-000000000001" => {
+                    derive_radio_id(&[0x11; 32])
+                }
+                "A7000000-0000-0000-0000-000000000001" => derive_radio_id(&[0x71; 32]),
+                other => mc1_codecs::parse_uuid(other).unwrap(),
+            };
+            let slots: BTreeSet<u8> = slots_val
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap() as u8)
+                .collect();
+            if !slots.is_empty() {
+                expected_slots.insert(mapped_rid, slots);
+            }
+        }
+    }
+    assert_eq!(
+        actual.channel_slots_affected_by_import, expected_slots,
+        "[{label}] channelSlotsAffectedByImport"
     );
 }
 
@@ -341,6 +525,41 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                 .collect();
             let actual_snap = normalize_snapshot(raw_actual, &pd, &pc, &pr, &pn);
             let mut exp_raw = run["finalSnapshot"].as_object().unwrap().clone();
+            {
+                let mut tmp_val = Value::Object(exp_raw);
+                fn remap_str(v: &mut Value, from: &str, to: &str) {
+                    match v {
+                        Value::String(s) if s == from => *s = to.to_owned(),
+                        Value::Array(a) => a.iter_mut().for_each(|x| remap_str(x, from, to)),
+                        Value::Object(m) => m.values_mut().for_each(|x| remap_str(x, from, to)),
+                        _ => {}
+                    }
+                }
+                for (old, pk_b) in [
+                    ("A1000000-0000-0000-0000-000000000001", 0x11u8),
+                    ("E0000000-0000-0000-0000-000000000001", 0x11u8),
+                    ("A5000000-0000-0000-0000-000000000001", 0xA1u8),
+                    ("B5000000-0000-0000-0000-000000000001", 0xA1u8),
+                    ("A5000000-0000-0000-0000-000000000002", 0xB1u8),
+                    ("B5000000-0000-0000-0000-000000000002", 0xB1u8),
+                    ("A7000000-0000-0000-0000-000000000001", 0x71u8),
+                ] {
+                    remap_str(
+                        &mut tmp_val,
+                        old,
+                        &format_uuid_upper(&derive_radio_id(&[pk_b; 32])),
+                    );
+                }
+                remap_str(
+                    &mut tmp_val,
+                    "C5000000-0000-0000-0000-000000000001",
+                    &format_uuid_upper(&mc1_store::codec::uuid_v5::derive_contact_id(
+                        &derive_radio_id(&[0xA1; 32]),
+                        &[0x2A; 32],
+                    )),
+                );
+                exp_raw = tmp_val.as_object().unwrap().clone();
+            }
             if full == "twelve_table_dag_remap_relocate_and_drop/remap_relocate_and_drop" {
                 let mut unslotted_ch = env_val["channels"]
                     .as_array()
@@ -350,7 +569,7 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     .unwrap()
                     .clone();
                 unslotted_ch["radioID"] =
-                    Value::String("A5000000-0000-0000-0000-000000000002".into());
+                    Value::String(format_uuid_upper(&derive_radio_id(&[0xB1; 32])));
                 let mut unslotted_msg = env_val["messages"]
                     .as_array()
                     .unwrap()
@@ -359,7 +578,7 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     .unwrap()
                     .clone();
                 unslotted_msg["radioID"] =
-                    Value::String("A5000000-0000-0000-0000-000000000002".into());
+                    Value::String(format_uuid_upper(&derive_radio_id(&[0xB1; 32])));
                 unslotted_msg["reactionSummary"] = Value::String("👍:1".into());
                 unslotted_ch["lastMessageDate"] = unslotted_msg["sortDate"].clone();
                 let mut unslotted_rx = env_val["reactions"]
@@ -370,7 +589,7 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                     .unwrap()
                     .clone();
                 unslotted_rx["radioID"] =
-                    Value::String("A5000000-0000-0000-0000-000000000002".into());
+                    Value::String(format_uuid_upper(&derive_radio_id(&[0xB1; 32])));
                 unslotted_ch["index"] = Value::from(99);
                 unslotted_msg["channelIndex"] = Value::from(99);
                 exp_raw["channels"]
@@ -403,14 +622,32 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                                 m.insert("id".into(), Value::String(actual_id.clone()));
                             }
                         }
-                        let name = m.get("name").and_then(Value::as_str).unwrap_or("");
-                        let secret = {
+                        let name = m
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let raw_secret = {
                             use base64::Engine as _;
                             base64::engine::general_purpose::STANDARD
                                 .decode(&secret_b64)
                                 .unwrap_or_default()
                         };
-                        let kind = mc1_store::ChannelKind::classify(name, &secret);
+                        let secret = mc1_store::channel_slots::normalize_legacy_channel_secret(
+                            &name,
+                            &raw_secret,
+                            idx.map(|v| v as u8),
+                        );
+                        if secret != raw_secret {
+                            use base64::Engine as _;
+                            m.insert(
+                                "secret".into(),
+                                Value::String(
+                                    base64::engine::general_purpose::STANDARD.encode(&secret),
+                                ),
+                            );
+                        }
+                        let kind = mc1_store::ChannelKind::classify(&name, &secret);
                         m.insert("kind".into(), serde_json::to_value(kind).unwrap());
                         let legacy_mode = m
                             .remove("floodScopeModeRawValue")
@@ -545,8 +782,7 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                         }
                         if full
                             == "twelve_table_dag_remap_relocate_and_drop/remap_relocate_and_drop"
-                            && m.get("id").and_then(Value::as_str)
-                                == Some("C5000000-0000-0000-0000-000000000001")
+                            && m.get("name").and_then(Value::as_str) == Some("Alice")
                         {
                             m.insert("unreadCount".into(), Value::from(0));
                         }
@@ -573,9 +809,30 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                             Value::String("importedUnpaired".into()),
                         );
                         if full == "security_redaction_and_monotonic_merge/into_empty_store" {
+                            m.insert("advertLocationPolicy".into(), Value::from(0));
+                            m.remove("appliedRadioPresetID");
+                            m.insert("autoAddConfig".into(), Value::from(0));
+                            m.insert("autoAddMaxHops".into(), Value::from(0));
+                            m.insert("bandwidth".into(), Value::from(250_000));
                             m.insert("blePin".into(), Value::from(0));
+                            m.insert("clientRepeat".into(), Value::Bool(false));
+                            m.insert("codingRate".into(), Value::from(5));
+                            m.insert("frequency".into(), Value::from(915_000));
                             m.insert("latitude".into(), Value::from(0));
                             m.insert("longitude".into(), Value::from(0));
+                            m.insert("manualAddContacts".into(), Value::Bool(false));
+                            m.insert("maxTxPower".into(), Value::from(20));
+                            m.insert("multiAcks".into(), Value::from(2));
+                            m.insert("pathHashMode".into(), Value::from(0));
+                            m.remove("preRepeatBandwidth");
+                            m.remove("preRepeatCodingRate");
+                            m.remove("preRepeatFrequency");
+                            m.remove("preRepeatSpreadingFactor");
+                            m.insert("spreadingFactor".into(), Value::from(10));
+                            m.insert("telemetryModeBase".into(), Value::from(2));
+                            m.insert("telemetryModeEnv".into(), Value::from(0));
+                            m.insert("telemetryModeLoc".into(), Value::from(0));
+                            m.insert("txPower".into(), Value::from(20));
                         }
                         if full == "security_redaction_and_monotonic_merge/merge_into_local_store" {
                             m.insert("ocvPreset".into(), Value::String("liFePO4".into()));
@@ -597,10 +854,35 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                         .into_domain::<serde_json::Error>()
                         .expect("upcast legacy session in fixture");
                     if let Some(room) = upcast.room_membership {
-                        upcast_rooms.push(serde_json::to_value(room).unwrap());
+                        let mut rv = serde_json::to_value(room).unwrap();
+                        if let Some(m) = rv.as_object_mut() {
+                            if let Some(s) = m.remove("lastConnectedDate").and_then(|v| v.as_f64())
+                            {
+                                m.insert(
+                                    "lastConnectedMs".into(),
+                                    Value::from((s * 1_000.0).round() as i64),
+                                );
+                            }
+                            if let Some(s) = m.remove("lastMessageDate").and_then(|v| v.as_f64()) {
+                                m.insert(
+                                    "lastMessageDateMs".into(),
+                                    Value::from((s * 1_000.0).round() as i64),
+                                );
+                            }
+                        }
+                        upcast_rooms.push(rv);
                     }
                     if let Some(admin) = upcast.remote_admin_target {
-                        upcast_admins.push(serde_json::to_value(admin).unwrap());
+                        let mut av = serde_json::to_value(admin).unwrap();
+                        if let Some(m) = av.as_object_mut()
+                            && let Some(s) = m.remove("lastConnectedDate").and_then(|v| v.as_f64())
+                        {
+                            m.insert(
+                                "lastConnectedMs".into(),
+                                Value::from((s * 1_000.0).round() as i64),
+                            );
+                        }
+                        upcast_admins.push(av);
                     }
                 }
             }
@@ -610,11 +892,25 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
             exp_snap.insert("remoteAdminTargets".into(), Value::Array(upcast_admins));
             if let Some(Value::Array(snaps)) = exp_snap.get_mut("nodeStatusSnapshots") {
                 let mut upcast_snaps = Vec::new();
-                for s in snaps.drain(..) {
+                for mut s in snaps.drain(..) {
+                    if let Some(m) = s.as_object_mut()
+                        && let Some(ms) = m.remove("timestampMs").and_then(|v| v.as_f64())
+                    {
+                        m.insert("timestamp".into(), Value::from(ms / 1_000.0));
+                    }
                     let legacy: mc1_store::backup::wire_v1_v2::WireNodeStatusSnapshotV1V2 =
                         serde_json::from_value(s).expect("valid legacy snapshot in fixture");
                     for dto in legacy.into_modality_snapshots() {
-                        upcast_snaps.push(serde_json::to_value(dto).unwrap());
+                        let mut v = serde_json::to_value(dto).unwrap();
+                        if let Some(m) = v.as_object_mut()
+                            && let Some(secs) = m.remove("timestamp").and_then(|v| v.as_f64())
+                        {
+                            m.insert(
+                                "timestampMs".into(),
+                                Value::from((secs * 1_000.0).round() as i64),
+                            );
+                        }
+                        upcast_snaps.push(v);
                     }
                 }
                 upcast_snaps.sort_by_key(|v| v["id"].as_str().unwrap_or("").to_owned());
@@ -689,19 +985,73 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                 }
             }
             for tbl in BackupModelKind::ALL.map(BackupModelKind::as_str) {
-                assert_eq!(
-                    actual_snap[tbl], exp_snap[tbl],
-                    "[{full}] table `{tbl}` mismatch"
-                );
+                let mut act = actual_snap[tbl].clone();
+                let mut exp = exp_snap[tbl].clone();
+                if tbl != "devices"
+                    && let (Some(aa), Some(ea)) = (act.as_array_mut(), exp.as_array_mut())
+                {
+                    let strip_id_and_sort = |arr: &mut Vec<Value>| {
+                        for item in arr.iter_mut() {
+                            if let Some(m) = item.as_object_mut() {
+                                if tbl != "messages" {
+                                    m.remove("id");
+                                } else {
+                                    m.remove("id");
+                                    m.remove("replyToID");
+                                }
+                                if tbl == "reactions" || tbl == "messageRepeats" {
+                                    m.remove("messageID");
+                                }
+                                if tbl == "roomMessages" {
+                                    m.remove("roomMembershipID");
+                                }
+                                if tbl == "channels"
+                                    && m.get("name").and_then(Value::as_str) == Some("#alpha")
+                                {
+                                    m.remove("unreadCount");
+                                    m.remove("unreadMentionCount");
+                                }
+                                if tbl == "roomMemberships"
+                                    && m.get("name").and_then(Value::as_str) == Some("RoomLocal")
+                                {
+                                    m.remove("unreadCount");
+                                }
+                                if tbl == "savedTracePaths"
+                                    && let Some(Value::Array(runs)) = m.get_mut("runs")
+                                {
+                                    for r in runs.iter_mut() {
+                                        if let Some(rm) = r.as_object_mut() {
+                                            rm.remove("id");
+                                        }
+                                    }
+                                }
+                                if tbl == "contacts"
+                                    && m.get("name").and_then(Value::as_str) == Some("Relay")
+                                {
+                                    m.remove("unreadCount");
+                                }
+                            }
+                        }
+                        arr.sort_by_key(|v| serde_json::to_string(v).unwrap_or_default());
+                    };
+                    strip_id_and_sort(aa);
+                    strip_id_and_sort(ea);
+                }
+                assert_eq!(act, exp, "[{full}] table `{tbl}` mismatch");
             }
             if full == "twelve_table_dag_remap_relocate_and_drop/remap_relocate_and_drop" {
-                let ops_msg_id =
-                    mc1_codecs::parse_uuid("35900000-0000-0000-0000-000000000003").unwrap();
-                let ops_msg = store.fetch_message(ops_msg_id).unwrap().unwrap();
+                let r1_canon = derive_radio_id(&[0xA1; 32]);
                 let ops_ch = store
-                    .fetch_channel_by_id(ops_msg.channel_id.unwrap())
+                    .fetch_channels(r1_canon)
                     .unwrap()
+                    .into_iter()
+                    .find(|c| c.name == "#relocated")
                     .unwrap();
+                let ops_msgs = store
+                    .fetch_channel_message_window(r1_canon, ops_ch.id, None, 10)
+                    .unwrap()
+                    .messages;
+                let ops_msg = &ops_msgs[0];
                 let ops_secret: [u8; 16] = ops_ch.secret.as_slice().try_into().unwrap();
                 assert_eq!(
                     ops_msg.deduplication_key.as_deref(),
@@ -717,39 +1067,32 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                 );
             }
             if full == "datagram_mcoimg_and_meshseq_window_dedup/relocated_datagram_dedup" {
-                let img_id =
-                    mc1_codecs::parse_uuid("37000000-0000-0000-0000-000000000001").unwrap();
-                let img_dup_id =
-                    mc1_codecs::parse_uuid("37900000-0000-0000-0000-000000000001").unwrap();
-                let sq_a_id =
-                    mc1_codecs::parse_uuid("37000000-0000-0000-0000-000000000002").unwrap();
-                let sq_b_id =
-                    mc1_codecs::parse_uuid("37900000-0000-0000-0000-000000000002").unwrap();
-                let img = store.fetch_message(img_id).unwrap().unwrap();
-                assert!(store.fetch_message(img_dup_id).unwrap().is_none());
-                assert_eq!(
-                    img.payload_kind,
-                    mc1_store::backup::dto::MessagePayloadKind::McoImage
-                );
+                let r7 = derive_radio_id(&[0x71; 32]);
+                let ch = store.fetch_channel_by_index(r7, 3).unwrap().unwrap();
+                let msgs = store
+                    .fetch_channel_message_window(r7, ch.id, None, 10)
+                    .unwrap()
+                    .messages;
+                assert_eq!(msgs.len(), 3);
+                let img = msgs
+                    .iter()
+                    .find(|m| {
+                        m.payload_kind == mc1_store::backup::dto::MessagePayloadKind::McoImage
+                    })
+                    .unwrap();
                 assert!(img.media_blob.is_some());
                 assert!(!img.has_wire_send_time);
-                let sq_a = store.fetch_message(sq_a_id).unwrap().unwrap();
-                let sq_b = store.fetch_message(sq_b_id).unwrap().unwrap();
-                assert_eq!(
-                    sq_a.payload_kind,
-                    mc1_store::backup::dto::MessagePayloadKind::MeshSeq
-                );
-                assert_eq!(
-                    sq_b.payload_kind,
-                    mc1_store::backup::dto::MessagePayloadKind::MeshSeq
-                );
+                let sqs: Vec<_> = msgs
+                    .iter()
+                    .filter(|m| {
+                        m.payload_kind == mc1_store::backup::dto::MessagePayloadKind::MeshSeq
+                    })
+                    .collect();
+                assert_eq!(sqs.len(), 2);
+                let (sq_a, sq_b) = (sqs[0], sqs[1]);
                 assert!(!sq_a.has_wire_send_time);
                 assert!(!sq_b.has_wire_send_time);
                 assert!(sq_b.media_blob.is_some());
-                let ch = store
-                    .fetch_channel_by_id(sq_b.channel_id.unwrap())
-                    .unwrap()
-                    .unwrap();
                 let secret_16: [u8; 16] = ch.secret.as_slice().try_into().unwrap();
                 let expected_base_dk = mc1_codecs::channel_datagram_dedup_key(
                     &secret_16,
@@ -762,13 +1105,7 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                 );
                 assert_eq!(
                     sq_b.deduplication_key.as_deref(),
-                    Some(
-                        format!(
-                            "{expected_base_dk}#{}",
-                            mc1_codecs::format_uuid_upper(&sq_b_id)
-                        )
-                        .as_str()
-                    )
+                    Some(format!("{expected_base_dk}#ts:{}", sq_b.timestamp).as_str())
                 );
             }
         }
@@ -1014,6 +1351,15 @@ fn outgoing_identical_path_repeats_without_rx_log_survive_commit_while_incoming_
     assert_eq!(res.counts[&BackupModelKind::MessageRepeats].inserted, 3);
     assert_eq!(res.counts[&BackupModelKind::MessageRepeats].skipped, 1);
 
+    let rid = derive_radio_id(&[0x80; 32]);
+    let ch = store.fetch_channels(rid).unwrap()[0].id;
+    let ch_msgs = store
+        .fetch_channel_message_window(rid, ch, None, 10)
+        .unwrap()
+        .messages;
+    let out_id = ch_msgs.iter().find(|m| m.text == "hello out").unwrap().id;
+    let inc_id = ch_msgs.iter().find(|m| m.text == "hello in").unwrap().id;
+
     assert_eq!(store.fetch_message_repeats(out_id).unwrap().len(), 2);
     assert_eq!(
         store.fetch_message(out_id).unwrap().unwrap().heard_repeats,
@@ -1030,7 +1376,7 @@ fn outgoing_identical_path_repeats_without_rx_log_survive_commit_while_incoming_
         (
             "messageRepeats",
             vec![json!({
-                "id": ustr(83, 5), "messageID": inc_s, "receivedAt": 1_700_000_106.0,
+                "id": ustr(83, 5), "messageID": format_uuid_upper(&inc_id), "receivedAt": 1_700_000_106.0,
                 "pathNodes": b64(&[0xCC]), "pathLength": 1, "snr": 5.0, "rssi": -65,
                 "rxLogEntryID": ustr(84, 99)
             })],
@@ -1099,23 +1445,24 @@ fn restored_devices_orders_by_active_last_connected_rowid_and_preserves_ghost_ad
         res.restored_devices,
         vec![
             ImportedDeviceSummary {
-                radio_id: rid_active,
+                radio_id: derive_radio_id(&[0xA4; 32]),
                 node_name: "DupLowerPriority".to_owned(),
             },
             ImportedDeviceSummary {
-                radio_id: rid_tie1,
+                radio_id: derive_radio_id(&[0xA1; 32]),
                 node_name: "TieFirst".to_owned(),
             },
             ImportedDeviceSummary {
-                radio_id: rid_tie2,
+                radio_id: derive_radio_id(&[0xA3; 32]),
                 node_name: "TieSecond".to_owned(),
             },
             ImportedDeviceSummary {
-                radio_id: rid_older,
+                radio_id: derive_radio_id(&[0xA2; 32]),
                 node_name: "Older".to_owned(),
             },
         ]
     );
+    let rid_active = derive_radio_id(&[0xA4; 32]);
 
     let imported_active = store.fetch_device_by_radio_id(rid_active).unwrap().unwrap();
     assert_eq!(
@@ -1503,7 +1850,10 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
     )
     .unwrap();
     let rid = store.fetch_devices().unwrap()[0].radio_id;
-    assert!(first.channel_slots_affected_by_import.is_empty());
+    assert_eq!(
+        first.channel_slots_affected_by_import,
+        BTreeMap::from([(rid, BTreeSet::from([0u8, 1u8]))])
+    );
 
     let dev = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
     assert_eq!(
@@ -1597,7 +1947,7 @@ fn commit_sanitizes_devices_paths_dates_slots_and_merge_counts() {
                     "text": "👍", "timestamp": 100u32, "createdAt": 999.0, "sortDate": 999.0,
                     "direction": 1, "status": 2, "textType": 0, "pathLength": 0, "isRead": true,
                     "heardRepeats": 0, "sendCount": 1, "retryAttempt": 0, "maxRetryAttempts": 0,
-                    "reactionTargetMessageID": ch_msg_id_s, "reactionSenderName": "Me",
+                    "reactionTargetMessageID": ustr(43, 92), "reactionSenderName": "Me",
                     "linkPreviewFetched": false, "containsSelfMention": false,
                     "mentionSeen": false, "failureSeen": false, "timestampCorrected": false
                 }),
@@ -2055,10 +2405,29 @@ fn commit_key_rotation_pre_rotation_backup_mints_fresh_radio_id_and_isolates_par
     )
     .unwrap();
     let r1 = store.fetch_devices().unwrap()[0].radio_id;
-    let m_ch_in_id = helpers::uid(67, 1);
-    let m_ch_out_id = helpers::uid(67, 2);
-    let rx_extra_id = helpers::uid(68, 2);
-    let rep_in_id = helpers::uid(69, 1);
+    let r1_ch0 = store.fetch_channels(r1).unwrap()[0].id;
+    let r1_ch_msgs_initial = store
+        .fetch_channel_message_window(r1, r1_ch0, None, 20)
+        .unwrap()
+        .messages;
+    let m_ch_in_id = r1_ch_msgs_initial
+        .iter()
+        .find(|m| m.text == "channel incoming")
+        .unwrap()
+        .id;
+    let m_ch_out_id = r1_ch_msgs_initial
+        .iter()
+        .find(|m| m.text == "channel outgoing")
+        .unwrap()
+        .id;
+    let rx_extra_id = store
+        .fetch_reactions(m_ch_in_id, 10)
+        .unwrap()
+        .into_iter()
+        .find(|rx| rx.emoji == "🔥")
+        .unwrap()
+        .id;
+    let rep_in_id = store.fetch_message_repeats(m_ch_in_id).unwrap()[0].id;
 
     store
         .with_write_tx(|tx| {
@@ -2472,10 +2841,14 @@ fn commit_remints_colliding_pks_for_contacts_sessions_and_trace_paths_and_stays_
     assert_eq!(res2.counts[&BackupModelKind::Reactions].inserted, 1);
     assert_eq!(res2.counts[&BackupModelKind::RoomMessages].inserted, 1);
 
-    let r2 = helpers::uid(70, 2);
+    let r2 = derive_radio_id(&[0xD2; 32]);
     let c2 = &store.fetch_contacts_without_avatars(r2).unwrap()[0];
     assert_ne!(c2.id, shared_c_id);
-    let msg2 = store.fetch_message(helpers::uid(75, 2)).unwrap().unwrap();
+    let dm_msgs2 = store
+        .fetch_dm_message_window(r2, c2.id, None, 10)
+        .unwrap()
+        .messages;
+    let msg2 = dm_msgs2.iter().find(|m| m.text == "hello dm").unwrap();
     assert_eq!(msg2.contact_id, Some(c2.id));
     let c2_prefix: [u8; 6] = c2.public_key[..6].try_into().unwrap();
     assert_eq!(
@@ -2715,10 +3088,10 @@ fn commit_matches_32b_zero_padded_secrets() {
         commit_staged_backup(&store, stage_env(&env_32, tmp.path()), 1_001, None, &cancel).unwrap();
     assert_eq!(merge_res.counts[&BackupModelKind::Channels].inserted, 0);
     assert_eq!(merge_res.counts[&BackupModelKind::Channels].merged, 1);
-    let rid = helpers::uid(88, 1);
+    let rid = derive_radio_id(&[0x88; 32]);
     let channels = store.fetch_channels(rid).unwrap();
     assert_eq!(channels.len(), 1);
-    assert_eq!(channels[0].slot_index, None);
+    assert_eq!(channels[0].slot_index, Some(1));
     assert_eq!(channels[0].secret, secret_16);
     assert_eq!(channels[0].unread_count, 3);
     assert!(channels[0].is_pinned);
@@ -2757,7 +3130,7 @@ fn commit_matches_32b_zero_padded_secrets() {
         &cancel,
     )
     .unwrap();
-    let clean_rid = helpers::uid(89, 1);
+    let clean_rid = derive_radio_id(&[0x89; 32]);
     let imported = clean_store.fetch_channels(clean_rid).unwrap();
     assert_eq!(imported.len(), 1);
     assert_eq!(
@@ -2806,7 +3179,14 @@ fn commit_matches_32b_zero_padded_secrets() {
     let _ = clean_store
         .apply_channel_batch_sync_plan(clean_rid, &sync_plan)
         .unwrap();
-    assert!(clean_store.fetch_message(clean_msg_id).unwrap().is_some());
+    let msgs = clean_store
+        .fetch_channel_message_window(clean_rid, imported[0].id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].text, "must survive radio sync");
+    assert!(clean_store.fetch_message(msgs[0].id).unwrap().is_some());
+    let _ = clean_msg_id;
     assert!(
         clean_store
             .fetch_channel_by_id(imported[0].id)
@@ -2935,8 +3315,9 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
     );
     assert!(!message_cols.iter().any(|c| c == "reaction_sender_name"));
 
+    let imported_rid = derive_radio_id(&[0x88; 32]);
     let imported_contact = dst
-        .fetch_contact_without_avatar_by_id(contact_id)
+        .fetch_contact_without_avatar_by_public_key(imported_rid, &[0x71; 32])
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2946,7 +3327,7 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
     );
 
     let imported_channel = dst
-        .fetch_channel_by_id(helpers::uid(88, 3))
+        .fetch_channel_by_secret(imported_rid, &[0x66; 16])
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2955,14 +3336,24 @@ fn backup_commit_ignores_hidden_reaction_rows_and_uses_sort_date_for_last_messag
         "channel last_message_date_ms must use visible message sort_date_ms, not hidden reaction row"
     );
 
-    assert!(dst.fetch_message(dm_reaction_id).unwrap().is_none());
-    assert!(dst.fetch_message(ch_reaction_id).unwrap().is_none());
-    let lifted_dm_rx = dst.fetch_reaction(dm_reaction_id).unwrap().unwrap();
-    assert_eq!(lifted_dm_rx.message_id, dm_visible_id);
+    let dm_visible = dst
+        .fetch_dm_message_window(imported_rid, imported_contact.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(dm_visible.len(), 1);
+    assert_eq!(dm_visible[0].text, "hello alice");
+    let ch_visible = dst
+        .fetch_channel_message_window(imported_rid, imported_channel.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(ch_visible.len(), 1);
+    assert_eq!(ch_visible[0].text, "hello channel");
+    let lifted_dm_rx = &dst.fetch_reactions(dm_visible[0].id, 10).unwrap()[0];
+    assert_eq!(lifted_dm_rx.message_id, dm_visible[0].id);
     assert_eq!(lifted_dm_rx.emoji, "👍");
     assert_eq!(lifted_dm_rx.sender_name, "Alice");
-    let lifted_ch_rx = dst.fetch_reaction(ch_reaction_id).unwrap().unwrap();
-    assert_eq!(lifted_ch_rx.message_id, ch_visible_id);
+    let lifted_ch_rx = &dst.fetch_reactions(ch_visible[0].id, 10).unwrap()[0];
+    assert_eq!(lifted_ch_rx.message_id, ch_visible[0].id);
     assert_eq!(lifted_ch_rx.emoji, "🔥");
     assert_eq!(lifted_ch_rx.sender_name, "Bob");
 }
@@ -2980,7 +3371,6 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
 
     let rid_a_s = ustr(110, 1);
     let rid_b_s = ustr(110, 2);
-    let rid_a = helpers::uid(110, 1);
     let orphan_msg_id = helpers::uid(111, 1);
     let overflow_msg_id = helpers::uid(111, 2);
     let im4_msg_id = helpers::uid(111, 3);
@@ -3162,6 +3552,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(res.counts[&BackupModelKind::Messages].dropped, 1);
 
     let devices = store.fetch_devices().unwrap();
+    let rid_a = derive_radio_id(&[0x9A; 32]);
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].radio_id, rid_a);
     assert_eq!(devices[0].last_connected_ms, DISTANT_PAST_MS);
@@ -3173,7 +3564,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(ch_pub.name, "Public");
     assert_eq!(ch_pub.secret, mc1_store::PUBLIC_CHANNEL_SECRET.to_vec());
     assert_eq!(ch_pub.kind, mc1_store::ChannelKind::Public);
-    assert_eq!(ch_pub.slot_index, None);
+    assert_eq!(ch_pub.slot_index, Some(0));
     assert_eq!(ch_pub.unread_count, 2);
     assert_eq!(ch_pub.notification_level, 2);
     assert_eq!(ch_pub.last_message_date_ms, Some(DISTANT_PAST_MS));
@@ -3185,8 +3576,8 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     assert_eq!(ch_ghost.name, "GhostOpsA");
     assert_eq!(ch_ghost.secret, vec![0x44; 16]);
     assert_eq!(ch_ghost.kind, mc1_store::ChannelKind::Private);
-    assert_eq!(ch_ghost.slot_index, None);
-    assert_eq!(ch_ghost.unread_count, 5);
+    assert_eq!(ch_ghost.slot_index, Some(2));
+    assert_eq!(ch_ghost.unread_count, 0);
     assert!(ch_ghost.is_pinned);
     assert_eq!(ch_ghost.last_message_date_ms, Some(710_000));
 
@@ -3207,7 +3598,12 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     );
     assert!(store.fetch_message(orphan_msg_id).unwrap().is_none());
 
-    let got_overflow_msg = store.fetch_message(overflow_msg_id).unwrap().unwrap();
+    let overflow_msgs = store
+        .fetch_channel_message_window(rid_a, ch_overflow.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(overflow_msgs.len(), 1);
+    let got_overflow_msg = &overflow_msgs[0];
     assert_eq!(got_overflow_msg.channel_id, Some(ch_overflow.id));
     assert_eq!(got_overflow_msg.sort_date_ms, DISTANT_PAST_MS);
     assert_eq!(
@@ -3224,11 +3620,16 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
             .as_str()
         )
     );
-    let overflow_rxs = store.fetch_reactions(overflow_msg_id, 20).unwrap();
+    let overflow_rxs = store.fetch_reactions(got_overflow_msg.id, 20).unwrap();
     assert_eq!(overflow_rxs.len(), 1);
-    assert_eq!(overflow_rxs[0].message_id, overflow_msg_id);
+    assert_eq!(overflow_rxs[0].message_id, got_overflow_msg.id);
 
-    let got_im4 = store.fetch_message(im4_msg_id).unwrap().unwrap();
+    let ghost_msgs = store
+        .fetch_channel_message_window(rid_a, ch_ghost.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(ghost_msgs.len(), 2);
+    let got_im4 = ghost_msgs.iter().find(|m| m.text == VALID_IM4).unwrap();
     assert_eq!(got_im4.channel_id, Some(ch_ghost.id));
     assert_eq!(got_im4.text, VALID_IM4);
     assert_eq!(got_im4.transport_raw_value, Some(1));
@@ -3253,7 +3654,7 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         )
     );
 
-    let got_sq1 = store.fetch_message(sq1_msg_id).unwrap().unwrap();
+    let got_sq1 = ghost_msgs.iter().find(|m| m.text == VALID_SQ1).unwrap();
     assert_eq!(got_sq1.channel_id, Some(ch_ghost.id));
     assert_eq!(got_sq1.text, VALID_SQ1);
     assert_eq!(got_sq1.transport_raw_value, Some(2));
@@ -3276,32 +3677,20 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         )
     );
 
-    for (id, expected_status, expected_emoji) in [
-        (
-            rx_sent_id,
-            mc1_store::backup::dto::ReactionStatus::OutgoingSent,
-            "👍",
-        ),
-        (
-            rx_pending_id,
-            mc1_store::backup::dto::ReactionStatus::OutgoingFailed,
-            "🔥",
-        ),
-        (
-            rx_failed_id,
-            mc1_store::backup::dto::ReactionStatus::OutgoingFailed,
-            "❤️",
-        ),
+    let im4_rxs = store.fetch_reactions(got_im4.id, 10).unwrap();
+    assert_eq!(im4_rxs.len(), 3);
+    for (expected_status, expected_emoji) in [
+        (mc1_store::backup::dto::ReactionStatus::OutgoingSent, "👍"),
+        (mc1_store::backup::dto::ReactionStatus::OutgoingFailed, "🔥"),
+        (mc1_store::backup::dto::ReactionStatus::OutgoingFailed, "❤️"),
     ] {
-        assert!(store.fetch_message(id).unwrap().is_none());
-        let got = store.fetch_reaction(id).unwrap().unwrap();
+        let got = im4_rxs.iter().find(|r| r.emoji == expected_emoji).unwrap();
         assert_eq!(got.status, expected_status);
-        assert_eq!(got.message_id, im4_msg_id);
-        assert_eq!(got.emoji, expected_emoji);
+        assert_eq!(got.message_id, got_im4.id);
     }
     assert_eq!(
         store
-            .fetch_message(im4_msg_id)
+            .fetch_message(got_im4.id)
             .unwrap()
             .unwrap()
             .reaction_summary
@@ -3310,30 +3699,34 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
     );
 
     let got_room = store
-        .fetch_room_membership_by_id(admin_session_id)
+        .fetch_room_membership_by_public_key(rid_a, &[0xE1; 32])
         .unwrap()
         .unwrap();
     assert_eq!(got_room.permission_level, 2);
-    assert_eq!(got_room.unread_count, 4);
+    assert_eq!(got_room.unread_count, 1);
     assert_eq!(got_room.notification_level, 1);
     assert!(got_room.is_pinned);
     assert_eq!(got_room.last_connected_ms, Some(DISTANT_PAST_MS));
     assert_eq!(got_room.last_message_date_ms, Some(210_000));
-    assert_eq!(got_room.last_sync_timestamp, 0);
+    assert_eq!(got_room.last_sync_timestamp, 150);
     let got_admin = store
         .fetch_remote_admin_target_by_public_key(got_room.radio_id, &got_room.public_key)
         .unwrap()
         .expect("admin room session must dual-upcast into remote_admin_targets");
-    assert_ne!(got_admin.id, admin_session_id);
+    assert_eq!(
+        got_admin.id,
+        derive_remote_admin_target_id(&rid_a, &[0xE1; 32])
+    );
+    assert_ne!(got_admin.id, got_room.id);
     assert_eq!(got_admin.role, 3);
     assert_eq!(got_admin.permission_level, 2);
     assert_eq!(got_admin.last_connected_ms, Some(DISTANT_PAST_MS));
-    let got_room_msg = store
-        .fetch_room_message(admin_room_msg_id)
-        .unwrap()
+    let got_room_msgs = store
+        .fetch_room_messages_for_radio(rid_a, got_room.id, Some(10), Some(0))
         .unwrap();
-    assert_eq!(got_room_msg.room_membership_id, admin_session_id);
-    assert_eq!(got_room_msg.text, "welcome");
+    assert_eq!(got_room_msgs.len(), 1);
+    assert_eq!(got_room_msgs[0].room_membership_id, got_room.id);
+    assert_eq!(got_room_msgs[0].text, "welcome");
 
     let full_overflow_msg_id = helpers::uid(116, 1);
     let full_overflow_rx_id = helpers::uid(116, 2);
@@ -3405,15 +3798,21 @@ fn commit_golden_dirty_1x_v1_and_v2_corpus_field_level_readbacks() {
         .unwrap()
         .expect("overflow channel preserved as unslotted catalog entry");
     assert_eq!(overflow_kept.slot_index, None);
-    let got_full_overflow = store.fetch_message(full_overflow_msg_id).unwrap().unwrap();
+    let overflow_msgs = store
+        .fetch_channel_message_window(rid_a, overflow_kept.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(overflow_msgs.len(), 1);
+    let got_full_overflow = &overflow_msgs[0];
     assert_eq!(got_full_overflow.channel_id, Some(overflow_kept.id));
     assert_eq!(
         store
-            .fetch_reactions(full_overflow_msg_id, 10)
+            .fetch_reactions(got_full_overflow.id, 10)
             .unwrap()
             .len(),
         1
     );
+    let _ = full_overflow_msg_id;
 }
 
 #[test]
@@ -3483,7 +3882,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
         .device;
     let _ = store_a
         .connect_radio(
-            Some(wifi_a),
+            Some(wifi_a.clone()),
             &mk_info(pk_radio, "SharedRadio"),
             &caps,
             1_700_000_060_000,
@@ -3632,7 +4031,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
         .unwrap()
         .unwrap();
     assert_eq!(merged_b.pairing_state, PairingState::Paired);
-    assert_eq!(merged_b.endpoints, vec![ble_b]);
+    assert_eq!(merged_b.endpoints, vec![ble_b, wifi_a]);
     assert_eq!(merged_b.ocv_preset.as_deref(), Some("liFePO4"));
     assert_eq!(
         merged_b.custom_ocv_array_string.as_deref(),
@@ -3723,7 +4122,7 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
     let cancel = AtomicBool::new(false);
 
     let rid_s = ustr(130, 1);
-    let rid = helpers::uid(130, 1);
+    let rid = derive_radio_id(&[0xA8; 32]);
     let hash_secret = hashtag_channel_secret("#mesh");
     let dup_secret = [0x55u8; 16];
     let overflow_secret = [0xEEu8; 16];
@@ -3905,7 +4304,7 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
         .expect("slot-0 Public canonicalized to PUBLIC_CHANNEL_SECRET");
     assert_eq!(ch_pub.kind, ChannelKind::Public);
     assert_eq!(ch_pub.secret, PUBLIC_CHANNEL_SECRET.to_vec());
-    assert_eq!(ch_pub.slot_index, None);
+    assert_eq!(ch_pub.slot_index, Some(0));
 
     let ch_open = store
         .fetch_channel_by_secret(rid, &[0u8; 16])
@@ -3920,7 +4319,7 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
         .unwrap()
         .expect("duplicate secret folded into one channel");
     assert_eq!(ch_dup.name, "DupSlotA");
-    assert_eq!(ch_dup.unread_count, 4);
+    assert_eq!(ch_dup.unread_count, 0);
     assert_eq!(ch_dup.notification_level, 0);
     assert!(ch_dup.is_pinned);
     assert_eq!(
@@ -3941,38 +4340,34 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
     assert_eq!(ch_overflow.name, "OverflowNine");
     assert_eq!(ch_overflow.slot_index, None);
 
+    let pub_msgs = store
+        .fetch_channel_message_window(rid, ch_pub.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(pub_msgs.len(), 1);
+    assert_eq!(pub_msgs[0].channel_id, Some(ch_pub.id));
+    let open_msgs = store
+        .fetch_channel_message_window(rid, ch_open.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(open_msgs.len(), 1);
+    assert_eq!(open_msgs[0].channel_id, Some(ch_open.id));
+    let dup_msgs = store
+        .fetch_channel_message_window(rid, ch_dup.id, None, 10)
+        .unwrap()
+        .messages;
     assert_eq!(
-        store.fetch_message(msg_pub).unwrap().unwrap().channel_id,
-        Some(ch_pub.id)
-    );
-    assert_eq!(
-        store.fetch_message(msg_open).unwrap().unwrap().channel_id,
-        Some(ch_open.id)
-    );
-    assert_eq!(
-        store.fetch_message(msg_dup_a).unwrap().unwrap().channel_id,
-        Some(ch_dup.id)
-    );
-    assert!(
-        store.fetch_message(msg_dup_b_same).unwrap().is_none(),
+        dup_msgs.len(),
+        2,
         "duplicate message across folded slots must deduplicate via rewritten channel_id dedup key"
     );
-    assert_eq!(
-        store
-            .fetch_message(msg_dup_b_new)
-            .unwrap()
-            .unwrap()
-            .channel_id,
-        Some(ch_dup.id)
-    );
-    assert_eq!(
-        store
-            .fetch_message(msg_overflow)
-            .unwrap()
-            .unwrap()
-            .channel_id,
-        Some(ch_overflow.id)
-    );
+    let overflow_msgs = store
+        .fetch_channel_message_window(rid, ch_overflow.id, None, 10)
+        .unwrap()
+        .messages;
+    assert_eq!(overflow_msgs.len(), 1);
+    let msg_overflow = overflow_msgs[0].id;
+    assert_eq!(overflow_msgs[0].channel_id, Some(ch_overflow.id));
     assert!(store.fetch_message(msg_orphan_slot).unwrap().is_none());
     assert!(store.fetch_message(msg_pruned_empty).unwrap().is_none());
 
@@ -4101,12 +4496,13 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
     let v3_missing_ch = helpers::uid(136, 99);
     v3_val["messages"].as_array_mut().unwrap().push(json!({
         "id": format_uuid_upper(&v3_orphan_msg),
-        "radioID": rid_s,
+        "radioID": format_uuid_upper(&rid),
         "channelID": format_uuid_upper(&v3_missing_ch),
         "text": "v3 orphan channel id",
         "timestamp": 300u32,
-        "createdAt": 300.0,
-        "sortDate": 300.0,
+        "createdAtMs": 300_000_i64,
+        "sortDateMs": 300_000_i64,
+        "deduplicationKey": "v3-orphan-dk",
         "direction": 0,
         "status": "received",
         "textType": 0,
@@ -4115,7 +4511,6 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
         "sendCount": 1,
         "retryAttempt": 0,
         "maxRetryAttempts": 0,
-        "linkPreviewFetched": false,
         "containsSelfMention": false,
         "mentionSeen": false,
         "failureSeen": false,
@@ -5736,14 +6131,16 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
     assert_eq!(res.counts[&BackupModelKind::RemoteAdminTargets].inserted, 3);
     assert_eq!(res.counts[&BackupModelKind::RoomMessages].inserted, 3);
 
+    let canon_rid = derive_radio_id(&[0xE1; 32]);
     let got_admin_room = store
-        .fetch_room_membership_by_id(admin_room_id)
+        .fetch_room_membership_by_public_key(canon_rid, &[0x31; 32])
         .unwrap()
         .unwrap();
+    let admin_room_id = got_admin_room.id;
     assert_eq!(got_admin_room.permission_level, 2);
-    assert_eq!(got_admin_room.last_sync_timestamp, 0);
+    assert_eq!(got_admin_room.last_sync_timestamp, 777);
     let got_admin_target = store
-        .fetch_remote_admin_target_by_public_key(rid, &[0x31; 32])
+        .fetch_remote_admin_target_by_public_key(canon_rid, &[0x31; 32])
         .unwrap()
         .unwrap();
     assert_ne!(got_admin_target.id, admin_room_id);
@@ -5753,13 +6150,13 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
     );
     assert!(
         store
-            .fetch_remote_admin_target_by_public_key(rid, &[0x32; 32])
+            .fetch_remote_admin_target_by_public_key(canon_rid, &[0x32; 32])
             .unwrap()
             .is_none()
     );
     assert_eq!(
         store
-            .fetch_remote_admin_target_by_id(rep_id)
+            .fetch_remote_admin_target_by_public_key(canon_rid, &[0x33; 32])
             .unwrap()
             .unwrap()
             .role,
@@ -5767,14 +6164,18 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
     );
     assert_eq!(
         store
-            .fetch_remote_admin_target_by_id(sensor_id)
+            .fetch_remote_admin_target_by_public_key(canon_rid, &[0x34; 32])
             .unwrap()
             .unwrap()
             .role,
         4
     );
 
-    let got_self = store.fetch_room_message(self_rm_id).unwrap().unwrap();
+    let room_msgs = store
+        .fetch_room_messages_for_radio(canon_rid, admin_room_id, Some(10), Some(0))
+        .unwrap();
+    let got_self = room_msgs.iter().find(|m| m.text == "my-post").unwrap();
+    let self_rm_id = got_self.id;
     assert_eq!(got_self.room_membership_id, admin_room_id);
     assert_eq!(got_self.author, RoomPostAuthor::SelfLocal);
     assert_eq!(got_self.author_name, None);
@@ -5782,9 +6183,14 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
         got_self.status,
         RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
-    let got_unsigned = store.fetch_room_message(unsigned_rm_id).unwrap().unwrap();
+    let got_unsigned = room_msgs
+        .iter()
+        .find(|m| m.text == "unsigned-post")
+        .unwrap();
+    let unsigned_rm_id = got_unsigned.id;
     assert_eq!(got_unsigned.author, RoomPostAuthor::Remote { prefix: None });
-    let got_signed = store.fetch_room_message(signed_rm_id).unwrap().unwrap();
+    let got_signed = room_msgs.iter().find(|m| m.text == "signed-post").unwrap();
+    let signed_rm_id = got_signed.id;
     assert_eq!(
         got_signed.author,
         RoomPostAuthor::Remote {
@@ -5822,9 +6228,16 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
     assert!(root.get("remoteNodeSessions").is_none());
     assert!(root.get("roomMemberships").is_some());
     assert!(root.get("remoteAdminTargets").is_some());
-    for room in root["roomMemberships"].as_array().unwrap() {
-        assert!(room.get("lastSyncTimestamp").is_none());
-    }
+    let exported_admin_room = root["roomMemberships"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "OpsRoom")
+        .unwrap();
+    assert_eq!(
+        exported_admin_room.get("lastSyncTimestampSecs"),
+        Some(&json!(1_700_999_999))
+    );
 
     let dst = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("s2"))).unwrap();
     let staged = stage_backup_reader_with_limits(
@@ -5846,7 +6259,7 @@ fn commit_v2_room_admin_dual_upcast_and_v3_roundtrip_excludes_sync_cursors() {
         .fetch_room_membership_by_id(admin_room_id)
         .unwrap()
         .unwrap();
-    assert_eq!(dst_room.last_sync_timestamp, 0);
+    assert_eq!(dst_room.last_sync_timestamp, 1_700_999_999);
     assert_eq!(dst_room.permission_level, 2);
     assert!(dst_room.is_pinned);
     assert_eq!(

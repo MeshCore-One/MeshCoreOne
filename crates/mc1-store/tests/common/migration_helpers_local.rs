@@ -122,9 +122,11 @@ pub fn pending_send_row(
     PendingSendMigrationRow {
         id,
         radio_id: rid,
+        legacy_radio_id: None,
         message_id: msg_id,
         kind_raw_value: 1,
         contact_id: Some(uid(2, 1)),
+        channel_id: None,
         channel_index: Some(0),
         is_resend: true,
         is_single_attempt: true,

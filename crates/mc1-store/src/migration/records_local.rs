@@ -10,9 +10,11 @@ crate::migration::records::migration_row_structs! {
     pub struct PendingSendMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] legacy_radio_id: Option<UuidBytes>,
         #[serde(with = "uuid_str_or_bytes")] message_id: UuidBytes,
         kind_raw_value: i64,
         #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] channel_id: Option<UuidBytes>,
         #[serde(default)] channel_index: Option<u8>,
         is_resend: bool,
         is_single_attempt: bool,
@@ -26,6 +28,13 @@ crate::migration::records::migration_row_structs! {
         #[serde(default, with = "opt_vec_base64_or_seq")] ack_codes: Option<Vec<Vec<u8>>>,
         #[serde(default)] ack_sent_at: Option<f64>,
         #[serde(default)] ack_deadline: Option<f64>,
+    }
+    pub struct PendingRadioEraseMigrationRow {
+        #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] bluetooth_peripheral_id: Option<UuidBytes>,
+        #[serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq")] bluetooth_mac: Option<Vec<u8>>,
+        radio_name: String,
+        #[serde(default)] is_factory_reset: Option<bool>,
     }
     pub struct RoomMessageMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,

@@ -22,6 +22,32 @@ import Foundation
 /// Do not add a `BackupUserDefaults` mapping for ``storageKey``.
 @MainActor
 public final class DraftStore {
+  public struct LegacyChannelSlotKey: Hashable, Sendable {
+    public let radioID: UUID
+    public let slotIndex: UInt8
+
+    public init(radioID: UUID, slotIndex: UInt8) {
+      self.radioID = radioID
+      self.slotIndex = slotIndex
+    }
+  }
+
+  public struct LegacyContactKey: Hashable, Sendable {
+    public let radioID: UUID
+    public let contactID: UUID
+
+    public init(radioID: UUID, contactID: UUID) {
+      self.radioID = radioID
+      self.contactID = contactID
+    }
+  }
+
+  public struct RemapResult: Equatable, Sendable {
+    public let drafts: [String: String]
+    public let didChange: Bool
+    public let hasRemainingLegacyChannelSlotDrafts: Bool
+  }
+
   public static let storageKey = "chat.drafts.v1"
   public static let channelIDMigrationKey = "chat.drafts.channelIDMigrated.v1"
 
@@ -30,6 +56,10 @@ public final class DraftStore {
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    cache = (defaults.dictionary(forKey: Self.storageKey) as? [String: String]) ?? [:]
+  }
+
+  public func reload() {
     cache = (defaults.dictionary(forKey: Self.storageKey) as? [String: String]) ?? [:]
   }
 
@@ -64,9 +94,185 @@ public final class DraftStore {
     }
   }
 
+  public nonisolated static func remapDraftDictionary(
+    _ drafts: [String: String],
+    radioIDRemap: [UUID: UUID],
+    contactIDRemap: [UUID: UUID],
+    perRadioContactIDRemap: [LegacyContactKey: UUID] = [:],
+    channelSlotRemap: [LegacyChannelSlotKey: UUID],
+    channelIDRemap: [UUID: UUID] = [:],
+    radioIDPriority: [UUID] = []
+  ) -> RemapResult {
+    guard !drafts.isEmpty else {
+      return RemapResult(drafts: [:], didChange: false, hasRemainingLegacyChannelSlotDrafts: false)
+    }
+
+    var priorityByRadioID: [UUID: Int] = [:]
+    priorityByRadioID.reserveCapacity(radioIDPriority.count)
+    for (index, radioID) in radioIDPriority.enumerated() where priorityByRadioID[radioID] == nil {
+      priorityByRadioID[radioID] = index
+    }
+
+    var knownCanonicalContactIDs = Set(contactIDRemap.values)
+    knownCanonicalContactIDs.formUnion(perRadioContactIDRemap.values)
+
+    var result: [String: String] = [:]
+    result.reserveCapacity(drafts.count)
+
+    struct PendingRewrite {
+      let sourcePriority: Int
+      let sourceKey: String
+      let destinationKey: String
+      let text: String
+    }
+
+    var pendingRewrites: [PendingRewrite] = []
+    var didChange = false
+
+    for (key, text) in drafts {
+      let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 3, let rawRadioID = UUID(uuidString: String(parts[0])) else {
+        result[key] = text
+        continue
+      }
+
+      switch parts[1] {
+      case "dm":
+        guard let rawContactID = UUID(uuidString: String(parts[2])) else {
+          result[key] = text
+          continue
+        }
+        guard let canonicalRadioID = radioIDRemap[rawRadioID] else {
+          result[key] = text
+          continue
+        }
+        let resolvedContactID = perRadioContactIDRemap[LegacyContactKey(radioID: rawRadioID, contactID: rawContactID)]
+          ?? contactIDRemap[rawContactID]
+        if let canonicalContactID = resolvedContactID {
+          let targetKey = ChatConversationID.dm(
+            radioID: canonicalRadioID,
+            contactID: canonicalContactID
+          ).draftStorageKey
+          if targetKey == key {
+            result[key] = text
+          } else {
+            didChange = true
+            pendingRewrites.append(
+              PendingRewrite(
+                sourcePriority: priorityByRadioID[rawRadioID] ?? Int.max,
+                sourceKey: key,
+                destinationKey: targetKey,
+                text: text
+              )
+            )
+          }
+        } else if rawRadioID == canonicalRadioID, knownCanonicalContactIDs.contains(rawContactID) {
+          result[key] = text
+        } else {
+          didChange = true
+        }
+
+      case "ch":
+        if let slotIndex = UInt8(parts[2]) {
+          didChange = true
+          if let canonicalChannelID = channelSlotRemap[LegacyChannelSlotKey(radioID: rawRadioID, slotIndex: slotIndex)] {
+            let targetRadioID = radioIDRemap[rawRadioID] ?? rawRadioID
+            let targetKey = ChatConversationID.channel(
+              radioID: targetRadioID,
+              channelID: canonicalChannelID
+            ).draftStorageKey
+            pendingRewrites.append(
+              PendingRewrite(
+                sourcePriority: priorityByRadioID[rawRadioID] ?? Int.max,
+                sourceKey: key,
+                destinationKey: targetKey,
+                text: text
+              )
+            )
+          }
+        } else if let rawChannelID = UUID(uuidString: String(parts[2])) {
+          let targetRadioID = radioIDRemap[rawRadioID] ?? rawRadioID
+          let targetChannelID = channelIDRemap[rawChannelID] ?? rawChannelID
+          let targetKey = ChatConversationID.channel(
+            radioID: targetRadioID,
+            channelID: targetChannelID
+          ).draftStorageKey
+          if targetKey == key {
+            result[key] = text
+          } else {
+            didChange = true
+            pendingRewrites.append(
+              PendingRewrite(
+                sourcePriority: priorityByRadioID[rawRadioID] ?? Int.max,
+                sourceKey: key,
+                destinationKey: targetKey,
+                text: text
+              )
+            )
+          }
+        } else {
+          result[key] = text
+        }
+
+      default:
+        result[key] = text
+      }
+    }
+
+    pendingRewrites.sort { lhs, rhs in
+      if lhs.sourcePriority != rhs.sourcePriority {
+        return lhs.sourcePriority < rhs.sourcePriority
+      }
+      return lhs.sourceKey < rhs.sourceKey
+    }
+
+    for rewrite in pendingRewrites where result[rewrite.destinationKey] == nil {
+      result[rewrite.destinationKey] = rewrite.text
+    }
+
+    let hasRemainingLegacySlots = result.keys.contains {
+      ChatConversationID.parseLegacyChannelDraftStorageKey($0) != nil
+    }
+    return RemapResult(
+      drafts: result,
+      didChange: didChange || result != drafts,
+      hasRemainingLegacyChannelSlotDrafts: hasRemainingLegacySlots
+    )
+  }
+
+  @discardableResult
+  public func remapMigratedDrafts(
+    radioIDRemap: [UUID: UUID],
+    contactIDRemap: [UUID: UUID],
+    perRadioContactIDRemap: [LegacyContactKey: UUID] = [:],
+    channelSlotRemap: [LegacyChannelSlotKey: UUID],
+    channelIDRemap: [UUID: UUID] = [:],
+    radioIDPriority: [UUID] = []
+  ) -> Bool {
+    reload()
+    let outcome = Self.remapDraftDictionary(
+      cache,
+      radioIDRemap: radioIDRemap,
+      contactIDRemap: contactIDRemap,
+      perRadioContactIDRemap: perRadioContactIDRemap,
+      channelSlotRemap: channelSlotRemap,
+      channelIDRemap: channelIDRemap,
+      radioIDPriority: radioIDPriority
+    )
+    if outcome.didChange {
+      cache = outcome.drafts
+      persist()
+    }
+    if !outcome.hasRemainingLegacyChannelSlotDrafts {
+      defaults.set(true, forKey: Self.channelIDMigrationKey)
+    }
+    return outcome.didChange
+  }
+
   /// One-time startup upcast of 1.x `(radioID, slot)` channel drafts to `(radioID, channelID)`.
   @discardableResult
   public func migrateLegacyChannelDrafts(using dataStore: RustDataStore) async throws -> Bool {
+    reload()
     guard !defaults.bool(forKey: Self.channelIDMigrationKey) else { return false }
 
     var legacyByRadio: [UUID: [(key: String, channelIndex: UInt8, text: String)]] = [:]

@@ -354,7 +354,10 @@ struct RustDataStoreTests {
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
 
-    let legacySummary = try #require(try await store.fetchMessage(id: legacyMessageID))
+    let canonicalRadioID = try TestRustSeed.canonicalRadioID(publicKey: Data(repeating: 0x11, count: 32), legacyRadioID: radioID)
+    let canonicalContactID = try TestRustSeed.canonicalContactID(radioID: canonicalRadioID, publicKey: Data(repeating: 0x22, count: 32))
+    let migratedMessages = try await store.fetchMessages(radioID: canonicalRadioID, contactID: canonicalContactID)
+    let legacySummary = try #require(migratedMessages.first { $0.linkPreviewURL == "https://meshcore.one/legacy" })
     #expect(legacySummary.linkPreviewURL == "https://meshcore.one/legacy")
     #expect(legacySummary.linkPreviewTitle == "Legacy Guide")
     #expect(legacySummary.linkPreviewImageData == nil)
@@ -365,7 +368,7 @@ struct RustDataStoreTests {
     #expect(migratedPreview.imageData == heroBytes)
     #expect(migratedPreview.iconData == iconBytes)
 
-    let modernSummary = try #require(try await store.fetchMessage(id: modernMessageID))
+    let modernSummary = try #require(migratedMessages.first { $0.linkPreviewURL == "https://meshcore.one/modern" })
     #expect(modernSummary.linkPreviewURL == "https://meshcore.one/modern")
     #expect(try await store.fetchLinkPreview(url: "https://meshcore.one/modern") == nil)
   }
@@ -378,17 +381,20 @@ struct RustDataStoreTests {
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
 
-    let radioID = UUID()
-    let contactID = UUID()
+    let rawRadioID = UUID()
+    let rawContactID = UUID()
+    let radioKey = Data(repeating: 0x11, count: TestMeshLink.publicKeyLength)
     let contactKey = Data(repeating: 0x7A, count: TestMeshLink.publicKeyLength)
     let avatarBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04])
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioKey, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: contactKey)
 
     _ = try await fixture.seedBackup(
-      devices: [TestRustRuntime.SeedDevice(radioID: radioID, nodeName: "AvatarHost")],
+      devices: [TestRustRuntime.SeedDevice(radioID: rawRadioID, publicKey: radioKey, nodeName: "AvatarHost")],
       contacts: [
         TestRustRuntime.SeedContact(
-          id: contactID,
-          radioID: radioID,
+          id: rawContactID,
+          radioID: rawRadioID,
           publicKey: contactKey,
           name: "Sierra"
         )
@@ -581,32 +587,41 @@ struct RustDataStoreTests {
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
 
+    let canonicalRadioID = try TestRustSeed.canonicalRadioID(publicKey: Data(repeating: 0x33, count: 32), legacyRadioID: radioID)
+    let canonicalContactID = try TestRustSeed.canonicalContactID(radioID: canonicalRadioID, publicKey: Data(repeating: 0x44, count: 32))
+    let canonicalChannelID = try TestRustSeed.canonicalChannelID(radioID: canonicalRadioID, slotIndex: 0, name: "Public", secret: TestMeshLink.publicChannelSecret)
+    let chMessages = try await store.fetchMessages(radioID: canonicalRadioID, channelID: canonicalChannelID)
+    let dmMessages = try await store.fetchMessages(radioID: canonicalRadioID, contactID: canonicalContactID)
+    let canonicalProseOlderID = try #require(chMessages.first { $0.timestamp == 1_700_000_100 }?.id)
+    let canonicalMecpNewerID = try #require(chMessages.first { $0.timestamp == 1_700_000_200 }?.id)
+    let canonicalDmProseNewestID = try #require(dmMessages.first { $0.timestamp == 1_700_000_300 }?.id)
+
     let query = ChatSearchQuery(rawQuery: mecpToken)
     let channelHits = try await store.searchChannelMessages(
-      radioID: radioID,
-      channelID: channelID,
+      radioID: canonicalRadioID,
+      channelID: canonicalChannelID,
       query: query,
       limit: 10
     )
-    #expect(channelHits.map(\.id) == [mecpNewerID, proseMatchOlderID])
+    #expect(channelHits.map(\.id) == [canonicalMecpNewerID, canonicalProseOlderID])
     #expect(channelHits.first?.displayText == mecpDisplay)
 
     let globalCapped = try await store.searchAllMessages(
-      radioID: radioID,
+      radioID: canonicalRadioID,
       query: query,
       includeDirect: true,
       includeChannels: true,
       includeRooms: true,
       limit: 2
     )
-    #expect(globalCapped.map(\.id) == [dmProseNewestID, mecpNewerID])
+    #expect(globalCapped.map(\.id) == [canonicalDmProseNewestID, canonicalMecpNewerID])
     #expect(globalCapped.first?.displayText == "\(mecpToken) kit confirmed by @MedicOne")
     #expect(globalCapped.last?.displayText == mecpDisplay)
 
-    let markedMentions = try await store.markMentionsSeen(radioID: radioID, channelID: channelID)
-    #expect(markedMentions == [proseMatchOlderID])
-    try await store.clearChannelUnreadCount(channelID: channelID)
-    let refreshedChannel = try #require(try await store.fetchChannel(id: channelID))
+    let markedMentions = try await store.markMentionsSeen(radioID: canonicalRadioID, channelID: canonicalChannelID)
+    #expect(markedMentions == [canonicalProseOlderID])
+    try await store.clearChannelUnreadCount(channelID: canonicalChannelID)
+    let refreshedChannel = try #require(try await store.fetchChannel(id: canonicalChannelID))
     #expect(refreshedChannel.unreadCount == 0)
     #expect(refreshedChannel.unreadMentionCount == 0)
   }
@@ -750,7 +765,7 @@ struct RustDataStoreTests {
     let stagingEntriesAfterExport = try FileManager.default.contentsOfDirectory(
       atPath: sourceFixture.host.paths.stagingDirectory.path
     )
-    #expect(stagingEntriesAfterExport.isEmpty)
+    #expect(stagingEntriesAfterExport.filter { $0 != ".mc1-staging.lock" }.isEmpty)
 
     let targetFixture = try TestRustRuntime()
     defer { targetFixture.shutdown() }
@@ -778,7 +793,8 @@ struct RustDataStoreTests {
     #expect(targetDefaults.bool(forKey: AppStorageKey.showIncomingHopCount.rawValue) == true)
     #expect(targetDefaults.integer(forKey: AppStorageKey.dmDirectAttempts.rawValue) == 4)
 
-    let restoredContacts = try await targetStore.fetchContacts(radioID: radioID)
+    let canonicalRadioID = try TestRustSeed.canonicalRadioID(publicKey: radioKey, legacyRadioID: radioID)
+    let restoredContacts = try await targetStore.fetchContacts(radioID: canonicalRadioID)
     #expect(restoredContacts.count == 1)
     #expect(restoredContacts.first?.name == "Bravo")
     #expect(restoredContacts.first?.publicKey == contactKey)
@@ -1014,23 +1030,27 @@ struct RustDataStoreTests {
 
   @Test
   func `watermarks, admittedSeq, split room status, and clearRoomConversation round-trip`() async throws {
-    let radioID = UUID()
-    let contactID = UUID()
-    let channelID = UUID()
-    let sessionID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let contactPK = Data(repeating: 0x22, count: 32)
+    let sessionPK = Data(repeating: 0xAA, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: contactPK)
+    let channelID = try TestRustSeed.canonicalChannelID(radioID: radioID, slotIndex: 0, name: "Public", secret: Data(repeating: 0x33, count: 16))
+    let sessionID = TestRustSeed.canonicalRoomID(radioID: radioID, publicKey: sessionPK)
     let dmFirstID = UUID()
     let dmSecondID = UUID()
     let roomIncomingID = UUID()
     let roomOutgoingID = UUID()
 
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
-      contacts: [.init(id: contactID, radioID: radioID, name: "Peer")],
-      channels: [.init(id: channelID, radioID: radioID, index: 0, name: "Public")],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
+      contacts: [.init(id: UUID(), radioID: rawRadioID, publicKey: contactPK, name: "Peer")],
+      channels: [.init(id: UUID(), radioID: rawRadioID, index: 0, name: "Public")],
       messages: [
         .init(
           id: dmFirstID,
-          radioID: radioID,
+          radioID: rawRadioID,
           contactID: contactID,
           text: "first",
           timestamp: 1_700_000_100,
@@ -1039,7 +1059,7 @@ struct RustDataStoreTests {
         ),
         .init(
           id: dmSecondID,
-          radioID: radioID,
+          radioID: rawRadioID,
           contactID: contactID,
           text: "second",
           timestamp: 1_700_000_200,
@@ -1047,7 +1067,7 @@ struct RustDataStoreTests {
           status: .dmOutgoing(.delivered)
         )
       ],
-      remoteNodeSessions: [.init(id: sessionID, radioID: radioID, name: "Room", role: .roomServer)],
+      remoteNodeSessions: [.init(id: sessionID, radioID: rawRadioID, publicKey: sessionPK, name: "Room", role: .roomServer)],
       roomMessages: [
         .init(
           id: roomIncomingID,
@@ -1069,8 +1089,9 @@ struct RustDataStoreTests {
     )
     defer { runtime.shutdown() }
 
-    let dmFirst = try #require(try await store.fetchMessage(id: dmFirstID))
-    let dmSecond = try #require(try await store.fetchMessage(id: dmSecondID))
+    let dmMessages = try await store.fetchMessages(radioID: radioID, contactID: contactID)
+    let dmFirst = try #require(dmMessages.first { $0.text == "first" })
+    let dmSecond = try #require(dmMessages.first { $0.text == "second" })
     #expect(dmFirst.status == .received)
     #expect(dmSecond.status == .dmOutgoing(.delivered))
     #expect(dmFirst.admittedSeq > 0)
@@ -1092,8 +1113,8 @@ struct RustDataStoreTests {
     #expect(!readChannel.hasUnreadReminder)
 
     let roomMessages = try await store.fetchRoomMessages(radioID: radioID, roomMembershipID: sessionID)
-    let roomIncoming = try #require(roomMessages.first { $0.id == roomIncomingID })
-    let roomOutgoing = try #require(roomMessages.first { $0.id == roomOutgoingID })
+    let roomIncoming = try #require(roomMessages.first { $0.text == "incoming room post" })
+    let roomOutgoing = try #require(roomMessages.first { $0.text == "outgoing room post" })
     #expect(roomIncoming.status == .received)
     #expect(roomOutgoing.status == .outgoing(.sent))
     #expect(roomIncoming.admittedSeq > 0)
@@ -1121,18 +1142,20 @@ struct RustDataStoreTests {
 
   @Test
   func `fetchContactByPrefix distinguishes none unique and ambiguous matches`() async throws {
-    let radioID = UUID()
-    let uniqueID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
     let keyUnique = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]) + Data(repeating: 0x01, count: 26)
+    let uniqueID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: keyUnique)
     let keyAmbigA = Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]) + Data(repeating: 0x02, count: 26)
     let keyAmbigB = Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02]) + Data(repeating: 0x03, count: 26)
 
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
       contacts: [
-        .init(id: uniqueID, radioID: radioID, publicKey: keyUnique, name: "Solo"),
-        .init(id: UUID(), radioID: radioID, publicKey: keyAmbigA, name: "TwinA"),
-        .init(id: UUID(), radioID: radioID, publicKey: keyAmbigB, name: "TwinB")
+        .init(id: UUID(), radioID: rawRadioID, publicKey: keyUnique, name: "Solo"),
+        .init(id: UUID(), radioID: rawRadioID, publicKey: keyAmbigA, name: "TwinA"),
+        .init(id: UUID(), radioID: rawRadioID, publicKey: keyAmbigB, name: "TwinB")
       ]
     )
     defer { runtime.shutdown() }
@@ -1154,12 +1177,14 @@ struct RustDataStoreTests {
 
   @Test
   func `updateContactLocalFields applies FieldPatch unchanged clear and set semantics`() async throws {
-    let radioID = UUID()
-    let contactID = UUID()
+    let rawRadioID = UUID()
+    let radioPK = Data(repeating: 0x11, count: 32)
     let key = Data(repeating: 0x55, count: 32)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radioPK, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: key)
     let (runtime, store) = try TestRustSeed.open(
-      devices: [.init(radioID: radioID)],
-      contacts: [.init(id: contactID, radioID: radioID, publicKey: key, name: "Relay")]
+      devices: [.init(radioID: rawRadioID, publicKey: radioPK)],
+      contacts: [.init(id: UUID(), radioID: rawRadioID, publicKey: key, name: "Relay")]
     )
     defer { runtime.shutdown() }
 

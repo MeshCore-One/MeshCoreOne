@@ -28,7 +28,7 @@ macro_rules! node_status_snapshots_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n",
+            "    id BLOB NOT NULL,\n",
             node_status_snapshots_cols_ddl!(@tail)
         )
     };
@@ -47,7 +47,7 @@ macro_rules! discovered_nodes_cols_ddl {
     };
     (staging) => {
         concat!(
-            "    id BLOB PRIMARY KEY NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
+            "    id BLOB NOT NULL,\n    radio_id BLOB NOT NULL,\n    public_key BLOB NOT NULL,\n",
             discovered_nodes_cols_ddl!(@tail)
         )
     };
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS local_radio_ble_endpoints (
     transport_kind TEXT NOT NULL CHECK (transport_kind IN ('bluetooth_uuid', 'bluetooth_mac')),
     ble_address BLOB NOT NULL,
     display_name TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     CHECK (
         (transport_kind = 'bluetooth_uuid' AND LENGTH(ble_address) = 16)
         OR (transport_kind = 'bluetooth_mac' AND LENGTH(ble_address) = 6)

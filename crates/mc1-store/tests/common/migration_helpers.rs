@@ -114,6 +114,7 @@ pub fn channel_row(id: UuidBytes, rid: UuidBytes, idx: u8) -> ChannelMigrationRo
     ChannelMigrationRow {
         id,
         radio_id: rid,
+        legacy_radio_id: None,
         channel_index: idx,
         name: format!("Ch{idx}"),
         secret: vec![0xAA; 16],
@@ -133,7 +134,9 @@ pub fn message_row(id: UuidBytes, rid: UuidBytes, cid: Option<UuidBytes>) -> Mes
     MessageMigrationRow {
         id,
         radio_id: rid,
+        legacy_radio_id: None,
         contact_id: cid,
+        channel_id: None,
         channel_index: Some(0),
         text: "hello".to_owned(),
         timestamp: 100,
@@ -199,8 +202,10 @@ pub fn reaction_row(id: UuidBytes, msg_id: UuidBytes, rid: UuidBytes) -> Reactio
         raw_text: "raw".to_owned(),
         received_at: 102.0,
         channel_index: Some(0),
+        channel_id: None,
         contact_id: Some(uid(2, 1)),
         radio_id: rid,
+        legacy_radio_id: None,
         status_raw_value: None,
         failure_seen: false,
     }

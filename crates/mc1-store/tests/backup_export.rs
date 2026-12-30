@@ -335,7 +335,16 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
         (pin, freq, repeat, pairing_state.as_str(), preset),
         (0, 915_000, 0, "imported_unpaired", None)
     );
-    assert!(!endpoints.contains("bluetooth") && endpoints.contains("wifi"));
+    assert_eq!(endpoints, "[]");
+    let wifi_rows: Vec<(String, i64)> = sc
+        .prepare("SELECT host, port FROM radio_wifi_endpoints;")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(wifi_rows.len(), 1);
+    assert_eq!(wifi_rows[0].1, 5000);
     assert_eq!(
         sc.query_row::<Option<Vec<u8>>, _, _>("SELECT avatar_image_data FROM contacts", [], |r| r
             .get(0))
@@ -347,13 +356,20 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
     assert!(!exported_dev.contains_key("id"));
     assert!(!exported_dev.contains_key("isActive"));
     assert!(!exported_dev.contains_key("connectionMethods"));
+    assert!(!exported_dev.contains_key("pairingState"));
+    assert!(!exported_dev.contains_key("frequency"));
+    assert!(!exported_dev.contains_key("blePin"));
     assert_eq!(
-        exported_dev.get("pairingState"),
-        Some(&serde_json::json!("importedUnpaired"))
+        exported_val["radioWifiEndpoints"].as_array().unwrap().len(),
+        1
     );
-    assert_eq!(exported_val["messages"][0]["linkPreviewFetched"], false);
     for msg_val in exported_val["messages"].as_array().unwrap() {
-        assert!(msg_val.get("deduplicationKey").is_none());
+        assert!(
+            msg_val
+                .get("deduplicationKey")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+        );
     }
     let in_dk: Option<String> = sc
         .query_row(
@@ -362,15 +378,15 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(in_dk, None);
-    assert_eq!(
+    assert!(in_dk.is_some_and(|s| !s.is_empty()));
+    assert!(
         sc.query_row::<Option<String>, _, _>(
             "SELECT deduplication_key FROM messages WHERE direction_raw_value = 1",
             [],
             |r| r.get(0)
         )
-        .unwrap(),
-        None
+        .unwrap()
+        .is_some_and(|s| !s.is_empty())
     );
 
     store
@@ -1038,8 +1054,6 @@ fn backup_cross_version_commit_export_reimport_field_parity() {
 
 #[test]
 fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override_json_decodes() {
-    use mc1_store::backup::dto::{ChannelDto, ContactDto, RoomMembershipDto};
-
     let tmp = TempDir::new().unwrap();
     let store = SqliteStore::open(StoragePaths::with_single_dir(tmp.path())).unwrap();
     let cancel = AtomicBool::new(false);
@@ -1121,7 +1135,10 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     let s_obj = root["roomMemberships"][0].as_object().unwrap();
     assert!(!s_obj.contains_key("textRulesOverride"));
     assert!(!s_obj.contains_key("isConnected"));
-    assert!(!s_obj.contains_key("lastSyncTimestamp"));
+    assert_eq!(
+        s_obj.get("lastSyncTimestampSecs"),
+        Some(&serde_json::json!(100))
+    );
 
     let direct_session_json = serde_json::to_value(&session).unwrap();
     assert!(
@@ -1142,25 +1159,27 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     injected_contact["avatarUpdatedAt"] = serde_json::json!(123.0);
     injected_contact["textRulesOverride"] = serde_json::json!("on");
     injected_contact["text_rules_override"] = serde_json::json!("off");
-    let decoded_contact: ContactDto = serde_json::from_value(injected_contact.clone()).unwrap();
-    assert!(!decoded_contact.has_avatar);
-    assert_eq!(decoded_contact.avatar_sha256, None);
-    assert_eq!(decoded_contact.avatar_updated_at_ms, None);
+    let decoded_contact: mc1_store::backup::wire_v3::WireContactV3 =
+        serde_json::from_value(injected_contact.clone()).unwrap();
+    assert_eq!(decoded_contact.text_rules_override.as_deref(), Some("on"));
     assert_eq!(decoded_contact.name, "Alice");
 
     let mut injected_channel = root["channels"][0].clone();
     injected_channel["textRulesOverride"] = serde_json::json!("off");
     injected_channel["text_rules_override"] = serde_json::json!("on");
-    let decoded_channel: ChannelDto = serde_json::from_value(injected_channel.clone()).unwrap();
+    let decoded_channel: mc1_store::backup::wire_v3::WireChannelV3 =
+        serde_json::from_value(injected_channel.clone()).unwrap();
+    assert_eq!(decoded_channel.text_rules_override.as_deref(), Some("off"));
     assert_eq!(decoded_channel.name, "Public");
 
     let mut injected_session = root["roomMemberships"][0].clone();
     injected_session["textRulesOverride"] = serde_json::json!("on");
     injected_session["text_rules_override"] = serde_json::json!("off");
-    let decoded_session: RoomMembershipDto =
+    let decoded_session: mc1_store::backup::wire_v3::WireRoomMembershipV3 =
         serde_json::from_value(injected_session.clone()).unwrap();
+    assert_eq!(decoded_session.text_rules_override.as_deref(), Some("on"));
     assert_eq!(decoded_session.name, "Lobby");
-    assert_eq!(decoded_session.last_sync_timestamp, 0);
+    assert_eq!(decoded_session.last_sync_timestamp_secs, 100);
 
     root["contacts"][0] = injected_contact;
     root["channels"][0] = injected_channel;
@@ -1198,7 +1217,7 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     );
     let imported_room = &import_store.fetch_room_memberships(imported_rid).unwrap()[0];
     assert_eq!(imported_room.name, "Lobby");
-    assert_eq!(imported_room.last_sync_timestamp, 0);
+    assert_eq!(imported_room.last_sync_timestamp, 100);
 }
 
 #[test]

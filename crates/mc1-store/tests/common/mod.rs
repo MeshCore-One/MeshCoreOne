@@ -211,7 +211,9 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                                        AND c.legacy_channel_index = m.legacy_channel_index
                                      LIMIT 1)
                                 ),
-                                m.created_at_ms, m.payload_kind, m.media_blob, m.deduplication_key,
+                                m.created_at_ms, m.payload_kind,
+                                (SELECT mb.data FROM seed_src.media_blobs mb WHERE mb.sha256 = m.media_sha256),
+                                m.deduplication_key,
                                 m.direction_raw_value, m.sender_key_prefix, m.sender_node_name,
                                 m.text_type_raw_value, m.timestamp, m.sender_timestamp, m.text
                          FROM seed_src.messages m
@@ -374,7 +376,7 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                              m.mention_seen, m.failure_seen, m.timestamp_corrected, m.sender_timestamp, m.reaction_summary,
                              m.route_type_raw_value, m.region_scope,
                              m.region_scope_matches_json, m.transport_raw_value, m.payload_kind,
-                             (SELECT mb.sha256 FROM main.media_blobs mb WHERE m.media_blob IS NOT NULL AND mb.data = m.media_blob LIMIT 1),
+                             m.media_sha256,
                              m.has_wire_send_time, m.has_inline_media, m.searchable_text_override
                       FROM seed_src.messages m;
                     INSERT INTO main.message_repeats (

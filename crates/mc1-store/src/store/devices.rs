@@ -73,40 +73,51 @@ pub(crate) fn load_radio_endpoints(
     conn: &Connection,
     radio_id: &UuidBytes,
 ) -> Result<Vec<RadioEndpoint>, StorageError> {
-    let mut out = query_all(
+    let mut keyed = query_all(
         conn,
-        "SELECT transport_kind, ble_address, display_name
+        "SELECT sort_order, transport_kind, ble_address, display_name
          FROM local_radio_ble_endpoints
          WHERE radio_id = ?1
-         ORDER BY transport_kind ASC, ble_address ASC;",
+         ORDER BY sort_order ASC, transport_kind ASC, ble_address ASC;",
         [&radio_id[..]],
         |row| {
-            let kind: String = row.get(0)?;
-            let raw: Vec<u8> = row.get(1)?;
+            let sort_order: i64 = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let raw: Vec<u8> = row.get(2)?;
             let address = BluetoothAddress::from_sql(&kind, &raw)?;
-            Ok(RadioEndpoint::Bluetooth {
-                address,
-                display_name: row.get(2)?,
-            })
+            Ok((
+                sort_order,
+                0u8,
+                RadioEndpoint::Bluetooth {
+                    address,
+                    display_name: row.get(3)?,
+                },
+            ))
         },
     )?;
     let wifi = query_all(
         conn,
-        "SELECT host, port, display_name
+        "SELECT sort_order, host, port, display_name
          FROM radio_wifi_endpoints
          WHERE radio_id = ?1
          ORDER BY sort_order ASC, host_norm ASC, port ASC;",
         [&radio_id[..]],
         |row| {
-            Ok(RadioEndpoint::Wifi(WifiEndpoint {
-                host: row.get(0)?,
-                port: row.get(1)?,
-                display_name: row.get(2)?,
-            }))
+            let sort_order: i64 = row.get(0)?;
+            Ok((
+                sort_order,
+                1u8,
+                RadioEndpoint::Wifi(WifiEndpoint {
+                    host: row.get(1)?,
+                    port: row.get(2)?,
+                    display_name: row.get(3)?,
+                }),
+            ))
         },
     )?;
-    out.extend(wifi);
-    Ok(out)
+    keyed.extend(wifi);
+    keyed.sort_by_key(|(sort_order, table_tie, _)| (*sort_order, *table_tie));
+    Ok(keyed.into_iter().map(|(_, _, ep)| ep).collect())
 }
 
 pub(crate) fn load_radio_regions(
@@ -138,25 +149,26 @@ pub(crate) fn insert_radio_endpoints_tx(
     insert_radio_endpoints_with_updated_at_tx(tx, radio_id, endpoints, wall_clock_now_ms())
 }
 
-pub(crate) fn insert_radio_endpoints_with_updated_at_tx(
+fn insert_radio_endpoints_with_base_order_tx(
     tx: &Transaction<'_>,
     radio_id: &UuidBytes,
     endpoints: &[RadioEndpoint],
+    base_sort_order: i64,
     updated_at_ms: i64,
 ) -> Result<(), StorageError> {
     if endpoints.is_empty() {
         return Ok(());
     }
     let mut ble_stmt = tx.prepare(
-        "INSERT OR IGNORE INTO local_radio_ble_endpoints (radio_id, transport_kind, ble_address, display_name)
-         VALUES (?1, ?2, ?3, ?4);",
+        "INSERT OR IGNORE INTO local_radio_ble_endpoints (radio_id, transport_kind, ble_address, display_name, sort_order)
+         VALUES (?1, ?2, ?3, ?4, ?5);",
     )?;
     let mut wifi_stmt = tx.prepare(
         "INSERT OR IGNORE INTO radio_wifi_endpoints (radio_id, host, host_norm, port, display_name, sort_order, updated_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
     )?;
-    let mut wifi_order = 0i64;
-    for endpoint in endpoints {
+    for (offset, endpoint) in endpoints.iter().enumerate() {
+        let sort_order = base_sort_order.saturating_add(i64::try_from(offset).unwrap_or(i64::MAX));
         match endpoint {
             RadioEndpoint::Bluetooth {
                 address,
@@ -167,6 +179,7 @@ pub(crate) fn insert_radio_endpoints_with_updated_at_tx(
                     address.sql_transport_kind(),
                     address.as_bytes(),
                     display_name.as_deref(),
+                    sort_order,
                 ])?;
             }
             RadioEndpoint::Wifi(WifiEndpoint {
@@ -181,14 +194,22 @@ pub(crate) fn insert_radio_endpoints_with_updated_at_tx(
                     host_norm.as_str(),
                     port,
                     display_name.as_deref(),
-                    wifi_order,
+                    sort_order,
                     updated_at_ms,
                 ])?;
-                wifi_order += 1;
             }
         }
     }
     Ok(())
+}
+
+pub(crate) fn insert_radio_endpoints_with_updated_at_tx(
+    tx: &Transaction<'_>,
+    radio_id: &UuidBytes,
+    endpoints: &[RadioEndpoint],
+    updated_at_ms: i64,
+) -> Result<(), StorageError> {
+    insert_radio_endpoints_with_base_order_tx(tx, radio_id, endpoints, 0, updated_at_ms)
 }
 
 pub(crate) fn replace_radio_endpoints_tx(
@@ -223,7 +244,22 @@ fn upsert_radio_endpoint_tx(
             [&radio_id[..]],
         )?;
     }
-    insert_radio_endpoints_tx(tx, radio_id, std::slice::from_ref(endpoint))
+    let next_order: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM (
+             SELECT sort_order FROM local_radio_ble_endpoints WHERE radio_id = ?1
+             UNION ALL
+             SELECT sort_order FROM radio_wifi_endpoints WHERE radio_id = ?1
+         );",
+        [&radio_id[..]],
+        |r| r.get(0),
+    )?;
+    insert_radio_endpoints_with_base_order_tx(
+        tx,
+        radio_id,
+        std::slice::from_ref(endpoint),
+        next_order,
+        wall_clock_now_ms(),
+    )
 }
 
 pub(crate) fn insert_radio_regions_tx(
@@ -362,25 +398,6 @@ fn clear_pending_identity_import_for_radio_tx(
     )?;
     Ok(())
 }
-
-macro_rules! radio_params {
-    ($d:expr $(, $extra:expr)*) => {
-        params![
-            &$d.radio_id[..], &$d.public_key, &$d.node_name, $d.firmware_version,
-            &$d.firmware_version_string, &$d.manufacturer_name, &$d.build_date, $d.max_contacts,
-            $d.max_channels, $d.frequency, $d.bandwidth, $d.spreading_factor, $d.coding_rate,
-            $d.tx_power, $d.max_tx_power, $d.latitude, $d.longitude, $d.ble_pin, $d.client_repeat,
-            $d.path_hash_mode, $d.default_flood_scope_name.as_deref(), $d.pre_repeat_frequency,
-            $d.pre_repeat_bandwidth, $d.pre_repeat_spreading_factor, $d.pre_repeat_coding_rate,
-            $d.manual_add_contacts, $d.auto_add_config, $d.auto_add_max_hops, $d.multi_acks,
-            $d.telemetry_mode_base, $d.telemetry_mode_loc, $d.telemetry_mode_env,
-            $d.advert_location_policy, $d.last_connected_ms, $d.last_contact_sync,
-            $d.pairing_state.as_sql_str(), $d.ocv_preset.as_deref(),
-            $d.applied_radio_preset_id.as_deref(), $d.custom_ocv_array_string.as_deref() $(, $extra)*
-        ]
-    };
-}
-pub(crate) use radio_params;
 
 fn fresh_handshake_dto(
     radio_id: UuidBytes,

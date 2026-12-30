@@ -398,16 +398,19 @@ struct MC1FFIContractTests {
     initLogging()
     try await withTempDirs { tmp, dbDir, stagingDir in
       let cancel = FfiCancelToken()
-      let (radioId, contactId, roomId, _) = try seedMigratedStore(dbDir: dbDir, stagingDir: stagingDir, cancel: cancel)
+      _ = try seedMigratedStore(dbDir: dbDir, stagingDir: stagingDir, cancel: cancel)
 
       let observer = RecordingObserver()
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
       defer { runtime.shutdown() }
 
+      let radioId = try RadioId(data: #require(try runtime.fetchDevices().first?.radioId))
       let contacts = try runtime.fetchContacts(radioId: radioId, filter: .all)
       #expect(contacts.count == 1 && contacts[0].hasAvatar && !contacts[0].isVirtualLocalCli)
+      let contactId = try #require(contacts.first?.id)
       let memberships = try runtime.fetchRoomMemberships(query: .byRadio(radioId: radioId, connectedOnly: false))
-      #expect(memberships.count == 1 && memberships[0].membership.id == roomId && !memberships[0].isConnected)
+      let roomId = try #require(memberships.first?.membership.id)
+      #expect(memberships.count == 1 && !memberships[0].isConnected)
       #expect(try runtime.fetchContactAvatars(publicKeys: [contacts[0].publicKey]).first?.imageData.count == 128)
       let dmKey = FfiConversationKey.direct(radioId: radioId, contactId: contactId)
       let dmWindow = try runtime.fetchMessageWindow(target: dmKey, anchorSortDate: nil, limit: 50)
@@ -601,10 +604,16 @@ struct MC1FFIContractTests {
 
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: RecordingObserver(), secretStore: NoopSecretStore())
       defer { runtime.shutdown() }
-      #expect(try runtime.fetchRoomMessages(radioId: radioId, roomMembershipId: roomId, limit: nil, offset: nil).map(\.text) == ["m1", "m2", "m3", "m4"])
-      #expect(try runtime.fetchRoomMessagesNewest(radioId: radioId, roomMembershipId: roomId, limit: 3).map(\.text) == ["m4", "m3", "m2"])
-      let beforeCursor = MessagePageCursor(sortDate: 40, timestamp: 1_700_000_300, createdAt: 40, id: Data(repeating: 0x54, count: 16))
-      #expect(try runtime.fetchRoomMessagesBefore(radioId: radioId, roomMembershipId: roomId, before: beforeCursor, limit: 2).map(\.text) == ["m3", "m2"])
+      let canonicalRadioBytes = try #require(try runtime.fetchDevices().first?.radioId)
+      let canonicalRadioId = try RadioId(data: canonicalRadioBytes)
+      let canonicalRoomId = try #require(try runtime.fetchRoomMemberships(query: .byRadio(radioId: canonicalRadioId, connectedOnly: false)).first?.membership.id)
+      let allRoomMessages = try runtime.fetchRoomMessages(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, limit: nil, offset: nil)
+      #expect(allRoomMessages.map(\.text) == ["m1", "m2", "m3", "m4"])
+      let newestRoomMessages = try runtime.fetchRoomMessagesNewest(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, limit: 3)
+      #expect(newestRoomMessages.map(\.text) == ["m4", "m3", "m2"])
+      let m4 = try #require(newestRoomMessages.first)
+      let beforeCursor = MessagePageCursor(sortDate: 40, timestamp: 1_700_000_300, createdAt: 40, id: m4.id)
+      #expect(try runtime.fetchRoomMessagesBefore(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, before: beforeCursor, limit: 2).map(\.text) == ["m3", "m2"])
     }
   }
 
@@ -1423,13 +1432,16 @@ struct MC1FFIContractTests {
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
       defer { runtime.shutdown() }
 
-      let roomRows = try runtime.fetchRoomMessages(radioId: migRadioId, roomMembershipId: roomId, limit: nil, offset: nil)
+      let canonicalRadioBytes = try #require(try runtime.fetchDevices().first?.radioId)
+      let canonicalRadioId = try RadioId(data: canonicalRadioBytes)
+      let canonicalRoomId = try #require(try runtime.fetchRoomMemberships(query: .byRadio(radioId: canonicalRadioId, connectedOnly: false)).first?.membership.id)
+      let roomRows = try runtime.fetchRoomMessages(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, limit: nil, offset: nil)
       #expect(roomRows.count == 2)
       #expect(roomRows[0].hasInlineMedia)
       #expect(!roomRows[1].hasInlineMedia)
 
       let mecpHits = try runtime.searchConversationMessages(
-        target: .room(radioId: migRadioId, roomMembershipId: roomId),
+        target: .room(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId),
         query: "injury",
         limit: 20,
         cancel: cancel
@@ -1444,7 +1456,7 @@ struct MC1FFIContractTests {
       #expect(try runtime.fetchTextRules().count == 2)
       #expect(try runtime.deleteTextRule(id: ruleId))
       try runtime.replaceTextRules(rules: [rule2])
-      let key = TextRulesKey(radioId: migRadioId.data, conversationId: roomId)
+      let key = TextRulesKey(radioId: canonicalRadioId.data, conversationId: canonicalRoomId)
       try runtime.setTextRulesSelection(kind: .room, selection: .fixed([key]))
       #expect(try runtime.setConversationTextRulesOverride(kind: .room, key: key, enabled: nil))
       let pref = try runtime.fetchTextRulesPreference()

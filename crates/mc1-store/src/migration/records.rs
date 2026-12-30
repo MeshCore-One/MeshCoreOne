@@ -54,6 +54,7 @@ migration_row_structs! {
     pub struct ChannelMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] legacy_radio_id: Option<UuidBytes>,
         channel_index: u8, name: String,
         #[serde(with = "base64_or_seq")] secret: Vec<u8>,
         is_enabled: bool, last_message_date: Option<f64>, unread_count: i64,
@@ -63,7 +64,9 @@ migration_row_structs! {
     pub struct MessageMigrationRow {
         #[serde(with = "uuid_str_or_bytes")] id: UuidBytes,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] legacy_radio_id: Option<UuidBytes>,
         #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] channel_id: Option<UuidBytes>,
         channel_index: Option<u8>, text: String, timestamp: u32, created_at: f64, sort_date: f64,
         direction_raw_value: i64, status_raw_value: i64, text_type_raw_value: i64,
         ack_code: Option<u32>, path_length: u8, snr: Option<f64>, rssi: Option<i64>,
@@ -96,8 +99,10 @@ migration_row_structs! {
         #[serde(with = "uuid_str_or_bytes")] message_id: UuidBytes,
         emoji: String, sender_name: String,
         message_hash: String, raw_text: String, received_at: f64, channel_index: Option<u8>,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] channel_id: Option<UuidBytes>,
         #[serde(default, with = "opt_uuid_str_or_bytes")] contact_id: Option<UuidBytes>,
         #[serde(with = "uuid_str_or_bytes")] radio_id: UuidBytes,
+        #[serde(default, with = "opt_uuid_str_or_bytes")] legacy_radio_id: Option<UuidBytes>,
         #[serde(default)] status_raw_value: Option<i64>,
         #[serde(default)] failure_seen: bool,
     }

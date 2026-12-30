@@ -4,7 +4,8 @@ use crate::migration::local_store::{
     LocalMigrationWriter, check_cancel, check_finite, check_opt_finite,
 };
 use crate::migration::records_local::{
-    LinkPreviewDataMigrationRow, PendingSendMigrationRow, TextRulesMigrationRow, pack_ack_codes,
+    LinkPreviewDataMigrationRow, PendingRadioEraseMigrationRow, PendingSendMigrationRow,
+    TextRulesMigrationRow, pack_ack_codes,
 };
 use crate::store::text_rules::replace_text_rules_tx;
 use crate::text_rules::{TextRule, TextRuleLookIn, TextRuleMatchKind, TextRulesKind};
@@ -46,8 +47,8 @@ impl LocalMigrationWriter {
         let mut count = 0usize;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR IGNORE INTO _mig_pending_sends (id, radio_id, target_id, kind_raw_value, contact_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at_ms, attempt_count, next_wire_attempt, ack_codes, ack_sent_at_ms, ack_deadline_ms)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18);",
+                "INSERT OR IGNORE INTO _mig_pending_sends (id, radio_id, legacy_radio_id, target_id, kind_raw_value, contact_id, channel_id, channel_index, is_resend, is_single_attempt, message_text, message_timestamp, local_node_name, sequence, enqueued_at_ms, attempt_count, next_wire_attempt, ack_codes, ack_sent_at_ms, ack_deadline_ms)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20);",
             )?;
             for row in rows {
                 check_cancel(cancel)?;
@@ -60,6 +61,7 @@ impl LocalMigrationWriter {
                 let enqueued_at_ms = secs_f64_to_ms_clamped(row.enqueued_at);
                 let ack_sent_at_ms = row.ack_sent_at.map(secs_f64_to_ms_clamped);
                 let ack_deadline_ms = row.ack_deadline.map(secs_f64_to_ms_clamped);
+                let raw_legacy_radio_id = row.legacy_radio_id.unwrap_or(row.radio_id);
                 let ack_blob = match row.ack_codes.as_deref() {
                     Some(codes) => {
                         let valid: Vec<Vec<u8>> =
@@ -84,9 +86,11 @@ impl LocalMigrationWriter {
                 count += stmt.execute(params![
                     &row.id[..],
                     &row.radio_id[..],
+                    &raw_legacy_radio_id[..],
                     &row.message_id[..],
                     row.kind_raw_value,
                     row.contact_id.as_ref().map(|b| &b[..]),
+                    row.channel_id.as_ref().map(|b| &b[..]),
                     row.channel_index,
                     row.is_resend,
                     row.is_single_attempt,
@@ -105,6 +109,25 @@ impl LocalMigrationWriter {
         }
         tx.commit()?;
         Ok(count)
+    }
+
+    pub fn ingest_pending_radio_erases_batch(
+        &mut self,
+        rows: &[PendingRadioEraseMigrationRow],
+        cancel: &AtomicBool,
+    ) -> Result<usize, StorageError> {
+        let sql = "INSERT OR REPLACE INTO _mig_pending_radio_erases (
+                radio_id, bluetooth_peripheral_id, bluetooth_mac, radio_name, is_factory_reset
+            ) VALUES (?1, ?2, ?3, ?4, ?5);";
+        self.ingest_each(rows, cancel, sql, |stmt, row| {
+            Ok(stmt.execute(params![
+                &row.radio_id[..],
+                row.bluetooth_peripheral_id.as_ref().map(|b| &b[..]),
+                row.bluetooth_mac.as_deref(),
+                &row.radio_name,
+                row.is_factory_reset,
+            ])?)
+        })
     }
 
     pub fn ingest_text_rules_batch(

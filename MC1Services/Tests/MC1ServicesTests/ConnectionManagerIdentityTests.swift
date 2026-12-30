@@ -179,13 +179,14 @@ struct ConnectionManagerIdentityTests {
       cancel: FfiCancelToken()
     )
     let ghostPublicKey = ghostIdentity.publicKey.data
-    let ghostRadioID = UUID()
+    let rawGhostRadioID = UUID()
+    let ghostRadioID = try TestRustSeed.canonicalRadioID(publicKey: ghostPublicKey, legacyRadioID: rawGhostRadioID)
     let ghostDeviceID = UUID()
     let (seededRuntime, seededStore) = try TestRustSeed.open(
       devices: [
         TestRustSeed.Device(
           id: ghostDeviceID,
-          radioID: ghostRadioID,
+          radioID: rawGhostRadioID,
           publicKey: ghostPublicKey,
           nodeName: "HistoricalGhost",
           isActive: false
@@ -193,7 +194,7 @@ struct ConnectionManagerIdentityTests {
       ],
       channels: [
         TestRustSeed.Channel(
-          radioID: ghostRadioID,
+          radioID: rawGhostRadioID,
           index: 0,
           name: "Public",
           secret: TestMeshLink.publicChannelSecret
@@ -201,7 +202,7 @@ struct ConnectionManagerIdentityTests {
       ],
       messages: [
         TestRustSeed.Message(
-          radioID: ghostRadioID,
+          radioID: rawGhostRadioID,
           channelIndex: 0,
           text: "GhostHistory",
           direction: .incoming,
@@ -289,13 +290,15 @@ struct ConnectionManagerIdentityTests {
   @Test
   func `active-radio erase suppresses unplanned disconnected teardown and reconnection watchdog`() async throws {
     let barrierDeviceID = UUID()
-    let barrierRadioID = UUID()
+    let rawBarrierRadioID = UUID()
+    let barrierPK = Data(repeating: 0x5B, count: TestMeshLink.publicKeyLength)
+    let barrierRadioID = try TestRustSeed.canonicalRadioID(publicKey: barrierPK, legacyRadioID: rawBarrierRadioID)
     let (seededRuntime, _) = try TestRustSeed.open(
       devices: [
         TestRustSeed.Device(
           id: barrierDeviceID,
-          radioID: barrierRadioID,
-          publicKey: Data(repeating: 0x5B, count: TestMeshLink.publicKeyLength),
+          radioID: rawBarrierRadioID,
+          publicKey: barrierPK,
           nodeName: "BarrierRadio",
           isActive: false
         )

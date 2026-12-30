@@ -613,6 +613,18 @@ fn prune_debug_log_entries_tx(tx: &Transaction<'_>, keep_count: usize) -> Result
     Ok(())
 }
 
+fn prune_debug_log_entries_with_cutoff_tx(
+    tx: &Transaction<'_>,
+    older_than_ms: i64,
+    keep_count: usize,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM local_debug_log_entries WHERE timestamp_ms < ?1;",
+        [older_than_ms],
+    )?;
+    prune_debug_log_entries_tx(tx, keep_count)
+}
+
 impl SqliteStore {
     pub fn save_debug_log_entries(&self, entries: &[DebugLogEntryDto]) -> Result<(), StorageError> {
         if entries.is_empty() {
@@ -664,6 +676,16 @@ impl SqliteStore {
 
     pub fn prune_debug_log_entries(&self, keep_count: usize) -> Result<(), StorageError> {
         self.with_write_tx(|tx| prune_debug_log_entries_tx(tx, keep_count))
+    }
+
+    pub fn prune_debug_log_entries_older_than(
+        &self,
+        older_than_ms: i64,
+        keep_count: usize,
+    ) -> Result<(), StorageError> {
+        self.with_write_tx(|tx| {
+            prune_debug_log_entries_with_cutoff_tx(tx, older_than_ms, keep_count)
+        })
     }
 
     pub fn clear_debug_log_entries(&self) -> Result<(), StorageError> {

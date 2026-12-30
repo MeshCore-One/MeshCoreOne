@@ -148,25 +148,27 @@ struct RustFFIBindingsSmokeTests {
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
 
-    let radioID = UUID()
+    let rawRadioID = UUID()
     let deviceID = UUID()
-    let contactID = UUID()
+    let rawContactID = UUID()
     let messageID = UUID()
     let publicKey = Data(repeating: 0x41, count: ProtocolLimits.publicKeySize)
     let contactKey = Data(repeating: 0x42, count: ProtocolLimits.publicKeySize)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: publicKey, legacyRadioID: rawRadioID)
+    let contactID = try TestRustSeed.canonicalContactID(radioID: radioID, publicKey: contactKey)
     _ = try await fixture.seedBackup(
       devices: [
         TestRustRuntime.SeedDevice(
           id: deviceID,
-          radioID: radioID,
+          radioID: rawRadioID,
           publicKey: publicKey,
           nodeName: "SmokeRadio"
         )
       ],
       contacts: [
         TestRustRuntime.SeedContact(
-          id: contactID,
-          radioID: radioID,
+          id: rawContactID,
+          radioID: rawRadioID,
           publicKey: contactKey,
           name: "Peer"
         )

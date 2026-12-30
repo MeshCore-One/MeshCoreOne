@@ -44,6 +44,19 @@ pub fn build_radio_id_mapping(
     )
 }
 
+pub fn build_radio_id_mapping_with_aliases(
+    backup_devices: &[BackupDeviceCandidate],
+    local_device_radio_ids_by_public_key: &BTreeMap<PublicKey, RadioId>,
+    local_alias_radio_ids_by_public_key: &BTreeMap<PublicKey, RadioId>,
+    local_radio_ids: &BTreeSet<RadioId>,
+) -> Result<RadioIdMappingPlan, RadioIdMappingError> {
+    let mut combined = local_device_radio_ids_by_public_key.clone();
+    for (&pk, &rid) in local_alias_radio_ids_by_public_key {
+        combined.entry(pk).or_insert(rid);
+    }
+    build_radio_id_mapping(backup_devices, &combined, local_radio_ids)
+}
+
 pub fn build_radio_id_mapping_with_minter<F>(
     backup_devices: &[BackupDeviceCandidate],
     local_device_radio_ids_by_public_key: &BTreeMap<PublicKey, RadioId>,
@@ -148,4 +161,41 @@ where
 
 pub fn remap_radio_id(mapping: &BTreeMap<RadioId, RadioId>, current: RadioId) -> RadioId {
     mapping.get(&current).copied().unwrap_or(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::uuid_v5::derive_radio_id;
+
+    #[test]
+    fn alias_reconciles_rotated_local_radio_and_unmatched_preserves_uuid_v5() {
+        let pk_old = PublicKey([0x11; 32]);
+        let pk_new = PublicKey([0x22; 32]);
+        let pk_other = PublicKey([0x33; 32]);
+        let local_rid = RadioId(derive_radio_id(&pk_old.0));
+        let other_rid = RadioId(derive_radio_id(&pk_other.0));
+
+        let local_by_pk = BTreeMap::from([(pk_new, local_rid)]);
+        let aliases_by_pk = BTreeMap::from([(pk_old, local_rid)]);
+        let local_ids = BTreeSet::from([local_rid]);
+
+        let backup = [
+            BackupDeviceCandidate {
+                radio_id: RadioId([0xAA; 16]),
+                public_key: pk_old,
+            },
+            BackupDeviceCandidate {
+                radio_id: other_rid,
+                public_key: pk_other,
+            },
+        ];
+
+        let plan =
+            build_radio_id_mapping_with_aliases(&backup, &local_by_pk, &aliases_by_pk, &local_ids)
+                .unwrap();
+        assert_eq!(plan.mapping.get(&RadioId([0xAA; 16])), Some(&local_rid));
+        assert_eq!(plan.mapping.get(&other_rid), Some(&other_rid));
+        assert_eq!(plan.unmatched_indices, vec![1]);
+    }
 }

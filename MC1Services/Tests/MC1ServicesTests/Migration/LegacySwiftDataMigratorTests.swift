@@ -87,6 +87,7 @@ struct LegacySwiftDataMigratorTests {
     let debugLogID: UUID
     let linkPreviewURL: String
     let pendingEraseRadioID: UUID
+    let pendingErasePairingID: UUID
     let validPendingSendID: UUID
     let legacyPendingSendID: UUID
     let recentlyBlockedID: UUID
@@ -182,13 +183,19 @@ struct LegacySwiftDataMigratorTests {
     let stagingEntries = (try? FileManager.default.contentsOfDirectory(atPath: workspace.paths.stagingDirectory.path)) ?? []
     #expect(!stagingEntries.contains(where: { $0.hasPrefix("swiftdata-clone-") }))
 
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: fixture.devicePublicKey)
+    let expectedCanonicalContactID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: fixture.contactPublicKey)
+    let expectedSessionID = try TestUUIDv5.room(radioID: expectedRadioID, publicKey: fixture.sessionPublicKey)
+
     #expect(!workspace.defaults.bool(forKey: "hasPopulatedRadioIDs"))
     let newRadioIDString = try #require(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID))
     let migratedRadioID = try #require(UUID(uuidString: newRadioIDString))
+    #expect(migratedRadioID == expectedRadioID)
     #expect(migratedRadioID != fixture.oldDeviceID)
     #expect(workspace.defaults.bool(forKey: "device.\(migratedRadioID.uuidString).autoUpdateLocation"))
     #expect(workspace.defaults.string(forKey: "device.\(migratedRadioID.uuidString).gpsSource") == "radio")
-    #expect(workspace.defaults.bool(forKey: "device.\(fixture.oldDeviceID.uuidString).autoUpdateLocation"))
+    #expect(workspace.defaults.object(forKey: "device.\(fixture.oldDeviceID.uuidString).autoUpdateLocation") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(fixture.oldDeviceID.uuidString).gpsSource") == nil)
 
     let rustRootTextRulesURL = workspace.appSupportURL
       .appendingPathComponent("mc1-rust/TextRules.json", isDirectory: false)
@@ -214,10 +221,10 @@ struct LegacySwiftDataMigratorTests {
     #expect(migratedTextRules.selection(for: .privateChannel) == .off)
     #expect(migratedTextRules.selection(for: .hashtagChannel) == .fixed([]))
     #expect(migratedTextRules.selection(for: .directMessage) == .fixed([
-      TextRulesPreference.Key(radioID: migratedRadioID, conversationID: fixture.canonicalContactID)
+      TextRulesPreference.Key(radioID: migratedRadioID, conversationID: expectedCanonicalContactID)
     ]))
     #expect(migratedTextRules.selection(for: .room) == .fixed([
-      TextRulesPreference.Key(radioID: migratedRadioID, conversationID: fixture.canonicalSessionID)
+      TextRulesPreference.Key(radioID: migratedRadioID, conversationID: expectedSessionID)
     ]))
 
     try assertMigratedRuntimeReadbacks(
@@ -693,23 +700,32 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: sharedPublicKey)
+    let expectedContactID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: Data(repeating: 0xBB, count: 32))
+
     let devices = try runtime.fetchDevices()
     #expect(devices.count == 1)
     let survivingDevice = try #require(devices.first)
-    #expect(survivingDevice.radioId == activeRadioID.ffiBytes)
+    #expect(survivingDevice.radioId == expectedRadioID.ffiBytes)
     #expect(survivingDevice.nodeName == "Primary")
     #expect(survivingDevice.knownRegions == ["US", "EU"])
     #expect(survivingDevice.endpoints.count == 2)
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(activeRadioID), filter: .all)
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedRadioID), filter: .all)
     #expect(contacts.count == 1)
     let migratedContact = try #require(contacts.first)
-    #expect(migratedContact.id == contactID.ffiBytes)
+    #expect(migratedContact.id == expectedContactID.ffiBytes)
     #expect(migratedContact.isFavorite == true)
     #expect(migratedContact.isPinned == false)
 
-    let migratedMessage = try #require(try runtime.fetchMessageById(id: messageID.ffiBytes)?.message)
-    #expect(migratedMessage.radioId == activeRadioID.ffiBytes)
+    let contactMessages = try runtime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(expectedRadioID), contactId: expectedContactID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.map(\.message)
+    let migratedMessage = try #require(contactMessages.first)
+    #expect(migratedMessage.radioId == expectedRadioID.ffiBytes)
+    #expect(migratedMessage.text == "Preserved sortDate")
     #expect(abs(migratedMessage.sortDate - customSortDate.timeIntervalSince1970) < 0.001)
   }
 
@@ -778,15 +794,17 @@ struct LegacySwiftDataMigratorTests {
       defaultsSuiteName: workspace.defaultsSuiteName
     )
 
+    let expectedCanonicalRadioID = try TestUUIDv5.radio(publicKey: sharedPublicKey)
     #expect(workspace.defaults.bool(forKey: "hasPopulatedRadioIDs") == true)
-    #expect(workspace.defaults.object(forKey: "device.\(canonicalRadioID.uuidString).autoUpdateLocation") as? Bool == true)
-    #expect(workspace.defaults.string(forKey: "device.\(canonicalRadioID.uuidString).gpsSource") == "phone")
-    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == canonicalRadioID.uuidString)
+    #expect(workspace.defaults.object(forKey: "device.\(expectedCanonicalRadioID.uuidString).autoUpdateLocation") as? Bool == true)
+    #expect(workspace.defaults.string(forKey: "device.\(expectedCanonicalRadioID.uuidString).gpsSource") == "phone")
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedCanonicalRadioID.uuidString)
 
-    #expect(workspace.defaults.object(forKey: "device.\(recentDuplicateRadioID.uuidString).autoUpdateLocation") as? Bool == true)
-    #expect(workspace.defaults.string(forKey: "device.\(recentDuplicateRadioID.uuidString).gpsSource") == "radio")
-    #expect(workspace.defaults.object(forKey: "device.\(olderDuplicateRadioID.uuidString).autoUpdateLocation") as? Bool == false)
-    #expect(workspace.defaults.string(forKey: "device.\(olderDuplicateRadioID.uuidString).gpsSource") == "radio")
+    #expect(workspace.defaults.object(forKey: "device.\(canonicalRadioID.uuidString).gpsSource") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(recentDuplicateRadioID.uuidString).autoUpdateLocation") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(recentDuplicateRadioID.uuidString).gpsSource") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(olderDuplicateRadioID.uuidString).autoUpdateLocation") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(olderDuplicateRadioID.uuidString).gpsSource") == nil)
   }
 
   // MARK: - Bootstrap Probe & Finalization Atomicity
@@ -816,13 +834,32 @@ struct LegacySwiftDataMigratorTests {
 
     try fileManager.createDirectory(at: workspace.paths.dbDirectory, withIntermediateDirectories: true)
     try Data("stub".utf8).write(to: sqliteURL)
-    let lockedAfuProbe = SwiftDataFingerprint.probeBootstrap(
+    let stubLockedAfuProbe = SwiftDataFingerprint.probeBootstrap(
       legacyStoreURL: workspace.paths.legacyStoreURL,
       dbDirectory: workspace.paths.dbDirectory,
       isProtectedDataAvailable: false
     )
-    guard case .upToDateFastPath = lockedAfuProbe else {
-      Issue.record("Expected upToDateFastPath when mc1.sqlite is readable while Locked AFU, got \(lockedAfuProbe)")
+    #expect(stubLockedAfuProbe == .protectedDataInaccessible)
+    try fileManager.removeItem(at: sqliteURL)
+
+    // A valid FreshRuntimeStore (with no legacy default.store) fast-paths even while Locked AFU.
+    do {
+      let freshRuntime = try Mc1Runtime.open(
+        dbDir: workspace.paths.dbDirectory.path,
+        stagingDir: workspace.paths.stagingDirectory.path,
+        observer: NoopEventObserver(),
+        secretStore: NoopSecretStore(),
+        initialDeviceLocked: false
+      )
+      freshRuntime.shutdown()
+    }
+    let freshLockedAfuProbe = SwiftDataFingerprint.probeBootstrap(
+      legacyStoreURL: workspace.paths.legacyStoreURL,
+      dbDirectory: workspace.paths.dbDirectory,
+      isProtectedDataAvailable: false
+    )
+    guard case .upToDateFastPath = freshLockedAfuProbe else {
+      Issue.record("Expected upToDateFastPath for valid FreshRuntimeStore while Locked AFU, got \(freshLockedAfuProbe)")
       return
     }
 
@@ -836,9 +873,21 @@ struct LegacySwiftDataMigratorTests {
       ) == .protectedDataInaccessible
     )
     try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sqliteURL.path)
-    try fileManager.removeItem(at: sqliteURL)
+    try fileManager.removeItem(at: workspace.paths.dbDirectory)
+    try fileManager.createDirectory(at: workspace.paths.dbDirectory, withIntermediateDirectories: true)
 
     _ = try seedHistoricalStore(workspace: workspace)
+    // A non-SQLite stub must not suppress 1.x migration when default.store exists.
+    try Data("stub".utf8).write(to: sqliteURL)
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .needsMigrationNoRustStore
+    )
+    try fileManager.removeItem(at: sqliteURL)
+
     #expect(
       SwiftDataFingerprint.probeBootstrap(
         legacyStoreURL: workspace.paths.legacyStoreURL,
@@ -1046,22 +1095,36 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
+    let expectedSurvivorRadioID = TestUUIDv5.legacyKeylessRadio(legacyRadioID: d1RadioID)
+    let expectedContact1ID = try TestUUIDv5.contact(radioID: expectedSurvivorRadioID, publicKey: Data(repeating: 0x11, count: 32))
+    let expectedContact2ID = try TestUUIDv5.contact(radioID: expectedSurvivorRadioID, publicKey: Data(repeating: 0x22, count: 32))
+
     let devices = try runtime.fetchDevices()
     #expect(devices.count == 1)
     let survivor = try #require(devices.first)
-    #expect(survivor.radioId == d1RadioID.ffiBytes)
+    #expect(survivor.radioId == expectedSurvivorRadioID.ffiBytes)
     #expect(survivor.pairingState == .paired)
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(d1RadioID), filter: .all)
-    #expect(Set(contacts.map(\.id)) == Set([contact1ID.ffiBytes, contact2ID.ffiBytes]))
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedSurvivorRadioID), filter: .all)
+    #expect(Set(contacts.map(\.id)) == Set([expectedContact1ID.ffiBytes, expectedContact2ID.ffiBytes]))
 
-    let fetchedMsg1 = try #require(try runtime.fetchMessageById(id: msg1ID.ffiBytes)?.message)
-    let fetchedMsg2 = try #require(try runtime.fetchMessageById(id: msg2ID.ffiBytes)?.message)
-    #expect(fetchedMsg1.radioId == d1RadioID.ffiBytes)
-    #expect(fetchedMsg2.radioId == d1RadioID.ffiBytes)
+    let fetchedMsg1 = try #require(try runtime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(expectedSurvivorRadioID), contactId: expectedContact1ID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
+    let fetchedMsg2 = try #require(try runtime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(expectedSurvivorRadioID), contactId: expectedContact2ID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
+    #expect(fetchedMsg1.radioId == expectedSurvivorRadioID.ffiBytes)
+    #expect(fetchedMsg1.text == "From D1")
+    #expect(fetchedMsg2.radioId == expectedSurvivorRadioID.ffiBytes)
+    #expect(fetchedMsg2.text == "From D2")
 
     #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == d1DeviceID.uuidString)
-    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == d1RadioID.uuidString)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedSurvivorRadioID.uuidString)
   }
 
   @Test
@@ -1217,12 +1280,17 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(radioID), filter: .all)
-    let fallbackMeta = try #require(contacts.first(where: { $0.id == fallbackContactID.ffiBytes }))
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x44, count: 32))
+    let expectedFallbackID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: fallbackContactPK)
+    let expectedSentinelOnlyID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: sentinelOnlyContactPK)
+    let expectedInlineSentinelID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: inlineSentinelContactPK)
+
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedRadioID), filter: .all)
+    let fallbackMeta = try #require(contacts.first(where: { $0.id == expectedFallbackID.ffiBytes }))
     #expect(fallbackMeta.hasAvatar == true)
-    let sentinelOnlyMeta = try #require(contacts.first(where: { $0.id == sentinelOnlyContactID.ffiBytes }))
+    let sentinelOnlyMeta = try #require(contacts.first(where: { $0.id == expectedSentinelOnlyID.ffiBytes }))
     #expect(sentinelOnlyMeta.hasAvatar == false)
-    let inlineSentinelMeta = try #require(contacts.first(where: { $0.id == inlineSentinelContactID.ffiBytes }))
+    let inlineSentinelMeta = try #require(contacts.first(where: { $0.id == expectedInlineSentinelID.ffiBytes }))
     #expect(inlineSentinelMeta.hasAvatar == false)
 
     let avatars = try runtime.fetchContactAvatars(
@@ -1232,11 +1300,16 @@ struct LegacySwiftDataMigratorTests {
     #expect(avatars.first?.publicKey == fallbackContactPK)
     #expect(avatars.first?.imageData == fallbackInlineAvatar)
 
-    let fetchedSentinelMsg = try #require(try runtime.fetchMessageById(id: sentinelMessageID.ffiBytes)?.message)
+    let fallbackMessages = try runtime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(expectedRadioID), contactId: expectedFallbackID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.map(\.message)
+    let fetchedSentinelMsg = try #require(fallbackMessages.first { $0.text == "Preview blobs missing on disk" })
     #expect(fetchedSentinelMsg.linkPreviewImageData == nil)
     #expect(fetchedSentinelMsg.linkPreviewIconData == nil)
 
-    let fetchedValidMsg = try #require(try runtime.fetchMessageById(id: validPreviewMessageID.ffiBytes)?.message)
+    let fetchedValidMsg = try #require(fallbackMessages.first { $0.text == "Preview blobs intact" })
     #expect(fetchedValidMsg.linkPreviewImageData == nil)
     #expect(fetchedValidMsg.linkPreviewIconData == nil)
     let migratedValidPreview = try #require(try runtime.fetchLinkPreview(url: "https://meshcore.example/valid"))
@@ -1344,13 +1417,17 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(radioID), filter: .all)
-    let unfavorited = try #require(contacts.first(where: { $0.id == unfavoritedContactID.ffiBytes }))
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x61, count: 32))
+    let expectedUnfavoritedID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: Data(repeating: 0x62, count: 32))
+    let expectedFavoritedID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: Data(repeating: 0x63, count: 32))
+
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedRadioID), filter: .all)
+    let unfavorited = try #require(contacts.first(where: { $0.id == expectedUnfavoritedID.ffiBytes }))
     #expect(unfavorited.isFavorite == false)
     #expect((unfavorited.flags & 0x01) == 0)
     #expect(unfavorited.flags == 0x10)
 
-    let favorited = try #require(contacts.first(where: { $0.id == favoritedContactID.ffiBytes }))
+    let favorited = try #require(contacts.first(where: { $0.id == expectedFavoritedID.ffiBytes }))
     #expect(favorited.isFavorite == true)
     #expect((favorited.flags & 0x01) == 0x01)
     #expect(favorited.flags == 0x11)
@@ -1475,9 +1552,9 @@ struct LegacySwiftDataMigratorTests {
     defer { sqlite3_close_v2(handle) }
 
     var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(handle, "SELECT id, ack_codes FROM pending_sends;", -1, &stmt, nil) == SQLITE_OK,
+    guard sqlite3_prepare_v2(handle, "SELECT id, ack_codes FROM local_pending_sends;", -1, &stmt, nil) == SQLITE_OK,
           let statement = stmt else {
-      Issue.record("Failed to prepare pending_sends query")
+      Issue.record("Failed to prepare local_pending_sends query")
       return
     }
     defer { sqlite3_finalize(statement) }
@@ -1511,6 +1588,7 @@ struct LegacySwiftDataMigratorTests {
       let sharedPK = Data(repeating: 0x81, count: 32)
       let survivorDeviceID = UUID()
       let duplicateDeviceID = UUID()
+      let erasePairingID = UUID()
       workspace.defaults.set(duplicateDeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
       workspace.defaults.set(sharedRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
 
@@ -1537,7 +1615,7 @@ struct LegacySwiftDataMigratorTests {
         context.insert(MC1LegacyMigration.PendingRadioErase(
           radioID: sharedRadioID,
           deviceID: duplicateDeviceID,
-          pairingID: UUID(),
+          pairingID: erasePairingID,
           radioName: "Duplicate Same RadioID",
           isFactoryReset: false
         ))
@@ -1548,8 +1626,9 @@ struct LegacySwiftDataMigratorTests {
         paths: workspace.paths,
         defaultsSuiteName: workspace.defaultsSuiteName
       )
+      let expectedCanonicalRadioID = try TestUUIDv5.radio(publicKey: sharedPK)
       #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == survivorDeviceID.uuidString)
-      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == sharedRadioID.uuidString)
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedCanonicalRadioID.uuidString)
 
       let runtime = try Mc1Runtime.open(
         dbDir: workspace.paths.dbDirectory.path,
@@ -1561,9 +1640,14 @@ struct LegacySwiftDataMigratorTests {
       defer { runtime.shutdown() }
       let devices = try runtime.fetchDevices()
       #expect(devices.count == 1)
-      #expect(devices.first?.radioId == sharedRadioID.ffiBytes)
+      #expect(devices.first?.radioId == expectedCanonicalRadioID.ffiBytes)
       let erases = try runtime.fetchPendingRadioErases()
-      #expect(erases.isEmpty)
+      #expect(erases.count == 1)
+      let erase = try #require(erases.first)
+      #expect(erase.radioId == expectedCanonicalRadioID.ffiBytes)
+      #expect(erase.bluetoothAddress == .coreBluetoothUuid(erasePairingID.ffiBytes))
+      #expect(erase.radioName == "Duplicate Same RadioID")
+      #expect(erase.isFactoryReset == false)
     }
 
     do {
@@ -1575,7 +1659,8 @@ struct LegacySwiftDataMigratorTests {
 
       let legacyDeviceID = UUID()
       let orphanRadioID = UUID()
-      let expectedDerivedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: legacyDeviceID)
+      let devicePK = Data(repeating: 0x82, count: 32)
+      let expectedCanonicalRadioID = try TestUUIDv5.radio(publicKey: devicePK)
       workspace.defaults.set(legacyDeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
       workspace.defaults.set(orphanRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
 
@@ -1586,7 +1671,7 @@ struct LegacySwiftDataMigratorTests {
         context.insert(MC1LegacyMigration.Device(
           id: legacyDeviceID,
           radioID: legacyDeviceID,
-          publicKey: Data(repeating: 0x82, count: 32),
+          publicKey: devicePK,
           nodeName: "Pre-RadioID Device",
           isActive: true
         ))
@@ -1598,7 +1683,7 @@ struct LegacySwiftDataMigratorTests {
         defaultsSuiteName: workspace.defaultsSuiteName,
         now: Date(timeIntervalSince1970: 1_750_003_000)
       )
-      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedDerivedRadioID.uuidString)
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedCanonicalRadioID.uuidString)
 
       let firstRuntime = try Mc1Runtime.open(
         dbDir: workspace.paths.dbDirectory.path,
@@ -1609,7 +1694,7 @@ struct LegacySwiftDataMigratorTests {
       )
       let firstRadioID = try #require(try firstRuntime.fetchDevices().first?.radioId)
       firstRuntime.shutdown()
-      #expect(firstRadioID == expectedDerivedRadioID.ffiBytes)
+      #expect(firstRadioID == expectedCanonicalRadioID.ffiBytes)
 
       workspace.defaults.set("not-a-valid-uuid", forKey: PersistenceKeys.lastConnectedRadioID)
       _ = try await migrator.migrate(
@@ -1617,7 +1702,7 @@ struct LegacySwiftDataMigratorTests {
         defaultsSuiteName: workspace.defaultsSuiteName,
         now: Date(timeIntervalSince1970: 1_750_003_100)
       )
-      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedDerivedRadioID.uuidString)
+      #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedCanonicalRadioID.uuidString)
 
       let secondRuntime = try Mc1Runtime.open(
         dbDir: workspace.paths.dbDirectory.path,
@@ -1875,66 +1960,89 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: fixture.devicePublicKey)
+    let expectedContactID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: Data((0..<32).map { UInt8($0 + 51) }))
+    let expectedChannelID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 1,
+      name: "#mesh",
+      secret: Data(SHA256.hash(data: Data("#mesh".utf8)).prefix(16))
+    )
+    let expectedSessionID = try TestUUIDv5.room(radioID: expectedRadioID, publicKey: Data((0..<32).map { UInt8($0 + 91) }))
+    let expectedTracePathID = TestUUIDv5.tracePath(radioID: expectedRadioID, pathBytes: Data([0x11, 0x22]), hashWidth: 1)
+
     let derivedID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: fixture.deviceID)
     let devices = try runtime.fetchDevices()
     #expect(devices.count == 1)
     let migratedDevice = try #require(devices.first)
-    #expect(migratedDevice.radioId == fixture.radioID.ffiBytes)
+    #expect(migratedDevice.radioId == expectedRadioID.ffiBytes)
     #expect(migratedDevice.radioId != derivedID.ffiBytes)
     #expect(migratedDevice.nodeName == "V190 Radio WAL")
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(fixture.radioID), filter: .all)
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedRadioID), filter: .all)
     #expect(contacts.count == 1)
-    #expect(contacts.first?.id == fixture.contactID.ffiBytes)
+    #expect(contacts.first?.id == expectedContactID.ffiBytes)
     #expect(contacts.first?.name == "Alice")
 
-    let channels = try runtime.fetchChannels(radioId: RadioId(fixture.radioID))
+    let channels = try runtime.fetchChannels(radioId: RadioId(expectedRadioID))
     #expect(channels.count == 1)
-    #expect(channels.first?.id == fixture.channelID.ffiBytes)
+    #expect(channels.first?.id == expectedChannelID.ffiBytes)
     #expect(channels.first?.name == "#mesh")
 
-    let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes)?.message)
-    #expect(dmRow.radioId == fixture.radioID.ffiBytes)
-    #expect(dmRow.contactId == fixture.contactID.ffiBytes)
+    let dmRow = try #require(try runtime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(expectedRadioID), contactId: expectedContactID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
+    #expect(dmRow.radioId == expectedRadioID.ffiBytes)
+    #expect(dmRow.contactId == expectedContactID.ffiBytes)
     #expect(dmRow.text == "hello v1.9.0")
 
-    let chRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes)?.message)
-    #expect(chRow.radioId == fixture.radioID.ffiBytes)
+    let chRow = try #require(try runtime.fetchMessageWindow(
+      target: .channel(radioId: RadioId(expectedRadioID), channelId: ChannelId(expectedChannelID)),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
+    #expect(chRow.radioId == expectedRadioID.ffiBytes)
     #expect(chRow.text == "channel broadcast")
 
-    let reactions = try runtime.fetchReactions(messageId: fixture.dmMessageID.ffiBytes, limit: 50)
+    let reactions = try runtime.fetchReactions(messageId: dmRow.id, limit: 50)
     #expect(reactions.count == 1)
-    #expect(reactions.first?.id == fixture.reactionID.ffiBytes)
+    let expectedReactionID = try TestUUIDv5.reaction(
+      messageID: #require(UUID(ffiBytes: dmRow.id)),
+      senderName: "Alice",
+      emoji: "🔥"
+    )
+    #expect(reactions.first?.id == expectedReactionID.ffiBytes)
     #expect(reactions.first?.emoji == "🔥")
-    #expect(reactions.first?.contactId == fixture.contactID.ffiBytes)
+    #expect(reactions.first?.contactId == expectedContactID.ffiBytes)
 
     let roomMemberships = try runtime.fetchRoomMemberships(
-      query: .byRadio(radioId: RadioId(fixture.radioID), connectedOnly: false)
+      query: .byRadio(radioId: RadioId(expectedRadioID), connectedOnly: false)
     )
     #expect(roomMemberships.count == 1)
-    #expect(roomMemberships.first?.membership.id == fixture.sessionID.ffiBytes)
+    #expect(roomMemberships.first?.membership.id == expectedSessionID.ffiBytes)
     #expect(roomMemberships.first?.membership.name == "Room One")
 
     let roomMessages = try runtime.fetchRoomMessages(
-      radioId: RadioId(fixture.radioID),
-      roomMembershipId: fixture.sessionID.ffiBytes,
+      radioId: RadioId(expectedRadioID),
+      roomMembershipId: expectedSessionID.ffiBytes,
       limit: 50,
       offset: 0
     )
     #expect(roomMessages.count == 1)
-    #expect(roomMessages.first?.id == fixture.roomMessageID.ffiBytes)
     #expect(roomMessages.first?.text == "room hello")
 
-    let tracePaths = try runtime.fetchSavedTracePaths(query: .byRadio(radioId: RadioId(fixture.radioID)))
+    let tracePaths = try runtime.fetchSavedTracePaths(query: .byRadio(radioId: RadioId(expectedRadioID)))
     #expect(tracePaths.count == 1)
-    #expect(tracePaths.first?.id == fixture.tracePathID.ffiBytes)
+    #expect(tracePaths.first?.id == expectedTracePathID.ffiBytes)
     #expect(tracePaths.first?.name == "Ridge Hop")
     #expect(tracePaths.first?.runs.count == 1)
     #expect(tracePaths.first?.runs.first?.id == fixture.traceRunID.ffiBytes)
     #expect(tracePaths.first?.runs.first?.roundTripMs == 142)
     #expect(tracePaths.first?.runs.first?.hopsSnr == [3.5, -1.0])
 
-    let blockedSenders = try runtime.fetchBlockedChannelSenders(radioId: RadioId(fixture.radioID))
+    let blockedSenders = try runtime.fetchBlockedChannelSenders(radioId: RadioId(expectedRadioID))
     #expect(blockedSenders.map(\.name) == ["NoiseMaker"])
 
     let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent("mc1.sqlite")
@@ -1947,25 +2055,25 @@ struct LegacySwiftDataMigratorTests {
     }
     defer { sqlite3_close_v2(handle) }
     var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(handle, "SELECT id, radio_id, contact_id, attempt_count, ack_codes FROM pending_sends;", -1, &stmt, nil) == SQLITE_OK,
+    guard sqlite3_prepare_v2(handle, "SELECT id, radio_id, contact_id, attempt_count, ack_codes FROM local_pending_sends;", -1, &stmt, nil) == SQLITE_OK,
           let statement = stmt else {
-      Issue.record("Failed to query pending_sends")
+      Issue.record("Failed to query local_pending_sends")
       return
     }
     defer { sqlite3_finalize(statement) }
     #expect(sqlite3_step(statement) == SQLITE_ROW)
     #expect(Data(bytes: sqlite3_column_blob(statement, 0), count: Int(sqlite3_column_bytes(statement, 0))) == fixture.pendingSendID.ffiBytes)
-    #expect(Data(bytes: sqlite3_column_blob(statement, 1), count: Int(sqlite3_column_bytes(statement, 1))) == fixture.radioID.ffiBytes)
-    #expect(Data(bytes: sqlite3_column_blob(statement, 2), count: Int(sqlite3_column_bytes(statement, 2))) == fixture.contactID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 1), count: Int(sqlite3_column_bytes(statement, 1))) == expectedRadioID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 2), count: Int(sqlite3_column_bytes(statement, 2))) == expectedContactID.ffiBytes)
     #expect(sqlite3_column_int64(statement, 3) == 2)
     #expect(Data(bytes: sqlite3_column_blob(statement, 4), count: Int(sqlite3_column_bytes(statement, 4))) == Data([0xAA, 0xBB, 0xCC, 0xDD]))
     #expect(sqlite3_step(statement) == SQLITE_DONE)
 
     let migratedRules = try TextRulesPreference(ffi: runtime.fetchTextRulesPreference())
     #expect(migratedRules.rules.map(\.id) == [fixture.textRuleID])
-    #expect(migratedRules.selection(for: .directMessage) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.contactID)]))
-    #expect(migratedRules.selection(for: .hashtagChannel) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.channelID)]))
-    #expect(migratedRules.selection(for: .room) == .fixed([TextRulesPreference.Key(radioID: fixture.radioID, conversationID: fixture.sessionID)]))
+    #expect(migratedRules.selection(for: .directMessage) == .fixed([TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedContactID)]))
+    #expect(migratedRules.selection(for: .hashtagChannel) == .fixed([TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedChannelID)]))
+    #expect(migratedRules.selection(for: .room) == .fixed([TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedSessionID)]))
     #expect(!workspace.defaults.bool(forKey: "hasPopulatedRadioIDs"))
     #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == nil)
   }
@@ -1978,7 +2086,6 @@ struct LegacySwiftDataMigratorTests {
     let v190DeviceID = UUID()
     let v190RadioID = UUID()
     let nullDeviceID = UUID()
-    let expectedNullDerivedRadioID = LegacySwiftDataMigrator.derivePreMigrationRadioID(forDeviceID: nullDeviceID)
     let v190ContactID = UUID()
 
     workspace.defaults.set(v190DeviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
@@ -2039,20 +2146,25 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
+    let expectedV190RadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x41, count: 32))
+    let expectedNullRadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x42, count: 32))
+    let expectedV190ContactID = try TestUUIDv5.contact(radioID: expectedV190RadioID, publicKey: Data(repeating: 0x43, count: 32))
+
     let devices = try runtime.fetchDevices()
     #expect(devices.count == 2)
-    let migratedV190 = try #require(devices.first(where: { $0.radioId == v190RadioID.ffiBytes }))
-    let migratedNull = try #require(devices.first(where: { $0.radioId == expectedNullDerivedRadioID.ffiBytes }))
-    #expect(migratedV190.radioId == v190RadioID.ffiBytes)
-    #expect(migratedNull.radioId == expectedNullDerivedRadioID.ffiBytes)
+    let migratedV190 = try #require(devices.first(where: { $0.radioId == expectedV190RadioID.ffiBytes }))
+    let migratedNull = try #require(devices.first(where: { $0.radioId == expectedNullRadioID.ffiBytes }))
+    #expect(migratedV190.radioId == expectedV190RadioID.ffiBytes)
+    #expect(migratedNull.radioId == expectedNullRadioID.ffiBytes)
 
-    let contacts = try runtime.fetchContacts(radioId: RadioId(v190RadioID), filter: .all)
+    let contacts = try runtime.fetchContacts(radioId: RadioId(expectedV190RadioID), filter: .all)
     #expect(contacts.count == 1)
-    #expect(contacts.first?.id == v190ContactID.ffiBytes)
+    #expect(contacts.first?.id == expectedV190ContactID.ffiBytes)
 
-    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == v190RadioID.uuidString)
-    #expect(workspace.defaults.string(forKey: "device.\(expectedNullDerivedRadioID.uuidString).gpsSource") == "radio")
-    #expect(workspace.defaults.string(forKey: "device.\(v190RadioID.uuidString).gpsSource") == nil)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == expectedV190RadioID.uuidString)
+    #expect(workspace.defaults.string(forKey: "device.\(expectedNullRadioID.uuidString).gpsSource") == "radio")
+    #expect(workspace.defaults.string(forKey: "device.\(expectedV190RadioID.uuidString).gpsSource") == nil)
+    #expect(workspace.defaults.string(forKey: "device.\(nullDeviceID.uuidString).gpsSource") == nil)
   }
 
   // MARK: - Fixture Seeding & Assertions
@@ -2093,6 +2205,7 @@ struct LegacySwiftDataMigratorTests {
       debugLogID: UUID(),
       linkPreviewURL: "https://meshcore.example/preview",
       pendingEraseRadioID: UUID(),
+      pendingErasePairingID: UUID(),
       validPendingSendID: UUID(),
       legacyPendingSendID: UUID(),
       recentlyBlockedID: UUID(),
@@ -2579,7 +2692,7 @@ struct LegacySwiftDataMigratorTests {
     context.insert(MC1LegacyMigration.PendingRadioErase(
       radioID: fixture.pendingEraseRadioID,
       deviceID: UUID(),
-      pairingID: UUID(),
+      pairingID: fixture.pendingErasePairingID,
       radioName: "Old Radio",
       isFactoryReset: nil
     ))
@@ -2708,9 +2821,21 @@ struct LegacySwiftDataMigratorTests {
     #expect(device.endpoints.contains(.wifi(WifiEndpoint(displayName: "T1000 WiFi", host: "192.168.1.42", port: 5000))))
 
     // 2. Contacts (deduplicated survivor, -1 -> 255 outPathLength, isPinned promoted from isFavorite, repeater unread zeroed).
+    let expectedAliceID = try TestUUIDv5.contact(radioID: migratedRadioID, publicKey: fixture.contactPublicKey)
+    let expectedRepeaterContactID = try TestUUIDv5.contact(radioID: migratedRadioID, publicKey: Data(repeating: 0x55, count: 32))
+    let expectedChannelID = try TestUUIDv5.channel(
+      radioID: migratedRadioID,
+      slotIndex: 1,
+      name: "#mesh",
+      secret: Data(repeating: 0x77, count: 16)
+    )
+    let expectedRoomID = try TestUUIDv5.room(radioID: migratedRadioID, publicKey: fixture.sessionPublicKey)
+    let expectedRepeaterTargetID = try TestUUIDv5.admin(radioID: migratedRadioID, publicKey: Data(repeating: 0x99, count: 32))
+    let expectedTracePathID = TestUUIDv5.tracePath(radioID: migratedRadioID, pathBytes: Data([0x01, 0x02, 0x03]), hashWidth: 2)
+
     let contacts = try runtime.fetchContacts(radioId: ffiRadioID, filter: .all)
     #expect(contacts.count == 2)
-    let alice = try #require(contacts.first(where: { $0.id == fixture.canonicalContactID.ffiBytes }))
+    let alice = try #require(contacts.first(where: { $0.id == expectedAliceID.ffiBytes }))
     #expect(alice.hasAvatar == true)
     #expect(alice.outPathLength == 255)
     #expect(alice.isFavorite == true)
@@ -2721,7 +2846,7 @@ struct LegacySwiftDataMigratorTests {
     #expect(alice.myNodeFirmwareVersion == "v1.12.0")
     #expect(alice.unreadCount == 5)
 
-    let repeater = try #require(contacts.first(where: { $0.id == fixture.repeaterContactID.ffiBytes }))
+    let repeater = try #require(contacts.first(where: { $0.id == expectedRepeaterContactID.ffiBytes }))
     #expect(repeater.unreadCount == 0)
     #expect(repeater.unreadMentionCount == 0)
 
@@ -2734,66 +2859,79 @@ struct LegacySwiftDataMigratorTests {
     let channels = try runtime.fetchChannels(radioId: ffiRadioID)
     #expect(channels.count == 1)
     let ch = try #require(channels.first)
-    #expect(ch.id == fixture.channelID.ffiBytes)
+    #expect(ch.id == expectedChannelID.ffiBytes)
     #expect(ch.notificationLevel == 0)
     #expect(ch.floodScope == .named("BayArea"))
     #expect(ch.isPinned == true)
 
-    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, incoming nil dedup key backfilled while outgoing stays nil).
-    let dmRow = try #require(try runtime.fetchMessageById(id: fixture.dmMessageID.ffiBytes)?.message)
+    // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, incoming nil dedup key backfilled).
+    let dmRow = try #require(try runtime.fetchMessageWindow(
+      target: .direct(radioId: ffiRadioID, contactId: expectedAliceID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
     #expect(dmRow.radioId == radioBytes)
-    #expect(dmRow.contactId == fixture.canonicalContactID.ffiBytes)
+    #expect(dmRow.contactId == expectedAliceID.ffiBytes)
+    #expect(dmRow.text == "Hello Alice!")
     #expect(abs(dmRow.sortDate - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
-    #expect(dmRow.deduplicationKey == nil)
+    #expect(dmRow.deduplicationKey?.isEmpty == false)
     #expect(dmRow.linkPreviewImageData == nil)
     #expect(dmRow.linkPreviewIconData == nil)
 
-    let chMsgRow = try #require(try runtime.fetchMessageById(id: fixture.channelMessageID.ffiBytes)?.message)
+    let chMsgRow = try #require(try runtime.fetchMessageWindow(
+      target: .channel(radioId: ffiRadioID, channelId: ChannelId(expectedChannelID)),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
     #expect(abs(chMsgRow.sortDate - chMsgRow.createdAt) < 0.001)
     #expect(chMsgRow.deduplicationKey != nil)
     #expect(chMsgRow.deduplicationKey?.isEmpty == false)
 
     // 6. MessageRepeats (valid kept, orphan pruned).
-    let repeats = try runtime.fetchMessageRepeats(messageId: fixture.dmMessageID.ffiBytes)
+    let repeats = try runtime.fetchMessageRepeats(messageId: dmRow.id)
     #expect(repeats.count == 1)
-    #expect(repeats.first?.id == fixture.validRepeatID.ffiBytes)
     #expect(repeats.first?.pathNodes == Data([0xCC, 0xDD]))
     #expect(repeats.first?.snr == 5.25)
 
     // 7. Reactions (valid kept with remapped contactId, orphan pruned).
-    let reactions = try runtime.fetchReactions(messageId: fixture.dmMessageID.ffiBytes, limit: 50)
+    let reactions = try runtime.fetchReactions(messageId: dmRow.id, limit: 50)
     #expect(reactions.count == 1)
-    #expect(reactions.first?.id == fixture.validReactionID.ffiBytes)
-    #expect(reactions.first?.contactId == fixture.canonicalContactID.ffiBytes)
+    let expectedReactionID = try TestUUIDv5.reaction(
+      messageID: #require(UUID(ffiBytes: dmRow.id)),
+      senderName: "Alice",
+      emoji: "👍"
+    )
+    #expect(reactions.first?.id == expectedReactionID.ffiBytes)
+    #expect(reactions.first?.contactId == expectedAliceID.ffiBytes)
 
     // 8. RemoteNodeSessions (deduplicated survivor, repeater unread zeroed) + RoomMessages (session remapped, orphan pruned).
     let roomMemberships = try runtime.fetchRoomMemberships(query: .byRadio(radioId: ffiRadioID, connectedOnly: false))
     #expect(roomMemberships.count == 1)
-    let lobby = try #require(roomMemberships.first(where: { $0.membership.id == fixture.canonicalSessionID.ffiBytes }))
+    let lobby = try #require(roomMemberships.first(where: { $0.membership.id == expectedRoomID.ffiBytes }))
     #expect(lobby.membership.isPinned == true)
     #expect(lobby.membership.unreadCount == 4)
 
     let adminTargets = try runtime.fetchRemoteAdminTargets(query: .byRadio(radioId: ffiRadioID, connectedOnly: false))
     #expect(adminTargets.count == 2)
-    #expect(adminTargets.contains(where: { $0.target.id == fixture.repeaterSessionID.ffiBytes }))
+    #expect(adminTargets.contains(where: { $0.target.id == expectedRepeaterTargetID.ffiBytes }))
     #expect(adminTargets.contains(where: { $0.target.publicKey == fixture.sessionPublicKey && $0.target.role == RemoteNodeRole.roomServer.rawValue }))
 
     let roomMessages = try runtime.fetchRoomMessages(
       radioId: ffiRadioID,
-      roomMembershipId: fixture.canonicalSessionID.ffiBytes,
+      roomMembershipId: expectedRoomID.ffiBytes,
       limit: 50,
       offset: 0
     )
     #expect(roomMessages.count == 1)
-    #expect(roomMessages.first?.id == fixture.validRoomMessageID.ffiBytes)
-    #expect(roomMessages.first?.roomMembershipId == fixture.canonicalSessionID.ffiBytes)
+    #expect(roomMessages.first?.roomMembershipId == expectedRoomID.ffiBytes)
+    #expect(roomMessages.first?.text == "Welcome to Lobby")
     #expect(try runtime.fetchRoomMessageById(messageId: fixture.orphanRoomMessageID.ffiBytes) == nil)
 
     // 9. SavedTracePaths & TracePathRuns (orphan run pruned).
     let tracePaths = try runtime.fetchSavedTracePaths(query: .byRadio(radioId: ffiRadioID))
     #expect(tracePaths.count == 1)
     let tracePath = try #require(tracePaths.first)
-    #expect(tracePath.id == fixture.savedTracePathID.ffiBytes)
+    #expect(tracePath.id == expectedTracePathID.ffiBytes)
     #expect(tracePath.hashWidth == .twoByte)
     #expect(tracePath.runs.count == 1)
     #expect(tracePath.runs.first?.id == fixture.validTraceRunID.ffiBytes)
@@ -2834,8 +2972,14 @@ struct LegacySwiftDataMigratorTests {
     #expect(linkPreview.imageWidth == 1200)
     #expect(linkPreview.imageHeight == 630)
 
+    // Keyless 1.x PendingRadioErase (no Device row) preserves legacy radioID verbatim + 16-byte pairingID.
     let pendingErases = try runtime.fetchPendingRadioErases()
-    #expect(pendingErases.isEmpty)
+    #expect(pendingErases.count == 1)
+    let erase = try #require(pendingErases.first)
+    #expect(erase.radioId == fixture.pendingEraseRadioID.ffiBytes)
+    #expect(erase.bluetoothAddress == .coreBluetoothUuid(fixture.pendingErasePairingID.ffiBytes))
+    #expect(erase.radioName == "Old Radio")
+    #expect(erase.isFactoryReset == nil)
 
     let recentlyBlocked = try runtime.fetchRecentlyBlockedMessages()
     #expect(recentlyBlocked.isEmpty)
@@ -2848,6 +2992,24 @@ struct LegacySwiftDataMigratorTests {
     rootURL: URL
   ) throws {
     let backupFileURL = rootURL.appendingPathComponent("migrated.mc1backup", isDirectory: false)
+    // Migrated keyless PendingRadioErase must block backup export until cleared.
+    #expect(throws: FfiError.RadioErasePending) {
+      _ = try sourceRuntime.exportBackupToPath(
+        outputPath: backupFileURL.path,
+        exportDate: 1_750_000_100,
+        appVersion: "2.0.0",
+        appBuild: "1",
+        userDefaults: nil,
+        cancel: FfiCancelToken()
+      )
+    }
+    let sourceDBURL = rootURL
+      .appendingPathComponent("ApplicationSupport/mc1-rust/db", isDirectory: true)
+      .appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    try executeSQLite(
+      at: sourceDBURL,
+      sql: "DELETE FROM local_pending_radio_erases;"
+    )
     let exportManifest = try sourceRuntime.exportBackupToPath(
       outputPath: backupFileURL.path,
       exportDate: 1_750_000_100,
@@ -2900,7 +3062,12 @@ struct LegacySwiftDataMigratorTests {
     #expect(restoredContacts.count == 2)
     let restoredAvatars = try restoredRuntime.fetchContactAvatars(publicKeys: [fixture.contactPublicKey])
     #expect(restoredAvatars.first?.imageData == fixture.avatarBlob)
-    let restoredDM = try #require(try restoredRuntime.fetchMessageById(id: fixture.dmMessageID.ffiBytes)?.message)
+    let restoredContactID = try TestUUIDv5.contact(radioID: #require(UUID(ffiBytes: restoredDevice.radioId)), publicKey: fixture.contactPublicKey)
+    let restoredDM = try #require(try restoredRuntime.fetchMessageWindow(
+      target: .direct(radioId: RadioId(data: restoredDevice.radioId), contactId: restoredContactID.ffiBytes),
+      anchorSortDate: nil,
+      limit: 10
+    ).messages.first?.message)
     #expect(restoredDM.text == "Hello Alice!")
     _ = migratedRadioID
   }
@@ -2925,9 +3092,9 @@ struct LegacySwiftDataMigratorTests {
     sqlite3_busy_timeout(handle, 5000)
 
     var stmt: OpaquePointer?
-    let sql = "SELECT id, radio_id, contact_id, attempt_count, next_wire_attempt, ack_codes FROM pending_sends;"
+    let sql = "SELECT id, radio_id, contact_id, attempt_count, next_wire_attempt, ack_codes FROM local_pending_sends;"
     guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let statement = stmt else {
-      throw TestSQLiteError.queryFailed(code: -1, message: "pending_sends prepare failed")
+      throw TestSQLiteError.queryFailed(code: -1, message: "local_pending_sends prepare failed")
     }
     defer { sqlite3_finalize(statement) }
 
@@ -2962,11 +3129,12 @@ struct LegacySwiftDataMigratorTests {
       ))
     }
 
+    let expectedAliceID = try TestUUIDv5.contact(radioID: migratedRadioID, publicKey: fixture.contactPublicKey)
     #expect(rows.count == 1)
     let kept = try #require(rows.first)
     #expect(kept.id == fixture.validPendingSendID.ffiBytes)
     #expect(kept.radioID == migratedRadioID.ffiBytes)
-    #expect(kept.contactID == fixture.canonicalContactID.ffiBytes)
+    #expect(kept.contactID == expectedAliceID.ffiBytes)
     #expect(kept.attemptCount == 1)
     #expect(kept.nextWireAttempt == 1)
     #expect(kept.ackCodes == Data([0x11, 0x22, 0x33, 0x44]))
@@ -3150,16 +3318,27 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x11, count: 32))
+    let expectedDmOnID = try TestUUIDv5.contact(radioID: expectedRadioID, publicKey: Data(repeating: 0x21, count: 32))
+    let expectedKeptChannelID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 1,
+      name: "#general",
+      secret: Data(SHA256.hash(data: Data("#general".utf8)).prefix(16))
+    )
+    let expectedRoomKeptID = try TestUUIDv5.room(radioID: expectedRadioID, publicKey: Data(repeating: 0x41, count: 32))
+    let expectedRoomAddedID = try TestUUIDv5.room(radioID: expectedRadioID, publicKey: Data(repeating: 0x43, count: 32))
+
     let migratedRules = try TextRulesPreference(ffi: runtime.fetchTextRulesPreference())
     #expect(migratedRules.selection(for: .directMessage) == .fixed([
-      TextRulesPreference.Key(radioID: radioID, conversationID: dmOnID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedDmOnID)
     ]))
     #expect(migratedRules.selection(for: .hashtagChannel) == .fixed([
-      TextRulesPreference.Key(radioID: radioID, conversationID: keptChannelID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedKeptChannelID)
     ]))
     #expect(migratedRules.selection(for: .room) == .fixed([
-      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedKeptID),
-      TextRulesPreference.Key(radioID: radioID, conversationID: roomFixedAddedID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedRoomKeptID),
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedRoomAddedID)
     ]))
     #expect(try Data(contentsOf: workspace.paths.legacyTextRulesURL) == legacyTextRulesBytesBefore)
   }
@@ -3284,21 +3463,41 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
-    let ffiRadioID = RadioId(radioID)
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: Data(repeating: 0x19, count: 32))
+    let expectedPublicID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 0,
+      name: "  public  ",
+      secret: zeroSecret32
+    )
+    let expectedCustomZeroID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 4,
+      name: "ZeroCustom",
+      secret: zeroSecret32
+    )
+    let expectedPaddedID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 5,
+      name: "PaddedSecret",
+      secret: paddedSecret32
+    )
+
+    let ffiRadioID = RadioId(expectedRadioID)
     let channels = try runtime.fetchChannels(radioId: ffiRadioID)
     #expect(channels.count == 3)
 
-    let gotPublic = try #require(channels.first { $0.id == publicID.ffiBytes })
+    let gotPublic = try #require(channels.first { $0.id == expectedPublicID.ffiBytes })
     #expect(gotPublic.secret == LegacySwiftDataMigrator.publicChannelSecret)
     #expect(gotPublic.kind == .public)
     #expect(gotPublic.slotIndex == 0)
 
-    let gotCustomZero = try #require(channels.first { $0.id == customZeroID.ffiBytes })
+    let gotCustomZero = try #require(channels.first { $0.id == expectedCustomZeroID.ffiBytes })
     #expect(gotCustomZero.secret == zeroSecret16)
     #expect(gotCustomZero.kind == .private)
     #expect(gotCustomZero.slotIndex == 4)
 
-    let gotPadded = try #require(channels.first { $0.id == paddedID.ffiBytes })
+    let gotPadded = try #require(channels.first { $0.id == expectedPaddedID.ffiBytes })
     #expect(gotPadded.secret == paddedSecret16)
     #expect(gotPadded.kind == .private)
     #expect(gotPadded.slotIndex == 5)
@@ -3307,18 +3506,18 @@ struct LegacySwiftDataMigratorTests {
       ($0.slotIndex, $0.channelId)
     })
     #expect(slots == [
-      0: publicID.ffiBytes,
-      4: customZeroID.ffiBytes,
-      5: paddedID.ffiBytes
+      0: expectedPublicID.ffiBytes,
+      4: expectedCustomZeroID.ffiBytes,
+      5: expectedPaddedID.ffiBytes
     ])
 
     let migratedRules = try TextRulesPreference(ffi: runtime.fetchTextRulesPreference())
     #expect(migratedRules.selection(for: .publicChannel) == .fixed([
-      TextRulesPreference.Key(radioID: radioID, conversationID: publicID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedPublicID)
     ]))
     #expect(migratedRules.selection(for: .privateChannel) == .fixed([
-      TextRulesPreference.Key(radioID: radioID, conversationID: customZeroID),
-      TextRulesPreference.Key(radioID: radioID, conversationID: paddedID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedCustomZeroID),
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedPaddedID)
     ]))
   }
 
@@ -3447,17 +3646,31 @@ struct LegacySwiftDataMigratorTests {
     )
     defer { runtime.shutdown() }
 
-    let ffiRadioID = RadioId(activeRadioID)
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: sharedPublicKey)
+    let expectedPublicID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 0,
+      name: "Public",
+      secret: LegacySwiftDataMigrator.publicChannelSecret
+    )
+    let expectedOpsID = try TestUUIDv5.channel(
+      radioID: expectedRadioID,
+      slotIndex: 1,
+      name: "Ops",
+      secret: opsSecret16
+    )
+
+    let ffiRadioID = RadioId(expectedRadioID)
     let channels = try runtime.fetchChannels(radioId: ffiRadioID)
     #expect(channels.count == 2)
 
-    let gotPublic = try #require(channels.first { $0.id == activePublicID.ffiBytes })
+    let gotPublic = try #require(channels.first { $0.id == expectedPublicID.ffiBytes })
     #expect(gotPublic.secret == LegacySwiftDataMigrator.publicChannelSecret)
     #expect(gotPublic.kind == .public)
     #expect(gotPublic.isPinned == true)
     #expect(gotPublic.unreadCount == 3)
 
-    let gotOps = try #require(channels.first { $0.id == survivorOpsID.ffiBytes })
+    let gotOps = try #require(channels.first { $0.id == expectedOpsID.ffiBytes })
     #expect(gotOps.name == "Ops")
     #expect(gotOps.secret == opsSecret16)
     #expect(gotOps.kind == .private)
@@ -3471,30 +3684,579 @@ struct LegacySwiftDataMigratorTests {
       ($0.slotIndex, $0.channelId)
     })
     #expect(slots == [
-      0: activePublicID.ffiBytes,
-      1: survivorOpsID.ffiBytes,
-      3: survivorOpsID.ffiBytes,
-      5: survivorOpsID.ffiBytes
+      0: expectedPublicID.ffiBytes,
+      1: expectedOpsID.ffiBytes,
+      3: expectedOpsID.ffiBytes,
+      5: expectedOpsID.ffiBytes
     ])
 
-    for msgID in [msgSlot1ID, msgSlot3ID, msgSlot5ID] {
-      let msg = try #require(try runtime.fetchMessageById(id: msgID.ffiBytes)?.message)
-      #expect(msg.radioId == activeRadioID.ffiBytes)
-      #expect(msg.channelId == survivorOpsID.ffiBytes)
-    }
+    let opsMessages = try runtime.fetchMessageWindow(
+      target: .channel(radioId: ffiRadioID, channelId: ChannelId(expectedOpsID)),
+      anchorSortDate: nil,
+      limit: 20
+    ).messages.map(\.message)
+    #expect(Set(opsMessages.map(\.text)) == Set(["from slot 1", "from slot 3", "from ghost slot 5"]))
+    #expect(opsMessages.allSatisfy { $0.radioId == expectedRadioID.ffiBytes && $0.channelId == expectedOpsID.ffiBytes })
 
     let migratedRules = try TextRulesPreference(ffi: runtime.fetchTextRulesPreference())
     #expect(migratedRules.selection(for: .publicChannel) == .fixed([
-      TextRulesPreference.Key(radioID: activeRadioID, conversationID: activePublicID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedPublicID)
     ]))
     #expect(migratedRules.selection(for: .privateChannel) == .fixed([
-      TextRulesPreference.Key(radioID: activeRadioID, conversationID: survivorOpsID)
+      TextRulesPreference.Key(radioID: expectedRadioID, conversationID: expectedOpsID)
     ]))
+  }
+
+  // MARK: - Wave 3 Regression Tests
+
+  @Test
+  @MainActor
+  func `isolates pre-collapse duplicate-device messages, reactions, pending sends, and drafts by original channel slot`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let sharedPK = Data(repeating: 0x3A, count: 32)
+    let rA = UUID()
+    let rB = UUID()
+    let generalSecret = Data(repeating: 0x11, count: 16)
+    let opsSecret = Data(repeating: 0x22, count: 16)
+    let highSecret = Data(repeating: 0x33, count: 16)
+    let generalMsgID = UUID()
+    let opsMsgID = UUID()
+    let opsPendingSendID = UUID()
+    let opsDraftKey = ChatConversationID.legacyChannelDraftStorageKey(radioID: rB, channelIndex: 1)
+    let generalDraftKey = ChatConversationID.legacyChannelDraftStorageKey(radioID: rA, channelIndex: 1)
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+    workspace.defaults.set(
+      [
+        generalDraftKey: "public-general-draft",
+        opsDraftKey: "private-ops-draft"
+      ],
+      forKey: DraftStore.storageKey
+    )
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(), radioID: rA, publicKey: sharedPK,
+        nodeName: "Active 8ch", maxChannels: 8,
+        lastConnected: Date(timeIntervalSince1970: 1_750_002_000), isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(), radioID: rB, publicKey: sharedPK,
+        nodeName: "Inactive 16ch", maxChannels: 16,
+        lastConnected: Date(timeIntervalSince1970: 1_750_001_000), isActive: false
+      ))
+
+      context.insert(MC1LegacyMigration.Channel(
+        id: UUID(), radioID: rA, index: 1, name: "#general", secret: generalSecret
+      ))
+      context.insert(MC1LegacyMigration.Channel(
+        id: UUID(), radioID: rB, index: 1, name: "#ops", secret: opsSecret
+      ))
+      context.insert(MC1LegacyMigration.Channel(
+        id: UUID(), radioID: rB, index: 12, name: "#high", secret: highSecret
+      ))
+
+      let generalMsg = MC1LegacyMigration.Message(
+        id: generalMsgID, radioID: rA, text: "general msg",
+        timestamp: 1_750_001_100, createdAt: Date(timeIntervalSince1970: 1_750_001_100),
+        directionRawValue: MessageDirection.incoming.rawValue, statusRawValue: 3
+      )
+      generalMsg.channelIndex = 1
+      generalMsg.senderNodeName = "Alice"
+      context.insert(generalMsg)
+
+      let opsMsg = MC1LegacyMigration.Message(
+        id: opsMsgID, radioID: rB, text: "secret ops msg",
+        timestamp: 1_750_001_200, createdAt: Date(timeIntervalSince1970: 1_750_001_200),
+        directionRawValue: MessageDirection.incoming.rawValue, statusRawValue: 3
+      )
+      opsMsg.channelIndex = 1
+      opsMsg.senderNodeName = "Bob"
+      context.insert(opsMsg)
+
+      let opsReaction = MC1LegacyMigration.Reaction(
+        id: UUID(), messageID: opsMsgID, emoji: "🔒", senderName: "Carol",
+        messageHash: "deadbeef", rawText: "r:deadbeef:🔒",
+        receivedAt: Date(timeIntervalSince1970: 1_750_001_210), radioID: rB
+      )
+      opsReaction.channelIndex = 1
+      context.insert(opsReaction)
+
+      let opsSend = MC1LegacyMigration.PendingSend(
+        id: opsPendingSendID, radioID: rB, messageID: opsMsgID,
+        kindRawValue: 1, isResend: false, messageText: "classified send",
+        messageTimestamp: 1_750_001_220, sequence: 1,
+        enqueuedAt: Date(timeIntervalSince1970: 1_750_001_220)
+      )
+      opsSend.channelIndex = 1
+      opsSend.attemptCount = 1
+      context.insert(opsSend)
+
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_003_000)
+    )
+
+    let canonicalRadioID = try TestUUIDv5.radio(publicKey: sharedPK)
+    let generalID = try TestUUIDv5.channel(radioID: canonicalRadioID, slotIndex: 1, name: "#general", secret: generalSecret)
+    let opsID = try TestUUIDv5.channel(radioID: canonicalRadioID, slotIndex: 1, name: "#ops", secret: opsSecret)
+    let highID = try TestUUIDv5.channel(radioID: canonicalRadioID, slotIndex: 12, name: "#high", secret: highSecret)
+    #expect(Set([generalID, opsID, highID]).count == 3)
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let device = try #require(try runtime.fetchDevices().first)
+    #expect(device.radioId == canonicalRadioID.ffiBytes)
+    #expect(device.maxChannels == 16)
+
+    let channels = try runtime.fetchChannels(radioId: RadioId(canonicalRadioID))
+    #expect(channels.count == 3)
+    #expect(try #require(channels.first { $0.id == generalID.ffiBytes }).slotIndex == 1)
+    #expect(try #require(channels.first { $0.id == highID.ffiBytes }).slotIndex == 12)
+    #expect(try #require(channels.first { $0.id == opsID.ffiBytes }).slotIndex == nil)
+
+    let generalMessages = try runtime.fetchMessageWindow(
+      target: .channel(radioId: RadioId(canonicalRadioID), channelId: ChannelId(generalID)),
+      anchorSortDate: nil,
+      limit: 20
+    ).messages.map(\.message)
+    let opsMessages = try runtime.fetchMessageWindow(
+      target: .channel(radioId: RadioId(canonicalRadioID), channelId: ChannelId(opsID)),
+      anchorSortDate: nil,
+      limit: 20
+    ).messages.map(\.message)
+    #expect(generalMessages.map(\.text) == ["general msg"])
+    #expect(opsMessages.map(\.text) == ["secret ops msg"])
+
+    let migratedOpsMsg = try #require(opsMessages.first)
+    let opsReactions = try runtime.fetchReactions(messageId: migratedOpsMsg.id, limit: 10)
+    #expect(opsReactions.count == 1)
+    #expect(opsReactions.first?.emoji == "🔒")
+    #expect(try runtime.fetchReactions(messageId: #require(generalMessages.first).id, limit: 10).isEmpty)
+
+    // Verify local_pending_sends bound strictly to #ops (never #general).
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(sqliteURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+          let handle = db else {
+      if let handle = db { sqlite3_close_v2(handle) }
+      Issue.record("Failed to open mc1.sqlite")
+      return
+    }
+    defer { sqlite3_close_v2(handle) }
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(handle, "SELECT id, radio_id, channel_id FROM local_pending_sends;", -1, &stmt, nil) == SQLITE_OK,
+          let statement = stmt else {
+      Issue.record("Failed to prepare local_pending_sends query")
+      return
+    }
+    defer { sqlite3_finalize(statement) }
+    #expect(sqlite3_step(statement) == SQLITE_ROW)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 0), count: Int(sqlite3_column_bytes(statement, 0))) == opsPendingSendID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 1), count: Int(sqlite3_column_bytes(statement, 1))) == canonicalRadioID.ffiBytes)
+    #expect(Data(bytes: sqlite3_column_blob(statement, 2), count: Int(sqlite3_column_bytes(statement, 2))) == opsID.ffiBytes)
+    #expect(sqlite3_step(statement) == SQLITE_DONE)
+
+    let drafts = try #require(workspace.defaults.dictionary(forKey: DraftStore.storageKey) as? [String: String])
+    #expect(drafts[ChatConversationID.channel(radioID: canonicalRadioID, channelID: generalID).draftStorageKey] == "public-general-draft")
+    #expect(drafts[ChatConversationID.channel(radioID: canonicalRadioID, channelID: opsID).draftStorageKey] == "private-ops-draft")
+    #expect(drafts[opsDraftKey] == nil)
+    #expect(drafts[generalDraftKey] == nil)
+  }
+
+  @Test
+  @MainActor
+  func `remaps single-device UserDefaults and DraftStore keys canonically without duplicate collapse`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let devicePK = Data(repeating: 0x51, count: 32)
+    let contactPK = Data(repeating: 0x52, count: 32)
+    let channelSecret = Data(repeating: 0x53, count: 16)
+    let oldRadioID = UUID()
+    let oldContactID = UUID()
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+    workspace.defaults.set(oldRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+    workspace.defaults.set(true, forKey: "device.\(oldRadioID.uuidString).autoUpdateLocation")
+    workspace.defaults.set("phone", forKey: "device.\(oldRadioID.uuidString).gpsSource")
+    let oldDmDraftKey = ChatConversationID.dm(radioID: oldRadioID, contactID: oldContactID).draftStorageKey
+    let oldChDraftKey = ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioID, channelIndex: 2)
+    workspace.defaults.set(
+      [oldDmDraftKey: "hello dm draft", oldChDraftKey: "hello ch draft"],
+      forKey: DraftStore.storageKey
+    )
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(), radioID: oldRadioID, publicKey: devicePK, nodeName: "Solo Radio", isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: oldContactID, radioID: oldRadioID, publicKey: contactPK, name: "Solo Contact"
+      ))
+      context.insert(MC1LegacyMigration.Channel(
+        id: UUID(), radioID: oldRadioID, index: 2, name: "#solo", secret: channelSecret
+      ))
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_004_000)
+    )
+
+    let canonicalRadioID = try TestUUIDv5.radio(publicKey: devicePK)
+    let canonicalContactID = try TestUUIDv5.contact(radioID: canonicalRadioID, publicKey: contactPK)
+    let canonicalChannelID = try TestUUIDv5.channel(radioID: canonicalRadioID, slotIndex: 2, name: "#solo", secret: channelSecret)
+
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == canonicalRadioID.uuidString)
+    #expect(workspace.defaults.bool(forKey: "device.\(canonicalRadioID.uuidString).autoUpdateLocation"))
+    #expect(workspace.defaults.string(forKey: "device.\(canonicalRadioID.uuidString).gpsSource") == "phone")
+    #expect(workspace.defaults.object(forKey: "device.\(oldRadioID.uuidString).autoUpdateLocation") == nil)
+    #expect(workspace.defaults.object(forKey: "device.\(oldRadioID.uuidString).gpsSource") == nil)
+
+    let draftStore = DraftStore(defaults: workspace.defaults)
+    #expect(draftStore.draft(for: .dm(radioID: canonicalRadioID, contactID: canonicalContactID)) == "hello dm draft")
+    #expect(draftStore.draft(for: .channel(radioID: canonicalRadioID, channelID: canonicalChannelID)) == "hello ch draft")
+    #expect(draftStore.draft(for: .dm(radioID: oldRadioID, contactID: oldContactID)) == nil)
+  }
+
+  @Test
+  @MainActor
+  func `recovers idempotently from post-rename crash via store_meta.migration_user_defaults_remap without default.store`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let devicePK = Data(repeating: 0x61, count: 32)
+    let contactPK = Data(repeating: 0x62, count: 32)
+    let channelSecret = Data(repeating: 0x63, count: 16)
+    let oldRadioID = UUID()
+    let oldContactID = UUID()
+    let oldDmDraftKey = ChatConversationID.dm(radioID: oldRadioID, contactID: oldContactID).draftStorageKey
+    let oldChDraftKey = ChatConversationID.legacyChannelDraftStorageKey(radioID: oldRadioID, channelIndex: 3)
+
+    workspace.defaults.set(true, forKey: "hasPopulatedRadioIDs")
+    workspace.defaults.set(true, forKey: "hasSplitChatPins")
+    workspace.defaults.set(true, forKey: "hasResetMessageSortDate")
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(), radioID: oldRadioID, publicKey: devicePK, nodeName: "Crash Recovery Radio", isActive: true
+      ))
+      context.insert(MC1LegacyMigration.Contact(
+        id: oldContactID, radioID: oldRadioID, publicKey: contactPK, name: "Peer"
+      ))
+      context.insert(MC1LegacyMigration.Channel(
+        id: UUID(), radioID: oldRadioID, index: 3, name: "#recover", secret: channelSecret
+      ))
+      try context.save()
+    }
+
+    let firstResult = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_005_000)
+    )
+
+    let canonicalRadioID = try TestUUIDv5.radio(publicKey: devicePK)
+    let canonicalContactID = try TestUUIDv5.contact(radioID: canonicalRadioID, publicKey: contactPK)
+    let canonicalChannelID = try TestUUIDv5.channel(radioID: canonicalRadioID, slotIndex: 3, name: "#recover", secret: channelSecret)
+
+    // Simulate a crash after fs::rename by restoring pending remap JSON into store_meta, resetting defaults, and deleting default.store.
+    let remapPayloadJSON = """
+    {
+      "version": 1,
+      "hasPopulatedRadioIDs": true,
+      "orderedSourceRadioIDs": ["\(oldRadioID.uuidString)"],
+      "radioIDRemap": {"\(oldRadioID.uuidString)": "\(canonicalRadioID.uuidString)"},
+      "deviceIDToCanonicalRadioID": {},
+      "deviceIDRemap": {},
+      "survivingRadioIDs": ["\(canonicalRadioID.uuidString)"],
+      "contactIDRemap": {"\(oldContactID.uuidString)": "\(canonicalContactID.uuidString)"},
+      "perRadioContactIDRemap": [{"radioID": "\(oldRadioID.uuidString)", "contactID": "\(oldContactID.uuidString)", "canonicalContactID": "\(canonicalContactID.uuidString)"}],
+      "channelSlotRemap": [{"radioID": "\(oldRadioID.uuidString)", "slotIndex": 3, "channelID": "\(canonicalChannelID.uuidString)"}],
+      "channelIDRemap": {},
+      "migratedTableCounts": {},
+      "migratedTextRulesCount": 0
+    }
+    """
+    let escapedJSON = remapPayloadJSON.replacingOccurrences(of: "'", with: "''")
+    let sqliteURL = workspace.paths.dbDirectory.appendingPathComponent(SwiftDataFingerprint.sqliteFileName)
+    try executeSQLite(
+      at: sqliteURL,
+      sql: "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('migration_user_defaults_remap', '\(escapedJSON)');"
+    )
+    try? FileManager.default.removeItem(at: workspace.paths.legacyStoreURL)
+
+    workspace.defaults.set(oldRadioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+    workspace.defaults.set(true, forKey: "device.\(oldRadioID.uuidString).autoUpdateLocation")
+    workspace.defaults.set("radio", forKey: "device.\(oldRadioID.uuidString).gpsSource")
+    workspace.defaults.set([oldDmDraftKey: "recover-dm", oldChDraftKey: "recover-ch"], forKey: DraftStore.storageKey)
+    workspace.defaults.set(false, forKey: DraftStore.channelIDMigrationKey)
+
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .needsMigrationNoRustStore
+    )
+    #expect(
+      try SwiftDataFingerprint.check(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory
+      ) == .needsMigration(fingerprint: firstResult.fingerprint)
+    )
+
+    let recovered = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_005_100)
+    )
+    #expect(recovered.fingerprint == firstResult.fingerprint)
+    #expect(workspace.defaults.string(forKey: PersistenceKeys.lastConnectedRadioID) == canonicalRadioID.uuidString)
+    #expect(workspace.defaults.bool(forKey: "device.\(canonicalRadioID.uuidString).autoUpdateLocation"))
+    #expect(workspace.defaults.string(forKey: "device.\(canonicalRadioID.uuidString).gpsSource") == "radio")
+    #expect(workspace.defaults.object(forKey: "device.\(oldRadioID.uuidString).autoUpdateLocation") == nil)
+
+    let draftStore = DraftStore(defaults: workspace.defaults)
+    #expect(draftStore.draft(for: .dm(radioID: canonicalRadioID, contactID: canonicalContactID)) == "recover-dm")
+    #expect(draftStore.draft(for: .channel(radioID: canonicalRadioID, channelID: canonicalChannelID)) == "recover-ch")
+
+    #expect(
+      SwiftDataFingerprint.probeBootstrap(
+        legacyStoreURL: workspace.paths.legacyStoreURL,
+        dbDirectory: workspace.paths.dbDirectory,
+        isProtectedDataAvailable: true
+      ) == .upToDateFastPath(fingerprint: firstResult.fingerprint)
+    )
+  }
+
+  @Test
+  func `preflightDiskSpace excludes unmigrated RxLog and DebugLog bloat while enforcing minimum floor`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let devicePK = Data(repeating: 0x71, count: 32)
+    let radioID = UUID()
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+      context.insert(MC1LegacyMigration.Device(
+        id: UUID(), radioID: radioID, publicKey: devicePK, nodeName: "Log Bloated Radio", isActive: true
+      ))
+      let bigPayload = Data(repeating: 0xAB, count: 4096)
+      for idx in 0..<5500 {
+        context.insert(MC1LegacyMigration.RxLogEntry(
+          id: UUID(),
+          radioID: radioID,
+          receivedAt: Date(timeIntervalSince1970: 1_750_000_000 + Double(idx)),
+          routeType: 1,
+          payloadType: 5,
+          payloadVersion: 0,
+          pathLength: 1,
+          pathNodes: Data([0xAA]),
+          packetPayload: bigPayload,
+          rawPayload: bigPayload,
+          packetHash: "hash\(idx)",
+          decryptStatus: 0
+        ))
+      }
+      try context.save()
+    }
+
+    let storeSize = try (FileManager.default.attributesOfItem(atPath: workspace.paths.legacyStoreURL.path)[.size] as? NSNumber)?.uint64Value ?? 0
+    #expect(storeSize > 22_000_000)
+
+    let availableBytes: UInt64 = 20_000_000
+    #expect(availableBytes < storeSize)
+
+    // Must succeed when available space exceeds the migrated non-log payload + 16 MiB floor, even though storeSize > availableBytes.
+    let migrator = LegacySwiftDataMigrator(availableDiskSpaceProvider: { _ in availableBytes })
+    _ = try await migrator.migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName,
+      now: Date(timeIntervalSince1970: 1_750_006_000)
+    )
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+    #expect(try runtime.fetchDevices().count == 1)
+
+    // Must still throw insufficientDiskSpace below the 16 MiB floor.
+    let tooSmallMigrator = LegacySwiftDataMigrator(availableDiskSpaceProvider: { _ in 16 })
+    await #expect(throws: LegacyMigrationError.self) {
+      _ = try await tooSmallMigrator.migrate(
+        paths: workspace.paths,
+        defaultsSuiteName: workspace.defaultsSuiteName,
+        now: Date(timeIntervalSince1970: 1_750_006_100)
+      )
+    }
+  }
+
+  @Test
+  func `mid-erase PendingRadioErase falls back to Device Bluetooth peripheral UUID when pairingID is all-zero`() async throws {
+    let workspace = try TestWorkspace()
+    defer { workspace.cleanup() }
+
+    let devicePK = Data(repeating: 0x91, count: 32)
+    let legacyRadioID = UUID()
+    let deviceID = UUID()
+    let blePeripheralID = UUID()
+    let zeroUUID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000000"))
+
+    do {
+      let config = ModelConfiguration(schema: LegacySchema.schema, url: workspace.paths.legacyStoreURL, allowsSave: true)
+      let container = try ModelContainer(for: LegacySchema.schema, configurations: [config])
+      let context = ModelContext(container)
+
+      let device = MC1LegacyMigration.Device(
+        id: deviceID,
+        radioID: legacyRadioID,
+        publicKey: devicePK,
+        nodeName: "Mid-Erase Fallback",
+        isActive: true
+      )
+      device.connectionMethods = [.bluetooth(peripheralUUID: blePeripheralID, displayName: "Fallback BLE")]
+      context.insert(device)
+      context.insert(MC1LegacyMigration.PendingRadioErase(
+        radioID: legacyRadioID,
+        deviceID: deviceID,
+        pairingID: zeroUUID,
+        radioName: "Mid-Erase Fallback",
+        isFactoryReset: true
+      ))
+      try context.save()
+    }
+
+    _ = try await LegacySwiftDataMigrator().migrate(
+      paths: workspace.paths,
+      defaultsSuiteName: workspace.defaultsSuiteName
+    )
+
+    let runtime = try Mc1Runtime.open(
+      dbDir: workspace.paths.dbDirectory.path,
+      stagingDir: workspace.paths.stagingDirectory.path,
+      observer: NoopEventObserver(),
+      secretStore: NoopSecretStore(),
+      initialDeviceLocked: false
+    )
+    defer { runtime.shutdown() }
+
+    let expectedRadioID = try TestUUIDv5.radio(publicKey: devicePK)
+    let erases = try runtime.fetchPendingRadioErases()
+    #expect(erases.count == 1)
+    let erase = try #require(erases.first)
+    #expect(erase.radioId == expectedRadioID.ffiBytes)
+    #expect(erase.bluetoothAddress == .coreBluetoothUuid(blePeripheralID.ffiBytes))
+    #expect(erase.radioName == "Mid-Erase Fallback")
+    #expect(erase.isFactoryReset == true)
   }
 
   private func sha256OfFile(_ url: URL) throws -> String {
     let data = try Data(contentsOf: url)
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+private enum TestUUIDv5 {
+  private static let nsURL = UUID(uuidString: "6BA7B811-9DAD-11D1-80B4-00C04FD430C8")!
+  private static let nsLegacyKeylessRadio = derive(namespace: nsURL, parts: [Data("https://meshcoreone.com/ns/v1/legacy-keyless-radio".utf8)])
+  private static let nsRoom = derive(namespace: nsURL, parts: [Data("https://meshcoreone.com/ns/v1/room".utf8)])
+  private static let nsAdmin = derive(namespace: nsURL, parts: [Data("https://meshcoreone.com/ns/v1/admin".utf8)])
+  private static let nsReaction = derive(namespace: nsURL, parts: [Data("https://meshcoreone.com/ns/v1/reaction".utf8)])
+  private static let nsTracePath = derive(namespace: nsURL, parts: [Data("https://meshcoreone.com/ns/v1/trace-path".utf8)])
+
+  static func radio(publicKey: Data, legacyRadioID: UUID = UUID()) throws -> UUID {
+    let bytes = try migrationDeriveRadioId(publicKey: publicKey, legacyRadioId: legacyRadioID.ffiBytes)
+    return UUID(ffiBytes: bytes)!
+  }
+
+  static func legacyKeylessRadio(legacyRadioID: UUID) -> UUID {
+    derive(namespace: nsLegacyKeylessRadio, parts: [legacyRadioID.ffiBytes])
+  }
+
+  static func contact(radioID: UUID, publicKey: Data) throws -> UUID {
+    let bytes = try migrationDeriveContactId(canonicalRadioId: radioID.ffiBytes, contactPublicKey: publicKey)
+    return UUID(ffiBytes: bytes)!
+  }
+
+  static func channel(radioID: UUID, slotIndex: UInt8, name: String, secret: Data) throws -> UUID {
+    guard let bytes = try migrationDeriveChannelId(
+      canonicalRadioId: radioID.ffiBytes,
+      slotIndex: slotIndex,
+      name: name,
+      rawSecret: secret
+    ) else {
+      throw LegacyMigrationError.writerFailed("Channel \(name) unexpectedly pruned")
+    }
+    return UUID(ffiBytes: bytes)!
+  }
+
+  static func room(radioID: UUID, publicKey: Data) throws -> UUID {
+    derive(namespace: nsRoom, parts: [radioID.ffiBytes, publicKey])
+  }
+
+  static func admin(radioID: UUID, publicKey: Data) throws -> UUID {
+    derive(namespace: nsAdmin, parts: [radioID.ffiBytes, publicKey])
+  }
+
+  static func reaction(messageID: UUID, senderName: String, emoji: String) -> UUID {
+    let senderBytes = Data(senderName.utf8)
+    var senderLen = UInt32(senderBytes.count).bigEndian
+    let lenBytes = Data(bytes: &senderLen, count: 4)
+    return derive(namespace: nsReaction, parts: [messageID.ffiBytes, lenBytes, senderBytes, Data(emoji.utf8)])
+  }
+
+  static func tracePath(radioID: UUID, pathBytes: Data, hashWidth: UInt8) -> UUID {
+    derive(namespace: nsTracePath, parts: [radioID.ffiBytes, Data([hashWidth]), pathBytes])
+  }
+
+  private static func derive(namespace: UUID, parts: [Data]) -> UUID {
+    var hasher = Insecure.SHA1()
+    hasher.update(data: namespace.ffiBytes)
+    for part in parts {
+      hasher.update(data: part)
+    }
+    var bytes = Array(hasher.finalize().prefix(16))
+    bytes[6] = (bytes[6] & 0x0F) | 0x50
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    return UUID(ffiBytes: Data(bytes))!
   }
 }
 

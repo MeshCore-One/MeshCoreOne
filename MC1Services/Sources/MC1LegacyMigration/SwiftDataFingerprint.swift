@@ -27,11 +27,36 @@ public enum SwiftDataFingerprint {
     let sqlitePath = dbDirectory.appendingPathComponent(sqliteFileName, isDirectory: false).path
     var sqliteStat = stat()
     if stat(sqlitePath, &sqliteStat) == 0 {
+      if !isProtectedDataAvailable, isPathInaccessibleForRead(sqlitePath) {
+        return .protectedDataInaccessible
+      }
       if sqliteStat.st_size > 0 {
-        if !isProtectedDataAvailable, isPathInaccessibleForRead(sqlitePath) {
-          return .protectedDataInaccessible
+        switch probeMigrationStoreState(dbDir: dbDirectory.path) {
+        case let .committed(fingerprint, pendingUserDefaultsRemapJson):
+          if pendingUserDefaultsRemapJson != nil {
+            return isProtectedDataAvailable ? .needsMigrationNoRustStore : .protectedDataInaccessible
+          }
+          return .upToDateFastPath(fingerprint: fingerprint)
+        case .freshRuntimeStore:
+          var legacyStat = stat()
+          if stat(legacyStoreURL.path, &legacyStat) != 0 {
+            let legacyErr = errno
+            if legacyErr == ENOENT {
+              return .upToDateFastPath(fingerprint: oneWayMigrationMarker)
+            }
+            if legacyErr == EPERM || legacyErr == EACCES {
+              return .protectedDataInaccessible
+            }
+          }
+        case .missingOrEmpty, .uncommittedOrInvalid:
+          if !isProtectedDataAvailable {
+            let walPath = sqlitePath + "-wal"
+            var walStat = stat()
+            if stat(walPath, &walStat) == 0, isPathInaccessibleForRead(walPath) {
+              return .protectedDataInaccessible
+            }
+          }
         }
-        return .upToDateFastPath(fingerprint: oneWayMigrationMarker)
       }
     } else {
       let err = errno
@@ -62,7 +87,20 @@ public enum SwiftDataFingerprint {
     let sqlitePath = dbDirectory.appendingPathComponent(sqliteFileName, isDirectory: false).path
     var sqliteStat = stat()
     if stat(sqlitePath, &sqliteStat) == 0, sqliteStat.st_size > 0 {
-      return .upToDate(fingerprint: oneWayMigrationMarker)
+      switch probeMigrationStoreState(dbDir: dbDirectory.path) {
+      case let .committed(fingerprint, pendingUserDefaultsRemapJson):
+        if pendingUserDefaultsRemapJson != nil {
+          return .needsMigration(fingerprint: fingerprint)
+        }
+        return .upToDate(fingerprint: fingerprint)
+      case .freshRuntimeStore:
+        var storeStat = stat()
+        if stat(legacyStoreURL.path, &storeStat) != 0, errno == ENOENT {
+          return .noLegacyStore
+        }
+      case .missingOrEmpty, .uncommittedOrInvalid:
+        break
+      }
     }
     var storeStat = stat()
     guard stat(legacyStoreURL.path, &storeStat) == 0 else {

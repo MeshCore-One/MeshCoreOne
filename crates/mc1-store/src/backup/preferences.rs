@@ -447,15 +447,58 @@ impl<'de> Deserialize<'de> for QuickRepliesPreferencesDto {
             .and_then(Tolerant::into_option)
             .unwrap_or_default();
         let templates = match raw.templates.and_then(Tolerant::into_option) {
-            Some(items) => items
-                .into_iter()
-                .filter_map(Tolerant::into_option)
-                .collect(),
+            Some(items) => {
+                let raw_was_non_empty = !items.is_empty();
+                let valid: Vec<QuickReplyTemplateDto> = items
+                    .into_iter()
+                    .filter_map(Tolerant::into_option)
+                    .collect();
+                if raw_was_non_empty && valid.is_empty() {
+                    Self::default_templates()
+                } else {
+                    valid
+                }
+            }
             None => Self::default_templates(),
         };
         Ok(Self {
             path_format,
             templates,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_replies_all_invalid_non_empty_templates_falls_back_to_defaults() {
+        let prefs: QuickRepliesPreferencesDto =
+            serde_json::from_str(r#"{"templates":[{"bad":true},"corrupt",42]}"#).unwrap();
+        assert_eq!(
+            prefs.templates,
+            QuickRepliesPreferencesDto::default_templates()
+        );
+    }
+
+    #[test]
+    fn quick_replies_explicit_empty_templates_stays_empty() {
+        let prefs: QuickRepliesPreferencesDto =
+            serde_json::from_str(r#"{"templates":[]}"#).unwrap();
+        assert!(prefs.templates.is_empty());
+    }
+
+    #[test]
+    fn quick_replies_partial_invalid_templates_keeps_valid_items() {
+        let prefs: QuickRepliesPreferencesDto = serde_json::from_str(
+            r#"{"templates":[{"bad":true},{"id":"A1E0B4C2-1004-4D8E-9A11-000000000004","kind":"quickMessage","segments":[{"type":"text","value":"hi"}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.templates.len(), 1);
+        assert_eq!(
+            prefs.templates[0].kind,
+            QuickReplyTemplateKind::QuickMessage
+        );
     }
 }

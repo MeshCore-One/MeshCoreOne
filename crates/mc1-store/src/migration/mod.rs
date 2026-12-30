@@ -8,8 +8,10 @@ pub mod records_local;
 pub mod serde_codecs;
 
 pub use local_store::{
-    LocalMigrationWriter, STORE_META_MIGRATION_FINGERPRINT_KEY, SWIFT_DISTANT_PAST_MAX_EPOCH_SECS,
-    normalize_notification_level, normalize_out_path_length,
+    LocalMigrationWriter, MigrationStoreProbe, STORE_META_MIGRATION_FINGERPRINT_KEY,
+    STORE_META_MIGRATION_USER_DEFAULTS_REMAP_KEY, SWIFT_DISTANT_PAST_MAX_EPOCH_SECS,
+    clear_migration_pending_user_defaults_remap, normalize_notification_level,
+    normalize_out_path_length, probe_migration_store_state,
 };
 pub use records::{
     ChannelMigrationRow, ContactAvatarMigrationRow, ContactMigrationRow, DeviceMigrationRow,
@@ -18,8 +20,8 @@ pub use records::{
 };
 pub use records_local::{
     BlockedChannelSenderMigrationRow, DiscoveredNodeMigrationRow, LinkPreviewDataMigrationRow,
-    NodeStatusSnapshotMigrationRow, PendingSendMigrationRow, RoomMessageMigrationRow,
-    SavedTracePathMigrationRow, TelemetrySnapshotEntryMigrationRow, TextRuleMigrationEntry,
-    TextRulesKeyMigrationEntry, TextRulesMigrationRow, TextRulesSelectionMigrationEntry,
-    TracePathRunMigrationRow, pack_ack_codes, unpack_ack_codes,
+    NodeStatusSnapshotMigrationRow, PendingRadioEraseMigrationRow, PendingSendMigrationRow,
+    RoomMessageMigrationRow, SavedTracePathMigrationRow, TelemetrySnapshotEntryMigrationRow,
+    TextRuleMigrationEntry, TextRulesKeyMigrationEntry, TextRulesMigrationRow,
+    TextRulesSelectionMigrationEntry, TracePathRunMigrationRow, pack_ack_codes, unpack_ack_codes,
 };

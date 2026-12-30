@@ -52,6 +52,7 @@ use std::io::{self, ErrorKind};
 pub const MESSAGE_DIRECTION_INCOMING: i64 = 0;
 pub const MESSAGE_DIRECTION_OUTGOING: i64 = 1;
 
+#[cfg(feature = "apple-swiftdata-migration")]
 pub(crate) const MESSAGE_INSERT_COLS: &str = concat!(
     "admitted_seq, id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, ",
     "direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, ",
@@ -62,18 +63,6 @@ pub(crate) const MESSAGE_INSERT_COLS: &str = concat!(
     "reaction_summary, route_type_raw_value, ",
     "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_sha256, ",
     "has_wire_send_time, has_inline_media, searchable_text_override"
-);
-
-pub(crate) const MESSAGE_STAGE_COLS: &str = concat!(
-    "id, radio_id, contact_id, channel_id, text, timestamp, created_at_ms, sort_date_ms, ",
-    "direction_raw_value, status, text_type_raw_value, ack_code, path_length, snr, ",
-    "rssi, path_nodes, sender_key_prefix, sender_node_name, reply_to_id, ",
-    "round_trip_time, heard_repeats, send_count, retry_attempt, max_retry_attempts, ",
-    "deduplication_key, link_preview_url, link_preview_title, ",
-    "contains_self_mention, mention_seen, failure_seen, timestamp_corrected, sender_timestamp, ",
-    "reaction_summary, reaction_target_message_id, reaction_sender_name, route_type_raw_value, ",
-    "region_scope, region_scope_matches_json, transport_raw_value, payload_kind, media_blob, ",
-    "has_wire_send_time, has_inline_media, searchable_text_override, is_read, legacy_channel_index"
 );
 
 macro_rules! message_select_cols {
@@ -2417,22 +2406,6 @@ pub struct IncomingCanonicalContext {
     pub region_scope: Option<String>,
     pub region_scope_matches: Vec<String>,
 }
-
-macro_rules! message_repeat_params {
-    ($r:expr) => {
-        params![
-            &$r.id[..],
-            &$r.message_id[..],
-            $r.received_at_ms,
-            &$r.path_nodes,
-            $r.path_length,
-            $r.snr,
-            $r.rssi,
-            $r.rx_log_entry_id.as_ref().map(|b| &b[..])
-        ]
-    };
-}
-pub(crate) use message_repeat_params;
 
 fn insert_repeat_tx(tx: &Transaction<'_>, dto: &MessageRepeatDto) -> Result<(), StorageError> {
     check_opt_finite(dto.snr, "snr")?;

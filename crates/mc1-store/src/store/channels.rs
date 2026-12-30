@@ -16,10 +16,6 @@ use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::ChannelSecret;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-pub(crate) const CHANNEL_STAGE_COLS: &str = "id, radio_id, name, secret, canonical_secret, kind, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope";
-
-pub(crate) const CHANNEL_EXPORT_SELECT_COLS: &str = "id, radio_id, name, secret, kind, last_message_date_ms, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, user_updated_at_ms, last_read_sort_date_ms, last_read_message_id, has_unread_reminder, NULL";
-
 const CHANNEL_JOIN_SELECT_COLS: &str = "c.id, c.radio_id, c.name, c.secret, c.kind, c.last_message_date_ms, c.unread_count, c.unread_mention_count, c.notification_level, c.is_pinned, c.flood_scope, c.user_updated_at_ms, c.last_read_sort_date_ms, c.last_read_message_id, c.has_unread_reminder, MIN(rcs.slot_index)";
 
 pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {

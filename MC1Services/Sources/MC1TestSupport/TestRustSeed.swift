@@ -1,8 +1,64 @@
+import CryptoKit
 import Foundation
 import MC1FFIBindings
 @testable import MC1Services
 
 public enum TestRustSeed {
+  private static let uuidV5NSURL = UUID(uuidString: "6BA7B811-9DAD-11D1-80B4-00C04FD430C8")!
+  private static let uuidV5NSRoom = deriveUUIDv5(
+    namespace: uuidV5NSURL,
+    parts: [Data("https://meshcoreone.com/ns/v1/room".utf8)]
+  )
+
+  public static func canonicalRadioID(publicKey: Data, legacyRadioID: UUID = UUID()) throws -> UUID {
+    let bytes = try migrationDeriveRadioId(publicKey: publicKey, legacyRadioId: legacyRadioID.ffiBytes)
+    guard let uuid = UUID(ffiBytes: bytes) else {
+      throw PersistenceStoreError.invalidData
+    }
+    return uuid
+  }
+
+  public static func canonicalContactID(radioID: UUID, publicKey: Data) throws -> UUID {
+    let bytes = try migrationDeriveContactId(canonicalRadioId: radioID.ffiBytes, contactPublicKey: publicKey)
+    guard let uuid = UUID(ffiBytes: bytes) else {
+      throw PersistenceStoreError.invalidData
+    }
+    return uuid
+  }
+
+  public static func canonicalChannelID(
+    radioID: UUID,
+    slotIndex: UInt8,
+    name: String,
+    secret: Data
+  ) throws -> UUID {
+    guard let bytes = try migrationDeriveChannelId(
+      canonicalRadioId: radioID.ffiBytes,
+      slotIndex: slotIndex,
+      name: name,
+      rawSecret: secret
+    ), let uuid = UUID(ffiBytes: bytes) else {
+      throw PersistenceStoreError.invalidData
+    }
+    return uuid
+  }
+
+  public static func canonicalRoomID(radioID: UUID, publicKey: Data) -> UUID {
+    deriveUUIDv5(namespace: uuidV5NSRoom, parts: [radioID.ffiBytes, publicKey])
+  }
+
+  private static func deriveUUIDv5(namespace: UUID, parts: [Data]) -> UUID {
+    var hasher = Insecure.SHA1()
+    hasher.update(data: namespace.ffiBytes)
+    for part in parts {
+      hasher.update(data: part)
+    }
+    var bytes = Array(hasher.finalize().prefix(16))
+    bytes[6] = (bytes[6] & 0x0F) | 0x50
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    return UUID(ffiBytes: Data(bytes)) ?? UUID()
+  }
+
   public struct ConnectionMethodWire: Encodable, Sendable {
     private struct BluetoothPayload: Encodable, Sendable {
       let displayName: String?
@@ -660,145 +716,118 @@ public enum TestRustSeed {
   }
 }
 
+private func seedEpochMs(_ date: Date) -> Int64 {
+  Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+}
+
+private func seedOptEpochMs(_ date: Date?) -> Int64? {
+  date.map(seedEpochMs)
+}
+
 private struct SeedBackupManifest: Encodable {
   let blockedChannelSenderCount: UInt64
   let channelCount: UInt64
   let contactCount: UInt64
   let deviceCount: UInt64
   let discoveredNodeCount: UInt64
+  let mediaBlobCount: UInt64
   let messageCount: UInt64
   let messageRepeatCount: UInt64
   let nodeStatusSnapshotCount: UInt64
+  let radioChannelSlotCount: UInt64
+  let radioKeyAliasCount: UInt64
+  let radioWifiEndpointCount: UInt64
   let reactionCount: UInt64
   let remoteAdminTargetCount: UInt64
   let roomMembershipCount: UInt64
   let roomMessageCount: UInt64
   let savedTracePathCount: UInt64
+  let textRuleCount: UInt64
+  let userPreferenceCount: UInt64
 }
 
-private struct SeedBackupEndpoint: Encodable {
-  private struct BluetoothAddressPayload: Encodable {
-    let coreBluetoothUuid: String
-  }
+private struct SeedBackupRadioChannelSlot: Encodable {
+  let channelID: String
+  let radioID: String
+  let slotIndex: UInt8
+  let updatedAtMs: Int64
+}
 
-  private struct BluetoothPayload: Encodable {
-    let address: BluetoothAddressPayload
-    let displayName: String?
-  }
+private struct SeedBackupRadioWifiEndpoint: Encodable {
+  let displayName: String?
+  let host: String
+  let hostNorm: String
+  let port: UInt16
+  let radioID: String
+  let sortOrder: Int64
+  let updatedAtMs: Int64
+}
 
-  private struct WifiPayload: Encodable {
-    let displayName: String?
-    let host: String
-    let port: UInt16
-  }
-
-  private let bluetooth: BluetoothPayload?
-  private let wifi: WifiPayload?
-
-  init(_ method: ConnectionMethod) {
-    switch method {
-    case let .bluetooth(peripheralUUID, displayName):
-      bluetooth = BluetoothPayload(
-        address: BluetoothAddressPayload(coreBluetoothUuid: peripheralUUID.uuidString),
-        displayName: displayName
-      )
-      wifi = nil
-    case let .wifi(host, port, displayName):
-      bluetooth = nil
-      wifi = WifiPayload(displayName: displayName, host: host, port: port)
-    }
-  }
+private struct SeedBackupMediaBlob: Encodable {
+  let byteLen: UInt64
+  let createdAtMs: Int64
+  let data: Data
+  let mediaKind: String
+  let sha256: Data
 }
 
 private struct SeedBackupDevice: Encodable {
-  let advertLocationPolicy: UInt8
-  let appliedRadioPresetID: String?
-  let autoAddConfig: UInt8
-  let autoAddMaxHops: UInt8
-  let bandwidth: UInt32
-  let blePin: UInt32
   let buildDate: String
-  let clientRepeat: Bool
-  let codingRate: UInt8
+  let configUpdatedAtMs: Int64
   let customOCVArrayString: String?
   let defaultFloodScopeName: String?
-  let endpoints: [SeedBackupEndpoint]
   let firmwareVersion: UInt8
   let firmwareVersionString: String
-  let frequency: UInt32
   let knownRegions: [String]
-  let lastConnected: Double
-  let lastContactSync: UInt32
-  let latitude: Double
-  let longitude: Double
-  let manualAddContacts: Bool
+  let lastConnectedMs: Int64
+  let lastContactSyncSecs: UInt32
   let manufacturerName: String
   let maxChannels: UInt8
   let maxContacts: UInt16
-  let maxTxPower: Int8
-  let multiAcks: UInt8
   let nodeName: String
   let ocvPreset: String?
-  let pairingState: String
-  let pathHashMode: UInt8
-  let preRepeatBandwidth: UInt32?
-  let preRepeatCodingRate: UInt8?
-  let preRepeatFrequency: UInt32?
-  let preRepeatSpreadingFactor: UInt8?
   let publicKey: Data
   let radioID: String
-  let spreadingFactor: UInt8
-  let telemetryModeBase: UInt8
-  let telemetryModeEnv: UInt8
-  let telemetryModeLoc: UInt8
-  let txPower: Int8
+  let userUpdatedAtMs: Int64
+  let wifiEndpoints: [SeedBackupRadioWifiEndpoint]
+
+  private enum CodingKeys: String, CodingKey {
+    case buildDate, configUpdatedAtMs, customOCVArrayString, defaultFloodScopeName
+    case firmwareVersion, firmwareVersionString, knownRegions, lastConnectedMs
+    case lastContactSyncSecs, manufacturerName, maxChannels, maxContacts
+    case nodeName, ocvPreset, publicKey, radioID, userUpdatedAtMs
+  }
 
   init(_ dto: DeviceDTO) {
-    advertLocationPolicy = dto.advertLocationPolicy
-    appliedRadioPresetID = dto.appliedRadioPresetID
-    autoAddConfig = dto.autoAddConfig
-    autoAddMaxHops = dto.autoAddMaxHops
-    bandwidth = dto.bandwidth
-    blePin = dto.blePin
     buildDate = dto.buildDate
-    clientRepeat = dto.clientRepeat
-    codingRate = dto.codingRate
+    configUpdatedAtMs = 0
     customOCVArrayString = dto.customOCVArrayString
     defaultFloodScopeName = dto.defaultFloodScopeName
-    endpoints = dto.connectionMethods.map(SeedBackupEndpoint.init)
     firmwareVersion = dto.firmwareVersion
     firmwareVersionString = dto.firmwareVersionString
-    frequency = dto.frequency
     knownRegions = dto.knownRegions
-    lastConnected = dto.lastConnected.timeIntervalSince1970
-    lastContactSync = dto.lastContactSync
-    latitude = dto.latitude
-    longitude = dto.longitude
-    manualAddContacts = dto.manualAddContacts
+    lastConnectedMs = seedEpochMs(dto.lastConnected)
+    lastContactSyncSecs = dto.lastContactSync
     manufacturerName = dto.manufacturerName
     maxChannels = dto.maxChannels
     maxContacts = dto.maxContacts
-    maxTxPower = dto.maxTxPower
-    multiAcks = dto.multiAcks
     nodeName = dto.nodeName
     ocvPreset = dto.ocvPreset
-    pairingState = switch dto.pairingState {
-    case .paired: "paired"
-    case .ghost: "ghost"
-    case .importedUnpaired: "importedUnpaired"
-    }
-    pathHashMode = dto.pathHashMode
-    preRepeatBandwidth = dto.preRepeatBandwidth
-    preRepeatCodingRate = dto.preRepeatCodingRate
-    preRepeatFrequency = dto.preRepeatFrequency
-    preRepeatSpreadingFactor = dto.preRepeatSpreadingFactor
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
-    spreadingFactor = dto.spreadingFactor
-    telemetryModeBase = dto.telemetryModeBase
-    telemetryModeEnv = dto.telemetryModeEnv
-    telemetryModeLoc = dto.telemetryModeLoc
-    txPower = dto.txPower
+    userUpdatedAtMs = 0
+    wifiEndpoints = dto.connectionMethods.enumerated().compactMap { idx, method in
+      guard case let .wifi(host, port, displayName) = method else { return nil }
+      return SeedBackupRadioWifiEndpoint(
+        displayName: displayName,
+        host: host,
+        hostNorm: host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        port: port,
+        radioID: dto.radioID.uuidString,
+        sortOrder: Int64(idx),
+        updatedAtMs: seedEpochMs(dto.lastConnected)
+      )
+    }
   }
 
   static func placeholder(radioID: UUID) -> SeedBackupDevice {
@@ -837,16 +866,15 @@ private struct SeedBackupContact: Encodable {
   let avatarImageData: Data?
   let customOCVArrayString: String?
   let flags: UInt8
+  let hasUnreadReminder: Bool
   let id: String
   let isBlocked: Bool
-  let isFavorite: Bool
   let isMuted: Bool
   let isMyNode: Bool
   let isPinned: Bool
   let lastAdvertTimestamp: UInt32
   let lastHeardTimestamp: UInt32?
-  let lastMessageDate: Double?
-  let lastModified: UInt32
+  let lastMessageDateMs: Int64?
   let latitude: Double
   let longitude: Double
   let myNodeFirmwareVersion: String?
@@ -857,24 +885,25 @@ private struct SeedBackupContact: Encodable {
   let outPathLength: UInt8
   let publicKey: Data
   let radioID: String
+  let rfLastModifiedSecs: UInt32
   let typeRawValue: UInt8
   let unreadCount: Int64
   let unreadMentionCount: Int64
+  let userUpdatedAtMs: Int64
 
   init(_ dto: ContactDTO) {
     avatarImageData = dto.avatarImageData
     customOCVArrayString = dto.customOCVArrayString
     flags = dto.isFavorite ? (dto.flags | 0x01) : (dto.flags & ~0x01)
+    hasUnreadReminder = false
     id = dto.id.uuidString
     isBlocked = dto.isBlocked
-    isFavorite = dto.isFavorite
     isMuted = dto.isMuted
     isMyNode = dto.isMyNode
     isPinned = dto.isPinned
     lastAdvertTimestamp = dto.lastAdvertTimestamp
     lastHeardTimestamp = dto.lastHeardTimestamp
-    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
-    lastModified = dto.lastModified
+    lastMessageDateMs = seedOptEpochMs(dto.lastMessageDate)
     latitude = dto.latitude
     longitude = dto.longitude
     myNodeFirmwareVersion = dto.myNodeFirmwareVersion
@@ -885,9 +914,11 @@ private struct SeedBackupContact: Encodable {
     outPathLength = dto.outPathLength
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
+    rfLastModifiedSecs = dto.lastModified
     typeRawValue = dto.nodeType.rawValue
     unreadCount = Int64(dto.unreadCount)
     unreadMentionCount = Int64(dto.unreadMentionCount)
+    userUpdatedAtMs = 0
   }
 }
 
@@ -912,31 +943,40 @@ private struct SeedBackupFloodScope: Encodable {
 
 private struct SeedBackupChannel: Encodable {
   let floodScope: SeedBackupFloodScope
+  let hasUnreadReminder: Bool
   let id: String
-  let isEnabled: Bool
   let isPinned: Bool
   let kind: String
-  let lastMessageDate: Double?
+  let lastMessageDateMs: Int64?
   let name: String
   let notificationLevel: UInt8
   let radioID: String
   let secret: Data
+  let slotIndex: UInt8?
   let unreadCount: Int64
   let unreadMentionCount: Int64
+  let userUpdatedAtMs: Int64
+
+  private enum CodingKeys: String, CodingKey {
+    case floodScope, hasUnreadReminder, id, isPinned, kind, lastMessageDateMs
+    case name, notificationLevel, radioID, secret, unreadCount, unreadMentionCount, userUpdatedAtMs
+  }
 
   init(_ dto: ChannelDTO) {
     floodScope = SeedBackupFloodScope(dto.floodScope)
+    hasUnreadReminder = false
     id = dto.id.uuidString
-    isEnabled = dto.isEnabled
     isPinned = dto.isPinned
     kind = dto.kind.rawValue
-    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
+    lastMessageDateMs = seedOptEpochMs(dto.lastMessageDate)
     name = dto.name
     notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
     radioID = dto.radioID.uuidString
     secret = dto.secret
+    slotIndex = dto.slotIndex
     unreadCount = Int64(dto.unreadCount)
     unreadMentionCount = Int64(dto.unreadMentionCount)
+    userUpdatedAtMs = 0
   }
 }
 
@@ -945,28 +985,25 @@ private struct SeedBackupMessage: Encodable {
   let channelID: String?
   let contactID: String?
   let containsSelfMention: Bool
-  let createdAt: Double
-  let deduplicationKey: String?
+  let createdAtMs: Int64
+  let deduplicationKey: String
   let direction: Int64
   let failureSeen: Bool
   let hasWireSendTime: Bool
   let heardRepeats: Int64
   let id: String
-  let linkPreviewFetched: Bool
-  let linkPreviewIconData: Data?
-  let linkPreviewImageData: Data?
   let linkPreviewTitle: String?
   let linkPreviewURL: String?
   let maxRetryAttempts: Int64
-  let mediaBlob: Data?
+  let mediaBlobData: Data?
+  let mediaKind: String?
+  let mediaSha256: Data?
   let mentionSeen: Bool
   let pathLength: UInt8
   let pathNodes: Data?
   let payloadKind: String
   let radioID: String
-  let reactionSenderName: String?
   let reactionSummary: String?
-  let reactionTargetMessageID: String?
   let regionScope: String?
   let regionScopeMatches: [String]
   let replyToID: String?
@@ -979,33 +1016,50 @@ private struct SeedBackupMessage: Encodable {
   let senderNodeName: String?
   let senderTimestamp: UInt32?
   let snr: Double?
-  let sortDate: Double
+  let sortDateMs: Int64
   let status: MC1Services.MessageStatus
   let text: String
   let textType: UInt8
   let timestamp: UInt32
   let timestampCorrected: Bool
   let transportRawValue: UInt8?
+  let updatedAtMs: Int64
+
+  private enum CodingKeys: String, CodingKey {
+    case ackCode, channelID, contactID, containsSelfMention, createdAtMs
+    case deduplicationKey, direction, failureSeen, hasWireSendTime, heardRepeats
+    case id, linkPreviewTitle, linkPreviewURL, maxRetryAttempts, mediaSha256
+    case mentionSeen, pathLength, pathNodes, payloadKind, radioID, reactionSummary
+    case regionScope, regionScopeMatches, replyToID, retryAttempt, roundTripTime
+    case routeType, rssi, sendCount, senderKeyPrefix, senderNodeName, senderTimestamp
+    case snr, sortDateMs, status, text, textType, timestamp, timestampCorrected
+    case transportRawValue, updatedAtMs
+  }
 
   init(_ dto: MessageDTO) {
     ackCode = dto.ackCode
     channelID = dto.channelID?.uuidString
     contactID = dto.contactID?.uuidString
     containsSelfMention = dto.containsSelfMention
-    createdAt = dto.createdAt.timeIntervalSince1970
-    deduplicationKey = dto.deduplicationKey
+    createdAtMs = seedEpochMs(dto.createdAt)
+    deduplicationKey = dto.deduplicationKey.flatMap { $0.isEmpty ? nil : $0 } ?? "seed:\(dto.id.uuidString)"
     direction = Int64(dto.direction.rawValue)
     failureSeen = dto.failureSeen
     hasWireSendTime = dto.hasWireSendTime
     heardRepeats = Int64(dto.heardRepeats)
     id = dto.id.uuidString
-    linkPreviewFetched = dto.linkPreviewFetched
-    linkPreviewIconData = dto.linkPreviewIconData
-    linkPreviewImageData = dto.linkPreviewImageData
     linkPreviewTitle = dto.linkPreviewTitle
     linkPreviewURL = dto.linkPreviewURL
     maxRetryAttempts = Int64(dto.maxRetryAttempts)
-    mediaBlob = dto.mediaBlob
+    if let blob = dto.mediaBlob {
+      mediaBlobData = blob
+      mediaKind = dto.payloadKind == .meshSeq ? "mesh_seq" : "mco_image"
+      mediaSha256 = Data(SHA256.hash(data: blob))
+    } else {
+      mediaBlobData = nil
+      mediaKind = nil
+      mediaSha256 = nil
+    }
     mentionSeen = dto.mentionSeen
     pathLength = dto.pathLength
     pathNodes = dto.pathNodes
@@ -1015,9 +1069,7 @@ private struct SeedBackupMessage: Encodable {
     case .meshSeq: "meshSeq"
     }
     radioID = dto.radioID.uuidString
-    reactionSenderName = dto.reactionSenderName
     reactionSummary = dto.reactionSummary
-    reactionTargetMessageID = dto.reactionTargetMessageID?.uuidString
     regionScope = dto.regionScope
     regionScopeMatches = dto.regionScopeMatches
     replyToID = dto.replyToID?.uuidString
@@ -1030,21 +1082,24 @@ private struct SeedBackupMessage: Encodable {
     senderNodeName = dto.senderNodeName
     senderTimestamp = dto.senderTimestamp
     snr = dto.snr
-    sortDate = dto.sortDate.timeIntervalSince1970
+    sortDateMs = seedEpochMs(dto.sortDate)
     status = dto.status
     text = dto.text
     textType = dto.textType.rawValue
     timestamp = dto.timestamp
     timestampCorrected = dto.timestampCorrected
     transportRawValue = dto.transportRawValue
+    updatedAtMs = 0
   }
 }
 
 private struct SeedBackupRoomMembership: Encodable {
+  let hasUnreadReminder: Bool
   let id: String
   let isPinned: Bool
-  let lastConnectedDate: Double?
-  let lastMessageDate: Double?
+  let lastConnectedMs: Int64?
+  let lastMessageDateMs: Int64?
+  let lastSyncTimestampSecs: UInt32
   let latitude: Double
   let longitude: Double
   let name: String
@@ -1053,12 +1108,15 @@ private struct SeedBackupRoomMembership: Encodable {
   let publicKey: Data
   let radioID: String
   let unreadCount: Int64
+  let userUpdatedAtMs: Int64
 
   init(_ dto: RoomMembershipDTO) {
+    hasUnreadReminder = false
     id = dto.id.uuidString
     isPinned = dto.isPinned
-    lastConnectedDate = dto.lastConnectedDate?.timeIntervalSince1970
-    lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
+    lastConnectedMs = seedOptEpochMs(dto.lastConnectedDate)
+    lastMessageDateMs = seedOptEpochMs(dto.lastMessageDate)
+    lastSyncTimestampSecs = dto.lastSyncTimestamp
     latitude = dto.latitude
     longitude = dto.longitude
     name = dto.name
@@ -1067,12 +1125,13 @@ private struct SeedBackupRoomMembership: Encodable {
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
     unreadCount = Int64(dto.unreadCount)
+    userUpdatedAtMs = 0
   }
 }
 
 private struct SeedBackupRemoteAdminTarget: Encodable {
   let id: String
-  let lastConnectedDate: Double?
+  let lastConnectedMs: Int64?
   let latitude: Double
   let longitude: Double
   let name: String
@@ -1080,10 +1139,11 @@ private struct SeedBackupRemoteAdminTarget: Encodable {
   let publicKey: Data
   let radioID: String
   let role: UInt8
+  let updatedAtMs: Int64
 
   init(_ dto: RemoteAdminTargetDTO) {
     id = dto.id.uuidString
-    lastConnectedDate = dto.lastConnectedDate?.timeIntervalSince1970
+    lastConnectedMs = seedOptEpochMs(dto.lastConnectedDate)
     latitude = dto.latitude
     longitude = dto.longitude
     name = dto.name
@@ -1091,6 +1151,7 @@ private struct SeedBackupRemoteAdminTarget: Encodable {
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
     role = dto.role.rawValue
+    updatedAtMs = 0
   }
 }
 
@@ -1130,7 +1191,7 @@ private struct SeedBackupRoomMessage: Encodable {
   let ackCode: UInt32?
   let author: SeedBackupRoomPostAuthor
   let authorName: String?
-  let createdAt: Double
+  let createdAtMs: Int64
   let deduplicationKey: String
   let failureSeen: Bool
   let id: String
@@ -1141,12 +1202,13 @@ private struct SeedBackupRoomMessage: Encodable {
   let status: MC1Services.RoomMessageStatus
   let text: String
   let timestamp: UInt32
+  let updatedAtMs: Int64
 
   init(_ dto: RoomMessageDTO) {
     ackCode = dto.ackCode
     author = SeedBackupRoomPostAuthor(dto.author)
     authorName = dto.authorName
-    createdAt = dto.createdAt.timeIntervalSince1970
+    createdAtMs = seedEpochMs(dto.createdAt)
     deduplicationKey = dto.deduplicationKey
     failureSeen = dto.failureSeen
     id = dto.id.uuidString
@@ -1157,6 +1219,7 @@ private struct SeedBackupRoomMessage: Encodable {
     status = dto.status
     text = dto.text
     timestamp = dto.timestamp
+    updatedAtMs = 0
   }
 }
 
@@ -1165,7 +1228,7 @@ private struct SeedBackupMessageRepeat: Encodable {
   let messageID: String
   let pathLength: UInt8
   let pathNodes: Data
-  let receivedAt: Double
+  let receivedAtMs: Int64
   let rssi: Int64?
   let rxLogEntryID: String?
   let snr: Double?
@@ -1175,7 +1238,7 @@ private struct SeedBackupMessageRepeat: Encodable {
     messageID = dto.messageID.uuidString
     pathLength = UInt8(clamping: dto.pathLength)
     pathNodes = dto.pathNodes
-    receivedAt = dto.receivedAt.timeIntervalSince1970
+    receivedAtMs = seedEpochMs(dto.receivedAt)
     rssi = dto.rssi.map(Int64.init)
     rxLogEntryID = dto.rxLogEntryID?.uuidString
     snr = dto.snr
@@ -1191,9 +1254,10 @@ private struct SeedBackupReaction: Encodable {
   let messageID: String
   let radioID: String
   let rawText: String
-  let receivedAt: Double
+  let receivedAtMs: Int64
   let senderName: String
   let status: String
+  let updatedAtMs: Int64
 
   init(_ dto: ReactionDTO) {
     contactID = dto.contactID?.uuidString
@@ -1204,7 +1268,7 @@ private struct SeedBackupReaction: Encodable {
     messageID = dto.messageID.uuidString
     radioID = dto.radioID.uuidString
     rawText = dto.rawText
-    receivedAt = dto.receivedAt.timeIntervalSince1970
+    receivedAtMs = seedEpochMs(dto.receivedAt)
     senderName = dto.senderName
     status = switch dto.status {
     case .incoming: "incoming"
@@ -1213,6 +1277,7 @@ private struct SeedBackupReaction: Encodable {
     case .outgoingDelivered: "outgoingDelivered"
     case .outgoingFailed: "outgoingFailed"
     }
+    updatedAtMs = 0
   }
 }
 
@@ -1268,7 +1333,7 @@ private struct SeedBackupNodeStatusSnapshot: Encodable {
   let sentDirect: UInt32?
   let sentFlood: UInt32?
   let telemetryEntries: [SeedBackupTelemetrySnapshotEntry]?
-  let timestamp: Double
+  let timestampMs: Int64
   let uptimeSeconds: UInt32?
 
   init(_ dto: NodeStatusSnapshotDTO) {
@@ -1297,7 +1362,7 @@ private struct SeedBackupNodeStatusSnapshot: Encodable {
     sentDirect = dto.sentDirect
     sentFlood = dto.sentFlood
     telemetryEntries = dto.telemetryEntries?.map(SeedBackupTelemetrySnapshotEntry.init)
-    timestamp = dto.timestamp.timeIntervalSince1970
+    timestampMs = seedEpochMs(dto.timestamp)
     uptimeSeconds = dto.uptimeSeconds
   }
 }
@@ -1307,7 +1372,7 @@ private struct SeedBackupDiscoveredNode: Encodable {
   let inboundHopAdvertTimestamp: UInt32?
   let inboundHopCount: Int64?
   let lastAdvertTimestamp: UInt32
-  let lastHeard: Double
+  let lastHeardMs: Int64
   let latitude: Double
   let longitude: Double
   let name: String
@@ -1322,7 +1387,7 @@ private struct SeedBackupDiscoveredNode: Encodable {
     inboundHopAdvertTimestamp = dto.inboundHopAdvertTimestamp
     inboundHopCount = dto.inboundHopCount.map(Int64.init)
     lastAdvertTimestamp = dto.lastAdvertTimestamp
-    lastHeard = dto.lastHeard.timeIntervalSince1970
+    lastHeardMs = seedEpochMs(dto.lastHeard)
     latitude = dto.latitude
     longitude = dto.longitude
     name = dto.name
@@ -1336,11 +1401,17 @@ private struct SeedBackupDiscoveredNode: Encodable {
 
 private struct SeedBackupEnvelope: Encodable {
   let version = 3
-  let exportDate: Double
+  let exportDateMs: Int64
   let appVersion = "2.0.0"
   let appBuild = "1"
   let manifest: SeedBackupManifest
   let devices: [SeedBackupDevice]
+  let radioChannelSlots: [SeedBackupRadioChannelSlot]
+  let radioWifiEndpoints: [SeedBackupRadioWifiEndpoint]
+  let radioKeyAliases: [String] = []
+  let mediaBlobs: [SeedBackupMediaBlob]
+  let textRules: [String] = []
+  let userPreferences: [String] = []
   let contacts: [SeedBackupContact]
   let channels: [SeedBackupChannel]
   let messages: [SeedBackupMessage]
@@ -1381,24 +1452,58 @@ public extension RustDataStore {
       }
     }
     let resolvedNow = nowUnix ?? UInt32(max(1_700_000_100, Int64(Date().timeIntervalSince1970)))
+    let resolvedNowMs = Int64(resolvedNow) * 1000
+    let wifiEndpoints = resolvedDevices.flatMap(\.wifiEndpoints)
+    let channelSlots: [SeedBackupRadioChannelSlot] = channels.compactMap { ch in
+      guard let slotIndex = ch.slotIndex else { return nil }
+      return SeedBackupRadioChannelSlot(
+        channelID: ch.id,
+        radioID: ch.radioID,
+        slotIndex: slotIndex,
+        updatedAtMs: resolvedNowMs
+      )
+    }
+    var mediaBySHA: [Data: SeedBackupMediaBlob] = [:]
+    for msg in messages {
+      guard let sha = msg.mediaSha256, let data = msg.mediaBlobData, let kind = msg.mediaKind else { continue }
+      if mediaBySHA[sha] == nil {
+        mediaBySHA[sha] = SeedBackupMediaBlob(
+          byteLen: UInt64(data.count),
+          createdAtMs: msg.createdAtMs,
+          data: data,
+          mediaKind: kind,
+          sha256: sha
+        )
+      }
+    }
+    let mediaBlobs = Array(mediaBySHA.values)
     let envelope = SeedBackupEnvelope(
-      exportDate: Double(resolvedNow),
+      exportDateMs: resolvedNowMs,
       manifest: SeedBackupManifest(
         blockedChannelSenderCount: 0,
         channelCount: UInt64(channels.count),
         contactCount: UInt64(contacts.count),
         deviceCount: UInt64(resolvedDevices.count),
         discoveredNodeCount: UInt64(discoveredNodes.count),
+        mediaBlobCount: UInt64(mediaBlobs.count),
         messageCount: UInt64(messages.count),
         messageRepeatCount: UInt64(messageRepeats.count),
         nodeStatusSnapshotCount: UInt64(nodeStatusSnapshots.count),
+        radioChannelSlotCount: UInt64(channelSlots.count),
+        radioKeyAliasCount: 0,
+        radioWifiEndpointCount: UInt64(wifiEndpoints.count),
         reactionCount: UInt64(reactions.count),
         remoteAdminTargetCount: UInt64(remoteAdminTargets.count),
         roomMembershipCount: UInt64(roomMemberships.count),
         roomMessageCount: UInt64(roomMessages.count),
-        savedTracePathCount: 0
+        savedTracePathCount: 0,
+        textRuleCount: 0,
+        userPreferenceCount: 0
       ),
       devices: resolvedDevices,
+      radioChannelSlots: channelSlots,
+      radioWifiEndpoints: wifiEndpoints,
+      mediaBlobs: mediaBlobs,
       contacts: contacts,
       channels: channels,
       messages: messages,
