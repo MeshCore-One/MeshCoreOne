@@ -97,12 +97,12 @@ data class EnvInputs(
 data class FailedSendConversationKeys(
     val contactIDs: Set<Uuid> = emptySet(),
     val channelIDs: Set<Uuid> = emptySet(),
-    val roomSessionIDs: Set<Uuid> = emptySet(),
+    val roomMembershipIDs: Set<Uuid> = emptySet(),
     val unseenFailedDMCount: Int = 0,
     val newestFailedDMRepeatsHeard: Int = 0,
     val newestFailedDMContactID: Uuid? = null,
 ) {
-    val allIDs: Set<Uuid> get() = contactIDs + channelIDs + roomSessionIDs
+    val allIDs: Set<Uuid> get() = contactIDs + channelIDs + roomMembershipIDs
 }
 
 data class FragmentLayout(

@@ -403,7 +403,8 @@ struct AppBackupViewModelTests {
     #expect(preview.manifest.deviceCount == 1)
     #expect(preview.manifest.messageCount == 1)
     #expect(preview.manifest.savedTracePathCount == 1)
-    #expect(preview.manifest.remoteNodeSessionCount == 1)
+    #expect(preview.manifest.roomMembershipCount == 1)
+    #expect(preview.manifest.remoteAdminTargetCount == 0)
 
     vm.performImport()
     try await waitUntil("Cross-platform backup import never completed") {
@@ -438,7 +439,7 @@ struct AppBackupViewModelTests {
     #expect(restoredDevices.first?.autoAddConfig == 0)
     #expect(restoredDevices.first?.autoAddMaxHops == 0)
 
-    let restoredSessions = try await manager.persistenceStore.fetchRemoteNodeSessions(radioID: radioID)
+    let restoredSessions = try await manager.persistenceStore.fetchRoomMemberships(radioID: radioID)
     #expect(restoredSessions.count == 1)
     #expect(restoredSessions.first?.name == "Summit Room")
   }

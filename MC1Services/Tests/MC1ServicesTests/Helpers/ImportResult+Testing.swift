@@ -70,16 +70,28 @@ extension ImportResult {
     counts[.roomMessages]?.skipped ?? 0
   }
 
-  var remoteNodeSessionsInserted: Int {
-    counts[.remoteNodeSessions]?.inserted ?? 0
+  var roomMembershipsInserted: Int {
+    counts[.roomMemberships]?.inserted ?? 0
   }
 
-  var remoteNodeSessionsSkipped: Int {
-    counts[.remoteNodeSessions]?.skipped ?? 0
+  var roomMembershipsSkipped: Int {
+    counts[.roomMemberships]?.skipped ?? 0
   }
 
-  var remoteNodeSessionsMerged: Int {
-    counts[.remoteNodeSessions]?.merged ?? 0
+  var roomMembershipsMerged: Int {
+    counts[.roomMemberships]?.merged ?? 0
+  }
+
+  var remoteAdminTargetsInserted: Int {
+    counts[.remoteAdminTargets]?.inserted ?? 0
+  }
+
+  var remoteAdminTargetsSkipped: Int {
+    counts[.remoteAdminTargets]?.skipped ?? 0
+  }
+
+  var remoteAdminTargetsMerged: Int {
+    counts[.remoteAdminTargets]?.merged ?? 0
   }
 
   var savedTracePathsInserted: Int {

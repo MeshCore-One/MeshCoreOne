@@ -42,7 +42,7 @@ import one.meshcore.quickreplies.ui.ActionsQuickReplySection
 import one.meshcore.quickreplies.ui.QuickReplyStripItem
 import one.meshcore.room.roomMessage
 import one.meshcore.room.ui.RoomMessageActionsSheet
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.uitesting.TestLifecycleOwner
 import one.meshcore.uitesting.chat.ui.JvmTimestampFormatter
 import org.junit.runner.RunWith
@@ -216,7 +216,7 @@ class QuickRepliesMessagingTest {
             isFromSelf = false,
             authorName = "Alex",
         )
-        val session = testRoomSessionDto()
+        val session = testRoomMembershipDto()
         var roomReply: String? = null
 
         val timestampFormatter = JvmTimestampFormatter(Locale.US, ZoneId.of("UTC"), "Unavailable")

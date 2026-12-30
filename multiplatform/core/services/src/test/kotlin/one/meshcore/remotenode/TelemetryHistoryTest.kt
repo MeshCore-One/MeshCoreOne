@@ -60,9 +60,9 @@ class TelemetryHistoryTest {
                 1,
                 now,
                 telemetry = listOf(
-                    TelemetrySnapshotEntry(channel = 2, type = "Humidity", value = 55.0),
-                    TelemetrySnapshotEntry(channel = 1, type = "Temperature", value = 21.0),
-                    TelemetrySnapshotEntry(channel = 1, type = "Voltage", value = 4.0),
+                    TelemetrySnapshotEntry(channel = 2, sensorType = LPPSensorType.HUMIDITY, value = 55.0),
+                    TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.TEMPERATURE, value = 21.0),
+                    TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.VOLTAGE, value = 4.0),
                 ),
             ),
         )
@@ -77,7 +77,9 @@ class TelemetryHistoryTest {
             snapshot(
                 1,
                 now,
-                telemetry = listOf(TelemetrySnapshotEntry(channel = 1, type = "Temperature", value = 25.0)),
+                telemetry = listOf(
+                    TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.TEMPERATURE, value = 25.0),
+                ),
             ),
         )
         val metric = ChannelGroup.groups(snapshots, MeasurementSystem.METRIC)
@@ -99,8 +101,8 @@ class TelemetryHistoryTest {
                 id,
                 now + id,
                 telemetry = listOf(
-                    TelemetrySnapshotEntry(1, "Temperature", 20.0 + id),
-                    TelemetrySnapshotEntry(1, "Temperature", 30.0 + id),
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 20.0 + id),
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 30.0 + id, isMcuTemperature = true),
                 ),
             )
         }
@@ -113,8 +115,8 @@ class TelemetryHistoryTest {
     @Test
     fun aLaterSnapshotsFirstTemperatureStaysOnTheTemperatureChart() {
         val snapshots = listOf(
-            snapshot(1, now, telemetry = listOf(TelemetrySnapshotEntry(1, "Temperature", 21.0))),
-            snapshot(2, now + 1, telemetry = listOf(TelemetrySnapshotEntry(1, "Temperature", 22.0))),
+            snapshot(1, now, telemetry = listOf(TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 21.0))),
+            snapshot(2, now + 1, telemetry = listOf(TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 22.0))),
         )
         val charts = ChannelGroup.groups(snapshots).single().charts
 
@@ -127,7 +129,7 @@ class TelemetryHistoryTest {
     @Test
     fun oneTemperatureOnChannelOneStaysOneTemperatureChart() {
         val snapshots = listOf(
-            snapshot(1, now, telemetry = listOf(TelemetrySnapshotEntry(1, "Temperature", 21.0))),
+            snapshot(1, now, telemetry = listOf(TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 21.0))),
         )
         val groups = ChannelGroup.groups(snapshots)
 
@@ -146,8 +148,8 @@ class TelemetryHistoryTest {
                 1,
                 now,
                 telemetry = listOf(
-                    TelemetrySnapshotEntry(1, "Temperature", 21.0),
-                    TelemetrySnapshotEntry(1, "Temperature", 38.0),
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 21.0),
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 38.0, isMcuTemperature = true),
                 ),
             ),
         )
@@ -193,7 +195,9 @@ class TelemetryHistoryTest {
             snapshot(
                 1,
                 now,
-                telemetry = listOf(TelemetrySnapshotEntry(channel = 0, type = "Voltage", value = 3.8)),
+                telemetry = listOf(
+                    TelemetrySnapshotEntry(channel = 0, sensorType = LPPSensorType.VOLTAGE, value = 3.8),
+                ),
             ),
         )
         val groups = ChannelGroup.groups(snapshots)
@@ -214,8 +218,8 @@ class TelemetryHistoryTest {
                 1,
                 now,
                 telemetry = listOf(
-                    TelemetrySnapshotEntry(channel = 1, type = "Temperature", value = 21.0),
-                    TelemetrySnapshotEntry(channel = 1, type = "Humidity", value = 55.0),
+                    TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.TEMPERATURE, value = 21.0),
+                    TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.HUMIDITY, value = 55.0),
                 ),
             ),
         )
@@ -229,7 +233,7 @@ class TelemetryHistoryTest {
     fun overviewPresenceChecks() {
         val radio = listOf(snapshot(1, now, battery = 3900))
         val telemetry = listOf(
-            snapshot(2, now, telemetry = listOf(TelemetrySnapshotEntry(1, "Voltage", 4.0))),
+            snapshot(2, now, telemetry = listOf(TelemetrySnapshotEntry(1, LPPSensorType.VOLTAGE, 4.0))),
         )
         val neighbors = listOf(
             snapshot(3, now, neighbors = listOf(NeighborSnapshotEntry(testPublicKey(1).copyOf(6), 5.0, 10))),
@@ -259,14 +263,20 @@ class TelemetryHistoryTest {
     }
 
     @Test
-    fun unknownSensorNameFallsBackToRawValueAndType() {
+    fun soleMcuTemperatureEntryBuildsMcuSeries() {
         val snapshots = listOf(
-            snapshot(1, now, telemetry = listOf(TelemetrySnapshotEntry(1, "Mystery", 7.0))),
+            snapshot(
+                1,
+                now,
+                telemetry = listOf(
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 41.5, isMcuTemperature = true),
+                ),
+            ),
         )
-        val groups = ChannelGroup.groups(snapshots, MeasurementSystem.IMPERIAL)
-        val chart = groups[0].charts[0]
-        assertNull(chart.sensorType)
-        assertEquals("Mystery", chart.title)
-        assertEquals(7.0, chart.points[0].value)
+        val chart = ChannelGroup.groups(snapshots).single().charts.single()
+        assertTrue(chart.isMcuTemperature)
+        assertEquals("1-Temperature-mcu", chart.key)
+        assertEquals(LPPSensorType.TEMPERATURE, chart.sensorType)
+        assertEquals(listOf(41.5), chart.points.map { it.value })
     }
 }

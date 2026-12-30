@@ -6,4 +6,5 @@ struct SendDMContext: Identifiable {
   let senderName: String
   let radioID: UUID
   let unverifiedNickname: String?
+  var authorKeyPrefix: Data?
 }

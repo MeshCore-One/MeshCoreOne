@@ -20,14 +20,14 @@ extension View {
     navigationDestination(for: NodeStatusRoute.self) { route in
       switch route {
       case .statusHistory:
-        NodeStatusHistoryView(fetchSnapshots: helper.fetchHistory, ocvArray: helper.ocvValues)
+        NodeStatusHistoryView(fetchHistory: helper.fetchHistorySnapshot, ocvArray: helper.ocvValues)
       case .telemetryHistory:
-        TelemetryHistoryView(fetchSnapshots: helper.fetchHistory, ocvArray: helper.ocvValues)
+        TelemetryHistoryView(fetchHistory: helper.fetchHistorySnapshot, ocvArray: helper.ocvValues)
       case let .neighborChart(name, neighborPrefix):
         NeighborSNRChartView(
           name: name,
           neighborPrefix: neighborPrefix,
-          fetchSnapshots: helper.fetchHistory
+          fetchHistory: helper.fetchHistorySnapshot
         )
       case let .locationMap(fix, name):
         nodeLocationMap(fix: fix, name: name)

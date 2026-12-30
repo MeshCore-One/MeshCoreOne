@@ -19,7 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.battery.ui.BatteryCurveSection
 import one.meshcore.cli.CliRemoteTarget
 import one.meshcore.contact.ContactService
@@ -80,7 +81,7 @@ import kotlin.time.ExperimentalTime
 
 @Composable
 fun RoomManagementSurface(
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     roomAdminService: () -> RoomAdminService?,
     modifier: Modifier = Modifier,
     locationService: LocationService? = null,
@@ -173,7 +174,7 @@ fun RoomManagementSurface(
                     family?.roomStatus() ?: remember(session.id, session.radioID, session.publicKey.contentHashCode()) {
                         RoomStatusViewModel(
                             scope = scope,
-                            session = session,
+                            target = session.toRoomAdminTarget(),
                             dependencies = RoomStatusViewModel.Dependencies(
                                 roomAdminService = { currentRoomAdminService() },
                                 nodeSnapshotService = { currentNodeSnapshotService() },
@@ -425,7 +426,7 @@ internal fun RoomDeviceActionsSection(
 @Composable
 fun RoomStatusScreen(
     viewModel: RoomStatusViewModel,
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     modifier: Modifier = Modifier,
     isRadioReady: Boolean = true,
     mapColorSchemePreference: AppColorSchemePreference = LocalMapColorSchemePreference.current,
@@ -451,7 +452,7 @@ fun RoomStatusScreen(
     Box(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.preferenceHubScroll()) {
             NodeStatusHeader(
-                session = session,
+                target = session.toRoomAdminTarget(),
                 modifier = Modifier.padding(horizontal = PreferenceHubHorizontalPadding),
             )
             StatusSection(
@@ -575,3 +576,16 @@ fun RoomStatusScreen(
         )
     }
 }
+
+private fun RoomMembershipDto.toRoomAdminTarget(): RemoteAdminTargetDto = RemoteAdminTargetDto(
+    id = id,
+    radioID = radioID,
+    publicKey = publicKey,
+    name = name,
+    role = one.meshcore.model.RemoteNodeRole.ROOM_SERVER,
+    latitude = latitude,
+    longitude = longitude,
+    isConnected = isConnected,
+    permissionLevel = permissionLevel,
+    lastConnectedDate = lastConnectedDate,
+)

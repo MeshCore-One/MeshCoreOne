@@ -110,19 +110,16 @@ struct GlobalChatSearchStateTests {
       lastMessageDate: nil,
       unreadCount: 0
     )
-    let room = RemoteNodeSessionDTO(
+    let room = RoomMembershipDTO(
       id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0x33, count: 32),
       name: "Ops Room",
-      role: .roomServer,
-      isConnected: false,
-      lastConnectedDate: nil,
-      unreadCount: 0
+      isConnected: false
     )
     try await store.saveContact(contact)
     try await store.saveChannel(channel)
-    try await store.saveRemoteNodeSessionDTO(room)
+    try await store.saveRoomMembershipDTO(room)
 
     let dmID = UUID()
     let channelID = UUID()
@@ -143,8 +140,8 @@ struct GlobalChatSearchStateTests {
     ))
     try await store.saveRoomMessage(RoomMessageDTO(
       id: roomMsgID,
-      sessionID: room.id,
-      authorKeyPrefix: Data([0xAA, 0xBB, 0xCC, 0xDD]),
+      roomMembershipID: room.id,
+      author: .remote(prefix: Data([0xAA, 0xBB, 0xCC, 0xDD])),
       authorName: "Scout",
       text: "Trailhead busy",
       timestamp: 300

@@ -1,5 +1,6 @@
 package one.meshcore.contact
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.backup.ContactDto
 import one.meshcore.chat.ChatConstants
 import one.meshcore.chat.pathdetail.PathEncoding
@@ -33,6 +34,38 @@ sealed interface AddContactError {
 
     data class ServiceMessage(val message: String) : AddContactError
 }
+
+@Immutable
+sealed interface PrefixMatch {
+    @Immutable
+    data object None : PrefixMatch
+
+    @Immutable
+    data class Unique(val contact: ContactDto) : PrefixMatch
+
+    @Immutable
+    data object Ambiguous : PrefixMatch
+}
+
+@Immutable
+sealed interface FieldPatch<out T> {
+    @Immutable
+    data object Unchanged : FieldPatch<Nothing>
+
+    @Immutable
+    data object Clear : FieldPatch<Nothing>
+
+    @Immutable
+    data class Set<T>(val value: T) : FieldPatch<T>
+
+    companion object {
+        fun ofNullable(value: String?): FieldPatch<String> =
+            value?.trim()?.takeIf { it.isNotEmpty() }?.let(::Set) ?: Clear
+    }
+}
+
+@Immutable
+data class ContactOcvPatchValue(val preset: String?, val customArray: String?)
 
 internal fun firstEmojiOrNull(text: String): String? {
     var index = 0

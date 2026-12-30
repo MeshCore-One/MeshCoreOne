@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
 import one.meshcore.avatar.AvatarCategory
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.displayName
 import one.meshcore.channel.ui.ChannelAvatar
 import one.meshcore.chat.ChatFilter
@@ -827,7 +827,7 @@ fun ConversationRow(
             modifier,
         )
         is Conversation.Room -> RoomRow(
-            conversation.session,
+            conversation.room,
             isConnectedReady,
             nowSeconds,
             hasFailedSend,
@@ -897,7 +897,7 @@ private fun ChannelRow(
 
 @Composable
 private fun RoomRow(
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     isConnectedReady: Boolean,
     nowSeconds: Long,
     hasFailedSend: Boolean,

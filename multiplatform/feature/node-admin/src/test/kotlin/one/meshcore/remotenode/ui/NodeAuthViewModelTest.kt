@@ -8,7 +8,6 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.contact.CONTACT_FLOOD_PATH_SENTINEL
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.DiscoveredNodeRecord
@@ -17,6 +16,7 @@ import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.passwordFitsByteLimit
@@ -332,11 +332,51 @@ class NodeAuthViewModelTest {
     fun loadSavedPasswordPopulatesField() = runTest {
         val store = InMemoryNodePasswordStore()
         val target = contact(floodRouted = true)
-        store.storePassword(target.publicKey, "hunter2")
+        store.storePassword(NodePasswordScope.REMOTE_ADMIN, target.publicKey, "hunter2")
         val vm = viewModel(target, passwordStore = store)
         vm.loadSavedPassword()
         assertEquals("hunter2", vm.state.value.password)
         assertTrue(vm.state.value.hasSavedPassword)
+    }
+
+    @Test
+    fun loadSavedPasswordIsolatesRoomMemberAndRemoteAdminScopes() = runTest {
+        val store = InMemoryNodePasswordStore()
+        val target = contact(floodRouted = true)
+        store.storePassword(NodePasswordScope.ROOM_MEMBER, target.publicKey, "room-guest")
+        store.storePassword(NodePasswordScope.REMOTE_ADMIN, target.publicKey, "admin-secret")
+
+        val repeaterVm = NodeAuthViewModel(
+            scope = backgroundScope,
+            contact = target,
+            role = RemoteNodeRole.REPEATER,
+            dependencies = NodeAuthViewModel.Dependencies(
+                repeaterAdminService = { null },
+                roomServerService = { null },
+                passwordStore = { store },
+                contactService = { null },
+                radioId = { radio },
+                errorText = { LOCALIZED_ERROR },
+            ),
+        )
+        repeaterVm.loadSavedPassword()
+        assertEquals("admin-secret", repeaterVm.state.value.password)
+
+        val roomVm = NodeAuthViewModel(
+            scope = backgroundScope,
+            contact = target,
+            role = RemoteNodeRole.ROOM_SERVER,
+            dependencies = NodeAuthViewModel.Dependencies(
+                repeaterAdminService = { null },
+                roomServerService = { null },
+                passwordStore = { store },
+                contactService = { null },
+                radioId = { radio },
+                errorText = { LOCALIZED_ERROR },
+            ),
+        )
+        roomVm.loadSavedPassword()
+        assertEquals("room-guest", roomVm.state.value.password)
     }
 
     @Test
@@ -411,7 +451,7 @@ class NodeAuthViewModelTest {
             vm.setRememberPassword(false)
             vm.setPassword("pw")
 
-            var succeeded: RemoteNodeSessionDto? = null
+            var succeeded: AuthenticatedRemoteNode? = null
             vm.authenticate { succeeded = it }
             awaitRust { succeeded != null && deleteAttempted.isCompleted }
 
@@ -462,7 +502,7 @@ class NodeAuthViewModelTest {
             vm.setRememberPassword(false)
             vm.setPassword("pw")
 
-            var succeeded: RemoteNodeSessionDto? = null
+            var succeeded: AuthenticatedRemoteNode? = null
             vm.authenticate { succeeded = it }
             awaitRust { !vm.state.value.isAuthenticating && deleteAttempted.isCompleted }
 
@@ -544,7 +584,7 @@ class NodeAuthViewModelTest {
             harness.passwords.storePassword(nonFlood.publicKey, "pw")
             vm.loadSavedPassword()
 
-            var succeeded: RemoteNodeSessionDto? = null
+            var succeeded: AuthenticatedRemoteNode? = null
             vm.authenticate { succeeded = it }
             awaitRust { harness.link.sendLoginCalls.size == 1 }
             expireRustTimeouts(harness, maxSteps = 10) { succeeded != null && !vm.state.value.isAuthenticating }
@@ -724,7 +764,7 @@ class NodeAuthViewModelTest {
                 ),
             )
             message = "second language"
-            var succeeded: RemoteNodeSessionDto? = null
+            var succeeded: AuthenticatedRemoteNode? = null
             vm.authenticate { succeeded = it }
             awaitRust { !vm.state.value.isAuthenticating }
 
@@ -766,7 +806,7 @@ class NodeAuthViewModelTest {
             )
             vm.setPassword("wrong-pw")
             vm.setUseFloodRouting(true)
-            var succeeded: RemoteNodeSessionDto? = null
+            var succeeded: AuthenticatedRemoteNode? = null
             vm.authenticate { succeeded = it }
             awaitRust { !vm.state.value.isAuthenticating && harness.link.sendLoginCalls.size == 1 }
 

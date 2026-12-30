@@ -15,9 +15,9 @@ struct LegacySwiftDataMigratorTests {
   }
 
   private final class NoopSecretStore: FfiSecretStore, Sendable {
-    func loadSecret(publicKey _: PublicKey) -> FfiSecretLoadResult { .notFound }
-    func saveSecret(publicKey _: PublicKey, secretUtf8 _: Data) -> FfiSecretWriteResult { .ok }
-    func deleteSecret(publicKey _: PublicKey) -> FfiSecretWriteResult { .ok }
+    func loadSecret(scope _: SecretScope, publicKey _: PublicKey) -> FfiSecretLoadResult { .notFound }
+    func saveSecret(scope _: SecretScope, publicKey _: PublicKey, secretUtf8 _: Data) -> FfiSecretWriteResult { .ok }
+    func deleteSecret(scope _: SecretScope, publicKey _: PublicKey) -> FfiSecretWriteResult { .ok }
   }
 
   private struct TestWorkspace {
@@ -1908,14 +1908,16 @@ struct LegacySwiftDataMigratorTests {
     #expect(reactions.first?.emoji == "🔥")
     #expect(reactions.first?.contactId == fixture.contactID.ffiBytes)
 
-    let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: RadioId(fixture.radioID), connectedOnly: false))
-    #expect(sessions.count == 1)
-    #expect(sessions.first?.session.id == fixture.sessionID.ffiBytes)
-    #expect(sessions.first?.session.name == "Room One")
+    let roomMemberships = try runtime.fetchRoomMemberships(
+      query: .byRadio(radioId: RadioId(fixture.radioID), connectedOnly: false)
+    )
+    #expect(roomMemberships.count == 1)
+    #expect(roomMemberships.first?.membership.id == fixture.sessionID.ffiBytes)
+    #expect(roomMemberships.first?.membership.name == "Room One")
 
     let roomMessages = try runtime.fetchRoomMessages(
       radioId: RadioId(fixture.radioID),
-      sessionId: fixture.sessionID.ffiBytes,
+      roomMembershipId: fixture.sessionID.ffiBytes,
       limit: 50,
       offset: 0
     )
@@ -2766,24 +2768,26 @@ struct LegacySwiftDataMigratorTests {
     #expect(reactions.first?.contactId == fixture.canonicalContactID.ffiBytes)
 
     // 8. RemoteNodeSessions (deduplicated survivor, repeater unread zeroed) + RoomMessages (session remapped, orphan pruned).
-    let sessions = try runtime.fetchRemoteNodeSessions(query: .byRadio(radioId: ffiRadioID, connectedOnly: false))
-    #expect(sessions.count == 2)
-    let lobby = try #require(sessions.first(where: { $0.session.id == fixture.canonicalSessionID.ffiBytes }))
-    #expect(lobby.session.isPinned == true)
-    #expect(lobby.session.unreadCount == 4)
-    #expect(lobby.session.lastBatteryMillivolts == 4120)
-    let repSession = try #require(sessions.first(where: { $0.session.id == fixture.repeaterSessionID.ffiBytes }))
-    #expect(repSession.session.unreadCount == 0)
+    let roomMemberships = try runtime.fetchRoomMemberships(query: .byRadio(radioId: ffiRadioID, connectedOnly: false))
+    #expect(roomMemberships.count == 1)
+    let lobby = try #require(roomMemberships.first(where: { $0.membership.id == fixture.canonicalSessionID.ffiBytes }))
+    #expect(lobby.membership.isPinned == true)
+    #expect(lobby.membership.unreadCount == 4)
+
+    let adminTargets = try runtime.fetchRemoteAdminTargets(query: .byRadio(radioId: ffiRadioID, connectedOnly: false))
+    #expect(adminTargets.count == 2)
+    #expect(adminTargets.contains(where: { $0.target.id == fixture.repeaterSessionID.ffiBytes }))
+    #expect(adminTargets.contains(where: { $0.target.publicKey == fixture.sessionPublicKey && $0.target.role == RemoteNodeRole.roomServer.rawValue }))
 
     let roomMessages = try runtime.fetchRoomMessages(
       radioId: ffiRadioID,
-      sessionId: fixture.canonicalSessionID.ffiBytes,
+      roomMembershipId: fixture.canonicalSessionID.ffiBytes,
       limit: 50,
       offset: 0
     )
     #expect(roomMessages.count == 1)
     #expect(roomMessages.first?.id == fixture.validRoomMessageID.ffiBytes)
-    #expect(roomMessages.first?.sessionId == fixture.canonicalSessionID.ffiBytes)
+    #expect(roomMessages.first?.roomMembershipId == fixture.canonicalSessionID.ffiBytes)
     #expect(try runtime.fetchRoomMessageById(messageId: fixture.orphanRoomMessageID.ffiBytes) == nil)
 
     // 9. SavedTracePaths & TracePathRuns (orphan run pruned).
@@ -2801,15 +2805,18 @@ struct LegacySwiftDataMigratorTests {
     #expect(blockedSenders.map(\.name) == ["SpamBot"])
 
     let snapshots = try runtime.fetchNodeStatusSnapshots(query: .selfTelemetry(radioId: ffiRadioID, publicKey: fixture.devicePublicKey))
-    #expect(snapshots.count == 1)
-    let snap = try #require(snapshots.first)
-    #expect(snap.id == fixture.selfSnapshotID.ffiBytes)
-    #expect(snap.altitude == 0.0)
-    #expect(snap.neighborSnapshots?.count == 1)
-    #expect(snap.neighborSnapshots?.first?.secondsAgo == 42)
-    #expect(snap.telemetryEntries?.count == 1)
-    #expect(snap.telemetryEntries?.first?.entryType == "temperature")
-    #expect(snap.telemetryEntries?.first?.value == 21.5)
+    #expect(snapshots.count == 4)
+    let statusSnap = try #require(snapshots.first { $0.sampleKind == .status })
+    #expect(statusSnap.id == fixture.selfSnapshotID.ffiBytes)
+    let locationSnap = try #require(snapshots.first { $0.sampleKind == .locationFix })
+    #expect(locationSnap.altitude == 0.0)
+    let neighborsSnap = try #require(snapshots.first { $0.sampleKind == .neighbors })
+    #expect(neighborsSnap.neighborSnapshots?.count == 1)
+    #expect(neighborsSnap.neighborSnapshots?.first?.secondsAgo == 42)
+    let telemetrySnap = try #require(snapshots.first { $0.sampleKind == .telemetry })
+    #expect(telemetrySnap.telemetryEntries?.count == 1)
+    #expect(telemetrySnap.telemetryEntries?.first?.sensorType == .temperature)
+    #expect(telemetrySnap.telemetryEntries?.first?.value == 21.5)
 
     let discoveredNodes = try runtime.fetchDiscoveredNodes(radioId: ffiRadioID)
     #expect(discoveredNodes.count == 1)
@@ -2857,11 +2864,12 @@ struct LegacySwiftDataMigratorTests {
     #expect(manifest.messageCount == 2)
     #expect(manifest.messageRepeatCount == 1)
     #expect(manifest.reactionCount == 1)
-    #expect(manifest.remoteNodeSessionCount == 2)
+    #expect(manifest.roomMembershipCount == 1)
+    #expect(manifest.remoteAdminTargetCount == 2)
     #expect(manifest.roomMessageCount == 1)
     #expect(manifest.savedTracePathCount == 1)
     #expect(manifest.blockedChannelSenderCount == 1)
-    #expect(manifest.nodeStatusSnapshotCount == 1)
+    #expect(manifest.nodeStatusSnapshotCount == 4)
     #expect(manifest.discoveredNodeCount == 1)
 
     let restoredRoot = rootURL.appendingPathComponent("restored-runtime", isDirectory: true)

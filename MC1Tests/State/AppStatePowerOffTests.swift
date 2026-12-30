@@ -135,8 +135,8 @@ struct AppStatePowerOffTests {
   }
 }
 
-private func makeRemoteSession(radioID: UUID = UUID()) -> RemoteNodeSessionDTO {
-  RemoteNodeSessionDTO(
+private func makeRemoteSession(radioID: UUID = UUID()) -> RemoteAdminTargetDTO {
+  RemoteAdminTargetDTO(
     radioID: radioID,
     publicKey: Data(repeating: 0xAB, count: 32),
     name: "Repeater",

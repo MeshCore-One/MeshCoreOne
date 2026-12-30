@@ -21,15 +21,14 @@ import one.meshcore.backup.MessageRepeatDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.PairingState
 import one.meshcore.backup.ReactionDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.NodePasswordStore
-import one.meshcore.remotenode.RemoteNodeStore
-import one.meshcore.room.RoomStore
 import one.meshcore.rust.backup.RustBackupCoordinator
 import one.meshcore.rust.backup.RustStagedBackup
 import one.meshcore.rust.backup.toBackupImportResult
@@ -42,7 +41,8 @@ import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustContactStore
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustDiscoveredNodeStore
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRemoteAdminTargetStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.rust.stores.toFfiEndpoint
 import one.meshcore.rustffi.PublicKey
 import one.meshcore.testing.backup.BACKUP_FORMAT_CURRENT_VERSION
@@ -69,6 +69,7 @@ import uniffi.mc1_ffi.Mc1EventObserver
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_store.BackupUserDefaultsDto
 import uniffi.mc1_store.BluetoothAddress
+import uniffi.mc1_store.SecretScope
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
@@ -138,11 +139,8 @@ class TestRustRuntime(
     val deviceStore: RustDeviceStore = RustDeviceStore(hostProvider)
     val contactStore: RustContactStore = RustContactStore(hostProvider)
     val discoveredNodeStore: RustDiscoveredNodeStore = RustDiscoveredNodeStore(hostProvider)
-
-    fun remoteNodeStore(radioIdProvider: () -> Uuid?): RemoteNodeStore =
-        RustRoomReadStore(hostProvider, radioIdProvider)
-
-    fun roomStore(radioIdProvider: () -> Uuid?): RoomStore = RustRoomReadStore(hostProvider, radioIdProvider)
+    val roomMembershipStore: RustRoomMembershipStore = RustRoomMembershipStore(hostProvider)
+    val remoteAdminTargetStore: RustRemoteAdminTargetStore = RustRemoteAdminTargetStore(hostProvider)
 
     suspend fun connectLink(
         link: MeshLink,
@@ -173,7 +171,6 @@ class TestRustRuntime(
         reactions: List<ReactionDto> = emptyList(),
         discoveredNodes: List<DiscoveredNodeFixture> = emptyList(),
         blockedChannelSenders: List<BlockedChannelSenderDto> = emptyList(),
-        remoteNodeSessions: List<RemoteNodeSessionDto> = emptyList(),
         roomMessages: List<RoomMessageDto> = emptyList(),
         savedTracePaths: List<SavedTracePathDto> = emptyList(),
         nodeStatusSnapshots: List<NodeStatusSnapshotDto> = emptyList(),
@@ -183,6 +180,8 @@ class TestRustRuntime(
         exportDate: Double = 1_700_000_000.0,
         version: Int = BACKUP_FORMAT_CURRENT_VERSION,
         localUserDefaults: BackupUserDefaultsDto? = null,
+        roomMemberships: List<RoomMembershipDto> = emptyList(),
+        remoteAdminTargets: List<RemoteAdminTargetDto> = emptyList(),
     ): BackupImportResult {
         val file = File.createTempFile("seed-", ".mc1backup", rootDir)
         try {
@@ -197,13 +196,14 @@ class TestRustRuntime(
                 messageRepeats = messageRepeats,
                 reactions = reactions,
                 roomMessages = roomMessages,
-                remoteNodeSessions = remoteNodeSessions,
                 savedTracePaths = savedTracePaths,
                 blockedChannelSenders = blockedChannelSenders,
                 nodeStatusSnapshots = nodeStatusSnapshots,
                 discoveredNodes = discoveredNodes,
                 userDefaults = userDefaults?.toFixtureJsonObject(),
                 version = version,
+                roomMemberships = roomMemberships,
+                remoteAdminTargets = remoteAdminTargets,
             )
             val staged = backupCoordinator.stageHandleFromPath(file.absolutePath)
             return backupCoordinator.commitHandle(staged, localUserDefaults = localUserDefaults).toBackupImportResult()
@@ -327,10 +327,15 @@ private fun seedInitialDevices(rootDir: File, dbDir: File, stagingDir: File, ini
         )
     }
     val noopSecrets = object : FfiSecretStore {
-        override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
-        override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult =
+        override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult =
+            FfiSecretLoadResult.NotFound
+        override fun saveSecret(
+            scope: SecretScope,
+            publicKey: PublicKey,
+            secretUtf8: ByteArray,
+        ): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+        override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult =
             FfiSecretWriteResult.Ok
-        override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
     }
     val runtime = Mc1Runtime.open(dbDir.absolutePath, stagingDir.absolutePath, observer, noopSecrets)
     try {

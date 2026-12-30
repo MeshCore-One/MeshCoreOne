@@ -49,13 +49,12 @@ struct ChatViewModelDeleteSequencingTests {
     radioID: UUID = UUID(),
     name: String = "Room",
     lastMessageDate: Date? = Date()
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: radioID,
       publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
       name: name,
-      role: .roomServer,
       isConnected: true,
       isPinned: false,
       lastMessageDate: lastMessageDate

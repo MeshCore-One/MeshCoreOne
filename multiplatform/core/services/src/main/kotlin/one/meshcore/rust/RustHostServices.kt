@@ -67,6 +67,7 @@ import one.meshcore.contact.ContactServiceEvent
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.ContactSyncCoordinator
 import one.meshcore.contact.NotifierContactNotificationCleanup
+import one.meshcore.contact.PrefixMatch
 import one.meshcore.contact.RemoteNodeServiceSessionCleanup
 import one.meshcore.contact.clearNodeStorageFull
 import one.meshcore.contact.displayName
@@ -98,9 +99,9 @@ import one.meshcore.remotenode.NodeCliCoordinator
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.NodeSnapshotStore
+import one.meshcore.remotenode.RemoteAdminTargetStore
 import one.meshcore.remotenode.RemoteNodeEvent
 import one.meshcore.remotenode.RemoteNodeService
-import one.meshcore.remotenode.RemoteNodeStore
 import one.meshcore.remotenode.RepeaterAdminEdges
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.SensorAdminService
@@ -108,10 +109,10 @@ import one.meshcore.remotenode.requestRemoteTelemetry
 import one.meshcore.remotenode.toDomainLpp
 import one.meshcore.room.RoomAdminService
 import one.meshcore.room.RoomLeavingConversationListStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.room.RoomServerEdges
 import one.meshcore.room.RoomServerEvent
 import one.meshcore.room.RoomServerService
-import one.meshcore.room.RoomStore
 import one.meshcore.room.fetchSession
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.ffi.toMc1Uuid
@@ -123,7 +124,8 @@ import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustReactionStore
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRemoteAdminTargetStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.stores.toDomainDto
 import one.meshcore.settings.ActivePartitionTracker
@@ -143,7 +145,6 @@ import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.TraceExecutionMode
 import uniffi.mc1_app.TraceExecutionOutput
-import uniffi.mc1_ffi.FfiContactQuery
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.meshcore.ContactType as RustContactType
@@ -270,7 +271,8 @@ class RustHostServices(
         blockedChannelSenderStore.deleteChannelMessagesFromSender(radioID, sender)
     }
     internal val conversationListBase = RustConversationListStore(hostProvider)
-    internal val roomReadStore = RustRoomReadStore(hostProvider, { activeRadioId })
+    val roomMembershipStore: RoomMembershipStore = RustRoomMembershipStore(hostProvider)
+    val remoteAdminTargetStore: RemoteAdminTargetStore = RustRemoteAdminTargetStore(hostProvider)
     internal val channelStore: ChannelStore = conversationListBase
     val channelService = ChannelService(host, channelStore)
     internal val messageStoreAdapter: MessageStore = RustMessageStore(hostProvider, deviceStore)
@@ -287,11 +289,8 @@ class RustHostServices(
         }
     }
 
-    val nodeStore: RoomStore = roomReadStore
-    private val remoteNodeStore: RemoteNodeStore = roomReadStore
-
     val remoteNodeService = RemoteNodeService(
-        remoteNodeStore,
+        remoteAdminTargetStore,
         nodePasswordStore,
         scope,
         engine = host,
@@ -301,7 +300,7 @@ class RustHostServices(
         channelMessageDeleter,
         syncCoordinator,
         NotifierContactNotificationCleanup(notificationCoordinator),
-        RemoteNodeServiceSessionCleanup(remoteNodeStore, remoteNodeService) { activeRadioId },
+        RemoteNodeServiceSessionCleanup(remoteAdminTargetStore, remoteNodeService) { activeRadioId },
     )
     val contactService = ContactService(
         contactStore,
@@ -325,7 +324,7 @@ class RustHostServices(
         PersistentLogger(scope, category = "BlockedChannelSenderService"),
     )
     val nodeCliCoordinator = NodeCliCoordinator(
-        remoteNodeStore,
+        remoteAdminTargetStore,
         engine = host,
         logger = PersistentLogger(scope, category = "RemoteNode"),
     ).also {
@@ -335,16 +334,23 @@ class RustHostServices(
     val repeaterAdminService = RepeaterAdminService(
         remoteNodeService,
         nodeCliCoordinator,
-        remoteNodeStore,
+        remoteAdminTargetStore,
         nodePasswordStore,
         engine = host,
         edges = RepeaterAdminEdges(logger = PersistentLogger(scope, category = "RepeaterAdmin")),
     )
     val sensorAdminService =
-        SensorAdminService(remoteNodeService, nodeCliCoordinator, remoteNodeStore, nodePasswordStore, host)
-    val roomServerService = RoomServerService(remoteNodeService, nodeStore, scope, host, RoomServerEdges(null))
+        SensorAdminService(remoteNodeService, nodeCliCoordinator, remoteAdminTargetStore, nodePasswordStore, host)
+    val roomServerService = RoomServerService(
+        remoteNodeService,
+        roomMembershipStore,
+        scope,
+        host,
+        RoomServerEdges(null),
+    )
     val roomAdminService = RoomAdminService(
-        nodeStore,
+        roomMembershipStore,
+        remoteAdminTargetStore,
         nodeCliCoordinator,
         engine = host,
         logger = PersistentLogger(scope, category = "RoomAdmin"),
@@ -707,14 +713,11 @@ class RustHostServices(
                 event.count.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
             )
             is PushEvent.InboundCliResponse -> {
-                val pk = host.runBlockingIo {
-                    it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(event.radioId, event.senderPrefix))
-                        ?.publicKey
-                }
-                if (pk == null) {
-                    syncLogger.warning("Dropping CLI response: no contact found for sender")
-                } else {
-                    CommandAuditLogger().logCLIResponse(pk, event.text)
+                when (val match = contactStore.fetchContactByPrefix(event.radioId.toMc1Uuid(), event.senderPrefix)) {
+                    is PrefixMatch.Unique -> CommandAuditLogger().logCLIResponse(match.contact.publicKey, event.text)
+                    PrefixMatch.None -> syncLogger.warning("Dropping CLI response: no contact found for sender")
+                    PrefixMatch.Ambiguous ->
+                        syncLogger.warning("Dropping CLI response: ambiguous contact prefix for sender")
                 }
             }
             is PushEvent.RoutingChanged -> {
@@ -766,15 +769,21 @@ class RustHostServices(
                 ),
             )
             is PushEvent.RoomConnectionRecovered ->
-                roomServerService.emit(RoomServerEvent.ConnectionRecovered(event.sessionId.toMc1Uuid()))
-            is PushEvent.RemoteSessionUpdated -> remoteNodeService.emit(
-                RemoteNodeEvent.SessionStateChanged(event.sessionId.toMc1Uuid(), event.isConnected),
+                roomServerService.emit(RoomServerEvent.ConnectionRecovered(event.roomMembershipId.toMc1Uuid()))
+            is PushEvent.RoomMembershipUpdated -> remoteNodeService.emit(
+                RemoteNodeEvent.SessionStateChanged(event.roomMembershipId.toMc1Uuid(), event.isConnected),
             )
-            is PushEvent.RemoteSessionRemoved -> {
-                val sessionId = event.sessionId.toMc1Uuid()
-                notificationCoordinator?.removeDeliveredForRoom(sessionId)
-                notificationCoordinator?.removeConversationShortcuts(listOf(ConversationKey.room(sessionId)))
+            is PushEvent.RemoteAdminTargetUpdated -> remoteNodeService.emit(
+                RemoteNodeEvent.SessionStateChanged(event.targetId.toMc1Uuid(), event.isConnected),
+            )
+            is PushEvent.RoomMembershipRemoved -> {
+                val roomMembershipId = event.roomMembershipId.toMc1Uuid()
+                notificationCoordinator?.removeDeliveredForRoom(roomMembershipId)
+                notificationCoordinator?.removeConversationShortcuts(listOf(ConversationKey.room(roomMembershipId)))
             }
+            is PushEvent.RemoteAdminTargetRemoved -> remoteNodeService.emit(
+                RemoteNodeEvent.SessionStateChanged(event.targetId.toMc1Uuid(), isConnected = false),
+            )
             is PushEvent.NodeStorageFullChanged -> if (matchesActiveRadio(event.radioId.toMc1Uuid())) {
                 if (event.isFull) contactService.notifyNodeStorageFull() else contactService.clearNodeStorageFull()
             }
@@ -883,8 +892,8 @@ class RustHostServices(
 
     private suspend fun handleRoomMessageCommitted(event: PushEvent.RoomMessageCommitted) {
         if (!matchesActiveRadio(event.radioId.toMc1Uuid())) return
-        val sessionId = event.sessionId.toMc1Uuid()
-        val message = nodeStore.fetchRoomMessage(event.messageId.toMc1Uuid()) ?: return
+        val sessionId = event.roomMembershipId.toMc1Uuid()
+        val message = roomMembershipStore.fetchRoomMessage(event.messageId.toMc1Uuid()) ?: return
         roomServerService.emit(RoomServerEvent.MessageReceived(message, sessionId))
         if (!event.isFromSelf) {
             val eventRadioId = event.radioId.toMc1Uuid()

@@ -11,7 +11,7 @@ final class RoomConversationViewModel {
   // MARK: - Properties
 
   /// Current room session
-  var session: RemoteNodeSessionDTO?
+  var session: RoomMembershipDTO?
 
   /// Room messages
   var messages: [RoomMessageDTO] = []
@@ -54,7 +54,7 @@ final class RoomConversationViewModel {
   @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
   @ObservationIgnored private var activeLoadSessionID: UUID?
   @ObservationIgnored private var activeLoadGeneration: UInt64 = 0
-  @ObservationIgnored private var pendingReloadSession: RemoteNodeSessionDTO?
+  @ObservationIgnored private var pendingReloadSession: RoomMembershipDTO?
   @ObservationIgnored let mediaDecoders: MessageMediaDecoders
   @ObservationIgnored var mediaPrebakeTask: Task<Void, Never>?
   @ObservationIgnored var mediaPrebakeGeneration: UInt64 = 0
@@ -132,7 +132,7 @@ final class RoomConversationViewModel {
 
   /// Joins an already in-flight load for `session.id` without queueing a
   /// trailing reload, or starts an initial/retry load if needed.
-  func ensureMessagesLoaded(for session: RemoteNodeSessionDTO) async {
+  func ensureMessagesLoaded(for session: RoomMembershipDTO) async {
     if let existingTask = activeLoadTask, activeLoadSessionID == session.id {
       await existingTask.value
       return
@@ -142,7 +142,7 @@ final class RoomConversationViewModel {
   }
 
   /// Load messages for the current session
-  func loadMessages(for session: RemoteNodeSessionDTO) async {
+  func loadMessages(for session: RoomMembershipDTO) async {
     if let existingTask = activeLoadTask, activeLoadSessionID == session.id {
       pendingReloadSession = session
       await existingTask.value
@@ -183,7 +183,7 @@ final class RoomConversationViewModel {
     await task.value
   }
 
-  private func performLoadMessages(for session: RemoteNodeSessionDTO, generation: UInt64) async {
+  private func performLoadMessages(for session: RoomMembershipDTO, generation: UInt64) async {
     let notificationService = notificationService
     let syncCoordinator = syncCoordinator
 
@@ -195,7 +195,7 @@ final class RoomConversationViewModel {
       if let roomServerService {
         fetched = try await roomServerService.fetchMessages(sessionID: session.id)
       } else if let dataStore {
-        fetched = try await dataStore.fetchRoomMessages(radioID: session.radioID, sessionID: session.id, limit: nil, offset: nil)
+        fetched = try await dataStore.fetchRoomMessages(radioID: session.radioID, roomMembershipID: session.id, limit: nil, offset: nil)
       } else {
         guard activeLoadGeneration == generation else { return }
         hasLoadedOnce = true
@@ -221,7 +221,7 @@ final class RoomConversationViewModel {
     do {
       if let roomServerService {
         try await roomServerService.markAsRead(sessionID: session.id)
-        try await dataStore?.markFailedSendsSeen(roomSessionID: session.id)
+        try await dataStore?.markFailedSendsSeen(roomMembershipID: session.id)
         await notificationService?.removeDeliveredNotifications(forRoomSessionID: session.id)
         notificationService?.scheduleBadgeUpdate()
         syncCoordinator?.notifyConversationsChanged()
@@ -277,7 +277,7 @@ final class RoomConversationViewModel {
     isSending = false
   }
 
-  func refreshMessages(for room: RemoteNodeSessionDTO) async {
+  func refreshMessages(for room: RoomMembershipDTO) async {
     guard !isRefreshing, let roomServerService else { return }
     isRefreshing = true
     errorMessage = nil
@@ -296,7 +296,7 @@ final class RoomConversationViewModel {
   func refreshSession() async {
     guard let session, let dataStore else { return }
 
-    if let updated = try? await dataStore.fetchRemoteNodeSession(id: session.id) {
+    if let updated = try? await dataStore.fetchRoomMembership(id: session.id) {
       self.session = updated
     }
   }
@@ -328,7 +328,7 @@ final class RoomConversationViewModel {
       if messages.contains(where: { $0.id == messageID }) {
         scheduleCoalescedReload()
         do {
-          try await dataStore?.markFailedSendsSeen(roomSessionID: session.id)
+          try await dataStore?.markFailedSendsSeen(roomMembershipID: session.id)
           syncCoordinator?.notifyConversationsChanged()
         } catch {
           logger.warning("Failed to mark in-thread room failed send seen: \(error.localizedDescription)")

@@ -97,13 +97,13 @@ final class RepeaterSettingsViewModel {
   // MARK: - Configuration
 
   /// Nil service mirrors a disconnected state; commands then no-op.
-  func configure(repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?, session: RemoteNodeSessionDTO) async {
+  func configure(repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?, session: RemoteAdminTargetDTO) async {
     repeaterAdminServiceProvider = repeaterAdminService
 
     guard let repeaterAdminService = repeaterAdminService() else { return }
 
     helper.configure(
-      session: session,
+      session: .adminTarget(session),
       sendCommand: { [repeaterAdminService] id, cmd, timeout in
         try await repeaterAdminService.sendCommand(sessionID: id, command: cmd, timeout: timeout)
       },
@@ -148,7 +148,7 @@ final class RepeaterSettingsViewModel {
   /// capturing the private admin service (a thin pass-through to
   /// `RemoteNodeService.sendRawCLICommand`). Returns nil if not configured.
   func makeNodeCLISendClosure(
-    session: RemoteNodeSessionDTO
+    session: RemoteAdminTargetDTO
   ) -> (@MainActor (_ command: String, _ timeout: Duration) async throws -> String)? {
     guard let repeaterAdminService else { return nil }
     return { [repeaterAdminService, sessionID = session.id] command, timeout in

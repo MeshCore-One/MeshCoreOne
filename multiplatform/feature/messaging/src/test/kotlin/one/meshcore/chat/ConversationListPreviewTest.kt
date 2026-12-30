@@ -14,7 +14,6 @@ import one.meshcore.chat.ui.shouldRefreshFailedSendIndicators
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomMessageStatus
 import one.meshcore.room.RoomServerEvent
 import one.meshcore.testing.chat.ChatFixtures
@@ -82,12 +81,9 @@ class ConversationListPreviewTest {
     }
 
     @Test
-    fun onlyRoomServerSessionsBecomeConversationRows() = runTest {
+    fun roomMembershipsBecomeConversationRows() = runTest {
         val store = FakeConversationListStore().apply {
-            rooms = listOf(
-                ChatFixtures.room(name = "Ops Room", role = RemoteNodeRole.ROOM_SERVER),
-                ChatFixtures.room(name = "Hilltop Repeater", role = RemoteNodeRole.REPEATER),
-            )
+            rooms = listOf(ChatFixtures.room(name = "Ops Room"))
         }
         val vm = conversationListViewModel(store)
         vm.reload()
@@ -194,7 +190,7 @@ class ConversationListPreviewTest {
     fun aRoomStatusUpdateRefreshesOnlyWhenABadgeIsShowing() = runTest {
         val sessionId = ChatFixtures.contact(name = "Room").id
         val store = FakeConversationListStore().apply {
-            failedSendKeys = FailedSendConversationKeys(roomSessionIDs = setOf(sessionId))
+            failedSendKeys = FailedSendConversationKeys(roomMembershipIDs = setOf(sessionId))
         }
         val vm = conversationListViewModel(store)
         vm.reload()

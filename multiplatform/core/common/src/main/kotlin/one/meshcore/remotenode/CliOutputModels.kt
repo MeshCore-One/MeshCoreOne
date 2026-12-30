@@ -1,7 +1,9 @@
 package one.meshcore.remotenode
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.ui.TimestampFormatter
 import one.meshcore.chat.ui.toTimestampEpochSecondOrNull
 import one.meshcore.map.LatLng
@@ -261,6 +263,85 @@ const val MAX_REMOTE_PASSWORD_BYTES = 15
 
 fun passwordFitsByteLimit(password: String): Boolean = password.encodeToByteArray().size <= MAX_REMOTE_PASSWORD_BYTES
 
+@Immutable
+enum class NodePasswordScope {
+    ROOM_MEMBER,
+    REMOTE_ADMIN,
+    ;
+
+    fun sibling(): NodePasswordScope = when (this) {
+        ROOM_MEMBER -> REMOTE_ADMIN
+        REMOTE_ADMIN -> ROOM_MEMBER
+    }
+}
+
+object NodePasswordStorageKeys {
+    const val LEGACY_PREFIX: String = "nodepw."
+    const val ROOM_MEMBER_PREFIX: String = "nodepw.room."
+    const val REMOTE_ADMIN_PREFIX: String = "nodepw.admin."
+
+    fun legacyKey(publicKey: ByteArray): String = LEGACY_PREFIX + publicKey.toUppercaseHex()
+
+    fun scopedKey(scope: NodePasswordScope, publicKey: ByteArray): String = when (scope) {
+        NodePasswordScope.ROOM_MEMBER -> ROOM_MEMBER_PREFIX + publicKey.toUppercaseHex()
+        NodePasswordScope.REMOTE_ADMIN -> REMOTE_ADMIN_PREFIX + publicKey.toUppercaseHex()
+    }
+}
+
+// Preserves 1.x unscoped `nodepw.<HEX>` reads and migrates the sibling scope before deleting the legacy entry.
+object ScopedNodePasswordMigration {
+    suspend fun loadScoped(
+        scope: NodePasswordScope,
+        loadSlot: suspend (NodePasswordScope) -> NodePasswordLoadOutcome,
+        loadLegacy: suspend () -> NodePasswordLoadOutcome,
+    ): NodePasswordLoadOutcome = when (val scoped = loadSlot(scope)) {
+        NodePasswordLoadOutcome.NotFound -> loadLegacy()
+        else -> scoped
+    }
+
+    suspend fun saveScoped(
+        scope: NodePasswordScope,
+        password: String,
+        hasSlot: suspend (NodePasswordScope) -> Boolean,
+        loadLegacy: suspend () -> NodePasswordLoadOutcome,
+        saveSlot: suspend (NodePasswordScope, String) -> Unit,
+        deleteLegacy: suspend () -> Unit,
+    ) {
+        migrateLegacyToSiblingIfNeeded(scope, hasSlot, loadLegacy, saveSlot)
+        saveSlot(scope, password)
+        deleteLegacy()
+    }
+
+    suspend fun deleteScoped(
+        scope: NodePasswordScope,
+        hasSlot: suspend (NodePasswordScope) -> Boolean,
+        loadLegacy: suspend () -> NodePasswordLoadOutcome,
+        saveSlot: suspend (NodePasswordScope, String) -> Unit,
+        deleteSlot: suspend (NodePasswordScope) -> Unit,
+        deleteLegacy: suspend () -> Unit,
+    ) {
+        migrateLegacyToSiblingIfNeeded(scope, hasSlot, loadLegacy, saveSlot)
+        deleteSlot(scope)
+        deleteLegacy()
+    }
+
+    private suspend fun migrateLegacyToSiblingIfNeeded(
+        scope: NodePasswordScope,
+        hasSlot: suspend (NodePasswordScope) -> Boolean,
+        loadLegacy: suspend () -> NodePasswordLoadOutcome,
+        saveSlot: suspend (NodePasswordScope, String) -> Unit,
+    ) {
+        val sibling = scope.sibling()
+        if (hasSlot(sibling)) return
+        when (val legacy = loadLegacy()) {
+            is NodePasswordLoadOutcome.Found -> saveSlot(sibling, legacy.password)
+            NodePasswordLoadOutcome.NotFound -> Unit
+            NodePasswordLoadOutcome.DeviceLocked -> throw RemoteNodeError.DeviceLocked
+            is NodePasswordLoadOutcome.IoError -> throw IllegalStateException(legacy.reason)
+        }
+    }
+}
+
 sealed interface NodePasswordLoadOutcome {
     data class Found(val password: String) : NodePasswordLoadOutcome {
         override fun toString(): String = "Found(password=[REDACTED])"
@@ -282,6 +363,25 @@ interface NodePasswordStore {
     suspend fun deletePassword(publicKey: ByteArray)
 
     suspend fun hasPassword(publicKey: ByteArray): Boolean
+
+    suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) =
+        storePassword(publicKey, password)
+
+    suspend fun retrievePassword(scope: NodePasswordScope, publicKey: ByteArray): String? =
+        when (val outcome = retrievePasswordOutcome(scope, publicKey)) {
+            is NodePasswordLoadOutcome.Found -> outcome.password
+            NodePasswordLoadOutcome.NotFound,
+            NodePasswordLoadOutcome.DeviceLocked,
+            is NodePasswordLoadOutcome.IoError,
+            -> null
+        }
+
+    suspend fun retrievePasswordOutcome(scope: NodePasswordScope, publicKey: ByteArray): NodePasswordLoadOutcome =
+        retrievePasswordOutcome(publicKey)
+
+    suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) = deletePassword(publicKey)
+
+    suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = hasPassword(publicKey)
 }
 
 const val PUBLIC_KEY_PREFIX_LENGTH: Int = 6
@@ -293,21 +393,6 @@ data class NodeCoordinate(val latitude: Double, val longitude: Double)
 
 fun ByteArray.addressingPrefix(): ByteArray = copyOf(minOf(PUBLIC_KEY_PREFIX_LENGTH, size))
 
-val RemoteNodeSessionDto.publicKeyPrefix: ByteArray
-    get() = publicKey.addressingPrefix()
-
-val RemoteNodeSessionDto.publicKeyHex: String
-    get() = publicKey.toUppercaseHex()
-
-val RemoteNodeSessionDto.isRoom: Boolean
-    get() = role == RemoteNodeRole.ROOM_SERVER
-
-val RemoteNodeSessionDto.isRepeater: Boolean
-    get() = role == RemoteNodeRole.REPEATER
-
-val RemoteNodeSessionDto.isSensor: Boolean
-    get() = role == RemoteNodeRole.SENSOR
-
 // Declaration order is GUEST < READ_WRITE < ADMIN, which the reconnect degrade check relies on, so `>=` is used.
 
 val RoomPermissionLevel.canPost: Boolean
@@ -316,23 +401,57 @@ val RoomPermissionLevel.canPost: Boolean
 val RoomPermissionLevel.isAdmin: Boolean
     get() = this == RoomPermissionLevel.ADMIN
 
-val RemoteNodeSessionDto.canPost: Boolean
-    get() = isRoom && permissionLevel.canPost
+val RoomMembershipDto.publicKeyPrefix: ByteArray
+    get() = publicKey.addressingPrefix()
 
-val RemoteNodeSessionDto.isAdmin: Boolean
+val RoomMembershipDto.publicKeyHex: String
+    get() = publicKey.toUppercaseHex()
+
+val RoomMembershipDto.canPost: Boolean
+    get() = permissionLevel.canPost
+
+val RoomMembershipDto.isAdmin: Boolean
     get() = permissionLevel.isAdmin
 
-val RemoteNodeSessionDto.isMuted: Boolean
+val RoomMembershipDto.isMuted: Boolean
     get() = notificationLevel == NotificationLevel.MUTED
 
-val RemoteNodeSessionDto.hasLocation: Boolean
+val RoomMembershipDto.hasLocation: Boolean
     get() {
         val hasNonZero = latitude != 0.0 || longitude != 0.0
         if (!hasNonZero) return false
         return isValidCoordinate(latitude, longitude)
     }
 
-val RemoteNodeSessionDto.coordinate: NodeCoordinate?
+val RoomMembershipDto.coordinate: NodeCoordinate?
+    get() = if (hasLocation) NodeCoordinate(latitude, longitude) else null
+
+val RemoteAdminTargetDto.publicKeyPrefix: ByteArray
+    get() = publicKey.addressingPrefix()
+
+val RemoteAdminTargetDto.publicKeyHex: String
+    get() = publicKey.toUppercaseHex()
+
+val RemoteAdminTargetDto.isRoom: Boolean
+    get() = role == RemoteNodeRole.ROOM_SERVER
+
+val RemoteAdminTargetDto.isRepeater: Boolean
+    get() = role == RemoteNodeRole.REPEATER
+
+val RemoteAdminTargetDto.isSensor: Boolean
+    get() = role == RemoteNodeRole.SENSOR
+
+val RemoteAdminTargetDto.isAdmin: Boolean
+    get() = permissionLevel.isAdmin
+
+val RemoteAdminTargetDto.hasLocation: Boolean
+    get() {
+        val hasNonZero = latitude != 0.0 || longitude != 0.0
+        if (!hasNonZero) return false
+        return isValidCoordinate(latitude, longitude)
+    }
+
+val RemoteAdminTargetDto.coordinate: NodeCoordinate?
     get() = if (hasLocation) NodeCoordinate(latitude, longitude) else null
 
 private fun isValidCoordinate(latitude: Double, longitude: Double): Boolean {

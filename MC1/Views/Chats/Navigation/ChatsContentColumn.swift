@@ -17,8 +17,8 @@ struct ChatsContentColumn: View {
   @State private var showingNewChat = false
   @State private var showingChannelOptions = false
 
-  @State private var roomToAuthenticate: RemoteNodeSessionDTO?
-  @State private var roomToDelete: RemoteNodeSessionDTO?
+  @State private var roomToAuthenticate: RoomMembershipDTO?
+  @State private var roomToDelete: RoomMembershipDTO?
   @State private var showRoomDeleteAlert = false
   @State private var showChannelDeleteFailed = false
   @State private var channelDeleteFailure: ChatConversationActions.Failure?

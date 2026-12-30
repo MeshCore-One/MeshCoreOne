@@ -125,8 +125,16 @@ fun TelemetryOverviewScreen(
     mapChrome: MapDisplayChrome? = null,
     kind: NodeHistoryKind = NodeHistoryKind.OVERVIEW,
     showNeighbors: Boolean = true,
+    hasAnyHistory: Boolean = snapshots.isNotEmpty(),
+    selectedRange: HistoryTimeRange? = null,
+    onRangeChange: ((HistoryTimeRange) -> Unit)? = null,
 ) {
-    var range by remember { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var localRange by remember { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    val range = selectedRange ?: localRange
+    val setRange: (HistoryTimeRange) -> Unit = { next ->
+        if (selectedRange == null) localRange = next
+        onRangeChange?.invoke(next)
+    }
     var radioExpanded by remember { mutableStateOf(true) }
     var sensorsExpanded by remember(showNeighbors) { mutableStateOf(!showNeighbors) }
     var neighborsExpanded by remember { mutableStateOf(false) }
@@ -147,7 +155,7 @@ fun TelemetryOverviewScreen(
     val hasSensors = remember(filtered) { TelemetryOverview.hasTelemetryData(filtered) }
     val hasNeighbors = remember(filtered) { TelemetryOverview.hasNeighborData(filtered) }
 
-    if (snapshots.isEmpty()) {
+    if (!hasAnyHistory && snapshots.isEmpty()) {
         Column(
             modifier
                 .fillMaxSize()
@@ -189,7 +197,7 @@ fun TelemetryOverviewScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = CONTENT_PADDING),
                 verticalArrangement = Arrangement.spacedBy(SECTION_SPACING),
             ) {
-                TimeRangeChips(range = range, onSelect = { range = it })
+                TimeRangeChips(range = range, onSelect = setRange)
             }
 
             when (kind) {

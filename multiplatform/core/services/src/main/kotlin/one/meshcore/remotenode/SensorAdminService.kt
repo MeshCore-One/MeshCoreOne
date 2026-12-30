@@ -1,7 +1,7 @@
 package one.meshcore.remotenode
 
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
@@ -15,7 +15,7 @@ import kotlin.time.Duration
 class SensorAdminService(
     private val remoteNodeService: RemoteNodeService,
     private val cli: NodeCliCoordinator,
-    private val store: RemoteNodeStore,
+    private val store: RemoteAdminTargetStore,
     @Suppress("UNUSED_PARAMETER") passwordStore: NodePasswordStore,
     val engine: RustRuntimeHost,
 ) {
@@ -27,7 +27,7 @@ class SensorAdminService(
         contact: ContactDto,
         password: String?,
         login: SensorLogin,
-    ): RemoteNodeSessionDto {
+    ): RemoteAdminTargetDto {
         if (ContactType.fromRaw(contact.typeRawValue) != ContactType.SENSOR || radioID != contact.radioID) {
             throw RemoteNodeError.InvalidResponse
         }
@@ -51,7 +51,7 @@ class SensorAdminService(
             ),
             onRetryingViaFlood = login.onRetryingViaFlood,
         )
-        return store.fetchSessionById(completed.sessionId.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
+        return store.fetchTargetById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
     }
 
     suspend fun fetchSensorSettings(sessionID: Uuid): List<SensorSetting> {
@@ -111,11 +111,11 @@ class SensorAdminService(
         return response
     }
 
-    suspend fun getConnectedSession(publicKeyPrefix: ByteArray): RemoteNodeSessionDto? =
-        store.fetchSessionByPrefix(publicKeyPrefix)?.takeIf { it.isSensor && it.isConnected }
+    suspend fun getConnectedSession(radioID: Uuid, publicKeyPrefix: ByteArray): RemoteAdminTargetDto? =
+        store.fetchTargetByPrefix(radioID, publicKeyPrefix)?.takeIf { it.isSensor && it.isConnected }
 
-    private suspend fun requireSensorAdmin(sessionID: Uuid): RemoteNodeSessionDto {
-        val session = store.fetchSessionById(sessionID)?.takeIf { it.isSensor }
+    private suspend fun requireSensorAdmin(sessionID: Uuid): RemoteAdminTargetDto {
+        val session = store.fetchTargetById(sessionID)?.takeIf { it.isSensor }
         throw when {
             session == null -> RemoteNodeError.SessionNotFound
             !session.isConnected -> RemoteNodeError.NotConnected

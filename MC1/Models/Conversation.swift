@@ -5,7 +5,7 @@ import MC1Services
 enum Conversation: Identifiable, Hashable {
   case direct(ContactDTO)
   case channel(ChannelDTO)
-  case room(RemoteNodeSessionDTO)
+  case room(RoomMembershipDTO)
 
   var id: UUID {
     switch self {

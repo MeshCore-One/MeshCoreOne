@@ -297,10 +297,10 @@ struct NodesHistoryStateTests {
     let report = snapshot()
     let started = AsyncStream<Void>.makeStream()
     let completed = AsyncStream<Void>.makeStream()
-    var pendingSnapshots: CheckedContinuation<[NodeStatusSnapshotDTO], Never>?
+    var pendingSnapshots: CheckedContinuation<NodeStatusSnapshotHistory, Never>?
     var remainingFetchCount = 0
     let dependencies = TelemetryHistoryOverviewViewModel.LoadDependencies(
-      snapshots: {
+      snapshotHistory: { _ in
         await withCheckedContinuation { continuation in
           pendingSnapshots = continuation
           started.continuation.yield(())
@@ -317,7 +317,7 @@ struct NodesHistoryStateTests {
     var startIterator = started.stream.makeAsyncIterator()
     await startIterator.next()
     if standaloneExit { state.cancelLoading() } else { state.invalidateRenderer() }
-    pendingSnapshots?.resume(returning: [report])
+    pendingSnapshots?.resume(returning: NodeStatusSnapshotHistory(snapshots: [report], hasAnyHistory: true))
     var completionIterator = completed.stream.makeAsyncIterator()
     await completionIterator.next()
 
@@ -329,7 +329,10 @@ struct NodesHistoryStateTests {
     let returned = AsyncStream<Void>.makeStream()
     var returnLoadCount = 0
     let resumed = TelemetryHistoryOverviewViewModel.LoadDependencies(
-      snapshots: { returnLoadCount += 1; return [report] },
+      snapshotHistory: { _ in
+        returnLoadCount += 1
+        return NodeStatusSnapshotHistory(snapshots: [report], hasAnyHistory: true)
+      },
       contact: { nil }, contacts: { [] }, discoveredNodes: { [] }
     )
     state.startLoading {
@@ -354,7 +357,10 @@ struct NodesHistoryStateTests {
     state.startLoading { obsoleteLoadCount += 1 }
     state.cancelLoading()
     let replacement = TelemetryHistoryOverviewViewModel.LoadDependencies(
-      snapshots: { [report] }, contact: { nil }, contacts: { [] }, discoveredNodes: { [] }
+      snapshotHistory: { _ in NodeStatusSnapshotHistory(snapshots: [report], hasAnyHistory: true) },
+      contact: { nil },
+      contacts: { [] },
+      discoveredNodes: { [] }
     )
     state.startLoading {
       await state.viewModel.loadData(dependencies: replacement)

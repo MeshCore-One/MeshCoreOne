@@ -34,9 +34,12 @@ interface ActiveConversation {
 
     suspend fun activeChannel(): ActiveChannel?
 
+    suspend fun activeRoomMembershipID(): Uuid? = null
+
     object None : ActiveConversation {
         override suspend fun activeContactID(): Uuid? = null
         override suspend fun activeChannel(): ActiveChannel? = null
+        override suspend fun activeRoomMembershipID(): Uuid? = null
     }
 }
 

@@ -14,6 +14,7 @@ import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.model.Uuid
+import one.meshcore.remotenode.LPPSensorType
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -107,6 +108,38 @@ class TelemetryHistorySectionsCollapsedTest {
         }
         assertTrue(sectionTop(LOCATION_LABEL) < sectionTop(NEIGHBORS_LABEL))
     }
+
+    @Test
+    fun emptyWindowWithExistingHistoryKeepsTimeRangeChipsVisible() = runComposeUiTest {
+        setContent {
+            MaterialTheme {
+                Column(Modifier.width(ROW_WIDTH_DP.dp)) {
+                    TelemetryOverviewScreen(
+                        snapshots = emptyList(),
+                        hasAnyHistory = true,
+                        nowEpochSeconds = NOW_EPOCH_SECONDS,
+                    )
+                }
+            }
+        }
+        assertEquals(1, onAllNodesWithText(ALL_RANGE_LABEL).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun zeroHistoryHidesTimeRangeChips() = runComposeUiTest {
+        setContent {
+            MaterialTheme {
+                Column(Modifier.width(ROW_WIDTH_DP.dp)) {
+                    TelemetryOverviewScreen(
+                        snapshots = emptyList(),
+                        hasAnyHistory = false,
+                        nowEpochSeconds = NOW_EPOCH_SECONDS,
+                    )
+                }
+            }
+        }
+        assertEquals(0, onAllNodesWithText(ALL_RANGE_LABEL).fetchSemanticsNodes().size)
+    }
 }
 
 private fun SemanticsNodeInteractionsProvider.openHistorySection(label: String) {
@@ -139,7 +172,7 @@ private fun historySnapshot() = NodeStatusSnapshotDto(
         ),
     ),
     telemetryEntries = listOf(
-        TelemetrySnapshotEntry(channel = CHANNEL, type = TEMPERATURE_TITLE, value = TEMPERATURE_VALUE),
+        TelemetrySnapshotEntry(channel = CHANNEL, sensorType = LPPSensorType.TEMPERATURE, value = TEMPERATURE_VALUE),
     ),
 )
 
@@ -149,6 +182,7 @@ private const val BATTERY_TITLE = "Battery"
 private const val SENSORS_LABEL = "Sensors"
 private const val NEIGHBORS_LABEL = "Neighbors"
 private const val LOCATION_LABEL = "Location"
+private const val ALL_RANGE_LABEL = "All"
 private const val TEMPERATURE_TITLE = "Temperature"
 private const val NEIGHBOR_NAME = "North"
 private const val NOW_EPOCH_SECONDS = 1_700_000_000.0

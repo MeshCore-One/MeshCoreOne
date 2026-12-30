@@ -17,13 +17,17 @@ pub mod text_rules;
 
 pub use tracing as __tracing;
 
-pub use backup::{ImportResult, ImportedDeviceSummary};
+pub use backup::{
+    ImportResult, ImportedDeviceSummary,
+    dto::{ContactNodeType, OutboundRoute, PacketPath, RoutingHashWidth, TraceHashWidth},
+    preferences::{PresetLocation, PresetLocationSource, TranslationTargetPreference},
+};
 pub use backup_mapping::{
     BackupDeviceCandidate, RadioIdMappingError, RadioIdMappingPlan, build_radio_id_mapping,
     build_radio_id_mapping_with_minter, remap_radio_id,
 };
 pub use channel_slots::{
-    ChannelBatchSyncPlan, ChannelFloodScope, ChannelKind, ChannelSlotDeletion, ChannelSlotUpsert,
+    ChannelBatchSyncPlan, ChannelKind, ChannelSlotDeletion, ChannelSlotUpsert, FloodScope,
     PUBLIC_CHANNEL_SECRET, PersistedChannelSlot, RadioChannelSlotBinding, canonical_channel_secret,
     canonical_channel_secret_key, diff_channel_slots,
 };
@@ -32,7 +36,10 @@ pub use error::{
     MAX_SUPPORTED_BACKUP_VERSION, StorageError,
 };
 pub use log::log_redaction;
-pub use store::{DeleteDeviceOutcome, OrphanedSecret, SecretScope};
+pub use store::{
+    DeleteDeviceOutcome, MeshNodeCoordinate, MeshNodeDirectory, MeshNodeEntry, MeshNodePrefixMatch,
+    MeshNodeSource, OrphanedSecret, SecretScope,
+};
 
 #[macro_export]
 #[doc(hidden)]

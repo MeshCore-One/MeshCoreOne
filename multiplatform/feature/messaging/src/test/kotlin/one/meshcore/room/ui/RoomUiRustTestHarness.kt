@@ -13,7 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.ConnectionIntentStore
 import one.meshcore.connection.RadioEndpoint
@@ -185,7 +185,7 @@ internal class ConnectedRoomRustRig(
     val manager: AndroidRadioTransport,
     val services: RustHostServices,
 ) : AutoCloseable {
-    suspend fun joinRoom(publicKey: ByteArray = testPublicKey(), password: String = "secret"): RemoteNodeSessionDto =
+    suspend fun joinRoom(publicKey: ByteArray = testPublicKey(), password: String = "secret"): RoomMembershipDto =
         withContext(Dispatchers.Default) {
             val radioId = checkNotNull(services.activeRadioId)
             val contact = requireNotNull(services.contactStore.fetchContact(radioId, publicKey)) {
@@ -228,7 +228,7 @@ internal suspend fun TestScope.openConnectedRoomRig(
     radioId: Uuid = testUuid(99),
     radioPublicKey: ByteArray = ByteArray(32) { 0x01 },
     contacts: List<ContactDto> = listOf(roomWireContact(radioID = radioId)),
-    initialSessions: List<RemoteNodeSessionDto> = emptyList(),
+    initialSessions: List<RoomMembershipDto> = emptyList(),
     initialSnapshots: List<NodeStatusSnapshotDto> = emptyList(),
     loginPermissionRaw: Byte = ROOM_ACL_ADMIN,
     passwordStore: NodePasswordStore = InMemoryNodePasswordStore(),
@@ -272,7 +272,7 @@ internal suspend fun TestScope.openConnectedRoomRig(
                 runtime.seedBackup(
                     devices = listOf(seededDevice),
                     contacts = contacts,
-                    remoteNodeSessions = initialSessions,
+                    roomMemberships = initialSessions,
                     nodeStatusSnapshots = initialSnapshots,
                 )
             }

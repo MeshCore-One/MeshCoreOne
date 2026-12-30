@@ -24,7 +24,7 @@ use mc1_codecs::{
     ChannelId, ChannelSenderDisplayName, PublicKey, Seed32, channel_sender, dedup, log_redaction,
     mcoimg, mecp, media, meshcore_url, reactions, rf, url_safety,
 };
-use meshcore::{CliResponse, generate_identity_seeded};
+use meshcore::{CliResponse, OutboundRoute, PacketPath, RouteType, generate_identity_seeded};
 use std::sync::Arc;
 
 uniffi::setup_scaffolding!();
@@ -91,6 +91,24 @@ impl FfiStreamFramer {
             .unwrap_or_else(|e| e.into_inner())
             .decode_chunk(&chunk)
     }
+}
+
+#[uniffi::export]
+pub fn decode_outbound_route(out_path_length: u8, out_path: Vec<u8>) -> OutboundRoute {
+    OutboundRoute::from_wire_lossy(out_path_length, &out_path)
+}
+
+#[uniffi::export]
+pub fn decode_message_packet_path(
+    path_length: u8,
+    path_nodes: Vec<u8>,
+    route_type: Option<u8>,
+) -> Option<PacketPath> {
+    PacketPath::from_message_wire(
+        path_length,
+        &path_nodes,
+        route_type.and_then(RouteType::from_byte),
+    )
 }
 
 #[uniffi::export]

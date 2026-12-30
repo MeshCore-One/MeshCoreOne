@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import one.meshcore.app.AppSessionCoordinator
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.battery.OCVPreset
 import one.meshcore.chat.ConversationListStore
@@ -47,7 +47,7 @@ import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.ui.RemoteAdminWorkspaces
 import one.meshcore.room.RoomAdminService
-import one.meshcore.room.RoomReadStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.room.RoomServerService
 import one.meshcore.room.fetchSession
 import one.meshcore.settings.ActiveDeviceSettings
@@ -59,14 +59,26 @@ private const val KEY_SHOW_AUTH = "roomDetailShowAuth"
 
 @Immutable
 internal data class RoomDetailUiState(
-    val session: RemoteNodeSessionDto? = null,
+    val session: RoomMembershipDto? = null,
     val loadFailed: Boolean = false,
     val showInfo: Boolean = false,
     val showAuth: Boolean = false,
     val selectedMessage: RoomMessageDto? = null,
-    val sendDmAuthor: String? = null,
+    val sendDmRequest: RoomSendDmRequest? = null,
     val authContact: ContactDto? = null,
 )
+
+@Immutable
+internal data class RoomSendDmRequest(val senderName: String, val publicKeyPrefix: ByteArray? = null) {
+    override fun equals(other: Any?): Boolean = this === other ||
+        (
+            other is RoomSendDmRequest &&
+                senderName == other.senderName &&
+                publicKeyPrefix.contentEquals(other.publicKeyPrefix)
+            )
+
+    override fun hashCode(): Int = 31 * senderName.hashCode() + (publicKeyPrefix?.contentHashCode() ?: 0)
+}
 
 @Suppress("LongParameterList", "TooManyFunctions")
 class RoomDetailScreenViewModel(
@@ -100,7 +112,7 @@ class RoomDetailScreenViewModel(
     val batteryOcvArray: StateFlow<List<Int>> = MutableStateFlow(OCVPreset.LI_ION.ocvArray),
     val defaultFloodScopeName: StateFlow<String?> = MutableStateFlow(null),
     private val nodeCoordinateProvider: () -> LatLng? = { null },
-    private val roomReadStore: RoomReadStore? = null,
+    private val roomMembershipStore: RoomMembershipStore? = null,
 ) : ViewModel() {
     @Suppress("LongParameterList")
     @AssistedInject
@@ -126,7 +138,7 @@ class RoomDetailScreenViewModel(
         mapDisplayPreferences: MapDisplayPreferencesStore,
         remoteAdminWorkspaces: RemoteAdminWorkspaces,
         quickRepliesStore: QuickRepliesStore,
-        roomReadStore: RoomReadStore,
+        roomMembershipStore: RoomMembershipStore,
     ) : this(
         sessionId = sessionId,
         savedStateHandle = savedStateHandle,
@@ -173,7 +185,7 @@ class RoomDetailScreenViewModel(
                 ?.takeIf { it.hasLocation }
                 ?.let { LatLng(it.latitude, it.longitude) }
         },
-        roomReadStore = roomReadStore,
+        roomMembershipStore = roomMembershipStore,
     )
 
     private val mutableUiState = MutableStateFlow(
@@ -245,16 +257,16 @@ class RoomDetailScreenViewModel(
         roomServerService: RoomServerService?,
         conversationListStore: ConversationListStore?,
         radioId: Uuid?,
-    ): RemoteNodeSessionDto? {
+    ): RoomMembershipDto? {
         val id = Uuid.normalized(sessionId)
         val fromService = roomServerService?.fetchSession(id)
         if (fromService != null) return fromService
         val fromList = if (radioId != null) {
-            conversationListStore?.fetchRooms(radioId)?.firstOrNull { it.id == id }
+            conversationListStore?.fetchRoomMemberships(radioId)?.firstOrNull { it.id == id }
         } else {
             null
         }
-        return fromList ?: roomReadStore?.fetchSessionById(id)
+        return fromList ?: roomMembershipStore?.fetchMembershipById(id)
     }
 
     fun resetSessionForRadio() {
@@ -269,17 +281,17 @@ class RoomDetailScreenViewModel(
         mutableUiState.update { it.copy(selectedMessage = message) }
     }
 
-    fun setSendDmAuthor(author: String?) {
-        mutableUiState.update { it.copy(sendDmAuthor = author) }
+    internal fun setSendDmRequest(request: RoomSendDmRequest?) {
+        mutableUiState.update { it.copy(sendDmRequest = request) }
     }
 
-    suspend fun openAuth(session: RemoteNodeSessionDto) {
+    suspend fun openAuth(session: RoomMembershipDto) {
         val contact = resolveRoomContact(::radioId, ::contactStore, session)
         mutableUiState.update { it.copy(authContact = contact) }
         setShowAuth(true)
     }
 
-    fun onAuthenticated(session: RemoteNodeSessionDto) {
+    fun onAuthenticated(session: RoomMembershipDto) {
         mutableUiState.update { it.copy(session = session) }
         setShowAuth(false)
     }

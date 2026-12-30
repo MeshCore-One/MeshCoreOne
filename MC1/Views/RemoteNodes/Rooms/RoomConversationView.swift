@@ -19,11 +19,11 @@ struct RoomConversationView: View {
     let servicesVersion: Int
   }
 
-  @State private var session: RemoteNodeSessionDTO
+  @State private var session: RoomMembershipDTO
   @State private var viewModel = RoomConversationViewModel()
   @State private var contacts: [ContactDTO] = []
   @State private var showingRoomInfo = false
-  @State private var roomToAuthenticate: RemoteNodeSessionDTO?
+  @State private var roomToAuthenticate: RoomMembershipDTO?
   @State private var selectedRoomMessage: RoomMessageDTO?
   @State private var sendDMContext: SendDMContext?
   @State private var inputFocusRequest = 0
@@ -47,7 +47,7 @@ struct RoomConversationView: View {
   @AppStorage(AppStorageKey.translationOffersEnabled.rawValue)
   private var translationOffersEnabled = AppStorageKey.defaultTranslationOffersEnabled
 
-  init(session: RemoteNodeSessionDTO) {
+  init(session: RoomMembershipDTO) {
     _session = State(initialValue: session)
   }
 
@@ -123,7 +123,7 @@ struct RoomConversationView: View {
           message: message,
           availability: RoomMessageActionAvailability(
             message: message,
-            session: session
+            canPost: session.canPost
           ),
           onAction: { dispatch($0, for: message) }
         )
@@ -132,7 +132,8 @@ struct RoomConversationView: View {
         SendDMSheet(
           senderName: context.senderName,
           radioID: context.radioID,
-          unverifiedNickname: context.unverifiedNickname
+          unverifiedNickname: context.unverifiedNickname,
+          authorKeyPrefix: context.authorKeyPrefix
         ) { contact in
           appState.navigation.navigateToChat(with: contact)
         }
@@ -482,13 +483,30 @@ extension RoomConversationView {
   }
 
   private func handleSendDM(for message: RoomMessageDTO) {
+    guard case let .remote(prefix) = message.author, let prefix, !prefix.isEmpty else { return }
     Task {
       try? await Task.sleep(for: MessageActionsPresentation.dismissalDelay)
-      sendDMContext = SendDMContext(
-        senderName: message.authorDisplayName,
-        radioID: session.radioID,
-        unverifiedNickname: nil
-      )
+      guard let store = appState.offlineDataStore else { return }
+      let match: PrefixMatch
+      do {
+        match = try await store.fetchContactByPrefix(radioID: session.radioID, publicKeyPrefix: prefix)
+      } catch {
+        viewModel.errorMessage = error.userFacingMessage
+        return
+      }
+      switch match {
+      case let .unique(contact):
+        appState.navigation.navigateToChat(with: contact)
+      case .ambiguous:
+        sendDMContext = SendDMContext(
+          senderName: message.authorDisplayName,
+          radioID: session.radioID,
+          unverifiedNickname: nil,
+          authorKeyPrefix: prefix
+        )
+      case .none:
+        viewModel.errorMessage = L10n.Chats.Chats.SendDM.noMatches(message.authorDisplayName)
+      }
     }
   }
 }
@@ -507,7 +525,7 @@ private struct MessagesView: View {
   let scrollToTargetID: UUID?
   let suppressAutoScrollOnAppend: Bool
   let searchHighlight: ChatSearchHighlightState
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   let theme: Theme
   let playbackController: MeshSeqPlaybackController
   let onInitialTargetConsumed: () -> Void
@@ -599,7 +617,7 @@ private struct MessagesView: View {
 // MARK: - Empty Messages View
 
 private struct EmptyMessagesView: View {
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
 
   var body: some View {
     VStack(spacing: 16) {
@@ -677,11 +695,10 @@ extension RoomConversationView {
 #Preview {
   NavigationStack {
     RoomConversationView(
-      session: RemoteNodeSessionDTO(
+      session: RoomMembershipDTO(
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Test Room",
-        role: .roomServer,
         isConnected: true,
         permissionLevel: .readWrite
       )

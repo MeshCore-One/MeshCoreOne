@@ -55,7 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_room_messages_failed_unseen
     ON room_messages(room_membership_id)
     WHERE status = 'failed' AND author_kind = 'self_local' AND failure_seen = 0;
 
-CREATE INDEX IF NOT EXISTS idx_saved_trace_paths_key ON saved_trace_paths(radio_id, path_bytes, hash_size);
+CREATE INDEX IF NOT EXISTS idx_saved_trace_paths_key ON saved_trace_paths(radio_id, path_bytes, hash_width);
 CREATE INDEX IF NOT EXISTS idx_saved_trace_paths_radio_created
     ON saved_trace_paths(radio_id, created_date);
 CREATE INDEX IF NOT EXISTS idx_trace_path_runs_saved_path_date

@@ -62,28 +62,14 @@ struct NavigationStateTests {
     id: UUID = UUID(),
     name: String = "TestRoom",
     isConnected: Bool = false
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: UUID(),
       publicKey: Data(repeating: 0xBB, count: 32),
       name: name,
-      role: .roomServer,
-      latitude: 0,
-      longitude: 0,
       isConnected: isConnected,
-      permissionLevel: .readWrite,
-      lastConnectedDate: nil,
-      lastBatteryMillivolts: nil,
-      lastUptimeSeconds: nil,
-      lastNoiseFloor: nil,
-      unreadCount: 0,
-      notificationLevel: .all,
-      isPinned: false,
-      lastRxAirtimeSeconds: nil,
-      neighborCount: 0,
-      lastSyncTimestamp: 0,
-      lastMessageDate: nil
+      permissionLevel: .readWrite
     )
   }
 

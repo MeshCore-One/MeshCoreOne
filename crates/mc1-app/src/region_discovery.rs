@@ -333,12 +333,11 @@ impl AppEngine {
         } else if ad_hoc {
             p.responses.into_iter().collect()
         } else if let Some(rid) = radio_id {
-            let rep = ContactType::Repeater.as_byte();
             let known_keys: BTreeSet<[u8; 32]> = self
                 .store
                 .fetch_repeater_contacts_without_avatars(rid.0)?
                 .into_iter()
-                .filter(|c| c.type_raw_value == rep)
+                .filter(|c| c.node_type == mc1_store::ContactNodeType::Repeater)
                 .filter_map(|c| <[u8; 32]>::try_from(c.public_key.as_slice()).ok())
                 .collect();
             p.responses

@@ -30,8 +30,9 @@ struct WatchlistRefreshCoordinatorTests {
     try await fixture.store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
       timestamp: companionTime,
       nodePublicKey: companion.publicKey,
+      sampleKind: .telemetry,
       telemetryEntries: [
-        TelemetrySnapshotEntry(channel: NodeStatusSnapshotDTO.selfTelemetryChannel, type: LPPSensorType.voltage.name, value: 4.12)
+        TelemetrySnapshotEntry(channel: NodeStatusSnapshotDTO.selfTelemetryChannel, sensorType: .voltage, value: 4.12)
       ]
     ))
     try await fixture.connectRadio(contacts: [repeater, companion])

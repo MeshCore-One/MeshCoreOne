@@ -26,6 +26,8 @@ import one.meshcore.contact.displayName
 import one.meshcore.core.resources.R
 import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.navigation.ContactRef
+import one.meshcore.remotenode.HistoryTimeRange
+import one.meshcore.remotenode.NodeStatusSnapshotHistory
 import one.meshcore.remotenode.ui.NeighborPrefixResolver
 import one.meshcore.remotenode.ui.NodeHistoryKind
 import one.meshcore.remotenode.ui.NodeTelemetryScreen
@@ -155,8 +157,10 @@ private fun ContactTelemetryHistoryBody(
     val currentSnapshotService = rootViewModel?.activeSession?.services?.nodeSnapshotService
     val currentContactStore = rootViewModel?.effectiveContactStore()
     val currentDiscoveredNodeStore = rootViewModel?.discoveredNodeStore
-    var snapshots by remember(contact.id, publicKeyHash, currentSnapshotService) {
-        mutableStateOf<List<one.meshcore.backup.NodeStatusSnapshotDto>>(emptyList())
+    var historyRange by remember(contact.id, publicKeyHash) { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var loadedHistoryRange by remember(contact.id, publicKeyHash) { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var history by remember(contact.id, publicKeyHash, currentSnapshotService) {
+        mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
     }
     val nowEpochSeconds = remember {
         kotlin.time.Clock.System.now().epochSeconds.toDouble()
@@ -169,12 +173,15 @@ private fun ContactTelemetryHistoryBody(
     LaunchedEffect(
         contact.id,
         publicKeyHash,
+        loadedHistoryRange,
         currentSnapshotService,
         currentContactStore,
         currentDiscoveredNodeStore,
     ) {
-        snapshots = runExceptionFallback({ emptyList() }) {
-            currentSnapshotService?.fetchSnapshots(contact.publicKey).orEmpty()
+        val since = loadedHistoryRange.startEpochSeconds(kotlin.time.Clock.System.now().epochSeconds.toDouble())
+        history = runExceptionFallback({ NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false) }) {
+            currentSnapshotService?.fetchSnapshotHistory(contact.publicKey, since = since)
+                ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
         }
         contacts = loadContacts(currentContactStore, contact.radioID)
         discovered = loadDiscoveredNodes(contact.radioID) { id ->
@@ -182,7 +189,7 @@ private fun ContactTelemetryHistoryBody(
         }
     }
     TelemetryOverviewScreen(
-        snapshots = snapshots,
+        snapshots = history.snapshots,
         nowEpochSeconds = nowEpochSeconds,
         modifier = modifier,
         ocvArray = BatteryOcv.activeArray(contact),
@@ -197,5 +204,13 @@ private fun ContactTelemetryHistoryBody(
         mapStyle = mapChrome.style,
         showNeighbors = ContactDetailLogic.showTelemetryHistoryNeighbors(contact.contactType),
         kind = kind,
+        hasAnyHistory = history.hasAnyHistory,
+        selectedRange = historyRange,
+        onRangeChange = { next ->
+            historyRange = next
+            if (next.ordinal > loadedHistoryRange.ordinal) {
+                loadedHistoryRange = next
+            }
+        },
     )
 }

@@ -126,7 +126,8 @@ enum SimulatorConnectionMode {
     let messageRepeatCount: Int
     let reactionCount: Int
     let roomMessageCount = 0
-    let remoteNodeSessionCount = 0
+    let roomMembershipCount = 0
+    let remoteAdminTargetCount = 0
     let savedTracePathCount = 0
     let blockedChannelSenderCount = 0
     let nodeStatusSnapshotCount: Int
@@ -146,7 +147,8 @@ enum SimulatorConnectionMode {
     let messageRepeats: [SeedMessageRepeat]
     let reactions: [SeedReaction]
     let roomMessages: [String] = []
-    let remoteNodeSessions: [String] = []
+    let roomMemberships: [String] = []
+    let remoteAdminTargets: [String] = []
     let savedTracePaths: [String] = []
     let blockedChannelSenders: [String] = []
     let nodeStatusSnapshots: [SeedNodeStatusSnapshot]
@@ -528,16 +530,32 @@ enum SimulatorConnectionMode {
     let postedCount: UInt16?
     let postPushCount: UInt16?
     let neighborSnapshots: [NeighborSnapshotEntry]?
-    let telemetryEntries: [TelemetrySnapshotEntry]?
+    let sampleKind: String
+    let telemetryEntries: [SeedTelemetrySnapshotEntry]?
     let latitude: Double?
     let longitude: Double?
     let altitude: Double?
+
+    struct SeedTelemetrySnapshotEntry: Encodable {
+      let channel: Int
+      let isMcuTemperature: Bool
+      let sensorType: String
+      let value: Double
+
+      init(_ entry: TelemetrySnapshotEntry) {
+        channel = entry.channel
+        isMcuTemperature = entry.isMcuTemperature
+        sensorType = entry.sensorType.wireName
+        value = entry.value
+      }
+    }
 
     init(_ dto: NodeStatusSnapshotDTO) {
       id = dto.id
       timestamp = dto.timestamp
       nodePublicKey = dto.nodePublicKey
       selfRadioID = dto.selfRadioID
+      sampleKind = dto.sampleKind.rawValue
       batteryMillivolts = dto.batteryMillivolts
       lastSNR = dto.lastSNR
       lastRSSI = dto.lastRSSI
@@ -556,7 +574,7 @@ enum SimulatorConnectionMode {
       postedCount = dto.postedCount
       postPushCount = dto.postPushCount
       neighborSnapshots = dto.neighborSnapshots
-      telemetryEntries = dto.telemetryEntries
+      telemetryEntries = dto.telemetryEntries?.map(SeedTelemetrySnapshotEntry.init)
       latitude = dto.latitude
       longitude = dto.longitude
       altitude = dto.altitude

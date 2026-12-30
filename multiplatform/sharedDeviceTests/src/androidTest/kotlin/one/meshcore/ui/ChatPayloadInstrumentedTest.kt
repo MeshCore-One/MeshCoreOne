@@ -46,7 +46,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.ChatCoordinatorRegistry
 import one.meshcore.chat.ChatDraftEditors
@@ -141,7 +141,7 @@ class ChatPayloadInstrumentedTest {
         val expectedRadio = Uuid.random()
         var reads = 0
         val foreignStore = object : ConversationListStore by base {
-            override suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto> {
+            override suspend fun fetchRoomMemberships(radioID: Uuid): List<RoomMembershipDto> {
                 reads += 1
                 return listOf(base.session)
             }
@@ -354,7 +354,8 @@ class ChatPayloadInstrumentedTest {
             { invalidate() }
         } else {
             {
-                val rows = runBlocking { store.fetchRooms(store.session.radioID).map { Conversation.Room(it) } }
+                val rows =
+                    runBlocking { store.fetchRoomMemberships(store.session.radioID).map { Conversation.Room(it) } }
                 compose.runOnIdle {
                     navigation.reconcileSelectedChatRoute(emptySet()) { it.refreshedPayload(rows) }
                 }
@@ -539,7 +540,7 @@ internal class PayloadChatFixture(
     fun rename(name: String) = runBlocking {
         contacts.updateContactLocalFields(
             contact.id,
-            ContactLocalFieldsPatch(updateNickname = true, nickname = name),
+            ContactLocalFieldsPatch(nickname = one.meshcore.contact.FieldPatch.Set(name)),
         )
         contact = requireNotNull(contacts.fetchContact(contact.id))
     }

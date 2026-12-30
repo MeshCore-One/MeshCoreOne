@@ -79,7 +79,7 @@ final class MessageEventDispatcher {
           )
         case let .roomMessageReceived(message, roomID, scope):
           guard scope.isCurrent else { continue }
-          stream.send(.roomMessageReceived(message: message, sessionID: message.sessionID, roomID: roomID, scope: scope))
+          stream.send(.roomMessageReceived(message: message, sessionID: message.roomMembershipID, roomID: roomID, scope: scope))
         case let .reactionReceived(messageID, summary, scope, contact):
           if let scope, let contact {
             let store = appState.connectionManager.persistenceStore

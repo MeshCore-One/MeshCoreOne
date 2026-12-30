@@ -10,8 +10,8 @@ struct ChatsConversationSheets: ViewModifier {
 
   @Binding var showingNewChat: Bool
   @Binding var showingChannelOptions: Bool
-  @Binding var roomToAuthenticate: RemoteNodeSessionDTO?
-  @Binding var roomToDelete: RemoteNodeSessionDTO?
+  @Binding var roomToAuthenticate: RoomMembershipDTO?
+  @Binding var roomToDelete: RoomMembershipDTO?
   @Binding var showRoomDeleteAlert: Bool
   @Binding var channelDeleteFailure: ChatConversationActions.Failure?
   @Binding var showChannelDeleteFailed: Bool
@@ -20,7 +20,7 @@ struct ChatsConversationSheets: ViewModifier {
 
   let navigate: (ChatRoute) -> Void
   let deleteChannelConversation: (ChannelDTO) -> Void
-  let deleteRoom: (RemoteNodeSessionDTO) async -> Void
+  let deleteRoom: (RoomMembershipDTO) async -> Void
 
   func body(content: Content) -> some View {
     content

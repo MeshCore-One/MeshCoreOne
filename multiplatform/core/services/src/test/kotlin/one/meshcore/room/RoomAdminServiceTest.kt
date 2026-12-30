@@ -4,7 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
@@ -21,7 +21,8 @@ import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRemoteAdminTargetDto
+import one.meshcore.testing.testRoomMembershipDto
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -47,11 +48,11 @@ class RoomAdminServiceTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = RADIO_ID, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(sampleSession(publicKey = roomPk)),
+                roomMemberships = listOf(sampleMembership(publicKey = roomPk)),
             )
             val radioId = runtime.connectLink(link)
-            val store = runtime.roomStore { radioId }
-            val service = RoomAdminService(store, engine = runtime.host)
+            val service =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, engine = runtime.host)
 
             val status = service.requestStatus(SESSION_ID)
 
@@ -76,11 +77,11 @@ class RoomAdminServiceTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = RADIO_ID, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(sampleSession(publicKey = roomPk)),
+                roomMemberships = listOf(sampleMembership(publicKey = roomPk)),
             )
             val radioId = runtime.connectLink(link)
-            val store = runtime.roomStore { radioId }
-            val service = RoomAdminService(store, engine = runtime.host)
+            val service =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, engine = runtime.host)
 
             val response = service.requestTelemetry(SESSION_ID)
 
@@ -93,7 +94,8 @@ class RoomAdminServiceTest {
     @Test
     fun requestStatusUnknownSessionThrows() = runTest {
         TestRustRuntime("mc1-room-unknown-").use { runtime ->
-            val service = RoomAdminService(runtime.roomStore { RADIO_ID }, engine = runtime.host)
+            val service =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, engine = runtime.host)
             assertFailsWith<RoomServerError.SessionNotFound> { service.requestStatus(SESSION_ID) }
         }
     }
@@ -108,18 +110,17 @@ class RoomAdminServiceTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = RADIO_ID, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(
-                    sampleSession(
+                roomMemberships = listOf(
+                    sampleMembership(
                         publicKey = roomPk,
                         permissionLevel = RoomPermissionLevel.READ_WRITE,
                     ),
                 ),
             )
-            val radioId = runtime.connectLink(link)
-            val store = runtime.roomStore { radioId }
-            val remoteStore = runtime.remoteNodeStore { radioId }
-            val cli = NodeCliCoordinator(remoteStore, runtime.host)
-            val service = RoomAdminService(store, cli, runtime.host)
+            runtime.connectLink(link)
+            val cli = NodeCliCoordinator(runtime.remoteAdminTargetStore, runtime.host)
+            val service =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, cli, runtime.host)
 
             assertFailsWith<RemoteNodeError.PermissionDenied> {
                 service.sendCommand(SESSION_ID, RoomSettingCommand.GET_GUEST_PASSWORD)
@@ -143,18 +144,21 @@ class RoomAdminServiceTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = RADIO_ID, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(
-                    sampleSession(
+                remoteAdminTargets = listOf(
+                    testRemoteAdminTargetDto(
+                        id = SESSION_ID,
+                        radioID = RADIO_ID,
                         publicKey = roomPk,
+                        name = "Test Room",
+                        role = RemoteNodeRole.ROOM_SERVER,
                         permissionLevel = RoomPermissionLevel.ADMIN,
                     ),
                 ),
             )
-            val radioId = runtime.connectLink(link)
-            val store = runtime.roomStore { radioId }
-            val remoteStore = runtime.remoteNodeStore { radioId }
-            val cli = NodeCliCoordinator(remoteStore, runtime.host)
-            val service = RoomAdminService(store, cli, runtime.host)
+            runtime.connectLink(link)
+            val cli = NodeCliCoordinator(runtime.remoteAdminTargetStore, runtime.host)
+            val service =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, cli, runtime.host)
 
             val response = service.sendRawCommand(SESSION_ID, RoomSettingCommand.setAllowReadOnly(true))
             assertEquals("ok", response)
@@ -162,15 +166,14 @@ class RoomAdminServiceTest {
         }
     }
 
-    private fun sampleSession(
+    private fun sampleMembership(
         publicKey: ByteArray = testPublicKey(),
         permissionLevel: RoomPermissionLevel = RoomPermissionLevel.READ_WRITE,
-    ): RemoteNodeSessionDto = testRoomSessionDto(
+    ): RoomMembershipDto = testRoomMembershipDto(
         id = SESSION_ID,
         radioID = RADIO_ID,
         publicKey = publicKey,
         name = "Test Room",
-        role = RemoteNodeRole.ROOM_SERVER,
         isConnected = true,
         permissionLevel = permissionLevel,
     )

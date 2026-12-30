@@ -44,22 +44,29 @@ struct TelemetryHistoryOverviewView: View {
     let filtered = viewModel.filteredSnapshots
     ScrollViewReader { proxy in
       List {
-        if !viewModel.hasSnapshots {
+        if !viewModel.hasAnyHistory {
           emptyState
         } else {
           timeRangeSection(selection: $viewModel.timeRange)
-          radioSection(filtered: filtered)
-          sensorsSection(filtered: filtered)
-          LocationHistorySection(
-            snapshots: filtered,
-            showsFullPath: true,
-            showsMap: $state.showsLocationMap,
-            pendingMapSelection: $state.selectedReportID,
-            openMap: openMap,
-            onVisiblePosition: recordVisiblePosition
-          )
-          if state.history.showNeighbors {
-            neighborsSection(filtered: filtered)
+          if filtered.isEmpty {
+            Section {
+              emptyState
+            }
+            .themedRowBackground(theme)
+          } else {
+            radioSection(filtered: filtered)
+            sensorsSection(filtered: filtered)
+            LocationHistorySection(
+              snapshots: filtered,
+              showsFullPath: true,
+              showsMap: $state.showsLocationMap,
+              pendingMapSelection: $state.selectedReportID,
+              openMap: openMap,
+              onVisiblePosition: recordVisiblePosition
+            )
+            if state.history.showNeighbors {
+              neighborsSection(filtered: filtered)
+            }
           }
           retentionFooter
         }
@@ -85,6 +92,9 @@ struct TelemetryHistoryOverviewView: View {
       }
       .onChange(of: state.hasLoaded) { _, _ in restorePosition(using: proxy) }
       .onChange(of: viewModel.timeRange) { _, _ in
+        Task {
+          await viewModel.reloadForTimeRangeIfNeeded()
+        }
         guard hasRestoredPosition else { return }
         let target = state.restoredPosition(in: filtered)
         if target != state.visibleScrollID {
@@ -257,9 +267,9 @@ struct TelemetryHistoryOverviewView: View {
   private func chartView(for chart: TelemetryChartGroup) -> MetricChartView {
     MetricChartView(
       title: chart.title,
-      unit: chart.sensorType?.localizedUnitSymbol ?? "",
+      unit: chart.sensorType.localizedUnitSymbol,
       dataPoints: chart.dataPoints,
-      accentColor: chart.sensorType?.chartColor ?? .cyan,
+      accentColor: chart.sensorType.chartColor,
       yAxisDomain: chart.sensorType == .voltage ? viewModel.ocvArray.voltageChartDomain(dataPoints: chart.dataPoints) : nil
     )
   }

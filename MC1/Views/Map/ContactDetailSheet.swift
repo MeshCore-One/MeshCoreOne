@@ -21,9 +21,9 @@ struct ContactDetailSheet: View {
   /// Sheet types for repeater flows
   private enum ActiveSheet: Identifiable, Hashable {
     case telemetryAuth
-    case telemetryStatus(RemoteNodeSessionDTO)
+    case telemetryStatus(AuthenticatedRemoteNode)
     case adminAuth
-    case adminSettings(RemoteNodeSessionDTO)
+    case adminSettings(AuthenticatedRemoteNode)
     case roomJoin
 
     var id: String {
@@ -264,10 +264,13 @@ struct ContactDetailSheet: View {
           }
 
         case let .telemetryStatus(session):
-          if session.isSensor {
+          switch session {
+          case let .room(membership):
+            RoomStatusView(session: membership)
+          case let .adminTarget(target) where target.isSensor:
             NodeTelemetryView(contact: contact)
-          } else {
-            RepeaterStatusView(session: session)
+          case let .adminTarget(target):
+            RepeaterStatusView(session: target)
           }
 
         case .adminAuth:
@@ -285,10 +288,13 @@ struct ContactDetailSheet: View {
         case let .adminSettings(session):
           NavigationStack {
             Group {
-              if session.isSensor {
-                SensorSettingsView(session: session)
-              } else {
-                RepeaterSettingsView(session: session)
+              switch session {
+              case let .room(membership):
+                RoomSettingsView(session: membership)
+              case let .adminTarget(target) where target.isSensor:
+                SensorSettingsView(session: target)
+              case let .adminTarget(target):
+                RepeaterSettingsView(session: target)
               }
             }
             .toolbar {
@@ -304,11 +310,11 @@ struct ContactDetailSheet: View {
         case .roomJoin:
           let context = operationContext
           if let role = RemoteNodeRole(contactType: contact.type) {
-            NodeAuthenticationSheet(contact: contact, role: role) { session in
-              guard accepts(context) else { return }
+            NodeAuthenticationSheet(contact: contact, role: role) { authenticated in
+              guard accepts(context), case let .room(membership) = authenticated else { return }
               activeSheet = nil
               dismiss()
-              appState.navigation.navigateToRoom(with: session)
+              appState.navigation.navigateToRoom(with: membership)
             }
             .presentationSizing(.page)
           }

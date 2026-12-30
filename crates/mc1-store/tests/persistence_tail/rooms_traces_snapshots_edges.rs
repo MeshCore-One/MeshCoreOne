@@ -565,7 +565,16 @@ fn room_dedup_collision_delivered_guard_prefix_and_trace_run_pruning() {
 
     let tp_id = seed_uuid(96_200);
     store
-        .create_saved_trace_path_with_id(tp_id, rid, "PrunePath", &[0x01, 0x02], 1, 100.0, None)
+        .create_saved_trace_path_with_id(
+            tp_id,
+            rid,
+            "PrunePath",
+            &[0x01, 0x02],
+            mc1_store::TraceHashWidth::OneByte,
+            false,
+            100.0,
+            None,
+        )
         .unwrap();
     for i in 0u32..(MAX_TRACE_PATH_RUNS_PER_PATH as u32 + 5) {
         let end_snr = if i % 2 == 0 { Some(-4.25) } else { None };
@@ -1432,4 +1441,100 @@ fn room_memberships_sync_cursors_remote_admin_targets_and_room_post_author_readb
             public_key: dual_pk,
         })
     );
+}
+
+#[test]
+fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_three() {
+    use mc1_store::{TraceHashWidth, backup::dto::PairingState};
+
+    let (_tmp, store) = open_temp_store();
+    let rid = seed_uuid(99_100);
+    store
+        .save_device(&make_device(
+            rid,
+            [0x91; 32].to_vec(),
+            "Radio",
+            PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+
+    assert_eq!(
+        TraceHashWidth::from_byte_len(1),
+        Some(TraceHashWidth::OneByte)
+    );
+    assert_eq!(
+        TraceHashWidth::from_byte_len(2),
+        Some(TraceHashWidth::TwoByte)
+    );
+    assert_eq!(TraceHashWidth::from_byte_len(3), None);
+    assert_eq!(
+        TraceHashWidth::from_byte_len(4),
+        Some(TraceHashWidth::FourByte)
+    );
+    assert_eq!(TraceHashWidth::from_i64(3), None);
+    assert_eq!(TraceHashWidth::from_wire_flags(3), None);
+
+    let palindrome_manual = store
+        .create_saved_trace_path(
+            rid,
+            "ManualPalindrome",
+            &[0xAA, 0xBB, 0xAA],
+            TraceHashWidth::OneByte,
+            false,
+            100.0,
+            None,
+        )
+        .unwrap();
+    let auto_two_byte = store
+        .create_saved_trace_path(
+            rid,
+            "AutoTwoByte",
+            &[0x11, 0x22, 0x33, 0x44, 0x11, 0x22],
+            TraceHashWidth::TwoByte,
+            true,
+            200.0,
+            None,
+        )
+        .unwrap();
+    let four_byte = store
+        .create_saved_trace_path(
+            rid,
+            "FourByte",
+            &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
+            TraceHashWidth::FourByte,
+            true,
+            300.0,
+            None,
+        )
+        .unwrap();
+
+    let fetched_manual = store
+        .fetch_saved_trace_path(palindrome_manual.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched_manual.hash_width, TraceHashWidth::OneByte);
+    assert!(!fetched_manual.is_auto_return);
+
+    let fetched_two = store
+        .fetch_saved_trace_path(auto_two_byte.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched_two.hash_width, TraceHashWidth::TwoByte);
+    assert!(fetched_two.is_auto_return);
+
+    let fetched_four = store.fetch_saved_trace_path(four_byte.id).unwrap().unwrap();
+    assert_eq!(fetched_four.hash_width, TraceHashWidth::FourByte);
+    assert!(fetched_four.is_auto_return);
+
+    let invalid_insert = store.with_write_tx(|tx| {
+        tx.execute(
+            "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date)
+             VALUES (?1, ?2, 'InvalidWidth', X'010203', 3, 0, 400.0);",
+            rusqlite::params![&seed_uuid(99_101)[..], &rid[..]],
+        )?;
+        Ok(())
+    });
+    assert!(invalid_insert.is_err());
 }

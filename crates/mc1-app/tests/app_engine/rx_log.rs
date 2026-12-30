@@ -821,7 +821,7 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
                 op: SimpleRadioOp::SendTrace {
                     tag: 0x1234_5678,
                     auth_code: 0,
-                    flags: 0,
+                    hash_width: meshcore::TraceHashWidth::OneByte,
                     path: vec![0xAA],
                 },
             },
@@ -915,7 +915,7 @@ fn verified_rx_log_advert_dm_region_echo_path_update_trace_and_lastmod_zero() {
 #[test]
 fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
     use mc1_store::store::messages::MESSAGE_DIRECTION_OUTGOING;
-    use meshcore::FLOOD_PATH_LEN_SENTINEL;
+    use meshcore::{INBOUND_DIRECT_PATH_LEN_SENTINEL, PacketPath, RoutingHashWidth};
 
     let (_d, store, mut e) = open_engine();
     let rid = RadioId(seed_uuid(8902));
@@ -1082,10 +1082,26 @@ fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
     assert_eq!(repeats.len(), 3);
     assert_eq!(repeats[0].path_nodes, vec![0xC1, 0xC2]);
     assert_eq!(repeats[0].path_length, 2);
+    assert_eq!(
+        repeats[0].packet_path(),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 2,
+            hops: vec![vec![0xC1], vec![0xC2]],
+        })
+    );
     assert!(repeats[1].path_nodes.is_empty());
-    assert_eq!(repeats[1].path_length, FLOOD_PATH_LEN_SENTINEL);
+    assert_eq!(repeats[1].path_length, INBOUND_DIRECT_PATH_LEN_SENTINEL);
+    assert_eq!(
+        repeats[1].packet_path(),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
+    );
     assert!(repeats[2].path_nodes.is_empty());
-    assert_eq!(repeats[2].path_length, FLOOD_PATH_LEN_SENTINEL);
+    assert_eq!(repeats[2].path_length, INBOUND_DIRECT_PATH_LEN_SENTINEL);
     assert_eq!(
         store
             .fetch_message(active_id)
@@ -1120,5 +1136,209 @@ fn outgoing_dm_echoes_record_flood_and_direct_repeats_and_retry_clears_them() {
             .unwrap()
             .heard_repeats,
         0
+    );
+}
+
+#[test]
+fn execute_trace_and_rx_log_surface_trace_hop_entries_and_packet_paths() {
+    use crate::common::raw::{ack_writes, message_sent_frame};
+    use mc1_app::{OpCompletion, RemoteOpId, TraceExecutionMode, TraceExecutionOutput};
+    use meshcore::{
+        CommandCode, FLOOD_PATH_LEN_SENTINEL, INBOUND_DIRECT_PATH_LEN_SENTINEL, OutboundRoute,
+        PacketPath, ResponseCode, RoutingHashWidth, TraceHashWidth, TraceHopEntry,
+    };
+
+    let (_d, store, mut e) = open_engine();
+    let rid = RadioId(seed_uuid(8950));
+    let self_pk = [0x22; 32];
+    store
+        .save_device(&seed_device(rid.0, self_pk, "TraceRadio"))
+        .unwrap();
+    let flood_contact = mesh_contact_for(
+        [0x33; 32],
+        "FloodRep",
+        ContactType::Repeater,
+        FLOOD_PATH_LEN_SENTINEL,
+        Vec::new(),
+        0,
+    );
+    let direct_zero_contact = mesh_contact_for(
+        [0x44; 32],
+        "ZeroHopChat",
+        ContactType::Chat,
+        0,
+        Vec::new(),
+        0,
+    );
+    let (g, cur, _, _) = drive_to_ready_with(
+        &mut e,
+        self_pk,
+        "TraceRadio",
+        14,
+        "RAK 4631",
+        None,
+        &[flood_contact.clone(), direct_zero_contact.clone()],
+        &[],
+        clock(1_000, 10),
+    );
+
+    let saved_flood = store
+        .fetch_contact_without_avatar_by_public_key(rid.0, &flood_contact.public_key)
+        .unwrap()
+        .unwrap();
+    let saved_direct = store
+        .fetch_contact_without_avatar_by_public_key(rid.0, &direct_zero_contact.public_key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved_flood.out_path_length, FLOOD_PATH_LEN_SENTINEL);
+    assert_eq!(saved_flood.outbound_route(), OutboundRoute::Flood);
+    assert_eq!(
+        saved_flood.packet_path(),
+        PacketPath::OutboundRoute {
+            route: OutboundRoute::Flood,
+        }
+    );
+    assert_eq!(saved_direct.out_path_length, 0);
+    assert_eq!(
+        saved_direct.outbound_route(),
+        OutboundRoute::Direct {
+            hash_width: RoutingHashWidth::OneByte,
+            hops: Vec::new(),
+        }
+    );
+
+    let fx_exec = e
+        .step(
+            EngineInput::ExecuteTrace {
+                op_id: RemoteOpId(4101),
+                radio_id: rid,
+                tag: 0xAABB_CCDD,
+                auth_code: 0x0102_0304,
+                hash_width: TraceHashWidth::TwoByte,
+                path: vec![0x00, 0x00, 0xFF, 0xFF],
+                mode: TraceExecutionMode::PathTrace,
+            },
+            clock(cur.monotonic.0 + 10, 12),
+        )
+        .unwrap();
+    let sent = ack_writes(&mut e, &fx_exec, clock(cur.monotonic.0 + 12, 12));
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2[0], CommandCode::SendTrace.as_byte());
+    assert_eq!(sent[0].2[9], TraceHashWidth::TwoByte.wire_flags());
+
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [0xDD, 0xCC, 0xBB, 0xAA], 400),
+        clock(cur.monotonic.0 + 15, 12),
+    );
+
+    let mut trace_frame = vec![ResponseCode::TraceData.as_byte(), 0, 4, 1];
+    trace_frame.extend_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+    trace_frame.extend_from_slice(&0x0102_0304u32.to_le_bytes());
+    trace_frame.extend_from_slice(&[0x00, 0x00, 0xFF, 0xFF]);
+    trace_frame.extend_from_slice(&[12u8, (-4i8) as u8, 16u8]);
+    let fx_done = rx(&mut e, g, trace_frame, clock(cur.monotonic.0 + 50, 13));
+    let completed = fx_done.iter().find_map(|eff| match eff {
+        EngineEffect::Op(OpCompletion::TraceCompleted {
+            op_id: RemoteOpId(4101),
+            result: Ok(TraceExecutionOutput::TraceData { trace, .. }),
+        }) => Some(trace.clone()),
+        _ => None,
+    });
+    let trace = completed.expect("TraceCompleted with TraceData");
+    assert_eq!(trace.hash_width(), Some(TraceHashWidth::TwoByte));
+    assert_eq!(
+        trace.path,
+        vec![
+            TraceHopEntry::Intermediate {
+                hop_hash: Some(vec![0x00, 0x00]),
+                snr_quarter_db: 12,
+            },
+            TraceHopEntry::Intermediate {
+                hop_hash: None,
+                snr_quarter_db: -4,
+            },
+            TraceHopEntry::LocalReceiverSnr { snr_quarter_db: 16 },
+        ]
+    );
+
+    let flood_hdr = (PayloadType::GroupText.as_byte() << 2) | RouteType::Flood.as_byte();
+    let flood_raw = vec![flood_hdr, 0x41, 0x11, 0x22, 0x99, 0x01, 0x02];
+    let _ = rx(
+        &mut e,
+        g,
+        rx_log_frame(8, -75, &flood_raw),
+        clock(cur.monotonic.0 + 60, 14),
+    );
+
+    let direct_hdr = (PayloadType::TextMessage.as_byte() << 2) | RouteType::Direct.as_byte();
+    let direct_raw = vec![direct_hdr, 0x01, 0xAB, 0x22, 0x44, 0x01, 0x02];
+    let _ = rx(
+        &mut e,
+        g,
+        rx_log_frame(12, -70, &direct_raw),
+        clock(cur.monotonic.0 + 65, 15),
+    );
+
+    let trace_hdr = (PayloadType::Trace.as_byte() << 2) | RouteType::Direct.as_byte();
+    let mut trace_rx = vec![trace_hdr, 1, 8];
+    trace_rx.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+    trace_rx.extend_from_slice(&0u32.to_le_bytes());
+    trace_rx.push(TraceHashWidth::FourByte.wire_flags());
+    trace_rx.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+    let _ = rx(
+        &mut e,
+        g,
+        rx_log_frame(10, -72, &trace_rx),
+        clock(cur.monotonic.0 + 70, 16),
+    );
+
+    let entries = store.fetch_rx_log_entries(rid.0, 10).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].packet_path(), None);
+    assert_eq!(
+        entries[0].summary.trace_hash_width,
+        Some(TraceHashWidth::FourByte)
+    );
+    assert_eq!(
+        entries[1].packet_path(),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 1,
+            hops: vec![vec![0xAB]],
+        })
+    );
+    assert_eq!(
+        entries[2].packet_path(),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::TwoByte,
+            hop_count: 1,
+            hops: vec![vec![0x11, 0x22]],
+        })
+    );
+
+    let direct_dm_msg = mc1_store::backup::dto::MessageDto {
+        path_length: INBOUND_DIRECT_PATH_LEN_SENTINEL,
+        path_nodes: None,
+        route_type: None,
+        ..make_test_message_dto(
+            seed_uuid(8951),
+            rid,
+            Some(saved_direct.id),
+            None,
+            "direct",
+            FIXED_EPOCH,
+            mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING,
+            mc1_store::backup::dto::MessageStatus::Received,
+        )
+    };
+    assert_eq!(
+        direct_dm_msg.packet_path(),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
     );
 }

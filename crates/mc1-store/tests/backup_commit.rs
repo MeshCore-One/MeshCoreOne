@@ -290,9 +290,30 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                 .unwrap_or_else(|e| panic!("[{full}] commit failed: {e}"));
             assert_import_result_matches(&full, &res, &run["importResult"]);
             if let Some(exp_ud) = run.get("restoredUserDefaults").filter(|v| !v.is_null()) {
+                let mut exp_ud_v3 = exp_ud.clone();
+                if let Some(obj) = exp_ud_v3.as_object_mut() {
+                    if let Some(region) = obj.remove("regionSelection") {
+                        obj.insert("presetLocation".into(), region);
+                    }
+                    let lang = obj
+                        .remove("translationTargetLanguage")
+                        .and_then(|v| v.as_str().map(str::to_owned));
+                    let use_def = obj
+                        .remove("useDefaultTranslationApp")
+                        .and_then(|v| v.as_bool());
+                    if let Some(pref) = mc1_store::TranslationTargetPreference::from_legacy(
+                        lang.as_deref(),
+                        use_def,
+                    ) {
+                        obj.insert(
+                            "translationTargetPreference".into(),
+                            serde_json::to_value(pref).unwrap(),
+                        );
+                    }
+                }
                 assert_eq!(
                     local_ud.as_ref(),
-                    Some(&serde_json::from_value(exp_ud.clone()).unwrap()),
+                    Some(&serde_json::from_value(exp_ud_v3).unwrap()),
                     "[{full}] ud"
                 );
             }
@@ -391,6 +412,31 @@ fn commit_matches_all_reconciliation_trace_scenarios_100_percent() {
                         };
                         let kind = mc1_store::ChannelKind::classify(name, &secret);
                         m.insert("kind".into(), serde_json::to_value(kind).unwrap());
+                        let legacy_mode = m
+                            .remove("floodScopeModeRawValue")
+                            .and_then(|v| v.as_str().map(str::to_owned));
+                        let legacy_region = m
+                            .remove("regionScope")
+                            .and_then(|v| v.as_str().map(str::to_owned));
+                        let flood_scope = mc1_store::FloodScope::from_legacy(
+                            legacy_mode.as_deref(),
+                            legacy_region.as_deref(),
+                        );
+                        m.insert(
+                            "floodScope".into(),
+                            serde_json::to_value(flood_scope).unwrap(),
+                        );
+                    }
+                }
+            }
+            if let Some(Value::Array(traces)) = exp_raw.get_mut("savedTracePaths") {
+                for tp in traces.iter_mut() {
+                    if let Some(m) = tp.as_object_mut()
+                        && let Some(hs) = m.remove("hashSize").and_then(|v| v.as_i64())
+                    {
+                        let hw = mc1_store::TraceHashWidth::from_i64(hs).unwrap();
+                        m.insert("hashWidth".into(), Value::String(hw.as_wire_str().into()));
+                        m.insert("isAutoReturn".into(), Value::Bool(false));
                     }
                 }
             }
@@ -3821,8 +3867,10 @@ fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync
     assert_eq!(ch_dup.unread_count, 4);
     assert_eq!(ch_dup.notification_level, 0);
     assert!(ch_dup.is_pinned);
-    assert_eq!(ch_dup.region_scope.as_deref(), Some("us-west"));
-    assert_eq!(ch_dup.flood_scope_mode_raw_value, "specific");
+    assert_eq!(
+        ch_dup.flood_scope,
+        mc1_store::FloodScope::Named("us-west".to_owned())
+    );
 
     let ch_hash = store
         .fetch_channel_by_secret(rid, &hash_secret)

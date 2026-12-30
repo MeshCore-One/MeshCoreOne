@@ -40,8 +40,8 @@ wire_enum! {
         },
         SetFloodScope { scope: Option<Secret<FloodScopeKey>> },
         SetDefaultFloodScope { name: String, scope_key: Option<Secret<[u8; 16]>> },
-        GetDefaultFloodScope, SetPathHashMode { mode: u8 },
-        SendTrace { tag: u32, auth_code: u32, flags: u8, path: Vec<u8> },
+        GetDefaultFloodScope, SetPathHashMode { width: RoutingHashWidth },
+        SendTrace { tag: u32, auth_code: u32, hash_width: TraceHashWidth, path: Vec<u8> },
         GetChannel { index: u8 }, SetChannel { index: u8, name: String, secret: Secret<[u8; 16]> },
         SendLogout { destination: [u8; 32] },
         RunCli { command: Secret<String> }, RequestStatus { public_key: [u8; 32] },
@@ -269,21 +269,18 @@ pub fn encode_command(cmd: &Command) -> Result<(Vec<u8>, ExpectedReply), WireErr
             }
             None => pkt!(SetDefaultFloodScope),
         }),
-        C::SetPathHashMode { mode } => {
-            if *mode > MAX_PATH_HASH_MODE { return Err(WireError::InvalidArgument("path hash mode must be 0..=2")); }
-            ok(pkt!(SetPathHashMode: 0u8, *mode))
-        },
-        C::SendTrace { tag, auth_code, flags, path } => {
+        C::SetPathHashMode { width } => ok(pkt!(SetPathHashMode: 0u8, width.wire_mode())),
+        C::SendTrace { tag, auth_code, hash_width, path } => {
             if path.is_empty() { return Err(bad_len("send_trace path", 1, 0)); }
             max_len(path.len(), MAX_FRAME_PAYLOAD_LEN - 10)?;
-            let path_sz = usize::from(flags & 0x03);
-            if !path.len().is_multiple_of(1usize << path_sz) {
-                return Err(WireError::InvalidArgument("send_trace path length must be a multiple of 1 << (flags & 3)"));
+            let step = usize::from(hash_width.byte_len());
+            if !path.len().is_multiple_of(step) {
+                return Err(WireError::InvalidArgument("send_trace path length must be a multiple of trace hash width"));
             }
-            if (path.len() >> path_sz) > usize::from(MAX_HOP_COUNT) {
-                return Err(bad_len("send_trace hops", usize::from(MAX_HOP_COUNT), path.len() >> path_sz));
+            if (path.len() / step) > usize::from(MAX_HOP_COUNT) {
+                return Err(bad_len("send_trace hops", usize::from(MAX_HOP_COUNT), path.len() / step));
             }
-            sent(pkt!(SendTrace: *tag, *auth_code, *flags, path.as_slice()))
+            sent(pkt!(SendTrace: *tag, *auth_code, hash_width.wire_flags(), path.as_slice()))
         },
         C::SendChannelData { channel_index: ch, data_type: dt, payload, path } => {
             if *dt == 0 { return Err(WireError::InvalidDataType(0)); }

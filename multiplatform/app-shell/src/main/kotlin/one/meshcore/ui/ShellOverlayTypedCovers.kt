@@ -13,7 +13,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.ui.ChannelInfoOverlayHost
 import one.meshcore.contact.ui.ContactFullMapOverlayHost
 import one.meshcore.core.resources.R
@@ -24,7 +24,9 @@ import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.navigation.clearChatRouteIfMatching
 import one.meshcore.navigation.pushOverlay
+import one.meshcore.remotenode.HistoryTimeRange
 import one.meshcore.remotenode.NodeLocationFix
+import one.meshcore.remotenode.NodeStatusSnapshotHistory
 import one.meshcore.remotenode.ui.NeighborSnrChartContent
 import one.meshcore.remotenode.ui.NodeLocationFixContent
 import one.meshcore.room.ui.RoomInfoOverlayHost
@@ -140,7 +142,7 @@ private fun RoomInfoCoverHost(
 ) {
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    var resolved by remember(sessionId) { mutableStateOf<RemoteNodeSessionDto?>(null) }
+    var resolved by remember(sessionId) { mutableStateOf<RoomMembershipDto?>(null) }
     LaunchedEffect(sessionId, rootViewModel) {
         val found = rootViewModel?.fetchRoomSessionForActiveRadio(Uuid.normalized(sessionId))
         resolved = found
@@ -176,17 +178,23 @@ private fun NeighborSnrChartCoverHost(
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val nowEpochSeconds = remember { Clock.System.now().epochSeconds.toDouble() }
-    var snapshots by remember(route.contactId) {
-        mutableStateOf<List<one.meshcore.backup.NodeStatusSnapshotDto>>(emptyList())
+    var historyRange by remember(route.contactId) { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var loadedHistoryRange by remember(route.contactId) { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var history by remember(route.contactId) {
+        mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
     }
-    LaunchedEffect(route.contactId, rootViewModel) {
+    LaunchedEffect(route.contactId, rootViewModel, loadedHistoryRange) {
         val contact = rootViewModel?.fetchContactForActiveRadio(Uuid.normalized(route.contactId))
         if (contact == null) {
             currentOnDismiss()
             return@LaunchedEffect
         }
-        snapshots = runExceptionFallback({ emptyList() }) {
-            rootViewModel.activeSession?.services?.nodeSnapshotService?.fetchSnapshots(contact.publicKey).orEmpty()
+        val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
+        history = runExceptionFallback({ NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false) }) {
+            rootViewModel.activeSession?.services?.nodeSnapshotService?.fetchSnapshotHistory(
+                contact.publicKey,
+                since = since,
+            ) ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
         }
     }
     val prefixBytes = remember(route.prefixHex) {
@@ -196,8 +204,15 @@ private fun NeighborSnrChartCoverHost(
         NeighborSnrChartContent(
             name = route.neighborName,
             prefix = prefixBytes,
-            snapshots = snapshots,
+            snapshots = history.snapshots,
             nowEpochSeconds = nowEpochSeconds,
+            selectedRange = historyRange,
+            onRangeChange = { next ->
+                historyRange = next
+                if (next.ordinal > loadedHistoryRange.ordinal) {
+                    loadedHistoryRange = next
+                }
+            },
             modifier = Modifier.padding(innerPadding),
         )
     }

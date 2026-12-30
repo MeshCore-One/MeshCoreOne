@@ -220,6 +220,57 @@ class KeystoreNodePasswordStoreTest {
         assertFalse(secret in success)
     }
 
+    @Test
+    fun scopedSlotsIsolateRoomMemberAndRemoteAdminAndRejectCrossScopeCiphertext() = runBlocking {
+        val prefs = InMemoryPreferencesStore()
+        val key = aesKey()
+        val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
+
+        store.storePassword(NodePasswordScope.ROOM_MEMBER, publicKey, "room-guest")
+        store.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, "admin-secret")
+
+        assertEquals("room-guest", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, publicKey))
+        assertEquals("admin-secret", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+
+        val roomKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey)
+        val adminKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)
+        val copiedRoomCiphertext = checkNotNull(prefs.getString(roomKey))
+        prefs.putString(adminKey, copiedRoomCiphertext)
+
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertEquals("room-guest", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, publicKey))
+    }
+
+    @Test
+    fun legacyEntryFallsBackForReadsAndMigratesSiblingBeforeDeletionOnScopedSaveOrDelete() = runBlocking {
+        val prefs = InMemoryPreferencesStore()
+        val key = aesKey()
+        val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
+        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
+
+        store.storePassword(publicKey, "legacy-pw")
+        assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, publicKey))
+        assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+
+        store.deletePassword(NodePasswordScope.ROOM_MEMBER, publicKey)
+        assertNull(prefs.getString(legacyKey))
+        assertNull(store.retrievePassword(NodePasswordScope.ROOM_MEMBER, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.ROOM_MEMBER, publicKey))
+        assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+
+        val otherLegacyKey = NodePasswordStorageKeys.legacyKey(otherKey)
+        store.storePassword(otherKey, "shared-legacy")
+        store.storePassword(NodePasswordScope.ROOM_MEMBER, otherKey, "new-room")
+        assertNull(prefs.getString(otherLegacyKey))
+        assertEquals("new-room", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, otherKey))
+        assertEquals("shared-legacy", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+
+        store.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "new-admin")
+        assertEquals("new-room", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, otherKey))
+        assertEquals("new-admin", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+    }
+
     private fun aesKey(): SecretKey = KeyGenerator.getInstance("AES").apply {
         init(AES_KEY_BITS, SecureRandom())
     }.generateKey()

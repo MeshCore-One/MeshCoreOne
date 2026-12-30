@@ -3,7 +3,7 @@ import SwiftUI
 
 struct RoomConversationRow: View {
   @Environment(\.appState) private var appState
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   let viewModel: ConversationListViewModel
   var referenceDate: Date?
 

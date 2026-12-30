@@ -62,13 +62,12 @@ struct ChatViewModelFailedSendTests {
   private func makeRoom(
     id: UUID = UUID(),
     radioID: UUID = UUID()
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: radioID,
       publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
       name: "Room",
-      role: .roomServer,
       isConnected: true,
       isPinned: false,
       lastMessageDate: Date()
@@ -138,7 +137,7 @@ struct ChatViewModelFailedSendTests {
     let session = makeRoom()
     viewModel.roomSessions = [session]
 
-    viewModel.applyFailedSendKeys(FailedSendConversationKeys(roomSessionIDs: [session.id]))
+    viewModel.applyFailedSendKeys(FailedSendConversationKeys(roomMembershipIDs: [session.id]))
 
     #expect(viewModel.failedSendConversationIDs == [session.id])
     #expect(viewModel.conversationHasFailedSend(session.id))
@@ -191,7 +190,7 @@ struct ChatViewModelFailedSendTests {
     let session = makeRoom(radioID: radioID)
     try await store.saveChannel(channel)
     let savedChannel = try #require(try await store.fetchChannel(id: channel.id))
-    try await store.saveRemoteNodeSessionDTO(session)
+    try await store.saveRoomMembershipDTO(session)
     try await store.saveMessage(
       makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.failed))
     )
@@ -200,11 +199,10 @@ struct ChatViewModelFailedSendTests {
     )
     try await store.saveRoomMessage(
       RoomMessageDTO(
-        sessionID: session.id,
-        authorKeyPrefix: Data([0xAB, 0xCD, 0xEF, 0x01]),
+        roomMembershipID: session.id,
+        author: .selfLocal,
         text: "failed room send",
         timestamp: 1_700_000_000,
-        isFromSelf: true,
         status: .outgoing(.failed)
       )
     )
@@ -298,7 +296,7 @@ struct ChatViewModelFailedSendTests {
 
     #expect(!viewModel.shouldRefreshFailedSendIndicators(for: event))
 
-    viewModel.applyFailedSendKeys(FailedSendConversationKeys(roomSessionIDs: [UUID()]))
+    viewModel.applyFailedSendKeys(FailedSendConversationKeys(roomMembershipIDs: [UUID()]))
 
     #expect(viewModel.shouldRefreshFailedSendIndicators(for: event))
   }
@@ -323,8 +321,8 @@ struct ChatViewModelFailedSendTests {
     #expect(!viewModel.shouldRefreshFailedSendIndicators(
       for: .roomMessageReceived(
         message: RoomMessageDTO(
-          sessionID: UUID(),
-          authorKeyPrefix: Data([0x01, 0x02, 0x03, 0x04]),
+          roomMembershipID: UUID(),
+          author: .remote(prefix: Data([0x01, 0x02, 0x03, 0x04])),
           text: "hi",
           timestamp: 1
         ),

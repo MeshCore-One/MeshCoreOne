@@ -355,7 +355,8 @@ extension BackupManifest {
       messageRepeatCount: Int(clamping: ffi.messageRepeatCount),
       reactionCount: Int(clamping: ffi.reactionCount),
       roomMessageCount: Int(clamping: ffi.roomMessageCount),
-      remoteNodeSessionCount: Int(clamping: ffi.remoteNodeSessionCount),
+      roomMembershipCount: Int(clamping: ffi.roomMembershipCount),
+      remoteAdminTargetCount: Int(clamping: ffi.remoteAdminTargetCount),
       savedTracePathCount: Int(clamping: ffi.savedTracePathCount),
       blockedChannelSenderCount: Int(clamping: ffi.blockedChannelSenderCount),
       nodeStatusSnapshotCount: Int(clamping: ffi.nodeStatusSnapshotCount),
@@ -375,7 +376,8 @@ extension BackupModelKind {
     case .reactions: self = .reactions
     case .messageRepeats: self = .messageRepeats
     case .savedTracePaths: self = .savedTracePaths
-    case .remoteNodeSessions: self = .remoteNodeSessions
+    case .roomMemberships: self = .roomMemberships
+    case .remoteAdminTargets: self = .remoteAdminTargets
     case .blockedChannelSenders: self = .blockedChannelSenders
     case .nodeStatusSnapshots: self = .nodeStatusSnapshots
     case .discoveredNodes: self = .discoveredNodes

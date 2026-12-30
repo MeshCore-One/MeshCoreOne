@@ -21,7 +21,8 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import one.meshcore.app.AppSessionCoordinator
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
 import one.meshcore.billing.EntitlementStore
@@ -89,7 +90,7 @@ import one.meshcore.remotenode.ui.SensorSettingsViewModel
 import one.meshcore.remotenode.ui.resolveNodeAuthErrorText
 import one.meshcore.remotenode.ui.resolveNodeCliMessages
 import one.meshcore.remotenode.ui.resolveRemoteNodeErrorText
-import one.meshcore.room.RoomReadStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.room.fetchSession
 import one.meshcore.session.RadioSettingsCommandController
 import one.meshcore.settings.ActiveDeviceSettings
@@ -153,7 +154,7 @@ class AppRootViewModel(
     val remoteAdminWorkspaces: RemoteAdminWorkspaces? = null,
     val discoveredNodeStore: DiscoveredNodeStore? = null,
     val nodePasswordStore: NodePasswordStore? = null,
-    val roomReadStore: RoomReadStore? = null,
+    val roomMembershipStore: RoomMembershipStore? = null,
     val notificationCoordinator: NotificationCoordinator? = null,
     val translationTargetPreferences: TranslationTargetPreferencesStore? = null,
     val languageCache: MessageLanguageCache? = null,
@@ -194,7 +195,7 @@ class AppRootViewModel(
         remoteAdminWorkspaces: RemoteAdminWorkspaces,
         discoveredNodeStore: DiscoveredNodeStore,
         nodePasswordStore: NodePasswordStore,
-        roomReadStore: RoomReadStore,
+        roomMembershipStore: RoomMembershipStore,
         notificationCoordinator: NotificationCoordinator,
         translationTargetPreferences: TranslationTargetPreferencesStore,
         languageCache: MessageLanguageCache,
@@ -250,7 +251,7 @@ class AppRootViewModel(
         remoteAdminWorkspaces = remoteAdminWorkspaces,
         discoveredNodeStore = discoveredNodeStore,
         nodePasswordStore = nodePasswordStore,
-        roomReadStore = roomReadStore,
+        roomMembershipStore = roomMembershipStore,
         notificationCoordinator = notificationCoordinator,
         translationTargetPreferences = translationTargetPreferences,
         languageCache = languageCache,
@@ -316,10 +317,10 @@ class AppRootViewModel(
         }
     }
 
-    suspend fun fetchRoomSessionForActiveRadio(id: Uuid): RemoteNodeSessionDto? {
+    suspend fun fetchRoomSessionForActiveRadio(id: Uuid): RoomMembershipDto? {
         val activeRadioId = currentRadioId() ?: return null
         val found = activeSession?.services?.roomServerService?.fetchSession(id)
-            ?: roomReadStore?.fetchSessionById(id)
+            ?: roomMembershipStore?.fetchMembershipById(id)
         return found?.takeIf { it.radioID == activeRadioId }
     }
 
@@ -454,7 +455,7 @@ class AppRootViewModel(
     }
 
     fun sensorSessionModelsFor(
-        ready: RemoteNodeSessionDto,
+        ready: RemoteAdminTargetDto,
         fallbackContext: Context? = null,
     ): Pair<SensorSettingsViewModel, NodeCliViewModel> {
         val key = SensorCacheKey(ready.id, ready.radioID)

@@ -851,9 +851,12 @@ impl AppEngine {
         let (decoded_text, datagram_data_type, datagram_data) = decoded_channel
             .as_ref()
             .map_or((dm_decoded_text, None, None), |(_, d)| d.decoded_fields());
-        let summary = meshcore::parse_rx_log_packet_summary(
+        let raw_path_bytes = parsed.raw_path_bytes();
+        let summary = meshcore::parse_rx_log_packet_summary_for_entry(
+            Some(parsed.route_type),
             parsed.payload_type.as_byte(),
             parsed.path_length_byte(),
+            &raw_path_bytes,
             &parsed.packet_payload,
         );
         let entry = RxLogEntryDto {
@@ -867,7 +870,7 @@ impl AppEngine {
             payload_version: i64::from(parsed.payload_version),
             transport_code: parsed.transport_code.map(|tc| tc.to_vec()),
             path_length: i64::from(parsed.path_length_byte()),
-            path_nodes: parsed.raw_path_bytes(),
+            path_nodes: raw_path_bytes,
             packet_payload: parsed.packet_payload.clone(),
             raw_payload: parsed.raw_payload.clone(),
             packet_hash,
@@ -909,15 +912,18 @@ impl AppEngine {
                 .store
                 .find_active_outgoing_dm(radio_id.0, recipient_hash)?
         {
-            let path_len = if parsed.route_type.is_flood() {
-                let Ok(len) = u8::try_from(meta.path_length) else {
-                    return Ok(());
-                };
-                len
-            } else {
-                // Repeaters strip themselves from direct routes before forwarding.
-                meta.path_nodes.clear();
-                meshcore::FLOOD_PATH_LEN_SENTINEL
+            let path_len = match parsed.packet_path() {
+                Some(meshcore::PacketPath::TraversedFloodHops { .. }) => {
+                    let Ok(len) = u8::try_from(meta.path_length) else {
+                        return Ok(());
+                    };
+                    len
+                }
+                _ => {
+                    // Repeaters strip themselves from direct routes before forwarding.
+                    meta.path_nodes.clear();
+                    meshcore::INBOUND_DIRECT_PATH_LEN_SENTINEL
+                }
             };
             self.admit_repeat_path_for_message(msg_id, msg_ts, true, &meta, path_len, None, fx)?;
         }

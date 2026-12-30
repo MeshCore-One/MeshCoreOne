@@ -26,6 +26,7 @@ import one.meshcore.notification.RecordingPoster
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.LocalizedLengthSymbols
 import one.meshcore.remotenode.MeasurementSystem
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.RemoteNodeService
 import one.meshcore.remotenode.testSession
 import one.meshcore.rust.TestMeshLink
@@ -549,12 +550,12 @@ class ContactCleanupCoordinatorTest {
         ).use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = TEST_RADIO_ID, publicKey = radioPk)),
-                remoteNodeSessions = listOf(
+                remoteAdminTargets = listOf(
                     testSession(id = sessionId, radioID = TEST_RADIO_ID, publicKey = key),
                 ),
             )
             val activeRadioId = runtime.connectLink(TestMeshLink(publicKey = radioPk))
-            val store = runtime.remoteNodeStore { activeRadioId }
+            val store = runtime.remoteAdminTargetStore
             val remote = RemoteNodeService(
                 store = store,
                 passwordStore = passwordStore,
@@ -572,13 +573,14 @@ class ContactCleanupCoordinatorTest {
             remoteCleanup.removeSession(key)
 
             withTimeout(2_000L) {
-                while (passwordStore.retrievePassword(key) != null) delay(10L)
+                while (passwordStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key) != null) delay(10L)
             }
 
             assertEquals(listOf(contactID), notifier.removedDeliveredForContactIDs)
             assertEquals(1, notifier.badgeUpdates)
-            assertNull(store.fetchSessionByPublicKey(key))
-            assertNull(passwordStore.retrievePassword(key))
+            assertNull(store.fetchTargetByPublicKey(activeRadioId, key))
+            assertNull(passwordStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
+            assertEquals("secret", passwordStore.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
         }
     }
 
@@ -600,13 +602,13 @@ class ContactCleanupCoordinatorTest {
                     testDeviceDto(radioID = TEST_RADIO_ID, publicKey = radioPk),
                     testDeviceDto(radioID = otherRadio, publicKey = otherRadioPk),
                 ),
-                remoteNodeSessions = listOf(
+                remoteAdminTargets = listOf(
                     testSession(id = otherId, radioID = otherRadio, publicKey = key),
                     testSession(id = mineId, radioID = TEST_RADIO_ID, publicKey = key),
                 ),
             )
             val activeRadioId = runtime.connectLink(TestMeshLink(publicKey = radioPk))
-            val store = runtime.remoteNodeStore { activeRadioId }
+            val store = runtime.remoteAdminTargetStore
             val remote = RemoteNodeService(
                 store = store,
                 passwordStore = passwordStore,
@@ -620,9 +622,9 @@ class ContactCleanupCoordinatorTest {
             radioID = activeRadioId
             remoteCleanup.removeSession(key)
 
-            assertNull(store.fetchSessionById(mineId))
-            assertEquals(otherId, store.fetchSessionById(otherId)?.id)
-            assertEquals(otherRadio, store.fetchSessionById(otherId)?.radioID)
+            assertNull(store.fetchTargetById(mineId))
+            assertEquals(otherId, store.fetchTargetById(otherId)?.id)
+            assertEquals(otherRadio, store.fetchTargetById(otherId)?.radioID)
         }
     }
 
@@ -646,12 +648,12 @@ class ContactCleanupCoordinatorTest {
         ).use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = TEST_RADIO_ID, publicKey = radioPk)),
-                remoteNodeSessions = listOf(
+                remoteAdminTargets = listOf(
                     testSession(id = sessionId, radioID = TEST_RADIO_ID, publicKey = roomKey),
                 ),
             )
             val activeRadioId = runtime.connectLink(TestMeshLink(publicKey = radioPk))
-            val store = runtime.remoteNodeStore { activeRadioId }
+            val store = runtime.remoteAdminTargetStore
             val remote = RemoteNodeService(
                 store = store,
                 passwordStore = passwordStore,
@@ -679,7 +681,7 @@ class ContactCleanupCoordinatorTest {
                 poster.removedShortcuts.flatten(),
             )
             assertEquals(listOf(0), poster.badges)
-            assertNull(store.fetchSessionById(sessionId))
+            assertNull(store.fetchTargetById(sessionId))
         }
     }
 }

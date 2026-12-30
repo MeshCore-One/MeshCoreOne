@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import one.meshcore.app.AppSessionCoordinator
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.connection.ActiveSessionProvider
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.contact.ContactService
@@ -127,17 +127,17 @@ class RepeaterSurfaceViewModel(
 
     fun isDemoHistoryEnabled(): Boolean = demoModeEnabled()
 
-    internal fun selectedTab(session: RemoteNodeSessionDto): AdminManagementTab {
-        val raw = savedStateHandle.get<String>(tabKey(session))
+    internal fun selectedTab(target: RemoteAdminTargetDto): AdminManagementTab {
+        val raw = savedStateHandle.get<String>(tabKey(target))
         return AdminManagementTab.entries.firstOrNull { it.name == raw } ?: AdminManagementTab.SETTINGS
     }
 
-    internal fun selectTab(session: RemoteNodeSessionDto, tab: AdminManagementTab) {
-        savedStateHandle[tabKey(session)] = tab.name
+    internal fun selectTab(target: RemoteAdminTargetDto, tab: AdminManagementTab) {
+        savedStateHandle[tabKey(target)] = tab.name
     }
 
-    private fun tabKey(session: RemoteNodeSessionDto): String =
-        "$KEY_TAB_PREFIX${session.radioID.value}:${session.id.value}"
+    private fun tabKey(target: RemoteAdminTargetDto): String =
+        "$KEY_TAB_PREFIX${target.radioID.value}:${target.id.value}"
 
     @AssistedFactory
     @ViewModelAssistedFactoryKey(RepeaterSurfaceViewModel::class)

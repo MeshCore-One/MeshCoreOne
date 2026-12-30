@@ -546,19 +546,28 @@ public final class ServiceContainer {
     case .inboundMessageCommitted, .roomMessageCommitted, .syncActivityEnded, .syncCompleted:
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .remoteSessionUpdated(rawSessionID, isConnected, _):
-      targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: isConnected)
+    case let .roomMembershipUpdated(rawRoomMembershipID, isConnected, _):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: isConnected)
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .remoteSessionRemoved(rawSessionID):
-      targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: false)
+    case let .remoteAdminTargetUpdated(rawTargetID, isConnected, _):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawTargetID, isConnected: isConnected)
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .roomMessageStatusUpdated(_, rawMessageID, status):
+    case let .roomMembershipRemoved(rawRoomMembershipID):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: false)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .remoteAdminTargetRemoved(rawTargetID):
+      targets.remoteNodeService.publishSessionState(rawSessionID: rawTargetID, isConnected: false)
+      await targets.syncCoordinator.handlePushEvent(event)
+
+    case let .roomMessageStatusUpdated(rawRoomMembershipID, rawMessageID, status):
+      _ = rawRoomMembershipID
       targets.roomServerService.publishMessageStatus(rawMessageID: rawMessageID, status: status)
 
-    case let .roomConnectionRecovered(rawSessionID):
-      targets.roomServerService.publishConnectionRecovered(rawSessionID: rawSessionID)
+    case let .roomConnectionRecovered(rawRoomMembershipID):
+      targets.roomServerService.publishConnectionRecovered(rawSessionID: rawRoomMembershipID)
 
     case let .contactsDeleted(_, _, clearStorageFull):
       if clearStorageFull {

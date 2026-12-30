@@ -5,7 +5,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
@@ -269,13 +269,12 @@ class LaunchRouteTest {
         unreadCount = 0,
     )
 
-    private fun sampleSession(radioId: Uuid, name: String, isConnected: Boolean, keyByte: Int): RemoteNodeSessionDto =
-        RemoteNodeSessionDto(
+    private fun sampleSession(radioId: Uuid, name: String, isConnected: Boolean, keyByte: Int): RoomMembershipDto =
+        RoomMembershipDto(
             id = Uuid.random(),
             radioID = radioId,
             publicKey = ByteArray(32) { keyByte.toByte() },
             name = name,
-            role = RemoteNodeRole.ROOM_SERVER,
             latitude = 0.0,
             longitude = 0.0,
             isConnected = isConnected,

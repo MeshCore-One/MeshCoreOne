@@ -16,6 +16,7 @@ use mc1_codecs::media::{
 };
 use mc1_codecs::meshseq::FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE;
 use mc1_codecs::{MonotonicMillis, channel_datagram_dedup_key};
+use mc1_store::FloodScope;
 use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, ChannelDto, MessageDto, MessagePayloadKind, MessageStatus,
     ReactionStatus,
@@ -23,7 +24,6 @@ use mc1_store::backup::dto::{
 use mc1_store::channel_slots::canonical_channel_secret;
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
-use mc1_store::store::ChannelFloodScope;
 use meshcore::{Command, ErrorCode, FloodScopeKey, derive_scope_key};
 use tracing::Level;
 
@@ -116,14 +116,11 @@ fn resolve_channel_flood_scope(channel: &ChannelDto, fw: u8) -> Option<FloodScop
     if fw < FLOOD_SCOPE_MIN_FIRMWARE_VERSION {
         return None;
     }
-    match ChannelFloodScope::recompose(
-        &channel.flood_scope_mode_raw_value,
-        channel.region_scope.as_deref(),
-    ) {
-        ChannelFloodScope::AllRegions if fw >= UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION => {
+    match &channel.flood_scope {
+        FloodScope::Unscoped if fw >= UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION => {
             Some(FloodScopeKey::Unscoped)
         }
-        ChannelFloodScope::Region(region) => derive_scope_key(&region).map(FloodScopeKey::Key),
+        FloodScope::Named(region) => derive_scope_key(region).map(FloodScopeKey::Key),
         _ => None,
     }
 }

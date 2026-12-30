@@ -13,7 +13,7 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.room.RoomNotificationSink
 import one.meshcore.room.roomMessage
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -425,7 +425,7 @@ class RoomConversationViewModelTest {
         vm.dispose()
     }
 
-    private fun fakeSession() = testRoomSessionDto(
+    private fun fakeSession() = testRoomMembershipDto(
         id = Uuid.normalized("D0000000-0000-0000-0000-000000000001"),
         radioID = Uuid.normalized("D0000000-0000-0000-0000-000000000002"),
         publicKey = ByteArray(32) { 3 },

@@ -2,7 +2,7 @@ package one.meshcore.remotenode
 
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.meshcore.Neighbour
 import one.meshcore.meshcore.NeighboursResponse
 import one.meshcore.meshcore.OwnerInfoResponse
@@ -12,7 +12,7 @@ import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.testing.testContactDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRemoteAdminTargetDto
 import kotlin.time.Duration
 
 fun locationSnapshot(timestamp: Double, lat: Double?, lon: Double?, alt: Double? = null): NodeStatusSnapshotDto =
@@ -37,8 +37,7 @@ fun testSession(
     role: RemoteNodeRole = RemoteNodeRole.REPEATER,
     isConnected: Boolean = false,
     permissionLevel: RoomPermissionLevel = RoomPermissionLevel.GUEST,
-    lastSyncTimestamp: Long = 0,
-): RemoteNodeSessionDto = testRoomSessionDto(
+): RemoteAdminTargetDto = testRemoteAdminTargetDto(
     id = id,
     radioID = radioID,
     publicKey = publicKey,
@@ -46,7 +45,6 @@ fun testSession(
     role = role,
     isConnected = isConnected,
     permissionLevel = permissionLevel,
-    lastSyncTimestamp = lastSyncTimestamp,
 )
 
 @Suppress("LongParameterList")

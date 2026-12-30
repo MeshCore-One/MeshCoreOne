@@ -1,82 +1,95 @@
 package one.meshcore.room
 
-import one.meshcore.backup.RemoteNodeSessionDto
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.chat.ChatSearchQuery
 import one.meshcore.chat.ConversationSearchHit
+import one.meshcore.contact.PrefixMatch
 import one.meshcore.model.Uuid
 
-interface RoomOfflineHistoryStore {
-    suspend fun fetchLatestRoomMessages(radioID: Uuid, sessionID: Uuid, limit: Int): List<RoomMessageDto>
+interface RoomMembershipStore : RoomOfflineHistoryStore {
+    fun observeMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> = emptyFlow()
 
-    suspend fun fetchRoomMessagesOlderThan(
-        radioID: Uuid,
-        sessionID: Uuid,
-        before: RoomMessageDto,
-        limit: Int,
-    ): List<RoomMessageDto>
+    suspend fun fetchMembershipById(roomMembershipID: Uuid): RoomMembershipDto?
 
-    suspend fun markOfflineRoomViewed(sessionID: Uuid) {}
-}
+    suspend fun fetchMemberships(radioID: Uuid): List<RoomMembershipDto>
 
-interface RoomReadStore : RoomOfflineHistoryStore {
-    suspend fun fetchSessionById(sessionID: Uuid): RemoteNodeSessionDto?
+    suspend fun fetchConnectedMemberships(radioID: Uuid): List<RoomMembershipDto>
 
-    suspend fun fetchSessions(radioID: Uuid): List<RemoteNodeSessionDto>
+    suspend fun fetchMembershipByPublicKey(radioID: Uuid, publicKey: ByteArray): RoomMembershipDto?
 
-    suspend fun fetchSessionByPublicKey(radioID: Uuid, publicKey: ByteArray): RemoteNodeSessionDto?
-
-    suspend fun fetchSessionByPrefix(radioID: Uuid, prefix: ByteArray): RemoteNodeSessionDto?
-
-    suspend fun fetchConnectedSessions(radioID: Uuid): List<RemoteNodeSessionDto>
+    suspend fun fetchMembershipByPrefix(radioID: Uuid, prefix: ByteArray): RoomMembershipDto?
 
     suspend fun fetchRoomMessage(id: Uuid): RoomMessageDto?
 
     suspend fun fetchRoomMessages(
         radioID: Uuid,
-        sessionID: Uuid,
+        roomMembershipID: Uuid,
         limit: Int? = null,
         offset: Int? = null,
     ): List<RoomMessageDto>
 
-    suspend fun searchRoomMessages(
+    override suspend fun fetchLatestRoomMessages(
         radioID: Uuid,
-        sessionID: Uuid,
-        query: ChatSearchQuery,
-        limit: Int = 200,
-    ): List<ConversationSearchHit>
+        roomMembershipID: Uuid,
+        limit: Int,
+    ): List<RoomMessageDto>
+
+    override suspend fun fetchRoomMessagesOlderThan(
+        radioID: Uuid,
+        roomMembershipID: Uuid,
+        before: RoomMessageDto,
+        limit: Int,
+    ): List<RoomMessageDto>
 
     suspend fun fetchRoomMessagesOlderThan(
         radioID: Uuid,
-        sessionID: Uuid,
+        roomMembershipID: Uuid,
         beforeTimestamp: Long,
         beforeCreatedAt: Double,
         beforeId: Uuid,
         limit: Int,
     ): List<RoomMessageDto>
 
-    suspend fun resetRoomUnreadCount(sessionID: Uuid)
+    suspend fun searchRoomMessages(
+        radioID: Uuid,
+        roomMembershipID: Uuid,
+        query: ChatSearchQuery,
+        limit: Int = 200,
+    ): List<ConversationSearchHit>
 
-    suspend fun clearRoomConversation(sessionID: Uuid) {}
+    suspend fun resetRoomUnreadCount(roomMembershipID: Uuid)
 
-    suspend fun markFailedSendsSeen(sessionID: Uuid)
+    suspend fun clearRoomConversation(roomMembershipID: Uuid) {}
+
+    suspend fun markFailedSendsSeen(roomMembershipID: Uuid)
+
+    override suspend fun markOfflineRoomViewed(roomMembershipID: Uuid) {
+        resetRoomUnreadCount(roomMembershipID)
+        markFailedSendsSeen(roomMembershipID)
+    }
+
+    suspend fun findContactByPrefix(radioID: Uuid, keyPrefix: ByteArray): PrefixMatch = PrefixMatch.None
+
+    suspend fun findContactNameByKeyPrefix(radioID: Uuid, keyPrefix: ByteArray): String? =
+        (findContactByPrefix(radioID, keyPrefix) as? PrefixMatch.Unique)?.contact?.let { c ->
+            c.nickname?.takeIf(String::isNotBlank) ?: c.name
+        }
+
+    suspend fun contactFloodRouted(radioID: Uuid, publicKey: ByteArray): Boolean? = null
 }
 
-interface RoomStore : RoomMessageStore {
+interface RoomOfflineHistoryStore {
+    suspend fun fetchLatestRoomMessages(radioID: Uuid, roomMembershipID: Uuid, limit: Int): List<RoomMessageDto>
 
-    suspend fun fetchSession(id: Uuid): RemoteNodeSessionDto?
+    suspend fun fetchRoomMessagesOlderThan(
+        radioID: Uuid,
+        roomMembershipID: Uuid,
+        before: RoomMessageDto,
+        limit: Int,
+    ): List<RoomMessageDto>
 
-    suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto?
-
-    suspend fun fetchSessions(radioID: Uuid): List<RemoteNodeSessionDto>
-
-    suspend fun resetRoomUnreadCount(sessionID: Uuid)
-
-    suspend fun clearRoomConversation(sessionID: Uuid) {}
-
-    suspend fun markFailedSendsSeen(sessionID: Uuid) {}
-
-    suspend fun findContactNameByKeyPrefix(keyPrefix: ByteArray): String?
-
-    suspend fun contactFloodRouted(radioID: Uuid, publicKey: ByteArray): Boolean?
+    suspend fun markOfflineRoomViewed(roomMembershipID: Uuid) {}
 }

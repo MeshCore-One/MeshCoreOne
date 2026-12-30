@@ -4,19 +4,47 @@ import SwiftUI
 // MARK: - Status Header
 
 struct NodeStatusHeaderSection: View {
-  let session: RemoteNodeSessionDTO
+  let publicKey: Data
+  let role: RemoteNodeRole
+  let name: String
+  let permissionLevel: RoomPermissionLevel
+
+  init(publicKey: Data, role: RemoteNodeRole, name: String, permissionLevel: RoomPermissionLevel) {
+    self.publicKey = publicKey
+    self.role = role
+    self.name = name
+    self.permissionLevel = permissionLevel
+  }
+
+  init(session: RoomMembershipDTO) {
+    self.init(
+      publicKey: session.publicKey,
+      role: .roomServer,
+      name: session.name,
+      permissionLevel: session.permissionLevel
+    )
+  }
+
+  init(session: RemoteAdminTargetDTO) {
+    self.init(
+      publicKey: session.publicKey,
+      role: session.role,
+      name: session.name,
+      permissionLevel: session.permissionLevel
+    )
+  }
 
   var body: some View {
     Section {
       HStack {
         Spacer()
         VStack(spacing: 8) {
-          NodeAvatar(publicKey: session.publicKey, role: session.role, size: 60)
+          NodeAvatar(publicKey: publicKey, role: role, size: 60)
 
-          Text(session.name)
+          Text(name)
             .font(.headline)
 
-          if session.permissionLevel == .guest {
+          if permissionLevel == .guest {
             Text(L10n.RemoteNodes.RemoteNodes.Status.guestMode)
               .font(.subheadline)
               .foregroundStyle(.secondary)
@@ -229,7 +257,7 @@ func telemetryLabel(for dataPoint: LPPDataPoint, at index: Int, in points: [LPPD
 struct NodeBatteryCurveDisclosureSection: View {
   @Environment(\.appTheme) private var theme
   @Bindable var helper: NodeStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let publicKey: Data
   let connectionState: DeviceConnectionState
   let connectedDeviceID: UUID?
 
@@ -257,7 +285,7 @@ struct NodeBatteryCurveDisclosureSection: View {
       .onChange(of: helper.isBatteryCurveExpanded) { _, isExpanded in
         if isExpanded, let deviceID = connectedDeviceID {
           Task {
-            await helper.loadOCVSettings(publicKey: session.publicKey, radioID: deviceID)
+            await helper.loadOCVSettings(publicKey: publicKey, radioID: deviceID)
           }
         }
       }

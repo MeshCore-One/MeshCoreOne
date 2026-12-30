@@ -15,7 +15,7 @@ import kotlin.time.Duration
 internal val DEFAULT_CLI_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI
 
 class NodeCliCoordinator(
-    internal val store: RemoteNodeStore,
+    internal val store: RemoteAdminTargetStore,
     val engine: RustRuntimeHost,
     internal val auditLogger: CommandAuditLogger = CommandAuditLogger(),
     internal val logger: PersistentLogger? = null,
@@ -45,7 +45,10 @@ private suspend fun NodeCliCoordinator.performCLICommand(
     acceptsAnyResponse: Boolean,
 ): String = host.execRemoteOp { rt, c ->
     rt.sendRemoteCli(
-        target = FfiCliTarget.Session(sessionId = sessionID.toFfiBytes(), acceptsAnyResponse = acceptsAnyResponse),
+        target = FfiCliTarget.RemoteAdminTarget(
+            targetId = sessionID.toFfiBytes(),
+            acceptsAnyResponse = acceptsAnyResponse,
+        ),
         command = command,
         timeoutMs = timeout.inWholeMilliseconds.coerceAtLeast(1L).toULong(),
         clock = c,

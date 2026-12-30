@@ -4,6 +4,7 @@ use crate::link_dispatch::{CommandTag, RemoteCliStep};
 use crate::link_types::{MeshRequestPriority, SessionError};
 use crate::radio_cli::is_secret_cli_command;
 use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
+use crate::remote_ops::LookupFailure;
 use crate::remote_parsers::{
     classify_no_reply_command, is_admin_password_change_command, is_password_change_successful,
     is_remote_region_load_command, rewrite_remote_cli_command, strip_leading_cli_spaces,
@@ -51,11 +52,32 @@ pub(crate) struct PeerCliQueue {
     pub(crate) queued: VecDeque<QueuedCliOp>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CliTargetKind {
+    RemoteAdmin,
+    RoomMembership,
+    ChatContact,
+}
+
+impl CliTargetKind {
+    const fn is_chat_contact(self) -> bool {
+        matches!(self, Self::ChatContact)
+    }
+
+    const fn secret_scope(self) -> Option<SecretScope> {
+        match self {
+            Self::RemoteAdmin => Some(SecretScope::RemoteAdmin),
+            Self::RoomMembership => Some(SecretScope::RoomMember),
+            Self::ChatContact => None,
+        }
+    }
+}
+
 pub(crate) struct QueuedCliOp {
     pub(crate) op_id: RemoteOpId,
     pub(crate) radio_id: RadioId,
     pub(crate) public_key: PublicKey,
-    pub(crate) is_chat_contact: bool,
+    pub(crate) target_kind: CliTargetKind,
     pub(crate) command: SecretString,
     pub(crate) raw_command: SecretString,
     pub(crate) is_secret: bool,
@@ -183,25 +205,48 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (radio_id, target) = match self.require_active_remote_admin_target(target_id) {
-            Ok(p) => p,
-            Err(e) => {
-                return e.handle(|err| {
-                    let _ = emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
-                });
-            }
-        };
+        let (radio_id, target_kind, public_key_bytes, permission_level, is_sensor) =
+            match self.require_active_remote_admin_target(target_id) {
+                Ok((rid, target)) => (
+                    rid,
+                    CliTargetKind::RemoteAdmin,
+                    target.public_key,
+                    target.permission_level,
+                    target.role == REMOTE_NODE_ROLE_SENSOR,
+                ),
+                Err(LookupFailure::Op(OpError::SessionNotFound)) => {
+                    match self.require_active_room_membership(target_id) {
+                        Ok((rid, membership)) => (
+                            rid,
+                            CliTargetKind::RoomMembership,
+                            membership.public_key,
+                            membership.permission_level,
+                            false,
+                        ),
+                        Err(e) => {
+                            return e.handle(|err| {
+                                let _ = emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    return e.handle(|err| {
+                        let _ = emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
+                    });
+                }
+            };
         let Some(public_key) = self.admit_cli_op(
             op_id,
             radio_id,
-            &target.public_key,
+            &public_key_bytes,
             OpError::SessionNotFound,
             fx,
         )?
         else {
             return Ok(());
         };
-        if target.permission_level != ROOM_PERMISSION_ADMIN {
+        if permission_level != ROOM_PERMISSION_ADMIN {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::PermissionDenied));
         }
         let rewritten = SecretString::from(rewrite_remote_cli_command(
@@ -211,9 +256,7 @@ impl AppEngine {
         if is_remote_region_load_command(raw_command.as_str()) {
             return emit_cli_done(fx, op_id, public_key, Err(OpError::InvalidInput));
         }
-        if target.role == REMOTE_NODE_ROLE_SENSOR
-            && let Err(err) = validate_sensor_command(raw_command.as_str())
-        {
+        if is_sensor && let Err(err) = validate_sensor_command(raw_command.as_str()) {
             return emit_cli_done(fx, op_id, public_key, Err(err));
         }
         let is_no_reply = classify_no_reply_command(rewritten.as_str()).is_some();
@@ -222,7 +265,7 @@ impl AppEngine {
             op_id,
             radio_id,
             public_key,
-            is_chat_contact: false,
+            target_kind,
             command: rewritten,
             raw_command,
             is_secret,
@@ -274,7 +317,7 @@ impl AppEngine {
             op_id,
             radio_id,
             public_key,
-            is_chat_contact: true,
+            target_kind: CliTargetKind::ChatContact,
             command,
             raw_command,
             is_secret,
@@ -341,7 +384,7 @@ impl AppEngine {
             destination_prefix: prefix6,
             text: meshcore::Secret::new(wire_command),
             timestamp_secs: cx.clock.unix.0,
-            text_type: if op.is_chat_contact {
+            text_type: if op.target_kind.is_chat_contact() {
                 TextType::CliCommand
             } else {
                 TextType::CliData
@@ -354,7 +397,7 @@ impl AppEngine {
         };
         match self.enqueue_command_into(tag, cmd, cx.clock, cx.sq) {
             Ok(handle) => {
-                if !op.is_chat_contact {
+                if !op.target_kind.is_chat_contact() {
                     let ts = self.effective_room_wire_now(cx.clock).saturating_add(1);
                     self.advance_room_wire_ts(op.public_key, ts);
                 }
@@ -400,7 +443,7 @@ impl AppEngine {
                         return self.fail_cli(&ex.op, OpError::from_session_error(err), cx);
                     }
                 };
-                if !ex.op.is_chat_contact {
+                if !ex.op.target_kind.is_chat_contact() {
                     let ts = self.effective_room_wire_now(cx.clock);
                     self.advance_room_wire_ts(ex.op.public_key, ts);
                 }
@@ -497,7 +540,7 @@ impl AppEngine {
             }
             return self.start_owned_cli_op(ex.op, attempted_flood_recovery, true, cx);
         }
-        if !ex.op.is_chat_contact
+        if !ex.op.target_kind.is_chat_contact()
             && is_admin_password_change_command(ex.op.raw_command.as_str())
             && is_password_change_successful(&response_body)
         {
@@ -513,11 +556,11 @@ impl AppEngine {
         allow_flood: bool,
         cx: &mut Cx,
     ) -> AppRes {
-        if !ex.op.is_chat_contact && allow_flood && self.remote_flood_fallback_enabled {
-            let password = match self
-                .secret_store
-                .load_secret(SecretScope::RemoteAdmin, ex.op.public_key)
-            {
+        if let Some(scope) = ex.op.target_kind.secret_scope()
+            && allow_flood
+            && self.remote_flood_fallback_enabled
+        {
+            let password = match self.secret_store.load_secret(scope, ex.op.public_key) {
                 Ok(Some(secret)) => secret.as_str().to_owned(),
                 Ok(None) => return self.fail_cli(&ex.op, OpError::Timeout, cx),
                 Err(err) => return self.fail_cli(&ex.op, OpError::from(err), cx),
@@ -614,7 +657,7 @@ impl AppEngine {
         };
         match out {
             Ok(CommandOutput::Login(Some(info))) => {
-                if !ex.op.is_chat_contact {
+                if !ex.op.target_kind.is_chat_contact() {
                     let ts = self.effective_room_wire_now(cx.clock);
                     self.advance_room_wire_ts(ex.op.public_key, ts);
                 }
@@ -635,7 +678,7 @@ impl AppEngine {
             Ok(CommandOutput::Login(None)) => self.fail_cli(&ex.op, OpError::PermissionDenied, cx),
             Ok(_) => self.fail_cli(&ex.op, OpError::InvalidResponse, cx),
             Err(err) => {
-                if !ex.op.is_chat_contact && matches!(err, SessionError::Timeout) {
+                if !ex.op.target_kind.is_chat_contact() && matches!(err, SessionError::Timeout) {
                     let ts = self.effective_room_wire_now(cx.clock);
                     self.advance_room_wire_ts(ex.op.public_key, ts);
                 }

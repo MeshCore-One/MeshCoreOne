@@ -270,7 +270,9 @@ data class ActiveConversationSnapshot(
     val contactID: Uuid? = null,
     val channel: ActiveChannel? = null,
     val roomSessionID: Uuid? = null,
-)
+) {
+    val roomMembershipID: Uuid? get() = roomSessionID
+}
 
 @Inject
 @SingleIn(AppScope::class)
@@ -286,6 +288,8 @@ class ActiveConversationState : ActiveConversation {
     override suspend fun activeContactID(): Uuid? = mutex.withLock { contactID }
 
     override suspend fun activeChannel(): ActiveChannel? = mutex.withLock { channel }
+
+    override suspend fun activeRoomMembershipID(): Uuid? = activeRoomSessionID()
 
     suspend fun activeRoomSessionID(): Uuid? = mutex.withLock { roomSessionID }
 

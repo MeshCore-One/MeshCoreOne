@@ -48,7 +48,8 @@ import one.meshcore.onboarding.OnboardingStateStore
 import one.meshcore.prefs.DataStorePreferencesStore
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.NodeSnapshotStore
-import one.meshcore.room.RoomReadStore
+import one.meshcore.remotenode.RemoteAdminTargetStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.rust.RustIdentityKeyGenerator
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.stores.RustBlockedChannelSenderStore
@@ -60,7 +61,8 @@ import one.meshcore.rust.stores.RustDiscoveredNodeStore
 import one.meshcore.rust.stores.RustLinkPreviewStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustReactionStore
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRemoteAdminTargetStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.rust.stores.RustRxLogStore
 import one.meshcore.rust.stores.RustSavedTracePathStore
 import one.meshcore.rust.stores.RustTextRulesRepository
@@ -272,11 +274,19 @@ interface JvmAppBindings {
 
     @Provides
     @SingleIn(AppScope::class)
-    fun provideRoomReadStore(rustHostProvider: RustRuntimeHostProvider): RustRoomReadStore =
-        RustRoomReadStore(rustHostProvider)
+    fun provideRoomMembershipStore(rustHostProvider: RustRuntimeHostProvider): RustRoomMembershipStore =
+        RustRoomMembershipStore(rustHostProvider)
 
     @Binds
-    fun bindRoomReadStore(store: RustRoomReadStore): RoomReadStore
+    fun bindRoomMembershipStore(store: RustRoomMembershipStore): RoomMembershipStore
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideRemoteAdminTargetStore(rustHostProvider: RustRuntimeHostProvider): RustRemoteAdminTargetStore =
+        RustRemoteAdminTargetStore(rustHostProvider)
+
+    @Binds
+    fun bindRemoteAdminTargetStore(store: RustRemoteAdminTargetStore): RemoteAdminTargetStore
 
     @Provides
     @SingleIn(AppScope::class)

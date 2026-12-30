@@ -147,10 +147,10 @@ pub fn seed_unredacted_snapshot(store: &SqliteStore, snapshot: &Value, staging_d
                     INSERT INTO main.channels (
                         id, radio_id, name, secret, canonical_secret, kind,
                         is_enabled, last_message_date, unread_count, unread_mention_count,
-                        notification_level, is_pinned, region_scope, flood_scope_mode_raw_value
+                        notification_level, is_pinned, flood_scope
                     ) SELECT id, radio_id, name, secret, canonical_secret, kind, is_enabled,
                              last_message_date, unread_count, unread_mention_count, notification_level,
-                             is_pinned, region_scope, flood_scope_mode_raw_value
+                             is_pinned, flood_scope
                       FROM seed_src.channels;
                     INSERT INTO main.room_memberships (
                         id, radio_id, public_key, name,

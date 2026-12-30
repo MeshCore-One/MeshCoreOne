@@ -22,6 +22,7 @@ import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.LPPSensorType
 import one.meshcore.remotenode.NodePasswordLoadOutcome
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.testOwnerInfoResponse
@@ -534,7 +535,7 @@ class RustWatchlistCoordinatorTest {
                             timestamp = 400.0,
                             nodePublicKey = compKey,
                             telemetryEntries = listOf(
-                                TelemetrySnapshotEntry(channel = 1, type = "Voltage", value = 3.88),
+                                TelemetrySnapshotEntry(channel = 1, sensorType = LPPSensorType.VOLTAGE, value = 3.88),
                             ),
                         ),
                     )

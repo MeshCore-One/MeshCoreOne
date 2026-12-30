@@ -6,7 +6,7 @@ struct RepeaterStatusView: View {
   @Environment(\.appState) private var appState
   @Environment(\.dismiss) private var dismiss
 
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   @State private var viewModel = RepeaterStatusViewModel()
   @State private var contacts: [ContactDTO] = []
   @State private var discoveredNodes: [DiscoveredNodeDTO] = []
@@ -118,7 +118,7 @@ struct RepeaterStatusView: View {
 
 #Preview {
   RepeaterStatusView(
-    session: RemoteNodeSessionDTO(
+    session: RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Repeater",

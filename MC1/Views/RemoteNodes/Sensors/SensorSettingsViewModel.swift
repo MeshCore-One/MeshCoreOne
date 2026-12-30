@@ -9,13 +9,13 @@ final class SensorSettingsViewModel {
   private(set) var isMutating = false
   private(set) var hasLoaded = false
   private(set) var requiresReload = false
-  private(set) var currentSession: RemoteNodeSessionDTO?
+  private(set) var currentSession: RemoteAdminTargetDTO?
   private(set) var statusMessage: String?
   var errorMessage: String?
 
   private var drafts: [String: String] = [:]
   private var draftRevisions: [String: UInt] = [:]
-  private var session: RemoteNodeSessionDTO?
+  private var session: RemoteAdminTargetDTO?
   private var boundServiceID: ObjectIdentifier?
   private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
   private var dataStoreProvider: @MainActor () -> PersistenceStore? = { nil }
@@ -63,7 +63,7 @@ final class SensorSettingsViewModel {
   }
 
   func configure(
-    session: RemoteNodeSessionDTO,
+    session: RemoteAdminTargetDTO,
     remoteNodeService: @escaping @MainActor () -> RemoteNodeService?,
     dataStore: @escaping @MainActor () -> PersistenceStore?,
     connectionState: @escaping @MainActor () -> DeviceConnectionState
@@ -95,7 +95,7 @@ final class SensorSettingsViewModel {
 
   private func refreshSession(service: RemoteNodeService, ticket: Epoch.Ticket) async {
     guard let session, let dataStore else { return }
-    let updated = try? await dataStore.fetchRemoteNodeSession(id: session.id)
+    let updated = try? await dataStore.fetchRemoteAdminTarget(id: session.id)
     guard ticket.isCurrent(in: epoch), !Task.isCancelled, remoteNodeService === service else { return }
     guard let updated, updated.isSensor, updated.radioID == session.radioID,
           updated.publicKey == session.publicKey else {

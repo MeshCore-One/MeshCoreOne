@@ -15,7 +15,9 @@ use mc1_store::backup::dto::{
     ReactionDto, RemoteAdminTargetDto, RoomMembershipDto, RoomMessageDto, SavedTracePathDto,
     SnapshotSampleKind,
 };
-use mc1_store::store::contacts::{ContactAvatarRow, PrefixMatch};
+use mc1_store::store::contacts::{
+    ContactAvatarRow, MeshNodeDirectory, MeshNodeEntry, MeshNodePrefixMatch, PrefixMatch,
+};
 use mc1_store::store::diagnostics::NodeStatusSnapshotHistory;
 use mc1_store::store::message_search::{ConversationSearchHit, GlobalMessageSearchHit};
 use mc1_store::store::message_window::{
@@ -420,6 +422,26 @@ impl Mc1Runtime {
         self.with_store(|s| {
             Ok(s.fetch_contact_without_avatar_by_prefix(radio_id.0, &public_key_prefix)?)
         })
+    }
+    pub fn fetch_mesh_node_directory(
+        &self,
+        radio_id: RadioId,
+    ) -> Result<MeshNodeDirectory, FfiError> {
+        self.with_store(|s| Ok(s.fetch_mesh_node_directory(radio_id.0)?))
+    }
+    pub fn fetch_mesh_node_by_public_key(
+        &self,
+        radio_id: RadioId,
+        public_key: Vec<u8>,
+    ) -> Result<Option<MeshNodeEntry>, FfiError> {
+        self.with_store(|s| Ok(s.fetch_mesh_node_by_public_key(radio_id.0, &public_key)?))
+    }
+    pub fn fetch_mesh_node_by_prefix(
+        &self,
+        radio_id: RadioId,
+        public_key_prefix: Vec<u8>,
+    ) -> Result<MeshNodePrefixMatch, FfiError> {
+        self.with_store(|s| Ok(s.fetch_mesh_node_by_prefix(radio_id.0, &public_key_prefix)?))
     }
     pub fn fetch_contact_ids(&self, radio_id: RadioId) -> Result<Vec<UuidBytes>, FfiError> {
         self.with_store(|s| Ok(s.fetch_contact_ids(radio_id.0)?))

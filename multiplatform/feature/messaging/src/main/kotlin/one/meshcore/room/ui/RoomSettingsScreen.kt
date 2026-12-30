@@ -18,7 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.contact.ContactService
@@ -151,7 +151,7 @@ internal fun RoomDetailInfoOverlays(
     onDismissInfo: () -> Unit,
     onOpenStatus: (String) -> Unit,
     onOpenSettings: (String) -> Unit,
-    currentSession: () -> RemoteNodeSessionDto,
+    currentSession: () -> RoomMembershipDto,
     conversationListStore: () -> ConversationListStore?,
     onConversationsChanged: suspend () -> Unit,
     updateBadge: suspend () -> Unit,
@@ -186,7 +186,7 @@ internal fun RoomDetailInfoOverlays(
 
 @Composable
 fun RoomInfoOverlayHost(
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     onDismiss: () -> Unit,
     onOpenStatus: (String) -> Unit,
     onOpenSettings: (String) -> Unit,
@@ -224,7 +224,7 @@ fun RoomInfoOverlayHost(
 
 @Composable
 private fun RoomInfoSheetBody(
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     onOpenStatus: (String) -> Unit,
     onOpenSettings: (String) -> Unit,
     conversationListStore: () -> ConversationListStore?,
@@ -277,7 +277,7 @@ private fun RoomInfoSheetBody(
 internal suspend fun resolveRoomContact(
     radioId: () -> Uuid?,
     contactStore: () -> ContactStore?,
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
 ): ContactDto? {
     val radio = radioId() ?: return null
     return loadRoomAuthContact(

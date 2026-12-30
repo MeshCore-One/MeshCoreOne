@@ -78,19 +78,36 @@ public enum RoomMessageStatus: Sendable, Codable, Equatable, Hashable {
   }
 }
 
+// MARK: - Author
+
+public enum RoomPostAuthor: Sendable, Equatable, Hashable {
+  case selfLocal
+  case remote(prefix: Data?)
+
+  public var isFromSelf: Bool {
+    self == .selfLocal
+  }
+
+  public var keyPrefix: Data? {
+    switch self {
+    case .selfLocal: nil
+    case let .remote(prefix): prefix
+    }
+  }
+}
+
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of RoomMessage for cross-actor transfers
 public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let id: UUID
   public let admittedSeq: Int64
-  public var sessionID: UUID
-  public let authorKeyPrefix: Data
+  public var roomMembershipID: UUID
+  public let author: RoomPostAuthor
   public let authorName: String?
   public let text: String
   public let timestamp: UInt32
   public let createdAt: Date
-  public let isFromSelf: Bool
   public let deduplicationKey: String
   public let status: RoomMessageStatus
   public let ackCode: UInt32?
@@ -100,16 +117,23 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let failureSeen: Bool
   public let hasInlineMedia: Bool
 
+  public var authorKeyPrefix: Data {
+    author.keyPrefix ?? Data()
+  }
+
+  public var isFromSelf: Bool {
+    author.isFromSelf
+  }
+
   public init(
     id: UUID = UUID(),
     admittedSeq: Int64 = 0,
-    sessionID: UUID,
-    authorKeyPrefix: Data,
+    roomMembershipID: UUID,
+    author: RoomPostAuthor,
     authorName: String? = nil,
     text: String,
     timestamp: UInt32,
     createdAt: Date = Date(),
-    isFromSelf: Bool = false,
     status: RoomMessageStatus? = nil,
     ackCode: UInt32? = nil,
     roundTripTime: UInt32? = nil,
@@ -120,14 +144,13 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   ) {
     self.id = id
     self.admittedSeq = admittedSeq
-    self.sessionID = sessionID
-    self.authorKeyPrefix = authorKeyPrefix
+    self.roomMembershipID = roomMembershipID
+    self.author = author
     self.authorName = authorName
     self.text = text
     self.timestamp = timestamp
     self.createdAt = createdAt
-    self.isFromSelf = isFromSelf
-    self.status = status ?? (isFromSelf ? .outgoing(.pending) : .received)
+    self.status = status ?? (author.isFromSelf ? .outgoing(.pending) : .received)
     self.ackCode = ackCode
     self.roundTripTime = roundTripTime
     self.retryAttempt = retryAttempt
@@ -138,7 +161,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     )
     deduplicationKey = RoomMessageDTO.generateDeduplicationKey(
       timestamp: timestamp,
-      authorKeyPrefix: authorKeyPrefix,
+      authorKeyPrefix: author.keyPrefix ?? Data(),
       text: text
     )
   }
@@ -146,13 +169,12 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   init(
     id: UUID,
     admittedSeq: Int64,
-    sessionID: UUID,
-    authorKeyPrefix: Data,
+    roomMembershipID: UUID,
+    author: RoomPostAuthor,
     authorName: String?,
     text: String,
     timestamp: UInt32,
     createdAt: Date,
-    isFromSelf: Bool,
     deduplicationKey: String,
     status: RoomMessageStatus,
     ackCode: UInt32?,
@@ -164,13 +186,12 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   ) {
     self.id = id
     self.admittedSeq = admittedSeq
-    self.sessionID = sessionID
-    self.authorKeyPrefix = authorKeyPrefix
+    self.roomMembershipID = roomMembershipID
+    self.author = author
     self.authorName = authorName
     self.text = text
     self.timestamp = timestamp
     self.createdAt = createdAt
-    self.isFromSelf = isFromSelf
     self.deduplicationKey = deduplicationKey
     self.status = status
     self.ackCode = ackCode
@@ -182,7 +203,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   }
 
   public var authorDisplayName: String {
-    authorName ?? authorKeyPrefix.map { String(format: "%02X", $0) }.joined()
+    authorName ?? author.keyPrefix?.map { String(format: "%02X", $0) }.joined() ?? ""
   }
 
   public var date: Date {

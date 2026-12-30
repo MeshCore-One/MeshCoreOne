@@ -110,8 +110,8 @@ struct CLISessionSelectionTests {
     )
     defer {
       Task {
-        try? await services.remoteNodeService.deletePassword(forContact: alpha)
-        try? await services.remoteNodeService.deletePassword(forContact: bravo)
+        try? await services.remoteNodeService.deletePassword(forContact: alpha, scope: .remoteAdmin)
+        try? await services.remoteNodeService.deletePassword(forContact: bravo, scope: .remoteAdmin)
       }
     }
 

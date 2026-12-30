@@ -249,7 +249,7 @@ fn export_redacts_backfills_orders_keys_and_roundtrips() {
                 params![&id_b(12)[..], &rid[..], &[13u8; 32][..]],
             )?;
             tx.execute("INSERT INTO room_messages (admitted_seq, id, room_membership_id, author_kind, author_key_prefix, text, timestamp, created_at, deduplication_key, status) VALUES (3,?1,?2,'remote',X'01020304','valid',500,5.0,'rk-1','received'), (4,?3,?4,'remote',X'01020304','orphan',501,6.0,'rk-2','received')", params![&id_b(14)[..], &id_b(12)[..], &id_b(15)[..], &id_b(99)[..]])?;
-            tx.execute("INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,'T1',X'0102',1,1.0)", params![&id_b(16)[..], &rid[..]])?;
+            tx.execute("INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date) VALUES (?1,?2,'T1',X'0102',1,0,1.0)", params![&id_b(16)[..], &rid[..]])?;
             tx.execute("INSERT INTO trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data) VALUES (?1,?2,2.0,1,40,?3)", params![&id_b(17)[..], &id_b(16)[..], &b"[1.5,-2.0]"[..]])?;
             tx.execute("INSERT INTO blocked_channel_senders (id, name, radio_id, date_blocked) VALUES (?1,'Spam',?2,3.0)", params![&id_b(18)[..], &rid[..]])?;
             tx.execute("INSERT INTO node_status_snapshots (id, timestamp, node_public_key, self_radio_id) VALUES (?1,4.0,?2,NULL)", params![&id_b(19)[..], &[20u8; 32][..]])?;
@@ -379,10 +379,10 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
                 params![&id_b(41)[..], &rid[..], &[0x41u8; 32][..], &id_b(42)[..], &[0x42u8; 32][..]],
             )?;
             tx.execute(
-                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, region_scope, flood_scope_mode_raw_value)
-                 VALUES (?1,?2,'Public',X'000102030405060708090A0B0C0D0E0F',X'000102030405060708090A0B0C0D0E0F','private',1,0,NULL,'inherit'),
-                        (?3,?2,'AllReg',X'101112131415161718191A1B1C1D1E1F',X'101112131415161718191A1B1C1D1E1F','private',1,0,NULL,'allRegions'),
-                        (?4,?2,'BayOps',X'202122232425262728292A2B2C2D2E2F',X'202122232425262728292A2B2C2D2E2F','private',1,0,'bay','specific')",
+                "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, flood_scope)
+                 VALUES (?1,?2,'Public',X'000102030405060708090A0B0C0D0E0F',X'000102030405060708090A0B0C0D0E0F','private',1,0,'inherit'),
+                        (?3,?2,'AllReg',X'101112131415161718191A1B1C1D1E1F',X'101112131415161718191A1B1C1D1E1F','private',1,0,'unscoped'),
+                        (?4,?2,'BayOps',X'202122232425262728292A2B2C2D2E2F',X'202122232425262728292A2B2C2D2E2F','private',1,0,'named:bay')",
                 params![&id_b(43)[..], &rid[..], &id_b(44)[..], &id_b(45)[..]],
             )?;
             for (offset, rt) in [None, Some(0i64), Some(1), Some(2), Some(3)]
@@ -425,17 +425,16 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
     );
 
     let channels = env["channels"].as_array().unwrap();
-    for (name, expected_mode, expected_region) in [
-        ("Public", "inherit", None),
-        ("AllReg", "allRegions", None),
-        ("BayOps", "specific", Some("bay")),
+    for (name, expected_scope) in [
+        ("Public", serde_json::json!({ "mode": "inherit" })),
+        ("AllReg", serde_json::json!({ "mode": "unscoped" })),
+        (
+            "BayOps",
+            serde_json::json!({ "mode": "named", "name": "bay" }),
+        ),
     ] {
         let ch = channels.iter().find(|c| c["name"] == name).unwrap();
-        assert_eq!(ch["floodScopeModeRawValue"], expected_mode);
-        assert_eq!(
-            ch.get("regionScope").and_then(|v| v.as_str()),
-            expected_region
-        );
+        assert_eq!(ch["floodScope"], expected_scope);
     }
 
     let messages = env["messages"].as_array().unwrap();
@@ -469,19 +468,19 @@ fn export_preserves_route_type_firmware_version_out_path_and_flood_scope_modes()
         .unwrap(),
         (0, None)
     );
-    for (id, expected_mode, expected_region) in [
-        (id_b(43), "inherit", None),
-        (id_b(44), "allRegions", None),
-        (id_b(45), "specific", Some("bay".to_owned())),
+    for (id, expected_scope) in [
+        (id_b(43), "inherit"),
+        (id_b(44), "unscoped"),
+        (id_b(45), "named:bay"),
     ] {
         assert_eq!(
-            sc.query_row::<(String, Option<String>), _, _>(
-                "SELECT flood_scope_mode_raw_value, region_scope FROM channels WHERE id = ?1",
+            sc.query_row::<String, _, _>(
+                "SELECT flood_scope FROM channels WHERE id = ?1",
                 [&id[..]],
-                |r| Ok((r.get(0)?, r.get(1)?))
+                |r| r.get(0)
             )
             .unwrap(),
-            (expected_mode.to_owned(), expected_region)
+            expected_scope
         );
     }
     for (offset, expected_rt) in [None, Some(0i64), Some(1), Some(2), Some(3)]
@@ -689,7 +688,8 @@ fn trace_path_run_end_snr_round_trips_and_decodes_legacy_json() {
             rid,
             "EndSnrPath",
             &[0x11, 0x22],
-            1,
+            mc1_store::TraceHashWidth::OneByte,
+            false,
             100.0,
             Some(&TracePathRunDto {
                 id: run_some_id,
@@ -1010,7 +1010,7 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
             tx.execute(
                 "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled,
                  unread_count, unread_mention_count, notification_level, is_pinned,
-                 flood_scope_mode_raw_value)
+                 flood_scope)
                  VALUES (?1,?2,'Public',?3,?3,'private',1,0,0,2,1,'inherit');",
                 params![&chid[..], &rid[..], &[0x22u8; 16][..]],
             )?;
@@ -1135,4 +1135,199 @@ fn flattened_local_metadata_is_populated_on_reads_and_legacy_text_rules_override
     let imported_room = &import_store.fetch_room_memberships(imported_rid).unwrap()[0];
     assert_eq!(imported_room.name, "Lobby");
     assert_eq!(imported_room.last_sync_timestamp, 0);
+}
+
+#[test]
+fn export_and_commit_v3_roundtrips_trace_paths_flood_scopes_preferences_and_unknown_node_type() {
+    use mc1_store::{
+        ContactNodeType, FloodScope, PresetLocation, PresetLocationSource, TraceHashWidth,
+        TranslationTargetPreference, backup::commit::commit_staged_backup,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("src");
+    let dst_dir = tmp.path().join("dst");
+    let src = SqliteStore::open(StoragePaths::with_single_dir(&src_dir)).unwrap();
+    let rid = id_b(80);
+    let pk = [0x80u8; 32];
+
+    src.with_write_tx(|tx| {
+        seed_radio_tx(tx, &rid, 0x80);
+        tx.execute(
+            "INSERT INTO contacts (id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path,
+             last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, is_blocked, unread_count)
+             VALUES (?1,?2,?3,'UnknownPeer',127,0,255,X'',10,0.0,0.0,20,25,0,0)",
+            params![&id_b(81)[..], &rid[..], &[0x81u8; 32][..]],
+        )?;
+        tx.execute(
+            "INSERT INTO discovered_nodes (id, radio_id, public_key, name, type_raw_value, last_heard,
+             last_advert_timestamp, latitude, longitude, out_path_length, out_path)
+             VALUES (?1,?2,?3,'UnknownDisc',99,15.0,15,0.0,0.0,0,X'')",
+            params![&id_b(82)[..], &rid[..], &[0x82u8; 32][..]],
+        )?;
+        tx.execute(
+            "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, unread_count, flood_scope)
+             VALUES (?1,?2,'InheritCh',?3,?3,'private',1,0,'inherit'),
+                    (?4,?2,'UnscopedCh',?5,?5,'private',1,0,'unscoped'),
+                    (?6,?2,'NamedCh',?7,?7,'private',1,0,'named:Cascadia')",
+            params![
+                &id_b(83)[..],
+                &rid[..],
+                &[0x31u8; 16][..],
+                &id_b(84)[..],
+                &[0x32u8; 16][..],
+                &id_b(85)[..],
+                &[0x33u8; 16][..],
+            ],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let tp_auto = src
+        .create_saved_trace_path_with_id(
+            id_b(86),
+            rid,
+            "AutoReturn2B",
+            &[0x11, 0x22, 0x33, 0x44, 0x11, 0x22],
+            TraceHashWidth::TwoByte,
+            true,
+            100.0,
+            None,
+        )
+        .unwrap();
+    let tp_manual = src
+        .create_saved_trace_path_with_id(
+            id_b(87),
+            rid,
+            "ManualPalindrome4B",
+            &[0x01, 0x02, 0x03, 0x04, 0x01, 0x02, 0x03, 0x04],
+            TraceHashWidth::FourByte,
+            false,
+            200.0,
+            None,
+        )
+        .unwrap();
+
+    let ud_out = BackupUserDefaultsDto {
+        preset_location: Some(PresetLocation {
+            administrative_area_code: Some("US-OR".to_owned()),
+            country_code: "US".to_owned(),
+            county_key: Some("multnomah".to_owned()),
+            source: PresetLocationSource::Manual,
+        }),
+        translation_target_preference: Some(TranslationTargetPreference::Language("de".to_owned())),
+        ..Default::default()
+    };
+
+    let cancel = AtomicBool::new(false);
+    let out = tmp.path().join("v3-roundtrip.mc1backup");
+    export_backup_to_path(&src, &out, &meta(Some(ud_out.clone())), &cancel).unwrap();
+
+    let mut raw_json = Vec::new();
+    flate2::read::DeflateDecoder::new(std::fs::read(&out).unwrap().as_slice())
+        .read_to_end(&mut raw_json)
+        .unwrap();
+    OrderCheck
+        .deserialize(&mut serde_json::Deserializer::from_slice(&raw_json))
+        .expect("v3 export keys must be alphabetically sorted");
+
+    let env: serde_json::Value = serde_json::from_slice(&raw_json).unwrap();
+    let ud_json = env["userDefaults"].as_object().unwrap();
+    assert!(ud_json.contains_key("presetLocation"));
+    assert!(!ud_json.contains_key("regionSelection"));
+    assert!(ud_json.contains_key("translationTargetPreference"));
+    assert!(!ud_json.contains_key("translationTargetLanguage"));
+    assert!(!ud_json.contains_key("useDefaultTranslationApp"));
+
+    let staged = stage_backup(BackupSource::Path(out.clone()), tmp.path(), &cancel).unwrap();
+    assert_eq!(staged.user_defaults.as_ref(), Some(&ud_out));
+
+    let dst = SqliteStore::open(StoragePaths::with_single_dir(&dst_dir)).unwrap();
+    let mut restored_ud = BackupUserDefaultsDto::default();
+    commit_staged_backup(&dst, staged, 1_750_000_000, Some(&mut restored_ud), &cancel).unwrap();
+    assert_eq!(restored_ud.preset_location, ud_out.preset_location);
+    assert_eq!(
+        restored_ud.translation_target_preference,
+        Some(TranslationTargetPreference::Language("de".to_owned()))
+    );
+
+    let dst_rid = dst
+        .fetch_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.public_key == pk)
+        .unwrap()
+        .radio_id;
+    assert_eq!(
+        dst.fetch_contact_by_id(dst_rid, id_b(81))
+            .unwrap()
+            .unwrap()
+            .node_type,
+        ContactNodeType::Unknown(127)
+    );
+    assert_eq!(
+        dst.fetch_discovered_nodes(dst_rid).unwrap()[0].node_type,
+        ContactNodeType::Unknown(99)
+    );
+    assert_eq!(
+        dst.fetch_channel_by_id(id_b(83))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Inherit
+    );
+    assert_eq!(
+        dst.fetch_channel_by_id(id_b(84))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Unscoped
+    );
+    assert_eq!(
+        dst.fetch_channel_by_id(id_b(85))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Named("Cascadia".to_owned())
+    );
+
+    let got_auto = dst.fetch_saved_trace_path(tp_auto.id).unwrap().unwrap();
+    assert_eq!(got_auto.hash_width, TraceHashWidth::TwoByte);
+    assert!(got_auto.is_auto_return);
+    let got_manual = dst.fetch_saved_trace_path(tp_manual.id).unwrap().unwrap();
+    assert_eq!(got_manual.hash_width, TraceHashWidth::FourByte);
+    assert!(!got_manual.is_auto_return);
+
+    let mut local_non_default = BackupUserDefaultsDto {
+        preset_location: Some(PresetLocation {
+            administrative_area_code: None,
+            country_code: "GB".to_owned(),
+            county_key: None,
+            source: PresetLocationSource::Location,
+        }),
+        translation_target_preference: Some(TranslationTargetPreference::SystemOverlay),
+        ..Default::default()
+    };
+    let staged_again = stage_backup(BackupSource::Path(out), tmp.path(), &cancel).unwrap();
+    commit_staged_backup(
+        &dst,
+        staged_again,
+        1_750_000_001,
+        Some(&mut local_non_default),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        local_non_default
+            .preset_location
+            .as_ref()
+            .unwrap()
+            .country_code,
+        "GB"
+    );
+    assert_eq!(
+        local_non_default.translation_target_preference,
+        Some(TranslationTargetPreference::SystemOverlay)
+    );
 }

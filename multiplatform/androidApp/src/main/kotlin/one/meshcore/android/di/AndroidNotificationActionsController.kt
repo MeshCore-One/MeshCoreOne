@@ -76,7 +76,7 @@ import one.meshcore.notification.removeDeliveredForChannel
 import one.meshcore.notification.saveQuickReplyDraft
 import one.meshcore.notification.sendQuickReplyOnRadio
 import one.meshcore.prefs.PreferencesStore
-import one.meshcore.room.RoomReadStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.runLoggedException
 import one.meshcore.rust.RustHostServices
 import one.meshcore.rust.RustRuntimeHostProvider
@@ -106,7 +106,7 @@ class AndroidNotificationActionsController(
     private val preferences: PreferencesStore,
     private val contactStore: ContactStore,
     private val conversationListStore: ConversationListStore,
-    private val roomReadStore: RoomReadStore,
+    private val roomMembershipStore: RoomMembershipStore,
     private val radioTransport: AndroidRadioTransport,
     private val connectionIntentStore: ConnectionIntentStore,
     private val notificationCoordinator: NotificationCoordinator,
@@ -163,7 +163,7 @@ class AndroidNotificationActionsController(
                 }
                 is ConversationTarget.Room -> {
                     notificationPoster.removeDeliveredForRoom(target.sessionID)
-                    val session = roomReadStore.fetchSessionById(target.sessionID)
+                    val session = roomMembershipStore.fetchMembershipById(target.sessionID)
                     withContext(mainDispatcher) {
                         navigationCoordinator.navigateToRoom(
                             sessionId = target.sessionID.value,
@@ -345,9 +345,9 @@ class AndroidNotificationActionsController(
                     markChannelNotificationRead(target.channelID, messageID)
                 }
                 is ConversationTarget.Room -> {
-                    roomReadStore.fetchSessionById(target.sessionID) ?: return@launch
+                    roomMembershipStore.fetchMembershipById(target.sessionID) ?: return@launch
                     runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
-                        roomReadStore.resetRoomUnreadCount(target.sessionID)
+                        roomMembershipStore.resetRoomUnreadCount(target.sessionID)
                     }
                 }
                 null -> return@launch

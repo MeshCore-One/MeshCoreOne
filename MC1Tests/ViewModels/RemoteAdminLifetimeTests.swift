@@ -31,8 +31,8 @@ struct RemoteAdminLifetimeTests {
   @Test
   func `sensor workspaces are scoped to radio and public key`() {
     let registry = RemoteAdminWorkspaces()
-    let first = RemoteNodeSessionDTO(radioID: UUID(), publicKey: Data(repeating: 4, count: 32), name: "Sensor", role: .sensor)
-    let second = RemoteNodeSessionDTO(radioID: UUID(), publicKey: first.publicKey, name: "Sensor", role: .sensor)
+    let first = RemoteAdminTargetDTO(radioID: UUID(), publicKey: Data(repeating: 4, count: 32), name: "Sensor", role: .sensor)
+    let second = RemoteAdminTargetDTO(radioID: UUID(), publicKey: first.publicKey, name: "Sensor", role: .sensor)
     let a = registry.sensor(for: first)
     let same = registry.sensor(for: first)
     let b = registry.sensor(for: second)
@@ -44,8 +44,8 @@ struct RemoteAdminLifetimeTests {
     #expect(registry.sensor(for: first).settings !== a.settings)
   }
 
-  private func session(radioID: UUID = UUID(), publicKey: Data, name: String) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  private func session(radioID: UUID = UUID(), publicKey: Data, name: String) -> RemoteAdminTargetDTO {
+    RemoteAdminTargetDTO(
       radioID: radioID,
       publicKey: publicKey,
       name: name,
@@ -124,7 +124,7 @@ struct RemoteAdminLifetimeTests {
     let node = session(publicKey: Data(repeating: 0x44, count: 32), name: "North")
     let gate = ReplyGate()
     viewModel.helper.configure(
-      session: node,
+      session: .adminTarget(node),
       sendCommand: { _, command, _ in
         if command == "get repeat" {
           return try await gate.wait()
@@ -151,7 +151,7 @@ struct RemoteAdminLifetimeTests {
     let secondGate = ReplyGate()
 
     viewModel.helper.configure(
-      session: node,
+      session: .adminTarget(node),
       sendCommand: { _, command, _ in
         guard command == "get repeat" else { throw CancellationError() }
         let useFirst = await MainActor.run { !firstGate.started }
@@ -181,7 +181,7 @@ struct RemoteAdminLifetimeTests {
     let node = session(publicKey: Data(repeating: 0x55, count: 32), name: "North")
     let gate = ReplyGate()
     helper.configure(
-      session: node,
+      session: .adminTarget(node),
       sendCommand: { _, _, _ in try await gate.wait() },
       sendRawCommand: { _, _, _ in "ok" }
     )
@@ -213,7 +213,7 @@ struct RemoteAdminLifetimeTests {
     let models = store.repeater(for: node)
     let gate = ReplyGate()
     models.settings.helper.configure(
-      session: node,
+      session: .adminTarget(node),
       sendCommand: { _, _, _ in try await gate.wait() },
       sendRawCommand: { _, _, _ in "ok" }
     )
@@ -249,7 +249,7 @@ struct RemoteAdminLifetimeTests {
     }
 
     func withDiscoveryHarness(
-      _ body: (ServiceContainer, TestRadioTransport, RemoteNodeSessionDTO, Data) async throws -> Void
+      _ body: (ServiceContainer, TestRadioTransport, RemoteAdminTargetDTO, Data) async throws -> Void
     ) async throws {
       let suite = "test.remoteadmin.discovery.\(UUID().uuidString)"
       let defaults = try #require(UserDefaults(suiteName: suite))
@@ -458,7 +458,7 @@ struct RemoteAdminLifetimeTests {
         dataStore: { nil },
         deviceHashSize: { nil }
       )
-      status.helper.session = node
+      status.helper.session = .adminTarget(node)
       await status.registerHandlers()
 
       await transport.holdReplies(for: .sendMessage)

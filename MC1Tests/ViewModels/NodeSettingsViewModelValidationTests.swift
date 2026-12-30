@@ -133,14 +133,14 @@ struct NodeSettingsIdentityApplyGuardTests {
   }
 
   private func makeConfiguredViewModel(recorder: CommandRecorder) -> NodeSettingsViewModel {
-    let session = RemoteNodeSessionDTO(
+    let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Node",
       role: .repeater,
       isConnected: true,
       permissionLevel: .admin
-    )
+    ))
     let viewModel = NodeSettingsViewModel()
     viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
     return viewModel
@@ -227,14 +227,14 @@ struct NodeSettingsRadioApplyTests {
   }
 
   private func makeConfiguredViewModel(recorder: CommandRecorder) -> NodeSettingsViewModel {
-    let session = RemoteNodeSessionDTO(
+    let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Node",
       role: .repeater,
       isConnected: true,
       permissionLevel: .admin
-    )
+    ))
     let viewModel = NodeSettingsViewModel()
     viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
     return viewModel
@@ -282,14 +282,14 @@ struct NodeSettingsClockSyncTests {
   }
 
   private func makeConfiguredViewModel(recorder: CommandRecorder) -> NodeSettingsViewModel {
-    let session = RemoteNodeSessionDTO(
+    let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Node",
       role: .repeater,
       isConnected: true,
       permissionLevel: .admin
-    )
+    ))
     let viewModel = NodeSettingsViewModel()
     viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
     return viewModel
@@ -361,14 +361,14 @@ struct NodeSettingsContactInfoTests {
   }
 
   private func makeConfiguredViewModel(recorder: CommandRecorder) -> NodeSettingsViewModel {
-    let session = RemoteNodeSessionDTO(
+    let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Node",
       role: .repeater,
       isConnected: true,
       permissionLevel: .admin
-    )
+    ))
     let viewModel = NodeSettingsViewModel()
     viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
     return viewModel

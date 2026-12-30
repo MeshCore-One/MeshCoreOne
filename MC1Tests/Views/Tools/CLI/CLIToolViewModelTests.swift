@@ -558,7 +558,7 @@ struct CLIToolViewModelTests {
     defer { container.shutdown() }
     let store = PersistenceStore(modelContainer: container)
     let role: RemoteNodeRole = contactType == .sensor ? .sensor : .repeater
-    let seededSession = RemoteNodeSessionDTO(
+    let seededSession = RemoteAdminTargetDTO(
       radioID: seededRadioID,
       publicKey: peerKey,
       name: "Peer",
@@ -566,13 +566,13 @@ struct CLIToolViewModelTests {
       isConnected: true,
       permissionLevel: .admin
     )
-    try await store.saveRemoteNodeSessionDTO(seededSession)
+    try await store.saveRemoteAdminTargetDTO(seededSession)
 
     let (bridge, radioID) = try await container.connectTestRadio(radio, deviceID: deviceID)
     defer { bridge.close() }
     let services = ServiceContainer.forTesting(host: container.host, radioID: radioID, dataStore: store)
     defer { Task { await services.tearDown() } }
-    let session = try #require(try await store.fetchRemoteNodeSession(radioID: radioID, publicKey: peerKey))
+    let session = try #require(try await store.fetchRemoteAdminTarget(radioID: radioID, publicKey: peerKey))
 
     let viewModel = CLIToolViewModel()
     viewModel.configure(

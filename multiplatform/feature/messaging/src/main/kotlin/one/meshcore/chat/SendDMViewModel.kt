@@ -21,7 +21,7 @@ class SendDMViewModel(private val dependencies: Dependencies) {
 
     val state: StateFlow<SendDMState> = _state.asStateFlow()
 
-    suspend fun load(senderName: String, radioID: Uuid) {
+    suspend fun load(senderName: String, radioID: Uuid, publicKeyPrefix: ByteArray? = null) {
         val store = dependencies.contactStore()
         if (store == null) {
             _state.update { it.copy(matchingContacts = emptyList(), isLoading = false) }
@@ -36,11 +36,19 @@ class SendDMViewModel(private val dependencies: Dependencies) {
             _state.update { it.copy(isLoading = false) }
             return
         }
-        val matches = SenderContactMatcher.filter(
-            contacts = allContacts,
-            senderName = senderName,
-            excludeBlocked = true,
-        )
+        val matches = if (publicKeyPrefix != null && publicKeyPrefix.isNotEmpty()) {
+            allContacts.filter { contact ->
+                !contact.isBlocked &&
+                    contact.publicKey.size >= publicKeyPrefix.size &&
+                    publicKeyPrefix.indices.all { index -> contact.publicKey[index] == publicKeyPrefix[index] }
+            }
+        } else {
+            SenderContactMatcher.filter(
+                contacts = allContacts,
+                senderName = senderName,
+                excludeBlocked = true,
+            )
+        }
         _state.update { it.copy(matchingContacts = matches, isLoading = false) }
     }
 }

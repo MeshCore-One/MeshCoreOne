@@ -72,7 +72,7 @@ import os
           launchRouteLogger.warning("Launch route room '\(query, privacy: .public)' skipped: no active radioID")
           return
         }
-        let sessions = await (try? dataStore.fetchRemoteNodeSessions(radioID: activeRadioID)) ?? []
+        let sessions = await (try? dataStore.fetchRoomMemberships(radioID: activeRadioID)) ?? []
         if let session = LaunchRoute.matchRoomSession(query: query, in: sessions) {
           navigateToRoom(with: session)
           return

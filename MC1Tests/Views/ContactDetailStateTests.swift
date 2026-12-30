@@ -15,8 +15,10 @@ struct ContactDetailStateTests {
     )
     let state = ContactDetailState(contact: contact)
     state.configure(appState: AppState(), onClose: {})
-    let session = RemoteNodeSessionDTO(radioID: contact.radioID, publicKey: contact.publicKey,
-                                       name: contact.name, role: .sensor, isConnected: true, permissionLevel: .guest)
+    let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
+      radioID: contact.radioID, publicKey: contact.publicKey,
+      name: contact.name, role: .sensor, isConnected: true, permissionLevel: .guest
+    ))
     state.queueAdminSheet(for: session, context: state.operationContext)
     #expect(state.pendingSheet == nil)
     state.presentPendingSheet()

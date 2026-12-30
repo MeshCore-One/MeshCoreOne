@@ -3,7 +3,7 @@ package one.meshcore.chat
 import kotlinx.coroutines.delay
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.displayName
 import one.meshcore.chat.linkpreview.LinkPreviewUrlExtractor
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
@@ -72,7 +72,7 @@ interface ConversationListWrites {
 
     suspend fun clearDirectConversation(contactID: Uuid)
 
-    suspend fun leaveRoom(session: RemoteNodeSessionDto)
+    suspend fun leaveRoom(room: RoomMembershipDto)
 
     suspend fun setConversationReadState(conversation: Conversation, isRead: Boolean) {}
 }

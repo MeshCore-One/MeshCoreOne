@@ -13,8 +13,8 @@ use mc1_store::backup::dto::{
 use mc1_store::db::SqliteStore;
 use mc1_store::store::message_search::SearchConversationKind;
 use mc1_store::store::{
-    BlockTransition, ChannelFloodScope, DebugLogEntryDto, LinkPreviewDataDto, TextRule,
-    TextRulesKey, TextRulesKind, TextRulesPreference, TextRulesSelection,
+    BlockTransition, DebugLogEntryDto, FloodScope, LinkPreviewDataDto, TextRule, TextRulesKey,
+    TextRulesKind, TextRulesPreference, TextRulesSelection, TraceHashWidth,
 };
 use tracing::Level;
 
@@ -141,7 +141,7 @@ pub enum PureStoreMutation {
 
     SetChannelFloodScope {
         channel_id: ChannelId,
-        scope: ChannelFloodScope,
+        scope: FloodScope,
     },
     DeleteChannelMessagesFromSender {
         radio_id: RadioId,
@@ -153,7 +153,8 @@ pub enum PureStoreMutation {
         radio_id: RadioId,
         name: String,
         path_bytes: Vec<u8>,
-        hash_size: i64,
+        hash_width: TraceHashWidth,
+        is_auto_return: bool,
         created_date: f64,
         initial_run: Option<TracePathRunDto>,
     },
@@ -514,7 +515,8 @@ pub(crate) fn execute_pure_store_mutation(
             radio_id,
             name,
             path_bytes,
-            hash_size,
+            hash_width,
+            is_auto_return,
             created_date,
             initial_run,
         } => {
@@ -525,7 +527,8 @@ pub(crate) fn execute_pure_store_mutation(
                     radio_id.0,
                     &name,
                     &path_bytes,
-                    hash_size,
+                    hash_width,
+                    is_auto_return,
                     created_date,
                     r,
                 )?,
@@ -533,7 +536,8 @@ pub(crate) fn execute_pure_store_mutation(
                     radio_id.0,
                     &name,
                     &path_bytes,
-                    hash_size,
+                    hash_width,
+                    is_auto_return,
                     created_date,
                     r,
                 )?,

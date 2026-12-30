@@ -64,13 +64,12 @@ struct ConversationFilteringTests {
     unreadCount: Int = 0,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0, count: 32),
       name: name,
-      role: .roomServer,
       isConnected: true,
       lastConnectedDate: Date(),
       unreadCount: unreadCount,

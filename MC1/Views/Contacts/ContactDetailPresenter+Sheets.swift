@@ -6,9 +6,9 @@ extension ContactDetailPresenter {
   var roomJoinSheet: some View {
     if let state, state.isStillPresentedRoute, let role = RemoteNodeRole(contactType: state.currentContact.type) {
       let context = state.operationContext
-      NodeAuthenticationSheet(contact: state.currentContact, role: role) { session in
-        guard state.accepts(context) else { return }
-        state.appState?.navigation.navigateToRoom(with: session)
+      NodeAuthenticationSheet(contact: state.currentContact, role: role) { authenticated in
+        guard state.accepts(context), case let .room(membership) = authenticated else { return }
+        state.appState?.navigation.navigateToRoom(with: membership)
       }
       .presentationSizing(.page)
     }
@@ -26,12 +26,17 @@ extension ContactDetailPresenter {
             role: role,
             requireAdmin: false,
             customTitle: L10n.Contacts.Contacts.Detail.telemetryAccess
-          ) { session in
+          ) { authenticated in
             guard state.accepts(context) else { return }
-            switch session.role {
-            case .roomServer: state.pendingSheet = .roomStatus(session)
-            case .repeater: state.pendingSheet = .repeaterStatus(session)
-            case .sensor: state.pendingSheet = .nodeTelemetry(state.currentContact)
+            switch authenticated {
+            case let .room(membership):
+              state.pendingSheet = .roomStatus(membership)
+            case let .adminTarget(target) where target.isRepeater:
+              state.pendingSheet = .repeaterStatus(target)
+            case let .adminTarget(target) where target.isSensor:
+              state.pendingSheet = .nodeTelemetry(state.currentContact)
+            case .adminTarget:
+              state.pendingSheet = .nodeTelemetry(state.currentContact)
             }
             state.pendingSheetContext = context
             state.activeSheet = nil
@@ -65,13 +70,13 @@ extension ContactDetailPresenter {
             }
         }
         .presentationSizing(.page)
-      case let .adminSettings(session):
+      case let .adminSettings(authenticated):
         NavigationStack {
           Group {
-            switch session.role {
-            case .roomServer: RoomSettingsView(session: session)
-            case .repeater: RepeaterSettingsView(session: session)
-            case .sensor: SensorSettingsView(session: session)
+            switch authenticated {
+            case let .room(membership): RoomSettingsView(session: membership)
+            case let .adminTarget(target) where target.isRepeater: RepeaterSettingsView(session: target)
+            case let .adminTarget(target): SensorSettingsView(session: target)
             }
           }
           .toolbar {

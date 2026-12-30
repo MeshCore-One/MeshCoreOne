@@ -34,7 +34,18 @@ interface NodeSnapshotStore {
 
     suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double?): List<NodeStatusSnapshotDto>
 
+    suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double?): NodeStatusSnapshotHistory {
+        val snapshots = fetchSnapshots(nodePublicKey, since)
+        val hasAny = snapshots.isNotEmpty() || (since != null && fetchLatestSnapshot(nodePublicKey) != null)
+        return NodeStatusSnapshotHistory(snapshots = snapshots, hasAnyHistory = hasAny)
+    }
+
     suspend fun fetchLatestSnapshot(nodePublicKey: ByteArray): NodeStatusSnapshotDto?
+
+    suspend fun fetchLatestSnapshotByKind(
+        nodePublicKey: ByteArray,
+        sampleKind: SnapshotSampleKind,
+    ): NodeStatusSnapshotDto? = fetchLatestSnapshot(nodePublicKey)
 
     suspend fun deleteSnapshotsOlderThan(cutoff: Double)
 
@@ -51,7 +62,7 @@ object NodeSnapshotPolicy {
 
     fun telemetryBatteryMillivolts(entries: List<TelemetrySnapshotEntry>?): Int? {
         val entry = entries?.firstOrNull {
-            it.channel == TELEMETRY_CHANNEL_SELF && it.type == LPPSensorType.VOLTAGE.wireName
+            it.channel == TELEMETRY_CHANNEL_SELF && it.sensorType == LPPSensorType.VOLTAGE
         } ?: return null
         val millivolts = round(entry.value * MILLIVOLTS_PER_VOLT)
         if (!millivolts.isFinite() || millivolts < 0.0) return null

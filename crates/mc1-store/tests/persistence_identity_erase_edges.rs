@@ -1307,7 +1307,8 @@ fn delete_device_and_ghost_adoption_cascade_all_per_radio_tables_and_unreference
                 rid,
                 "Path",
                 &[1, 2],
-                1,
+                mc1_store::TraceHashWidth::OneByte,
+                false,
                 100.0,
                 None,
             )

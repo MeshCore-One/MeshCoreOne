@@ -464,7 +464,30 @@ public enum TestRustSeed {
       last_message_date = nil
     }
 
-    public init(from dto: RemoteNodeSessionDTO) {
+    init(from dto: RoomMembershipDTO) {
+      id = dto.id.uuidString
+      radio_id = dto.radioID.uuidString
+      public_key = Array(dto.publicKey)
+      name = dto.name
+      role_raw_value = RemoteNodeRole.roomServer.rawValue
+      latitude = dto.latitude
+      longitude = dto.longitude
+      is_connected = dto.isConnected
+      permission_level_raw_value = dto.permissionLevel.rawValue
+      last_connected_date = dto.lastConnectedDate?.timeIntervalSince1970
+      last_battery_millivolts = nil
+      last_uptime_seconds = nil
+      last_noise_floor = nil
+      unread_count = Int64(dto.unreadCount)
+      notification_level = Int64(dto.notificationLevel.rawValue)
+      is_pinned = dto.isPinned
+      last_rx_airtime_seconds = nil
+      neighbor_count = 0
+      last_sync_timestamp = dto.lastSyncTimestamp
+      last_message_date = dto.lastMessageDate?.timeIntervalSince1970
+    }
+
+    init(from dto: RemoteAdminTargetDTO) {
       id = dto.id.uuidString
       radio_id = dto.radioID.uuidString
       public_key = Array(dto.publicKey)
@@ -475,16 +498,16 @@ public enum TestRustSeed {
       is_connected = dto.isConnected
       permission_level_raw_value = dto.permissionLevel.rawValue
       last_connected_date = dto.lastConnectedDate?.timeIntervalSince1970
-      last_battery_millivolts = dto.lastBatteryMillivolts
-      last_uptime_seconds = dto.lastUptimeSeconds
-      last_noise_floor = dto.lastNoiseFloor
-      unread_count = Int64(dto.unreadCount)
-      notification_level = Int64(dto.notificationLevel.rawValue)
-      is_pinned = dto.isPinned
-      last_rx_airtime_seconds = dto.lastRxAirtimeSeconds
-      neighbor_count = Int64(dto.neighborCount)
-      last_sync_timestamp = dto.lastSyncTimestamp
-      last_message_date = dto.lastMessageDate?.timeIntervalSince1970
+      last_battery_millivolts = nil
+      last_uptime_seconds = nil
+      last_noise_floor = nil
+      unread_count = 0
+      notification_level = 0
+      is_pinned = false
+      last_rx_airtime_seconds = nil
+      neighbor_count = 0
+      last_sync_timestamp = 0
+      last_message_date = nil
     }
   }
 
@@ -591,7 +614,8 @@ public enum TestRustSeed {
     devices: [DeviceDTO] = [],
     contacts: [ContactDTO] = [],
     channels: [ChannelDTO] = [],
-    remoteNodeSessions: [RemoteNodeSessionDTO] = [],
+    roomMemberships: [RoomMembershipDTO] = [],
+    remoteAdminTargets: [RemoteAdminTargetDTO] = [],
     clock: any RustBridgeClock = SystemRustBridgeClock(),
     keychainStore: TestKeychainStore = TestKeychainStore()
   ) throws -> TestRustContainer {
@@ -602,7 +626,8 @@ public enum TestRustSeed {
     var presentRadios = Set(devices.map(\.radioID))
     let referencedRadios = Set(contacts.map(\.radioID))
       .union(channels.map(\.radioID))
-      .union(remoteNodeSessions.map(\.radioID))
+      .union(roomMemberships.map(\.radioID))
+      .union(remoteAdminTargets.map(\.radioID))
     for radioID in referencedRadios where !presentRadios.contains(radioID) {
       let raw = radioID.ffiBytes
       seedDevices.append(DeviceDTO.testFixture(
@@ -614,13 +639,16 @@ public enum TestRustSeed {
       ))
       presentRadios.insert(radioID)
     }
+    let seededSessions: [RemoteNodeSession] =
+      roomMemberships.map(RemoteNodeSession.init(from:))
+        + remoteAdminTargets.map(RemoteNodeSession.init(from:))
     try writeSeedDatabase(
       rootDirectory: root,
       devices: seedDevices.map(Device.init(from:)),
       contacts: contacts.map(Contact.init(from:)),
       channels: channels.map(Channel.init(from:)),
       messages: [],
-      remoteNodeSessions: remoteNodeSessions.map(RemoteNodeSession.init(from:)),
+      remoteNodeSessions: seededSessions,
       roomMessages: []
     )
     return try TestRustContainer(
@@ -642,7 +670,8 @@ private struct SeedBackupManifest: Encodable {
   let messageRepeatCount: UInt64
   let nodeStatusSnapshotCount: UInt64
   let reactionCount: UInt64
-  let remoteNodeSessionCount: UInt64
+  let remoteAdminTargetCount: UInt64
+  let roomMembershipCount: UInt64
   let roomMessageCount: UInt64
   let savedTracePathCount: UInt64
 }
@@ -995,80 +1024,120 @@ private struct SeedBackupMessage: Encodable {
   }
 }
 
-private struct SeedBackupRemoteNodeSession: Encodable {
+private struct SeedBackupRoomMembership: Encodable {
   let id: String
   let isPinned: Bool
-  let lastBatteryMillivolts: UInt16?
   let lastConnectedDate: Double?
   let lastMessageDate: Double?
-  let lastNoiseFloor: Int16?
-  let lastRxAirtimeSeconds: UInt32?
-  let lastSyncTimestamp: UInt32
-  let lastUptimeSeconds: UInt32?
   let latitude: Double
   let longitude: Double
   let name: String
-  let neighborCount: Int64
   let notificationLevel: UInt8
   let permissionLevel: UInt8
   let publicKey: Data
   let radioID: String
-  let role: UInt8
   let unreadCount: Int64
 
-  init(_ dto: RemoteNodeSessionDTO) {
+  init(_ dto: RoomMembershipDTO) {
     id = dto.id.uuidString
     isPinned = dto.isPinned
-    lastBatteryMillivolts = dto.lastBatteryMillivolts
     lastConnectedDate = dto.lastConnectedDate?.timeIntervalSince1970
     lastMessageDate = dto.lastMessageDate?.timeIntervalSince1970
-    lastNoiseFloor = dto.lastNoiseFloor
-    lastRxAirtimeSeconds = dto.lastRxAirtimeSeconds
-    lastSyncTimestamp = dto.lastSyncTimestamp
-    lastUptimeSeconds = dto.lastUptimeSeconds
     latitude = dto.latitude
     longitude = dto.longitude
     name = dto.name
-    neighborCount = Int64(dto.neighborCount)
     notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
     permissionLevel = dto.permissionLevel.rawValue
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
-    role = dto.role.rawValue
     unreadCount = Int64(dto.unreadCount)
+  }
+}
+
+private struct SeedBackupRemoteAdminTarget: Encodable {
+  let id: String
+  let lastConnectedDate: Double?
+  let latitude: Double
+  let longitude: Double
+  let name: String
+  let permissionLevel: UInt8
+  let publicKey: Data
+  let radioID: String
+  let role: UInt8
+
+  init(_ dto: RemoteAdminTargetDTO) {
+    id = dto.id.uuidString
+    lastConnectedDate = dto.lastConnectedDate?.timeIntervalSince1970
+    latitude = dto.latitude
+    longitude = dto.longitude
+    name = dto.name
+    permissionLevel = dto.permissionLevel.rawValue
+    publicKey = dto.publicKey
+    radioID = dto.radioID.uuidString
+    role = dto.role.rawValue
+  }
+}
+
+private enum SeedBackupRoomPostAuthor: Encodable {
+  case selfLocal
+  case remote(prefix: Data?)
+
+  private enum CodingKeys: String, CodingKey {
+    case remote
+  }
+
+  private enum RemoteKeys: String, CodingKey {
+    case prefix
+  }
+
+  init(_ author: MC1Services.RoomPostAuthor) {
+    switch author {
+    case .selfLocal: self = .selfLocal
+    case let .remote(prefix): self = .remote(prefix: prefix)
+    }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    switch self {
+    case .selfLocal:
+      var container = encoder.singleValueContainer()
+      try container.encode("selfLocal")
+    case let .remote(prefix):
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      var nested = container.nestedContainer(keyedBy: RemoteKeys.self, forKey: .remote)
+      try nested.encodeIfPresent(prefix, forKey: .prefix)
+    }
   }
 }
 
 private struct SeedBackupRoomMessage: Encodable {
   let ackCode: UInt32?
-  let authorKeyPrefix: Data
+  let author: SeedBackupRoomPostAuthor
   let authorName: String?
   let createdAt: Double
   let deduplicationKey: String
   let failureSeen: Bool
   let id: String
-  let isFromSelf: Bool
   let maxRetryAttempts: Int64
   let retryAttempt: Int64
+  let roomMembershipID: String
   let roundTripTime: UInt32?
-  let sessionID: String
   let status: MC1Services.RoomMessageStatus
   let text: String
   let timestamp: UInt32
 
   init(_ dto: RoomMessageDTO) {
     ackCode = dto.ackCode
-    authorKeyPrefix = dto.authorKeyPrefix
+    author = SeedBackupRoomPostAuthor(dto.author)
     authorName = dto.authorName
     createdAt = dto.createdAt.timeIntervalSince1970
     deduplicationKey = dto.deduplicationKey
     failureSeen = dto.failureSeen
     id = dto.id.uuidString
-    isFromSelf = dto.isFromSelf
     maxRetryAttempts = Int64(dto.maxRetryAttempts)
     retryAttempt = Int64(dto.retryAttempt)
+    roomMembershipID = dto.roomMembershipID.uuidString
     roundTripTime = dto.roundTripTime
-    sessionID = dto.sessionID.uuidString
     status = dto.status
     text = dto.text
     timestamp = dto.timestamp
@@ -1145,12 +1214,14 @@ private struct SeedBackupNeighborSnapshotEntry: Encodable {
 
 private struct SeedBackupTelemetrySnapshotEntry: Encodable {
   let channel: Int64
-  let type: String
+  let isMcuTemperature: Bool
+  let sensorType: String
   let value: Double
 
   init(_ entry: TelemetrySnapshotEntry) {
     channel = Int64(entry.channel)
-    type = entry.type
+    isMcuTemperature = entry.isMcuTemperature
+    sensorType = entry.sensorType.wireName
     value = entry.value
   }
 }
@@ -1176,6 +1247,7 @@ private struct SeedBackupNodeStatusSnapshot: Encodable {
   let receivedDirect: UInt32?
   let receivedFlood: UInt32?
   let rxAirtimeSeconds: UInt32?
+  let sampleKind: String
   let selfRadioID: String?
   let sentDirect: UInt32?
   let sentFlood: UInt32?
@@ -1204,6 +1276,7 @@ private struct SeedBackupNodeStatusSnapshot: Encodable {
     receivedDirect = dto.receivedDirect
     receivedFlood = dto.receivedFlood
     rxAirtimeSeconds = dto.rxAirtimeSeconds
+    sampleKind = dto.sampleKind.rawValue
     selfRadioID = dto.selfRadioID?.uuidString
     sentDirect = dto.sentDirect
     sentFlood = dto.sentFlood
@@ -1258,7 +1331,8 @@ private struct SeedBackupEnvelope: Encodable {
   let messageRepeats: [SeedBackupMessageRepeat]
   let reactions: [SeedBackupReaction]
   let roomMessages: [SeedBackupRoomMessage]
-  let remoteNodeSessions: [SeedBackupRemoteNodeSession]
+  let roomMemberships: [SeedBackupRoomMembership]
+  let remoteAdminTargets: [SeedBackupRemoteAdminTarget]
   let savedTracePaths: [String] = []
   let blockedChannelSenders: [String] = []
   let nodeStatusSnapshots: [SeedBackupNodeStatusSnapshot]
@@ -1274,7 +1348,8 @@ public extension RustDataStore {
     messageRepeats: [SeedBackupMessageRepeat] = [],
     reactions: [SeedBackupReaction] = [],
     roomMessages: [SeedBackupRoomMessage] = [],
-    remoteNodeSessions: [SeedBackupRemoteNodeSession] = [],
+    roomMemberships: [SeedBackupRoomMembership] = [],
+    remoteAdminTargets: [SeedBackupRemoteAdminTarget] = [],
     nodeStatusSnapshots: [SeedBackupNodeStatusSnapshot] = [],
     discoveredNodes: [SeedBackupDiscoveredNode] = [],
     ensureRadioIDs: [UUID] = [],
@@ -1302,7 +1377,8 @@ public extension RustDataStore {
         messageRepeatCount: UInt64(messageRepeats.count),
         nodeStatusSnapshotCount: UInt64(nodeStatusSnapshots.count),
         reactionCount: UInt64(reactions.count),
-        remoteNodeSessionCount: UInt64(remoteNodeSessions.count),
+        remoteAdminTargetCount: UInt64(remoteAdminTargets.count),
+        roomMembershipCount: UInt64(roomMemberships.count),
         roomMessageCount: UInt64(roomMessages.count),
         savedTracePathCount: 0
       ),
@@ -1313,7 +1389,8 @@ public extension RustDataStore {
       messageRepeats: messageRepeats,
       reactions: reactions,
       roomMessages: roomMessages,
-      remoteNodeSessions: remoteNodeSessions,
+      roomMemberships: roomMemberships,
+      remoteAdminTargets: remoteAdminTargets,
       nodeStatusSnapshots: nodeStatusSnapshots,
       discoveredNodes: discoveredNodes
     )
@@ -1520,19 +1597,26 @@ public extension RustDataStore {
     )
   }
 
-  func saveRemoteNodeSessionDTO(_ dto: RemoteNodeSessionDTO) async throws {
+  func saveRoomMembershipDTO(_ dto: RoomMembershipDTO) async throws {
     try await commitSeedEnvelope(
-      remoteNodeSessions: [SeedBackupRemoteNodeSession(dto)],
+      roomMemberships: [SeedBackupRoomMembership(dto)],
+      ensureRadioIDs: [dto.radioID]
+    )
+  }
+
+  func saveRemoteAdminTargetDTO(_ dto: RemoteAdminTargetDTO) async throws {
+    try await commitSeedEnvelope(
+      remoteAdminTargets: [SeedBackupRemoteAdminTarget(dto)],
       ensureRadioIDs: [dto.radioID]
     )
   }
 
   func saveRoomMessage(_ dto: RoomMessageDTO) async throws {
-    let session = try await fetchRemoteNodeSession(id: dto.sessionID)
+    let membership = try await fetchRoomMembership(id: dto.roomMembershipID)
     try await commitSeedEnvelope(
       roomMessages: [SeedBackupRoomMessage(dto)],
-      remoteNodeSessions: session.map { [SeedBackupRemoteNodeSession($0)] } ?? [],
-      ensureRadioIDs: session.map { [$0.radioID] } ?? []
+      roomMemberships: membership.map { [SeedBackupRoomMembership($0)] } ?? [],
+      ensureRadioIDs: membership.map { [$0.radioID] } ?? []
     )
   }
 

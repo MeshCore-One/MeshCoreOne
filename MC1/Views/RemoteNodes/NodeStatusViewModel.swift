@@ -12,22 +12,37 @@ private let logger = Logger(subsystem: "com.mc1", category: "NodeStatusViewModel
 final class NodeStatusViewModel {
   // MARK: - Properties
 
-  /// Current session
-  var session: RemoteNodeSessionDTO?
+  enum Target {
+    case directContact(publicKey: Data)
+    case remoteSession(AuthenticatedRemoteNode)
 
-  /// True when `publicKeyPrefix` matches the session this screen is showing.
-  func matchesSession(_ publicKeyPrefix: Data) -> Bool {
-    guard !publicKeyPrefix.isEmpty, let publicKey = session?.publicKey else { return false }
-    return publicKey.prefix(publicKeyPrefix.count) == publicKeyPrefix
+    var publicKey: Data {
+      switch self {
+      case let .directContact(publicKey): publicKey
+      case let .remoteSession(session): session.publicKey
+      }
+    }
   }
 
-  /// Public key for direct telemetry (no remote session).
-  /// Used for chat nodes that don't require login.
-  private var directPublicKey: Data?
+  private(set) var target: Target?
 
-  /// The public key to use for requests and history — prefers session, falls back to direct.
+  var session: AuthenticatedRemoteNode? {
+    get {
+      guard case let .remoteSession(session) = target else { return nil }
+      return session
+    }
+    set {
+      target = newValue.map(Target.remoteSession)
+    }
+  }
+
+  func matchesSession(_ publicKeyPrefix: Data) -> Bool {
+    guard !publicKeyPrefix.isEmpty, case let .remoteSession(session) = target else { return false }
+    return session.publicKey.prefix(publicKeyPrefix.count) == publicKeyPrefix
+  }
+
   var effectivePublicKey: Data? {
-    session?.publicKey ?? directPublicKey
+    target?.publicKey
   }
 
   /// Last received status
@@ -113,7 +128,7 @@ final class NodeStatusViewModel {
   /// Configure for direct telemetry access (no login session).
   /// Used for chat nodes that can be queried without authentication.
   func configureForDirectTelemetry(publicKey: Data) {
-    directPublicKey = publicKey
+    target = .directContact(publicKey: publicKey)
   }
 
   // MARK: - Section Requests
@@ -153,8 +168,8 @@ final class NodeStatusViewModel {
     postedCount _: UInt16? = nil,
     postPushCount _: UInt16? = nil
   ) async {
-    guard let expectedPrefix = session?.publicKeyPrefix,
-          response.publicKeyPrefix == expectedPrefix else {
+    guard case let .remoteSession(session) = target,
+          response.publicKeyPrefix == session.publicKey.prefix(ProtocolLimits.publicKeyPrefixSize) else {
       return
     }
     status = response
@@ -162,7 +177,7 @@ final class NodeStatusViewModel {
     isLoadingStatus = false
     statusSectionError = nil
 
-    guard let dataStore, let session else { return }
+    guard let dataStore else { return }
 
     do {
       previousStatusSnapshot = try await dataStore.fetchPreviousStatusSnapshot(
@@ -350,16 +365,20 @@ final class NodeStatusViewModel {
 
   // MARK: - History
 
-  func fetchHistory() async -> [NodeStatusSnapshotDTO] {
+  func fetchHistory(since: Date? = nil) async -> [NodeStatusSnapshotDTO] {
+    await fetchHistorySnapshot(since: since).snapshots
+  }
+
+  func fetchHistorySnapshot(since: Date? = nil) async -> NodeStatusSnapshotHistory {
     guard let dataStore, let publicKey = effectivePublicKey else {
       logger.warning("fetchHistory: dataStore or public key is nil")
-      return []
+      return NodeStatusSnapshotHistory(snapshots: [], hasAnyHistory: false)
     }
     do {
-      return try await dataStore.fetchNodeStatusSnapshots(nodePublicKey: publicKey)
+      return try await dataStore.fetchNodeStatusSnapshotHistory(nodePublicKey: publicKey, since: since)
     } catch {
       logger.error("Failed to fetch snapshots: \(error)")
-      return []
+      return NodeStatusSnapshotHistory(snapshots: [], hasAnyHistory: false)
     }
   }
 

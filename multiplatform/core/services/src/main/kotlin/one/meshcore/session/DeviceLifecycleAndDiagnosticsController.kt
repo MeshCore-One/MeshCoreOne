@@ -48,7 +48,7 @@ import one.meshcore.pathedit.RecentHopsStore
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.sendRadioCLICommand
-import one.meshcore.room.RoomReadStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.stores.RustDeviceStore
@@ -200,7 +200,7 @@ class DeviceLifecycleAndDiagnosticsController(
     private val deviceStore: RustDeviceStore,
     private val contactStore: ContactStore,
     private val conversationListStore: ConversationListStore,
-    private val roomReadStore: RoomReadStore,
+    private val roomMembershipStore: RoomMembershipStore,
     private val preferences: PreferencesStore,
     private val locationPreferences: DeviceLocationPreferences,
     private val recentHopsStore: RecentHopsStore,
@@ -370,7 +370,7 @@ class DeviceLifecycleAndDiagnosticsController(
                     contactStore.fetchContacts(radioId).map { ConversationKey.direct(it.id).value } +
                         conversationListStore.fetchChannels(radioId)
                             .map { ConversationKey.channel(radioId, it.id).value } +
-                        roomReadStore.fetchSessions(radioId)
+                        roomMembershipStore.fetchMemberships(radioId)
                             .map { ConversationKey.room(it.id).value }
                 suspendRunCatchingException {
                     if (!skipBeginRadioErase) {

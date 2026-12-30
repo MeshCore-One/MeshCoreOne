@@ -425,7 +425,7 @@ struct RustRuntimeHostTests {
   }
 
   @Test
-  func `KeychainFfiSecretStore persists entries and maps locked and IO OSStatus codes`() throws {
+  func `KeychainFfiSecretStore persists scoped entries and maps locked and IO OSStatus codes`() throws {
     let store = TestKeychainStore()
     let client = store.makeClient()
     let ffiSecrets = KeychainFfiSecretStore(client: client)
@@ -435,51 +435,115 @@ struct RustRuntimeHostTests {
     let nodeKeyA = try PublicKey(data: nodeKeyAData)
     let nodeKeyB = try PublicKey(data: nodeKeyBData)
 
-    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .notFound)
-    #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .ok)
-    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData) == false)
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .notFound)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: nodeKeyA) == .notFound)
+    #expect(ffiSecrets.deleteSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .ok)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData, scope: .remoteAdmin) == false)
 
-    #expect(ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("alpha-1.x-password".utf8)) == .ok)
-    let expectedKeyA = TestKeychainStore.EntryKey(
-      service: "com.pocketmesh.nodepasswords",
-      account: nodeKeyAData.base64EncodedString()
+    #expect(ffiSecrets.saveSecret(scope: .remoteAdmin, publicKey: nodeKeyA, secretUtf8: Data("admin-pw".utf8)) == .ok)
+    #expect(ffiSecrets.saveSecret(scope: .roomMember, publicKey: nodeKeyA, secretUtf8: Data("room-pw".utf8)) == .ok)
+    let expectedAdminKeyA = TestKeychainStore.EntryKey(
+      service: KeychainFfiSecretStore.defaultService,
+      account: KeychainFfiSecretStore.scopedAccount(scope: .remoteAdmin, for: nodeKeyAData)
     )
-    #expect(store.recordedKeys().contains(expectedKeyA))
-    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .found(secretUtf8: Data("alpha-1.x-password".utf8)))
-    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData) == true)
+    let expectedRoomKeyA = TestKeychainStore.EntryKey(
+      service: KeychainFfiSecretStore.defaultService,
+      account: KeychainFfiSecretStore.scopedAccount(scope: .roomMember, for: nodeKeyAData)
+    )
+    #expect(store.recordedKeys().contains(expectedAdminKeyA))
+    #expect(store.recordedKeys().contains(expectedRoomKeyA))
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .found(secretUtf8: Data("admin-pw".utf8)))
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: nodeKeyA) == .found(secretUtf8: Data("room-pw".utf8)))
+    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData, scope: .remoteAdmin) == true)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData, scope: .roomMember) == true)
 
-    #expect(ffiSecrets.saveSecret(publicKey: nodeKeyB, secretUtf8: Data("bravo-2.0-secret".utf8)) == .ok)
-    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-2.0-secret".utf8)))
-    #expect(ffiSecrets.saveSecret(publicKey: nodeKeyB, secretUtf8: Data("bravo-rotated".utf8)) == .ok)
-    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-rotated".utf8)))
+    #expect(ffiSecrets.saveSecret(scope: .roomMember, publicKey: nodeKeyB, secretUtf8: Data("bravo-2.0-secret".utf8)) == .ok)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-2.0-secret".utf8)))
+    #expect(ffiSecrets.saveSecret(scope: .roomMember, publicKey: nodeKeyB, secretUtf8: Data("bravo-rotated".utf8)) == .ok)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: nodeKeyB) == .found(secretUtf8: Data("bravo-rotated".utf8)))
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyB) == .notFound)
 
     for lockedStatus in [errSecInteractionNotAllowed, errSecNotAvailable] {
       store.setForcedStatus(lockedStatus)
-      #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .deviceLocked)
-      #expect(ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("x".utf8)) == .deviceLocked)
-      #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .deviceLocked)
+      #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .deviceLocked)
+      #expect(ffiSecrets.saveSecret(scope: .remoteAdmin, publicKey: nodeKeyA, secretUtf8: Data("x".utf8)) == .deviceLocked)
+      #expect(ffiSecrets.deleteSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .deviceLocked)
       #expect(throws: KeychainError.deviceLocked(.retrieve)) {
-        _ = try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData)
+        _ = try ffiSecrets.hasPassword(forNodeKey: nodeKeyAData, scope: .remoteAdmin)
       }
     }
 
     store.setForcedStatus(Self.unexpectedKeychainStatus)
-    if case .ioError = ffiSecrets.loadSecret(publicKey: nodeKeyA) {
+    if case .ioError = ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyA) {
     } else {
       Issue.record("Expected ioError on loadSecret for unexpected OSStatus")
     }
-    if case .ioError = ffiSecrets.saveSecret(publicKey: nodeKeyA, secretUtf8: Data("x".utf8)) {
+    if case .ioError = ffiSecrets.saveSecret(scope: .remoteAdmin, publicKey: nodeKeyA, secretUtf8: Data("x".utf8)) {
     } else {
       Issue.record("Expected ioError on saveSecret for unexpected OSStatus")
     }
-    if case .ioError = ffiSecrets.deleteSecret(publicKey: nodeKeyA) {
+    if case .ioError = ffiSecrets.deleteSecret(scope: .remoteAdmin, publicKey: nodeKeyA) {
     } else {
       Issue.record("Expected ioError on deleteSecret for unexpected OSStatus")
     }
 
     store.setForcedStatus(nil)
-    #expect(ffiSecrets.deleteSecret(publicKey: nodeKeyA) == .ok)
-    #expect(ffiSecrets.loadSecret(publicKey: nodeKeyA) == .notFound)
+    #expect(ffiSecrets.deleteSecret(scope: .roomMember, publicKey: nodeKeyA) == .ok)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: nodeKeyA) == .notFound)
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: nodeKeyA) == .found(secretUtf8: Data("admin-pw".utf8)))
+  }
+
+  @Test
+  func `KeychainFfiSecretStore falls back to 1.x legacy entry and migrates sibling before delete or overwrite`() throws {
+    let store = TestKeychainStore()
+    let ffiSecrets = KeychainFfiSecretStore(client: store.makeClient())
+    let service = KeychainFfiSecretStore.defaultService
+
+    let sharedKeyData = Data((100..<132).map(UInt8.init))
+    let sharedKey = try PublicKey(data: sharedKeyData)
+    let legacyAccount = KeychainFfiSecretStore.legacyAccount(for: sharedKeyData)
+    let roomAccount = KeychainFfiSecretStore.scopedAccount(scope: .roomMember, for: sharedKeyData)
+    let adminAccount = KeychainFfiSecretStore.scopedAccount(scope: .remoteAdmin, for: sharedKeyData)
+    let legacyPassword = Data("legacy-1x-shared".utf8)
+
+    store.setRawData(legacyPassword, service: service, account: legacyAccount)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: sharedKey) == .found(secretUtf8: legacyPassword))
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: sharedKey) == .found(secretUtf8: legacyPassword))
+    #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .roomMember) == true)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .remoteAdmin) == true)
+
+    // Deleting roomMember migrates legacy value to remoteAdmin and removes legacy so roomMember cannot resurrect.
+    #expect(ffiSecrets.deleteSecret(scope: .roomMember, publicKey: sharedKey) == .ok)
+    #expect(store.rawData(service: service, account: legacyAccount) == nil)
+    #expect(store.rawData(service: service, account: adminAccount) == legacyPassword)
+    #expect(store.rawData(service: service, account: roomAccount) == nil)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: sharedKey) == .notFound)
+    #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .roomMember) == false)
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: sharedKey) == .found(secretUtf8: legacyPassword))
+
+    // Existing sibling scoped entry is never overwritten when legacy is migrated on delete.
+    let overwriteKeyData = Data((140..<172).map(UInt8.init))
+    let overwriteKey = try PublicKey(data: overwriteKeyData)
+    let overwriteLegacy = KeychainFfiSecretStore.legacyAccount(for: overwriteKeyData)
+    let overwriteAdmin = KeychainFfiSecretStore.scopedAccount(scope: .remoteAdmin, for: overwriteKeyData)
+    let scopedAdminPassword = Data("new-admin-pw".utf8)
+    store.setRawData(Data("stale-legacy".utf8), service: service, account: overwriteLegacy)
+    store.setRawData(scopedAdminPassword, service: service, account: overwriteAdmin)
+
+    #expect(ffiSecrets.deleteSecret(scope: .roomMember, publicKey: overwriteKey) == .ok)
+    #expect(store.rawData(service: service, account: overwriteLegacy) == nil)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: overwriteKey) == .notFound)
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: overwriteKey) == .found(secretUtf8: scopedAdminPassword))
+
+    // Scoped save on roomMember preserves legacy value in remoteAdmin before deleting legacy.
+    let splitKeyData = Data((180..<212).map(UInt8.init))
+    let splitKey = try PublicKey(data: splitKeyData)
+    let splitLegacy = KeychainFfiSecretStore.legacyAccount(for: splitKeyData)
+    store.setRawData(legacyPassword, service: service, account: splitLegacy)
+    #expect(ffiSecrets.saveSecret(scope: .roomMember, publicKey: splitKey, secretUtf8: Data("room-only".utf8)) == .ok)
+    #expect(store.rawData(service: service, account: splitLegacy) == nil)
+    #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: splitKey) == .found(secretUtf8: Data("room-only".utf8)))
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: splitKey) == .found(secretUtf8: legacyPassword))
   }
 
   @Test

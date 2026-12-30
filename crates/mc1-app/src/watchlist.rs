@@ -83,9 +83,9 @@ impl RepeaterAclPersistence {
 }
 
 pub fn is_watchlist_eligible(contact: &ContactDto, self_public_key: Option<&[u8]>) -> bool {
-    match ContactType::from_byte(contact.type_raw_value) {
-        ContactType::Repeater => true,
-        ContactType::Chat => self_public_key
+    match contact.node_type {
+        mc1_store::ContactNodeType::Repeater => true,
+        mc1_store::ContactNodeType::Chat => self_public_key
             .and_then(zc_vcontact_public_key)
             .is_none_or(|vpk| contact.public_key.as_slice() != vpk.as_slice()),
         _ => false,
@@ -101,8 +101,8 @@ pub fn watchlist_display_name(contact: &ContactDto) -> &str {
 }
 
 pub fn cmp_watchlist_refresh_order(lhs: &ContactDto, rhs: &ContactDto) -> Ordering {
-    let lr = lhs.type_raw_value == ContactType::Repeater.as_byte();
-    let rr = rhs.type_raw_value == ContactType::Repeater.as_byte();
+    let lr = lhs.node_type == mc1_store::ContactNodeType::Repeater;
+    let rr = rhs.node_type == mc1_store::ContactNodeType::Repeater;
     rr.cmp(&lr)
         .then_with(|| {
             watchlist_display_name(lhs)
@@ -293,7 +293,7 @@ impl AppEngine {
             .into_iter()
             .filter_map(|c| {
                 let pk = <[u8; 32]>::try_from(c.public_key.as_slice()).ok()?;
-                let is_repeater = c.type_raw_value == ContactType::Repeater.as_byte();
+                let is_repeater = c.node_type == mc1_store::ContactNodeType::Repeater;
                 Some(QueuedWatchlistTarget {
                     contact_id: c.id,
                     public_key: PublicKey(pk),

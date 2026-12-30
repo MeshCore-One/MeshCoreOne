@@ -2187,14 +2187,14 @@ impl SqliteStore {
             {
                 return Ok(None);
             }
-            if path_length != meshcore::FLOOD_PATH_LEN_SENTINEL
+            if path_length != meshcore::INBOUND_DIRECT_PATH_LEN_SENTINEL
                 && query_exists(
                     tx,
                     "SELECT EXISTS(SELECT 1 FROM message_repeats WHERE message_id = ?1 AND path_nodes = ?2 AND path_length != ?3);",
                     params![
                         &message_id[..],
                         path_nodes,
-                        i64::from(meshcore::FLOOD_PATH_LEN_SENTINEL),
+                        i64::from(meshcore::INBOUND_DIRECT_PATH_LEN_SENTINEL),
                     ],
                 )?
             {

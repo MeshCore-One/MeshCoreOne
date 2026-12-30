@@ -80,8 +80,45 @@ public enum LPPSensorType: UInt8, Sendable, CaseIterable {
     }
   }
 
+  public var wireName: String {
+    switch self {
+    case .digitalInput: "digitalInput"
+    case .digitalOutput: "digitalOutput"
+    case .analogInput: "analogInput"
+    case .analogOutput: "analogOutput"
+    case .genericSensor: "genericSensor"
+    case .illuminance: "illuminance"
+    case .presence: "presence"
+    case .temperature: "temperature"
+    case .humidity: "humidity"
+    case .accelerometer: "accelerometer"
+    case .barometer: "barometer"
+    case .voltage: "voltage"
+    case .current: "current"
+    case .frequency: "frequency"
+    case .percentage: "percentage"
+    case .altitude: "altitude"
+    case .load: "load"
+    case .concentration: "concentration"
+    case .power: "power"
+    case .distance: "distance"
+    case .energy: "energy"
+    case .direction: "direction"
+    case .unixTime: "unixTime"
+    case .gyrometer: "gyrometer"
+    case .colour: "colour"
+    case .gps: "gps"
+    case .switchValue: "switchValue"
+    }
+  }
+
   public init?(name: String) {
     guard let match = Self.allCases.first(where: { $0.name == name }) else { return nil }
+    self = match
+  }
+
+  public init?(wireName: String) {
+    guard let match = Self.allCases.first(where: { $0.wireName == wireName }) else { return nil }
     self = match
   }
 }

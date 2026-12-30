@@ -1149,3 +1149,298 @@ fn contact_local_fields_update_field_patch_roundtrips_unchanged_set_and_clear() 
     assert_eq!(after_clear.ocv_preset, None);
     assert_eq!(after_clear.custom_ocv_array_string, None);
 }
+
+#[test]
+fn logout_remote_node_disconnects_room_membership_without_deleting_row_or_secret() {
+    let (_d, store, secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(
+        &mut e,
+        seed_pubkey(0x1A),
+        "Radio-RoomDisc",
+        clock(1_000, 10),
+    );
+    let room_pk = seed_pubkey(0xA4);
+    let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+    let room_cid = seed_c(&store, rid, room_pk, "Lounge", 0, vec![]);
+
+    let join_out = drive_login_complete(
+        &mut e,
+        g,
+        RemoteOpId(301),
+        EngineInput::JoinRoom {
+            op_id: RemoteOpId(301),
+            contact_id: room_cid,
+            password: LoginPasswordSource::Explicit(SecretString::new("room-pw")),
+            password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+            use_flood_override: false,
+        },
+        room_p6,
+        true,
+        ROOM_PERMISSION_ADMIN,
+        2_000,
+        20,
+    );
+    let room_mid = join_out.id;
+    assert!(e.is_room_membership_connected(room_mid));
+    assert_eq!(
+        secrets
+            .get(SecretScope::RoomMember, &PublicKey(room_pk))
+            .as_deref(),
+        Some("room-pw")
+    );
+
+    let fx_disc = e
+        .step(
+            EngineInput::LogoutRemoteNode {
+                target_id: room_mid,
+            },
+            clock(3_000, 30),
+        )
+        .unwrap();
+    let disc_writes = ack_writes(&mut e, &fx_disc, clock(3_005, 30));
+    assert!(
+        disc_writes.iter().any(
+            |(_, _, b)| b.first() == Some(&CommandCode::SendLogout.as_byte()) && b[1..] == room_pk
+        ),
+        "expected SendLogout wire frame for room membership"
+    );
+    assert!(fx_disc.iter().any(|x| matches!(
+        x,
+        EngineEffect::Push(PushEvent::RoomMembershipUpdated {
+            room_membership_id,
+            is_connected: false,
+            permission_level: ROOM_PERMISSION_ADMIN,
+        }) if *room_membership_id == room_mid
+    )));
+    assert!(!e.is_room_membership_connected(room_mid));
+    assert!(
+        store
+            .fetch_room_membership_by_id(room_mid)
+            .unwrap()
+            .is_some(),
+        "disconnect must not delete the room_memberships row"
+    );
+    assert_eq!(
+        secrets
+            .get(SecretScope::RoomMember, &PublicKey(room_pk))
+            .as_deref(),
+        Some("room-pw"),
+        "disconnect must preserve the stored RoomMember secret"
+    );
+}
+
+#[test]
+fn room_membership_admin_cli_and_flood_recovery_respect_secret_scope() {
+    let (_d, store, secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(0x1B), "Radio-RoomCli", clock(1_000, 10));
+
+    let guest_pk = seed_pubkey(0xA5);
+    let guest_p6: [u8; 6] = guest_pk[..6].try_into().unwrap();
+    let guest_cid = seed_c(&store, rid, guest_pk, "GuestRoom", 0, vec![]);
+    let guest_join = drive_login_complete(
+        &mut e,
+        g,
+        RemoteOpId(401),
+        EngineInput::JoinRoom {
+            op_id: RemoteOpId(401),
+            contact_id: guest_cid,
+            password: LoginPasswordSource::Explicit(SecretString::new("guest-pw")),
+            password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+            use_flood_override: false,
+        },
+        guest_p6,
+        false,
+        ROOM_PERMISSION_READ_WRITE,
+        2_000,
+        20,
+    );
+    let fx_denied = send_cli(
+        &mut e,
+        RemoteOpId(402),
+        guest_join.id,
+        "get name",
+        false,
+        2_500,
+        25,
+    );
+    assert!(fx_denied.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::RemoteCliCompleted {
+            op_id: RemoteOpId(402),
+            result: Err(OpError::PermissionDenied),
+            ..
+        })
+    )));
+
+    let admin_pk = seed_pubkey(0xA6);
+    let admin_p6: [u8; 6] = admin_pk[..6].try_into().unwrap();
+    let admin_cid = seed_c(&store, rid, admin_pk, "AdminRoom", 0, vec![]);
+    let admin_join = drive_login_complete(
+        &mut e,
+        g,
+        RemoteOpId(403),
+        EngineInput::JoinRoom {
+            op_id: RemoteOpId(403),
+            contact_id: admin_cid,
+            password: LoginPasswordSource::Explicit(SecretString::new("room-admin-pw")),
+            password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+            use_flood_override: false,
+        },
+        admin_p6,
+        true,
+        ROOM_PERMISSION_ADMIN,
+        3_000,
+        30,
+    );
+    let room_mid = admin_join.id;
+
+    let fx_ok = cli_rt(
+        &mut e,
+        g,
+        RemoteOpId(404),
+        room_mid,
+        admin_p6,
+        "get name",
+        "> AdminRoom",
+        4_000,
+        40,
+    );
+    assert!(fx_ok.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::RemoteCliCompleted {
+            op_id: RemoteOpId(404),
+            result: Ok(body),
+            ..
+        }) if body == "> AdminRoom"
+    )));
+
+    secrets.insert(
+        SecretScope::RemoteAdmin,
+        PublicKey(admin_pk),
+        "stale-admin-pw",
+    );
+    let fx_cli_start = send_cli(
+        &mut e,
+        RemoteOpId(405),
+        room_mid,
+        "get name",
+        false,
+        5_000,
+        50,
+    );
+    let _ = ack_writes(&mut e, &fx_cli_start, clock(5_005, 50));
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [1, 2, 3, 4], 500),
+        clock(5_010, 50),
+    );
+    let dl_flood = e.next_deadline().expect("cli flood timeout");
+    let fx_get_c = e
+        .step(EngineInput::Tick, clock(dl_flood.0 + 1, 54))
+        .unwrap();
+    let get_c_writes = ack_writes(&mut e, &fx_get_c, clock(dl_flood.0 + 2, 54));
+    assert_eq!(get_c_writes[0].2[0], CommandCode::GetContactByKey.as_byte());
+    let mut cframe = vec![ResponseCode::Contact.as_byte()];
+    cframe.extend_from_slice(&admin_pk);
+    cframe.push(ContactType::Room.as_byte());
+    cframe.push(0);
+    cframe.push(1);
+    let mut path_buf = [0u8; 64];
+    path_buf[0] = 0xAA;
+    cframe.extend_from_slice(&path_buf);
+    let mut name_buf = [0u8; 32];
+    name_buf[..9].copy_from_slice(b"AdminRoom");
+    cframe.extend_from_slice(&name_buf);
+    cframe.extend_from_slice(&FIXED_EPOCH.to_le_bytes());
+    cframe.extend_from_slice(&0i32.to_le_bytes());
+    cframe.extend_from_slice(&0i32.to_le_bytes());
+    cframe.extend_from_slice(&FIXED_EPOCH.to_le_bytes());
+    let fx_reset = rx(&mut e, g, cframe, clock(dl_flood.0 + 5, 54));
+    let reset_writes = ack_writes(&mut e, &fx_reset, clock(dl_flood.0 + 6, 54));
+    assert_eq!(reset_writes[0].2[0], CommandCode::ResetPath.as_byte());
+    let fx_login = rx(&mut e, g, ok_frame(), clock(dl_flood.0 + 10, 54));
+    let login_writes = ack_writes(&mut e, &fx_login, clock(dl_flood.0 + 12, 54));
+    let login_frame = login_writes
+        .iter()
+        .find(|(_, _, b)| b.first() == Some(&CommandCode::SendLogin.as_byte()))
+        .expect("room membership CLI flood recovery must send login");
+    assert_eq!(
+        &login_frame.2[33..],
+        b"room-admin-pw",
+        "room membership CLI flood recovery must load SecretScope::RoomMember, not RemoteAdmin"
+    );
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(1, [2, 3, 4, 5], 500),
+        clock(dl_flood.0 + 15, 54),
+    );
+    let _ = rx(
+        &mut e,
+        g,
+        login_success_frame(admin_p6, true, ROOM_PERMISSION_ADMIN, 2),
+        clock(dl_flood.0 + 20, 54),
+    );
+    let settle_dl = e.next_deadline().expect("CLI settle deadline");
+    let fx_retry = e
+        .step(EngineInput::Tick, clock(settle_dl.0 + 1, 58))
+        .unwrap();
+    let retry_writes = ack_writes(&mut e, &fx_retry, clock(settle_dl.0 + 5, 58));
+    assert_eq!(retry_writes[0].2[0], CommandCode::SendMessage.as_byte());
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(1, [3, 4, 5, 6], 500),
+        clock(settle_dl.0 + 10, 58),
+    );
+    let fx_recovered = rx(
+        &mut e,
+        g,
+        contact_message_frame(admin_p6, 1, 0x01, FIXED_EPOCH + 59, None, "> AdminRoom"),
+        clock(settle_dl.0 + 20, 59),
+    );
+    assert!(fx_recovered.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::RemoteCliCompleted {
+            op_id: RemoteOpId(405),
+            result: Ok(body),
+            ..
+        }) if body == "> AdminRoom"
+    )));
+
+    let _ = secrets.take_deleted();
+    let fx_rot = cli_rt(
+        &mut e,
+        g,
+        RemoteOpId(406),
+        room_mid,
+        admin_p6,
+        "password rotated-room-admin",
+        "OK",
+        settle_dl.0 + 500,
+        70,
+    );
+    assert!(fx_rot.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::RemoteCliCompleted {
+            op_id: RemoteOpId(406),
+            result: Ok(body),
+            ..
+        }) if body == "OK"
+    )));
+    assert_eq!(
+        secrets.take_deleted(),
+        vec![(SecretScope::RemoteAdmin, PublicKey(admin_pk))]
+    );
+    assert_eq!(
+        secrets.get(SecretScope::RemoteAdmin, &PublicKey(admin_pk)),
+        None
+    );
+    assert_eq!(
+        secrets
+            .get(SecretScope::RoomMember, &PublicKey(admin_pk))
+            .as_deref(),
+        Some("room-admin-pw")
+    );
+}

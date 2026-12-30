@@ -15,7 +15,7 @@ struct SensorSettingsViewModelTests {
     let manager: ConnectionManager
     let store: PersistenceStore
     let remote: RemoteNodeService
-    let descriptor: RemoteNodeSessionDTO
+    let descriptor: RemoteAdminTargetDTO
     let workspaces = RemoteAdminWorkspaces()
     let defaults: UserDefaults
     let suite: String

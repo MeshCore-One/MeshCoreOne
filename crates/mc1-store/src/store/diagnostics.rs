@@ -133,18 +133,24 @@ fn map_rx_log_row(row: &Row<'_>) -> Result<RxLogEntryDto, StorageError> {
     let datagram_data_type: Option<u16> = row
         .get::<_, Option<i64>>(24)?
         .and_then(|v| u16::try_from(v).ok());
+    let route_type: i64 = row.get(5)?;
     let payload_type: i64 = row.get(6)?;
     let path_length: i64 = row.get(9)?;
+    let path_nodes: Vec<u8> = row.get(10)?;
     let packet_payload: Vec<u8> = row.get(11)?;
-    let summary = meshcore::parse_rx_log_packet_summary(
+    let summary = meshcore::parse_rx_log_packet_summary_for_entry(
+        u8::try_from(route_type)
+            .ok()
+            .and_then(meshcore::RouteType::from_byte),
         u8::try_from(payload_type).unwrap_or(u8::MAX),
-        u8::try_from(path_length).unwrap_or(meshcore::FLOOD_PATH_LEN_SENTINEL),
+        u8::try_from(path_length).unwrap_or(meshcore::INBOUND_DIRECT_PATH_LEN_SENTINEL),
+        &path_nodes,
         &packet_payload,
     );
     crate::db::row_dto!(row => RxLogEntryDto {
-        id: u 0, radio_id: u 1, received_at: g 2, snr: g 3, rssi: g 4, route_type: g 5,
+        id: u 0, radio_id: u 1, received_at: g 2, snr: g 3, rssi: g 4, route_type = route_type,
         payload_type = payload_type, payload_version: g 7, transport_code: g 8,
-        path_length = path_length, path_nodes: g 10, packet_payload = packet_payload,
+        path_length = path_length, path_nodes = path_nodes, packet_payload = packet_payload,
         raw_payload: g 12, packet_hash: g 13, channel_id: ou 14, channel_name: g 15,
         decrypt_status: g 16, from_contact_name: g 17, to_contact_name: g 18,
         sender_timestamp: g 19, region_scope: g 20, region_scope_matches = region_scope_matches,
@@ -655,8 +661,8 @@ impl SqliteStore {
 
 pub const MAX_TRACE_PATH_RUNS_PER_PATH: usize = 100;
 
-pub(crate) const TRACE_PATHS_BY_RADIO_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE radio_id = ?1 ORDER BY created_date DESC;";
-const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths WHERE id = ?1 LIMIT 1;";
+pub(crate) const TRACE_PATHS_BY_RADIO_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date FROM saved_trace_paths WHERE radio_id = ?1 ORDER BY created_date DESC;";
+const TRACE_PATH_BY_ID_SQL: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date FROM saved_trace_paths WHERE id = ?1 LIMIT 1;";
 const TRACE_RUNS_FOR_PATH_SQL: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date DESC, id DESC LIMIT ?2;";
 const TRACE_RUNS_FOR_RADIO_SQL: &str = "SELECT r.saved_path_id, r.id, r.date, r.success, r.round_trip_ms, r.hops_data, r.end_snr FROM trace_path_runs r INNER JOIN saved_trace_paths p ON p.id = r.saved_path_id WHERE p.radio_id = ?1 ORDER BY r.date DESC, r.id DESC;";
 
@@ -695,7 +701,8 @@ struct TracePathHead {
     radio_id: UuidBytes,
     name: String,
     path_bytes: Vec<u8>,
-    hash_size: i64,
+    hash_width: crate::backup::dto::TraceHashWidth,
+    is_auto_return: bool,
     created_date: f64,
 }
 
@@ -706,7 +713,8 @@ impl TracePathHead {
             radio_id: self.radio_id,
             name: self.name,
             path_bytes: self.path_bytes,
-            hash_size: self.hash_size,
+            hash_width: self.hash_width,
+            is_auto_return: self.is_auto_return,
             created_date: self.created_date,
             runs,
         }
@@ -714,8 +722,12 @@ impl TracePathHead {
 }
 
 fn map_trace_path_head(row: &Row<'_>) -> Result<TracePathHead, StorageError> {
+    let raw_width: i64 = row.get(4)?;
+    let hash_width = crate::backup::dto::TraceHashWidth::from_i64(raw_width)
+        .ok_or(StorageError::InvalidData("invalid trace hash width"))?;
     crate::db::row_dto!(row => TracePathHead {
-        id: u 0, radio_id: u 1, name: g 2, path_bytes: g 3, hash_size: g 4, created_date: g 5,
+        id: u 0, radio_id: u 1, name: g 2, path_bytes: g 3, hash_width = hash_width,
+        is_auto_return: g 5, created_date: g 6,
     })
 }
 
@@ -819,7 +831,8 @@ impl SqliteStore {
         radio_id: UuidBytes,
         name: &str,
         path_bytes: &[u8],
-        hash_size: i64,
+        hash_width: crate::backup::dto::TraceHashWidth,
+        is_auto_return: bool,
         created_date: f64,
         initial_run: Option<&TracePathRunDto>,
     ) -> Result<SavedTracePathDto, StorageError> {
@@ -829,7 +842,8 @@ impl SqliteStore {
             radio_id,
             name,
             path_bytes,
-            hash_size,
+            hash_width,
+            is_auto_return,
             created_date,
             initial_run,
         )
@@ -842,16 +856,25 @@ impl SqliteStore {
         radio_id: UuidBytes,
         name: &str,
         path_bytes: &[u8],
-        hash_size: i64,
+        hash_width: crate::backup::dto::TraceHashWidth,
+        is_auto_return: bool,
         created_date: f64,
         initial_run: Option<&TracePathRunDto>,
     ) -> Result<SavedTracePathDto, StorageError> {
         check_finite(created_date, "created_date")?;
         self.with_write_tx(|tx| {
             tx.execute(
-                "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
-                params![&id[..], &radio_id[..], name, path_bytes, hash_size, created_date],
+                "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
+                params![
+                    &id[..],
+                    &radio_id[..],
+                    name,
+                    path_bytes,
+                    hash_width.as_i64(),
+                    is_auto_return,
+                    created_date
+                ],
             )?;
             let mut runs = Vec::new();
             if let Some(run) = initial_run {
@@ -863,7 +886,8 @@ impl SqliteStore {
                 radio_id,
                 name: name.to_owned(),
                 path_bytes: path_bytes.to_vec(),
-                hash_size,
+                hash_width,
+                is_auto_return,
                 created_date,
                 runs,
             })

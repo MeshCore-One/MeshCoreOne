@@ -47,7 +47,7 @@ import kotlinx.coroutines.cancel
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.ChannelPreviewKey
 import one.meshcore.chat.ChatRenderState
 import one.meshcore.chat.ChatThreadRenderState
@@ -56,7 +56,6 @@ import one.meshcore.chat.ConversationListStore
 import one.meshcore.chat.FailedSendConversationKeys
 import one.meshcore.core.resources.R
 import one.meshcore.model.NotificationLevel
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.AppTab
@@ -526,23 +525,21 @@ class ComposerKeyboardInstrumentedTest {
 
 @Suppress("TooManyFunctions")
 internal class KeyboardRoomStore : ConversationListStore {
-    var session = RemoteNodeSessionDto(
+    var session = RoomMembershipDto(
         id = Uuid.normalized("D0000000-0000-0000-0000-000000000001"),
         radioID = Uuid.normalized("D0000000-0000-0000-0000-000000000002"),
         publicKey = ByteArray(32),
         name = "Room keyboard fixture",
-        role = RemoteNodeRole.ROOM_SERVER,
         latitude = 0.0,
         longitude = 0.0,
         isConnected = true,
         permissionLevel = RoomPermissionLevel.READ_WRITE,
         unreadCount = 0,
         notificationLevel = NotificationLevel.ALL,
-        neighborCount = 0,
         lastSyncTimestamp = 0,
     )
 
-    override suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto> = listOf(session).filter {
+    override suspend fun fetchRoomMemberships(radioID: Uuid): List<RoomMembershipDto> = listOf(session).filter {
         it.radioID ==
             radioID
     }
@@ -582,5 +579,5 @@ internal class KeyboardRoomStore : ConversationListStore {
 
     override suspend fun clearDirectConversation(contactID: Uuid) = error("Unexpected write")
 
-    override suspend fun leaveRoom(session: RemoteNodeSessionDto) = error("Unexpected write")
+    override suspend fun leaveRoom(room: RoomMembershipDto) = error("Unexpected write")
 }

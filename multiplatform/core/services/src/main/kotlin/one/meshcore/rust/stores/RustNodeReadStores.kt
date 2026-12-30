@@ -34,8 +34,10 @@ import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.PairingState
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.backup.TracePathRunDto
@@ -48,6 +50,7 @@ import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.BlockedChannelSenderStore
 import one.meshcore.contact.DiscoveredNodeRecord
 import one.meshcore.contact.DiscoveredNodeStore
+import one.meshcore.contact.PrefixMatch
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
@@ -56,9 +59,12 @@ import one.meshcore.notification.UnreadCounts
 import one.meshcore.remotenode.NeighborBaseline
 import one.meshcore.remotenode.NodeLocationFix
 import one.meshcore.remotenode.NodeSnapshotStore
-import one.meshcore.remotenode.RemoteNodeStore
-import one.meshcore.room.RoomReadStore
-import one.meshcore.room.RoomStore
+import one.meshcore.remotenode.NodeStatusSnapshotHistory
+import one.meshcore.remotenode.RemoteAdminTargetStore
+import one.meshcore.remotenode.SnapshotSampleKind
+import one.meshcore.remotenode.toDomainSensorType
+import one.meshcore.remotenode.toFfiSensorType
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.ffi.toDomainBleMac
 import one.meshcore.rust.ffi.toFfiBleMacBytes
@@ -94,12 +100,14 @@ import uniffi.mc1_ffi.FfiConversationMutationKey
 import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiNodeSnapshotQuery
-import uniffi.mc1_ffi.FfiRemoteSessionQuery
+import uniffi.mc1_ffi.FfiRemoteAdminTargetQuery
+import uniffi.mc1_ffi.FfiRoomMembershipQuery
 import uniffi.mc1_ffi.FfiSavedTracePathQuery
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
-import uniffi.mc1_ffi.RemoteSessionView
+import uniffi.mc1_ffi.RemoteAdminTargetView
+import uniffi.mc1_ffi.RoomMembershipView
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.time.Clock
@@ -111,11 +119,15 @@ import uniffi.mc1_store.LinkPreviewDataDto as RustLinkPreviewRow
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.NodeStatusSnapshotDto as RustNodeSnapshotRow
 import uniffi.mc1_store.PairingState as RustPairingState
+import uniffi.mc1_store.PrefixMatch as RustPrefixMatch
 import uniffi.mc1_store.RadioEndpoint as RustRadioEndpoint
-import uniffi.mc1_store.RemoteNodeSessionDto as RustRemoteSessionRow
+import uniffi.mc1_store.RemoteAdminTargetDto as RustRemoteAdminTargetRow
+import uniffi.mc1_store.RoomMembershipDto as RustRoomMembershipRow
 import uniffi.mc1_store.RoomMessageDto as RustRoomMessageRow
+import uniffi.mc1_store.RoomPostAuthor as RustRoomPostAuthor
 import uniffi.mc1_store.RxLogEntryDto as RustRxLogRow
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
+import uniffi.mc1_store.SnapshotSampleKind as RustSnapshotSampleKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
 import uniffi.mc1_store.WifiEndpoint as RustWifiEndpoint
@@ -193,14 +205,13 @@ fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
     appliedRadioPresetID = appliedRadioPresetId,
 )
 
-fun RemoteSessionView.toDomainDto(): RemoteNodeSessionDto = session.toDomainDto(isConnected = isConnected)
+fun RoomMembershipView.toDomainDto(): RoomMembershipDto = membership.toDomainDto(isConnected = isConnected)
 
-fun RustRemoteSessionRow.toDomainDto(isConnected: Boolean = false): RemoteNodeSessionDto = RemoteNodeSessionDto(
+fun RustRoomMembershipRow.toDomainDto(isConnected: Boolean = false): RoomMembershipDto = RoomMembershipDto(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
     publicKey = publicKey,
     name = name,
-    role = RemoteNodeRole.fromRaw(role.toInt()) ?: RemoteNodeRole.REPEATER,
     latitude = latitude,
     longitude = longitude,
     isConnected = isConnected,
@@ -210,25 +221,59 @@ fun RustRemoteSessionRow.toDomainDto(isConnected: Boolean = false): RemoteNodeSe
     hasUnreadReminder = hasUnreadReminder,
     notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
     isPinned = isPinned,
-    neighborCount = neighborCount.toInt(),
     lastSyncTimestamp = lastSyncTimestamp.toLong(),
     lastConnectedDate = lastConnectedDate,
-    lastBatteryMillivolts = lastBatteryMillivolts?.toInt(),
-    lastUptimeSeconds = lastUptimeSeconds?.toLong(),
-    lastNoiseFloor = lastNoiseFloor?.toInt(),
-    lastRxAirtimeSeconds = lastRxAirtimeSeconds?.toLong(),
     lastMessageDate = lastMessageDate,
     textRulesId = id.toMc1Uuid(),
 )
 
+fun RemoteAdminTargetView.toDomainDto(): RemoteAdminTargetDto = target.toDomainDto(isConnected = isConnected)
+
+fun RustRemoteAdminTargetRow.toDomainDto(isConnected: Boolean = false): RemoteAdminTargetDto = RemoteAdminTargetDto(
+    id = id.toMc1Uuid(),
+    radioID = radioId.toMc1Uuid(),
+    publicKey = publicKey,
+    name = name,
+    role = RemoteNodeRole.fromRaw(role.toInt()) ?: RemoteNodeRole.REPEATER,
+    latitude = latitude,
+    longitude = longitude,
+    isConnected = isConnected,
+    permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
+    lastConnectedDate = lastConnectedDate,
+)
+
+fun RustRoomPostAuthor.toDomain(): RoomPostAuthor = when (this) {
+    RustRoomPostAuthor.SelfLocal -> RoomPostAuthor.SelfLocal
+    is RustRoomPostAuthor.Remote -> RoomPostAuthor.Remote(prefix = prefix)
+}
+
+fun RustPrefixMatch.toDomain(): PrefixMatch = when (this) {
+    RustPrefixMatch.None -> PrefixMatch.None
+    is RustPrefixMatch.Unique -> PrefixMatch.Unique(v1.toDomainDto())
+    RustPrefixMatch.Ambiguous -> PrefixMatch.Ambiguous
+}
+
+fun SnapshotSampleKind.toFfi(): RustSnapshotSampleKind = when (this) {
+    SnapshotSampleKind.STATUS -> RustSnapshotSampleKind.STATUS
+    SnapshotSampleKind.TELEMETRY -> RustSnapshotSampleKind.TELEMETRY
+    SnapshotSampleKind.NEIGHBORS -> RustSnapshotSampleKind.NEIGHBORS
+    SnapshotSampleKind.LOCATION_FIX -> RustSnapshotSampleKind.LOCATION_FIX
+}
+
+fun RustSnapshotSampleKind.toDomain(): SnapshotSampleKind = when (this) {
+    RustSnapshotSampleKind.STATUS -> SnapshotSampleKind.STATUS
+    RustSnapshotSampleKind.TELEMETRY -> SnapshotSampleKind.TELEMETRY
+    RustSnapshotSampleKind.NEIGHBORS -> SnapshotSampleKind.NEIGHBORS
+    RustSnapshotSampleKind.LOCATION_FIX -> SnapshotSampleKind.LOCATION_FIX
+}
+
 fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     id = id.toMc1Uuid(),
-    sessionID = sessionId.toMc1Uuid(),
-    authorKeyPrefix = authorKeyPrefix,
+    roomMembershipID = roomMembershipId.toMc1Uuid(),
+    author = author.toDomain(),
     text = text,
     timestamp = timestamp.toLong(),
     createdAt = createdAt,
-    isFromSelf = isFromSelf,
     deduplicationKey = deduplicationKey,
     status = status.toDomain(),
     admittedSeq = admittedSeq,
@@ -301,13 +346,20 @@ private fun RustNodeSnapshotRow.toDomainDto(): NodeStatusSnapshotDto = NodeStatu
     neighborSnapshots = neighborSnapshots?.map {
         NeighborSnapshotEntry(it.publicKeyPrefix, it.snr, it.secondsAgo.toInt())
     },
-    telemetryEntries = telemetryEntries?.map {
-        TelemetrySnapshotEntry(it.channel.toInt(), it.entryType, it.value)
+    telemetryEntries = telemetryEntries?.mapNotNull { entry ->
+        val sensorType = entry.sensorType.toDomainSensorType() ?: return@mapNotNull null
+        TelemetrySnapshotEntry(
+            channel = entry.channel.toInt(),
+            sensorType = sensorType,
+            value = entry.value,
+            isMcuTemperature = entry.isMcuTemperature,
+        )
     },
     latitude = latitude,
     longitude = longitude,
     altitude = altitude,
     selfRadioID = selfRadioId?.toMc1Uuid(),
+    sampleKind = sampleKind.toDomain(),
 )
 
 private fun TracePathRunDto.toFfiRow() =
@@ -581,9 +633,17 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
             .map { it.toDomainDto() }
     }
 
-    override suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double?) = hostProvider.io { rt ->
-        rt.fetchNodeStatusSnapshots(FfiNodeSnapshotQuery.History(nodePublicKey, since)).map { it.toDomainDto() }
-    }
+    override suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double?): List<NodeStatusSnapshotDto> =
+        fetchSnapshotHistory(nodePublicKey, since).snapshots
+
+    override suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double?): NodeStatusSnapshotHistory =
+        hostProvider.io { rt ->
+            val history = rt.fetchNodeStatusSnapshotHistory(nodePublicKey, since)
+            NodeStatusSnapshotHistory(
+                snapshots = history.snapshots.map { it.toDomainDto() },
+                hasAnyHistory = history.hasAnyHistory,
+            )
+        }
 
     private suspend fun fetchLatestBattery(nodePublicKeys: Collection<ByteArray>, telemetryOnly: Boolean) =
         if (nodePublicKeys.isEmpty()) {
@@ -603,6 +663,13 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
 
     override suspend fun fetchLatestSnapshot(nodePublicKey: ByteArray) = hostProvider.io { rt ->
         rt.fetchNodeStatusSnapshots(FfiNodeSnapshotQuery.Latest(nodePublicKey)).firstOrNull()?.toDomainDto()
+    }
+
+    override suspend fun fetchLatestSnapshotByKind(
+        nodePublicKey: ByteArray,
+        sampleKind: SnapshotSampleKind,
+    ): NodeStatusSnapshotDto? = hostProvider.io { rt ->
+        rt.fetchLatestNodeStatusSnapshotByKind(nodePublicKey, sampleKind.toFfi())?.toDomainDto()
     }
 
     override suspend fun neighborBaseline(nodePublicKey: ByteArray): NeighborBaseline {
@@ -627,7 +694,14 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
             PureStoreMutation.RecordSelfTelemetrySnapshot(
                 radioID.toFfiRadioId(),
                 nodePublicKey.toFfiPublicKey(),
-                telemetry?.map { RustTelemetrySnapshotEntry(it.channel.toLong(), it.type, it.value) },
+                telemetry?.map {
+                    RustTelemetrySnapshotEntry(
+                        channel = it.channel.toLong(),
+                        isMcuTemperature = it.isMcuTemperature,
+                        sensorType = it.sensorType.toFfiSensorType(),
+                        value = it.value,
+                    )
+                },
                 location?.latitude,
                 location?.longitude,
                 location?.altitude,
@@ -641,135 +715,91 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
 }
 
 @Suppress("TooManyFunctions")
-class RustRoomReadStore(
-    private val hostProvider: RustRuntimeHostProvider,
-    private val radioIdProvider: (() -> Uuid?)? = null,
-) : RoomReadStore,
-    RoomStore,
-    RemoteNodeStore {
-    private fun currentRadioId(): Uuid? =
-        requireNotNull(radioIdProvider) { "RustRoomReadStore requires radioIdProvider for session-scoped queries" }()
-
-    override suspend fun fetchSession(id: Uuid): RemoteNodeSessionDto? = fetchSessionById(id)
-
-    override suspend fun fetchSessionById(sessionID: Uuid): RemoteNodeSessionDto? = hostProvider.io {
-        it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ById(sessionID.toFfiBytes())).firstOrNull()?.toDomainDto()
+class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider) : RoomMembershipStore {
+    override fun observeMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> = radioID.toFfiRadioId().let { rid ->
+        hostProvider.observeDistinct({ it.rooms }) { rt ->
+            rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(rid, connectedOnly = false))
+                .map { it.toDomainDto() }
+        }
     }
 
-    override suspend fun fetchSessions(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
-        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
+    override suspend fun fetchMembershipById(roomMembershipID: Uuid): RoomMembershipDto? = hostProvider.io {
+        it.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomMembershipID.toFfiBytes()))
+            .firstOrNull()?.toDomainDto()
+    }
+
+    override suspend fun fetchMemberships(radioID: Uuid): List<RoomMembershipDto> = hostProvider.io { rt ->
+        rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
             .map { it.toDomainDto() }
     }
 
-    override suspend fun fetchSessionsByRadioId(radioID: Uuid): List<RemoteNodeSessionDto> = fetchSessions(radioID)
-
-    override suspend fun fetchSessionByPublicKey(publicKey: ByteArray): RemoteNodeSessionDto? {
-        val rid = currentRadioId() ?: return null
-        return fetchSessionByPublicKey(rid, publicKey)
-    }
-
-    override suspend fun fetchSessionByPublicKey(radioID: Uuid, publicKey: ByteArray): RemoteNodeSessionDto? =
-        hostProvider.io {
-            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))
-                .firstOrNull()?.toDomainDto()
-        }
-
-    override suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto? {
-        val rid = currentRadioId() ?: return null
-        return fetchSessionByPrefix(rid, prefix)
-    }
-
-    override suspend fun fetchSessionByPrefix(radioID: Uuid, prefix: ByteArray): RemoteNodeSessionDto? =
-        hostProvider.io {
-            it.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByPublicKeyPrefix(radioID.toFfiRadioId(), prefix))
-                .firstOrNull()?.toDomainDto()
-        }
-
-    override suspend fun fetchConnectedSessions(): List<RemoteNodeSessionDto> {
-        val rid = currentRadioId() ?: return emptyList()
-        return fetchConnectedSessions(rid)
-    }
-
-    override suspend fun fetchConnectedSessions(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
-        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = true))
+    override suspend fun fetchConnectedMemberships(radioID: Uuid): List<RoomMembershipDto> = hostProvider.io { rt ->
+        rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = true))
             .map { it.toDomainDto() }
     }
+
+    override suspend fun fetchMembershipByPublicKey(radioID: Uuid, publicKey: ByteArray): RoomMembershipDto? =
+        hostProvider.io {
+            it.fetchRoomMemberships(FfiRoomMembershipQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))
+                .firstOrNull()?.toDomainDto()
+        }
+
+    override suspend fun fetchMembershipByPrefix(radioID: Uuid, prefix: ByteArray): RoomMembershipDto? =
+        hostProvider.io {
+            it.fetchRoomMemberships(FfiRoomMembershipQuery.ByPublicKeyPrefix(radioID.toFfiRadioId(), prefix))
+                .firstOrNull()?.toDomainDto()
+        }
 
     override suspend fun fetchRoomMessage(id: Uuid): RoomMessageDto? =
         hostProvider.io { it.fetchRoomMessageById(id.toFfiBytes())?.toDomainDto() }
 
-    override suspend fun fetchRoomMessages(sessionID: Uuid): List<RoomMessageDto> {
-        val rid = currentRadioId() ?: return emptyList()
-        return fetchRoomMessages(rid, sessionID)
-    }
-
     override suspend fun fetchRoomMessages(
         radioID: Uuid,
-        sessionID: Uuid,
+        roomMembershipID: Uuid,
         limit: Int?,
         offset: Int?,
     ): List<RoomMessageDto> = hostProvider.io { rt ->
         rt.fetchRoomMessages(
             radioID.toFfiRadioId(),
-            sessionID.toFfiBytes(),
+            roomMembershipID.toFfiBytes(),
             limit?.coerceAtLeast(0)?.toUInt(),
             offset?.coerceAtLeast(0)?.toUInt(),
         ).map { it.toDomainDto() }
     }
 
-    override suspend fun fetchLatestRoomMessages(sessionID: Uuid, limit: Int): List<RoomMessageDto> {
-        val rid = currentRadioId() ?: return emptyList()
-        return fetchLatestRoomMessages(rid, sessionID, limit)
-    }
-
-    override suspend fun fetchLatestRoomMessages(radioID: Uuid, sessionID: Uuid, limit: Int): List<RoomMessageDto> =
-        if (limit <= 0) {
-            emptyList()
-        } else {
-            hostProvider.io { rt ->
-                rt.fetchRoomMessagesNewest(
-                    radioID.toFfiRadioId(),
-                    sessionID.toFfiBytes(),
-                    limit.toUInt(),
-                ).map { it.toDomainDto() }.asReversed()
-            }
+    override suspend fun fetchLatestRoomMessages(
+        radioID: Uuid,
+        roomMembershipID: Uuid,
+        limit: Int,
+    ): List<RoomMessageDto> = if (limit <= 0) {
+        emptyList()
+    } else {
+        hostProvider.io { rt ->
+            rt.fetchRoomMessagesNewest(
+                radioID.toFfiRadioId(),
+                roomMembershipID.toFfiBytes(),
+                limit.toUInt(),
+            ).map { it.toDomainDto() }.asReversed()
         }
+    }
 
     override suspend fun fetchRoomMessagesOlderThan(
         radioID: Uuid,
-        sessionID: Uuid,
+        roomMembershipID: Uuid,
         before: RoomMessageDto,
         limit: Int,
-    ): List<RoomMessageDto> =
-        fetchRoomMessagesOlderThan(radioID, sessionID, before.timestamp, before.createdAt, before.id, limit)
-
-    override suspend fun fetchRoomMessagesOlderThan(
-        sessionID: Uuid,
-        timestamp: Long,
-        createdAt: Double,
-        id: Uuid,
-        limit: Int,
-    ): List<RoomMessageDto> {
-        val rid = currentRadioId() ?: return emptyList()
-        return fetchRoomMessagesOlderThan(rid, sessionID, timestamp, createdAt, id, limit)
-    }
-
-    override suspend fun markOfflineRoomViewed(sessionID: Uuid) {
-        resetRoomUnreadCount(sessionID)
-        markFailedSendsSeen(sessionID)
-    }
-
-    override suspend fun searchRoomMessages(
-        radioID: Uuid,
-        sessionID: Uuid,
-        query: ChatSearchQuery,
-        limit: Int,
-    ): List<ConversationSearchHit> =
-        hostProvider.searchConversation(roomConversationKey(radioID, sessionID), query, limit)
+    ): List<RoomMessageDto> = fetchRoomMessagesOlderThan(
+        radioID = radioID,
+        roomMembershipID = roomMembershipID,
+        beforeTimestamp = before.timestamp,
+        beforeCreatedAt = before.createdAt,
+        beforeId = before.id,
+        limit = limit,
+    )
 
     override suspend fun fetchRoomMessagesOlderThan(
         radioID: Uuid,
-        sessionID: Uuid,
+        roomMembershipID: Uuid,
         beforeTimestamp: Long,
         beforeCreatedAt: Double,
         beforeId: Uuid,
@@ -786,33 +816,77 @@ class RustRoomReadStore(
             )
             rt.fetchRoomMessagesBefore(
                 radioID.toFfiRadioId(),
-                sessionID.toFfiBytes(),
+                roomMembershipID.toFfiBytes(),
                 cursor,
                 limit.toUInt(),
             ).map { it.toDomainDto() }.asReversed()
         }
     }
 
-    override suspend fun resetRoomUnreadCount(sessionID: Uuid) = hostProvider.pureMutate(
-        PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.ROOM, sessionID.toFfiBytes()),
+    override suspend fun searchRoomMessages(
+        radioID: Uuid,
+        roomMembershipID: Uuid,
+        query: ChatSearchQuery,
+        limit: Int,
+    ): List<ConversationSearchHit> =
+        hostProvider.searchConversation(roomConversationKey(radioID, roomMembershipID), query, limit)
+
+    override suspend fun resetRoomUnreadCount(roomMembershipID: Uuid) = hostProvider.pureMutate(
+        PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.ROOM, roomMembershipID.toFfiBytes()),
     )
 
-    override suspend fun clearRoomConversation(sessionID: Uuid) = hostProvider.engineMutate(
-        EngineStoreMutation.ClearRoomConversation(sessionID.toFfiBytes()),
+    override suspend fun clearRoomConversation(roomMembershipID: Uuid) = hostProvider.engineMutate(
+        EngineStoreMutation.ClearRoomConversation(roomMembershipID.toFfiBytes()),
     )
 
-    override suspend fun markFailedSendsSeen(sessionID: Uuid) = hostProvider.pureMutate(
-        PureStoreMutation.MarkFailedSendsSeen(FfiConversationMutationKey.Room(sessionID.toFfiBytes())),
+    override suspend fun markFailedSendsSeen(roomMembershipID: Uuid) = hostProvider.pureMutate(
+        PureStoreMutation.MarkFailedSendsSeen(FfiConversationMutationKey.Room(roomMembershipID.toFfiBytes())),
     )
 
-    override suspend fun findContactNameByKeyPrefix(keyPrefix: ByteArray): String? {
-        val rid = currentRadioId() ?: return null
-        return hostProvider.io {
-            val c = it.fetchContact(FfiContactQuery.ByPublicKeyPrefix(rid.toFfiRadioId(), keyPrefix))
-                ?: return@io null
-            c.nickname?.takeIf { n -> n.isNotBlank() } ?: c.name
+    override suspend fun findContactByPrefix(radioID: Uuid, keyPrefix: ByteArray): PrefixMatch = hostProvider.io {
+        it.fetchContactByPrefix(radioID.toFfiRadioId(), keyPrefix).toDomain()
+    }
+
+    override suspend fun contactFloodRouted(radioID: Uuid, publicKey: ByteArray): Boolean? = hostProvider.io {
+        it.fetchContact(FfiContactQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))
+            ?.let { c -> c.outPathLength.toInt() == FLOOD_PATH_LENGTH }
+    }
+}
+
+class RustRemoteAdminTargetStore(private val hostProvider: RustRuntimeHostProvider) : RemoteAdminTargetStore {
+    override fun observeTargets(radioID: Uuid): Flow<List<RemoteAdminTargetDto>> = radioID.toFfiRadioId().let { rid ->
+        hostProvider.observeDistinct({ it.rooms }) { rt ->
+            rt.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByRadio(rid, connectedOnly = false))
+                .map { it.toDomainDto() }
         }
     }
+
+    override suspend fun fetchTargetById(targetID: Uuid): RemoteAdminTargetDto? = hostProvider.io {
+        it.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ById(targetID.toFfiBytes()))
+            .firstOrNull()?.toDomainDto()
+    }
+
+    override suspend fun fetchTargets(radioID: Uuid): List<RemoteAdminTargetDto> = hostProvider.io { rt ->
+        rt.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
+            .map { it.toDomainDto() }
+    }
+
+    override suspend fun fetchConnectedTargets(radioID: Uuid): List<RemoteAdminTargetDto> = hostProvider.io { rt ->
+        rt.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = true))
+            .map { it.toDomainDto() }
+    }
+
+    override suspend fun fetchTargetByPublicKey(radioID: Uuid, publicKey: ByteArray): RemoteAdminTargetDto? =
+        hostProvider.io {
+            it.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))
+                .firstOrNull()?.toDomainDto()
+        }
+
+    override suspend fun fetchTargetByPrefix(radioID: Uuid, prefix: ByteArray): RemoteAdminTargetDto? =
+        hostProvider.io {
+            it.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByPublicKeyPrefix(radioID.toFfiRadioId(), prefix))
+                .firstOrNull()?.toDomainDto()
+        }
 
     override suspend fun contactFloodRouted(radioID: Uuid, publicKey: ByteArray): Boolean? =
         fetchContact(radioID, publicKey)?.let { it.outPathLength == FLOOD_PATH_LENGTH }

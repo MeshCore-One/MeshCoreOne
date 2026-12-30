@@ -142,9 +142,9 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Status
 
-  func requestStatus(for session: RemoteNodeSessionDTO) async {
+  func requestStatus(for session: RemoteAdminTargetDTO) async {
     guard let repeaterAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .adminTarget(session) }
 
     statusEpoch.bump()
     let ticket = statusEpoch.ticket()
@@ -172,14 +172,14 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Neighbors
 
-  private func pollNeighbors(for session: RemoteNodeSessionDTO, ticket: Epoch.Ticket) async {
+  private func pollNeighbors(for session: RemoteAdminTargetDTO, ticket: Epoch.Ticket) async {
     guard ticket.isCurrent(in: discoveryEpoch) else { return }
     await requestNeighbors(for: session)
   }
 
-  func requestNeighbors(for session: RemoteNodeSessionDTO) async {
+  func requestNeighbors(for session: RemoteAdminTargetDTO) async {
     guard let repeaterAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "neighbors",
@@ -209,7 +209,7 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Discovery
 
-  func startDiscovery(for session: RemoteNodeSessionDTO) {
+  func startDiscovery(for session: RemoteAdminTargetDTO) {
     guard let repeaterAdminService, !isDiscovering else { return }
 
     discoveryEpoch.bump()
@@ -295,9 +295,9 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Telemetry
 
-  func requestTelemetry(for session: RemoteNodeSessionDTO) async {
+  func requestTelemetry(for session: RemoteAdminTargetDTO) async {
     guard let repeaterAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "telemetry",
@@ -312,9 +312,9 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Owner Info
 
-  func requestOwnerInfo(for session: RemoteNodeSessionDTO) async {
+  func requestOwnerInfo(for session: RemoteAdminTargetDTO) async {
     guard let repeaterAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "ownerInfo",

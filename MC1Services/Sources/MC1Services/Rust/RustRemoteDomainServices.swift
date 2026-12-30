@@ -69,28 +69,32 @@ public actor RemoteNodeService {
     eventHub.close()
   }
 
-  public func hasPassword(forContact contact: ContactDTO) async -> Bool {
-    await hasPassword(forNodeKey: contact.publicKey)
+  public func hasPassword(forContact contact: ContactDTO, scope: RemoteSecretScope) async -> Bool {
+    await hasPassword(forNodeKey: contact.publicKey, scope: scope)
   }
 
-  public func hasPassword(forNodeKey publicKey: Data) async -> Bool {
+  public func hasPassword(forNodeKey publicKey: Data, scope: RemoteSecretScope) async -> Bool {
     guard !publicKey.isEmpty else { return false }
-    return (try? host.secretStore.hasPassword(forNodeKey: publicKey)) ?? false
+    return (try? host.secretStore.hasPassword(forNodeKey: publicKey, scope: scope.ffiValue)) ?? false
   }
 
-  public func retrievePassword(forContact contact: ContactDTO) async -> String? {
-    await retrievePassword(forNodeKey: contact.publicKey)
+  public func retrievePassword(forContact contact: ContactDTO, scope: RemoteSecretScope) async -> String? {
+    await retrievePassword(forNodeKey: contact.publicKey, scope: scope)
   }
 
-  public func retrievePassword(forNodeKey publicKey: Data) async -> String? {
+  public func retrievePassword(forNodeKey publicKey: Data, scope: RemoteSecretScope) async -> String? {
     guard let key = try? PublicKey(data: publicKey) else { return nil }
-    if case let .found(secretData) = host.secretStore.loadSecret(publicKey: key) {
+    if case let .found(secretData) = host.secretStore.loadSecret(scope: scope.ffiValue, publicKey: key) {
       return String(data: secretData, encoding: .utf8)
     }
     return nil
   }
 
-  public func storePassword(_ password: String, forNodeKey publicKey: Data) async throws {
+  public func storePassword(
+    _ password: String,
+    forNodeKey publicKey: Data,
+    scope: RemoteSecretScope
+  ) async throws {
     guard !publicKey.isEmpty else { return }
     let key: PublicKey
     do {
@@ -98,7 +102,7 @@ public actor RemoteNodeService {
     } catch {
       throw RemoteNodeError.sendFailed(error.localizedDescription)
     }
-    switch host.secretStore.saveSecret(publicKey: key, secretUtf8: Data(password.utf8)) {
+    switch host.secretStore.saveSecret(scope: scope.ffiValue, publicKey: key, secretUtf8: Data(password.utf8)) {
     case .ok:
       return
     case .deviceLocked:
@@ -108,11 +112,11 @@ public actor RemoteNodeService {
     }
   }
 
-  public func deletePassword(forContact contact: ContactDTO) async throws {
-    try await deletePassword(forNodeKey: contact.publicKey)
+  public func deletePassword(forContact contact: ContactDTO, scope: RemoteSecretScope) async throws {
+    try await deletePassword(forNodeKey: contact.publicKey, scope: scope)
   }
 
-  public func deletePassword(forNodeKey publicKey: Data) async throws {
+  public func deletePassword(forNodeKey publicKey: Data, scope: RemoteSecretScope) async throws {
     guard !publicKey.isEmpty else { return }
     let key: PublicKey
     do {
@@ -120,7 +124,7 @@ public actor RemoteNodeService {
     } catch {
       throw RemoteNodeError.sendFailed(error.localizedDescription)
     }
-    switch host.secretStore.deleteSecret(publicKey: key) {
+    switch host.secretStore.deleteSecret(scope: scope.ffiValue, publicKey: key) {
     case .ok:
       return
     case .deviceLocked:
@@ -170,7 +174,7 @@ public actor RemoteNodeService {
       publicKeyPrefix: Data(contact.publicKey.prefix(Self.prefixByteCount)),
       firmwareLevel: outcome.firmwareLevel
     )
-    return (outcome.sessionID, result)
+    return (outcome.id, result)
   }
 
   public func connectSensor(
@@ -181,7 +185,7 @@ public actor RemoteNodeService {
     requireAdmin: Bool = true,
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
-  ) async throws -> RemoteNodeSessionDTO {
+  ) async throws -> RemoteAdminTargetDTO {
     guard contact.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
@@ -200,10 +204,10 @@ public actor RemoteNodeService {
       ),
       onRetryingViaFlood: onRetryingViaFlood
     )
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
+    guard let target = try await dataStore.fetchRemoteAdminTarget(id: outcome.id) else {
       throw RemoteNodeError.sessionNotFound
     }
-    return session
+    return target
   }
 
   public func fetchSensorSettings(sessionID: UUID) async throws -> [SensorSetting] {
@@ -219,7 +223,7 @@ public actor RemoteNodeService {
       let command = offset == 0 ? Self.sensorListCommand : "\(Self.sensorListCommand) \(offset)"
       let rawResponse = try await performRemoteCLI(
         radioID: session.radioID,
-        target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
+        target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
         command: command,
         timeout: nil
       )
@@ -255,7 +259,7 @@ public actor RemoteNodeService {
   ) async throws -> SensorSetting {
     let command = try setting.command(setting: value)
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    let target = FfiCliTarget.session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true)
+    let target = FfiCliTarget.remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true)
     let response: String
     do {
       response = try await performRemoteCLI(
@@ -300,26 +304,31 @@ public actor RemoteNodeService {
     let session = try await requireSensorAdmin(sessionID: sessionID)
     _ = try await performRemoteCLI(
       radioID: session.radioID,
-      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
+      target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
       command: "reboot",
       timeout: nil
     )
   }
 
-  public func requireSensorAdmin(sessionID: UUID) async throws -> RemoteNodeSessionDTO {
+  public func requireSensorAdmin(sessionID: UUID) async throws -> RemoteAdminTargetDTO {
     try Task.checkCancellation()
-    let session = try await requireActiveSession(sessionID)
-    guard session.role == .sensor else {
+    guard let target = try await dataStore.fetchRemoteAdminTarget(id: sessionID) else {
+      throw RemoteNodeError.sessionNotFound
+    }
+    guard host.connectionState.radioIDOrNil == target.radioID else {
+      throw RemoteNodeError.notConnected
+    }
+    guard target.role == .sensor else {
       throw RemoteNodeError.sessionNotFound
     }
     try Task.checkCancellation()
-    guard session.isConnected else {
+    guard target.isConnected else {
       throw RemoteNodeError.notConnected
     }
-    guard session.permissionLevel == .admin else {
+    guard target.permissionLevel == .admin else {
       throw RemoteNodeError.permissionDenied
     }
-    return session
+    return target
   }
 
   public func sendCLICommand(
@@ -331,7 +340,7 @@ public actor RemoteNodeService {
     let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
     return try await performRemoteCLI(
       radioID: session.radioID,
-      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: false),
+      target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: false),
       command: command,
       timeout: timeout
     )
@@ -346,7 +355,7 @@ public actor RemoteNodeService {
     let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
     return try await performRemoteCLI(
       radioID: session.radioID,
-      target: .session(sessionId: sessionID.ffiBytes, acceptsAnyResponse: true),
+      target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
       command: command,
       timeout: timeout
     )
@@ -440,7 +449,7 @@ public actor RemoteNodeService {
 
   public func logout(sessionID: UUID) async throws {
     do {
-      try await host.dispatch(.logoutRemoteNode(sessionId: sessionID.ffiBytes))
+      try await host.dispatch(.logoutRemoteNode(targetId: sessionID.ffiBytes))
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
     }
@@ -453,37 +462,56 @@ public actor RemoteNodeService {
 
   public func removeSession(id: UUID) async throws {
     do {
-      try await host.dispatch(.removeRemoteNodeSession(sessionId: id.ffiBytes))
+      try await host.dispatch(.removeRemoteAdminTarget(targetId: id.ffiBytes))
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
     }
   }
 
   public func startSessionKeepAlive(sessionID: UUID) async {
-    guard let session = try? await dataStore.fetchRemoteNodeSession(id: sessionID),
+    guard let session = try? await dataStore.fetchRoomMembership(id: sessionID),
           host.connectionState.radioIDOrNil == session.radioID else {
       return
     }
     activeKeepAliveSessionID = sessionID
-    try? await host.dispatch(.setActiveRoomSession(sessionId: sessionID.ffiBytes))
+    try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: sessionID.ffiBytes))
   }
 
   public func stopSessionKeepAlive(sessionID: UUID) async {
     guard activeKeepAliveSessionID == sessionID else { return }
     activeKeepAliveSessionID = nil
-    try? await host.dispatch(.setActiveRoomSession(sessionId: nil))
+    try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
   }
 
   public func stopAllKeepAlives() async {
     activeKeepAliveSessionID = nil
-    try? await host.dispatch(.setActiveRoomSession(sessionId: nil))
+    try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
+  }
+
+  fileprivate struct ActiveRemoteSession: Sendable {
+    let radioID: UUID
+    let publicKey: Data
+    let role: RemoteNodeRole
   }
 
   fileprivate func requireActiveSession(
     _ sessionID: UUID,
     expectedRadioID: UUID? = nil
-  ) async throws -> RemoteNodeSessionDTO {
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: sessionID) else {
+  ) async throws -> ActiveRemoteSession {
+    let session: ActiveRemoteSession
+    if let membership = try await dataStore.fetchRoomMembership(id: sessionID) {
+      session = ActiveRemoteSession(
+        radioID: membership.radioID,
+        publicKey: membership.publicKey,
+        role: .roomServer
+      )
+    } else if let target = try await dataStore.fetchRemoteAdminTarget(id: sessionID) {
+      session = ActiveRemoteSession(
+        radioID: target.radioID,
+        publicKey: target.publicKey,
+        role: target.role
+      )
+    } else {
       throw RemoteNodeError.sessionNotFound
     }
     guard host.connectionState.radioIDOrNil == session.radioID,
@@ -491,6 +519,14 @@ public actor RemoteNodeService {
       throw RemoteNodeError.notConnected
     }
     return session
+  }
+
+  fileprivate struct PerformedLoginOutcome: Sendable {
+    let id: UUID
+    let scope: SecretScope
+    let isAdmin: Bool
+    let aclPermissions: UInt8
+    let firmwareLevel: UInt8?
   }
 
   fileprivate func performNodeLogin(
@@ -504,7 +540,7 @@ public actor RemoteNodeService {
     isBackground: Bool,
     useFloodOverride: Bool,
     onRetryingViaFlood: (@Sendable () -> Void)?
-  ) async throws -> (sessionID: UUID, isAdmin: Bool, aclPermissions: UInt8, firmwareLevel: UInt8?) {
+  ) async throws -> PerformedLoginOutcome {
     let source = Self.makePasswordSource(password: password, requireStoredWhenNil: true)
     let persistence: LoginPasswordPersistence = if password == nil {
       .preserveStored
@@ -564,7 +600,7 @@ public actor RemoteNodeService {
     host: RustRuntimeHost,
     target: FfiRemoteLoginTarget,
     onRetryingViaFlood: (@Sendable () -> Void)?
-  ) async throws -> (sessionID: UUID, isAdmin: Bool, aclPermissions: UInt8, firmwareLevel: UInt8?) {
+  ) async throws -> PerformedLoginOutcome {
     let observer = onRetryingViaFlood.map(FloodRetryBridgeObserver.init)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.loginRemote(
@@ -574,10 +610,16 @@ public actor RemoteNodeService {
         cancel: cancel
       )
     }
-    guard let sessionID = UUID(ffiBytes: outcome.sessionId) else {
+    guard let id = UUID(ffiBytes: outcome.id) else {
       throw RemoteNodeError.invalidResponse
     }
-    return (sessionID, outcome.isAdmin, outcome.aclPermissions, outcome.firmwareLevel)
+    return PerformedLoginOutcome(
+      id: id,
+      scope: outcome.scope,
+      isAdmin: outcome.isAdmin,
+      aclPermissions: outcome.aclPermissions,
+      firmwareLevel: outcome.firmwareLevel
+    )
   }
 
   fileprivate static func makePasswordSource(
@@ -672,7 +714,7 @@ public actor RemoteAdminService {
     rememberPassword: Bool = true,
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
-  ) async throws -> RemoteNodeSessionDTO {
+  ) async throws -> RemoteAdminTargetDTO {
     guard radioID == self.radioID,
           contact.radioID == radioID,
           host.connectionState.radioIDOrNil == radioID else {
@@ -690,10 +732,10 @@ public actor RemoteAdminService {
       useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel,
       onRetryingViaFlood: onRetryingViaFlood
     )
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
+    guard let target = try await dataStore.fetchRemoteAdminTarget(id: outcome.id) else {
       throw RemoteNodeError.sessionNotFound
     }
-    return session
+    return target
   }
 
   public func disconnect(sessionID: UUID) async throws {
@@ -869,7 +911,7 @@ public actor RoomServerService {
     rememberPassword: Bool = true,
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
-  ) async throws -> RemoteNodeSessionDTO {
+  ) async throws -> RoomMembershipDTO {
     guard radioID == self.radioID,
           contact.radioID == radioID,
           host.connectionState.radioIDOrNil == radioID else {
@@ -889,30 +931,30 @@ public actor RoomServerService {
       ),
       onRetryingViaFlood: onRetryingViaFlood
     )
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
+    guard let membership = try await dataStore.fetchRoomMembership(id: outcome.id) else {
       throw RemoteNodeError.sessionNotFound
     }
-    return session
+    return membership
   }
 
   public func reconnectRoom(
     sessionID: UUID,
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
-  ) async throws -> RemoteNodeSessionDTO {
+  ) async throws -> RoomMembershipDTO {
     _ = try await requireActiveSession(sessionID)
     let outcome = try await RemoteNodeService.performLogin(
       host: host,
       target: .reconnectRoom(
-        sessionId: sessionID.ffiBytes,
+        roomMembershipId: sessionID.ffiBytes,
         useFloodOverride: pathLength == ProtocolLimits.floodPathSentinel
       ),
       onRetryingViaFlood: onRetryingViaFlood
     )
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: outcome.sessionID) else {
+    guard let membership = try await dataStore.fetchRoomMembership(id: outcome.id) else {
       throw RemoteNodeError.sessionNotFound
     }
-    return session
+    return membership
   }
 
   public func leaveRoom(sessionID: UUID) async throws {
@@ -920,21 +962,21 @@ public actor RoomServerService {
     let rawID = sessionID.ffiBytes
     do {
       try await host.runAsyncOp { runtime, clock in
-        try await runtime.leaveRoom(sessionId: rawID, clock: clock)
+        try await runtime.leaveRoom(roomMembershipId: rawID, clock: clock)
       }
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
     }
   }
 
-  public func refreshMessages(for room: RemoteNodeSessionDTO) async throws {
+  public func refreshMessages(for room: RoomMembershipDTO) async throws {
     guard room.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
     let rawID = room.id.ffiBytes
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.refreshRoomMessages(
-        sessionId: rawID,
+        roomMembershipId: rawID,
         clock: clock,
         cancel: cancel
       )
@@ -944,12 +986,12 @@ public actor RoomServerService {
   public func postMessage(sessionID: UUID, text: String) async throws -> RoomMessageDTO {
     _ = try await requireActiveSession(sessionID)
     let messageID = UUID()
-    let rawSessionID = sessionID.ffiBytes
+    let rawRoomMembershipID = sessionID.ffiBytes
     let rawMessageID = messageID.ffiBytes
     do {
       try await host.runAsyncOp { runtime, clock in
         try await runtime.sendRoomMessage(
-          sessionId: rawSessionID,
+          roomMembershipId: rawRoomMembershipID,
           messageId: rawMessageID,
           text: text,
           clock: clock
@@ -971,7 +1013,7 @@ public actor RoomServerService {
     guard let message = try await dataStore.fetchRoomMessage(id: id) else {
       throw RemoteNodeError.invalidResponse
     }
-    _ = try await requireActiveSession(message.sessionID)
+    _ = try await requireActiveSession(message.roomMembershipID)
     let rawMessageID = id.ffiBytes
     do {
       try await host.runAsyncOp { runtime, clock in
@@ -993,7 +1035,7 @@ public actor RoomServerService {
   ) async throws -> [RoomMessageDTO] {
     try await dataStore.fetchRoomMessages(
       radioID: radioID,
-      sessionID: sessionID,
+      roomMembershipID: sessionID,
       limit: limit,
       offset: offset
     )
@@ -1003,17 +1045,17 @@ public actor RoomServerService {
     try await dataStore.resetRoomUnreadCount(sessionID)
   }
 
-  private func requireActiveSession(_ sessionID: UUID) async throws -> RemoteNodeSessionDTO {
+  private func requireActiveSession(_ sessionID: UUID) async throws -> RoomMembershipDTO {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
-    guard let session = try await dataStore.fetchRemoteNodeSession(id: sessionID) else {
+    guard let membership = try await dataStore.fetchRoomMembership(id: sessionID) else {
       throw RemoteNodeError.sessionNotFound
     }
-    guard session.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
+    guard membership.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
     }
-    return session
+    return membership
   }
 }
 

@@ -13,6 +13,7 @@ struct SendDMSheet: View {
   let senderName: String
   let radioID: UUID
   let unverifiedNickname: String?
+  var authorKeyPrefix: Data?
   let onSelect: (ContactDTO) -> Void
 
   @State private var matchingContacts: [ContactDTO] = []
@@ -91,11 +92,17 @@ struct SendDMSheet: View {
 
     do {
       let allContacts = try await store.fetchContacts(radioID: radioID)
-      matchingContacts = SenderContactMatcher.filter(
-        contacts: allContacts,
-        senderName: senderName,
-        excludeBlocked: true
-      )
+      if let authorKeyPrefix, !authorKeyPrefix.isEmpty {
+        matchingContacts = allContacts.filter {
+          !$0.isBlocked && $0.publicKey.starts(with: authorKeyPrefix)
+        }
+      } else {
+        matchingContacts = SenderContactMatcher.filter(
+          contacts: allContacts,
+          senderName: senderName,
+          excludeBlocked: true
+        )
+      }
       logger.info("Found \(matchingContacts.count) matching contacts for sender '\(senderName)'")
     } catch {
       logger.error("Failed to fetch contacts for matching: \(error)")

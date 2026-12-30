@@ -8,20 +8,20 @@ final class RemoteAdminWorkspaces {
     let settings: RepeaterSettingsViewModel
     let status: RepeaterStatusViewModel
     let cli: NodeCLIViewModel
-    fileprivate let session: RemoteNodeSessionDTO
+    fileprivate let session: RemoteAdminTargetDTO
   }
 
   struct RoomModels {
     let settings: RoomSettingsViewModel
     let status: RoomStatusViewModel
     let cli: NodeCLIViewModel
-    fileprivate let session: RemoteNodeSessionDTO
+    fileprivate let session: RoomMembershipDTO
   }
 
   struct SensorModels {
     let settings: SensorSettingsViewModel
     let cli: NodeCLIViewModel
-    fileprivate let session: RemoteNodeSessionDTO
+    fileprivate let session: RemoteAdminTargetDTO
   }
 
   private struct Key: Hashable {
@@ -33,7 +33,7 @@ final class RemoteAdminWorkspaces {
   private var sensors: [Key: SensorModels] = [:]
   private var rooms: [Key: RoomModels] = [:]
 
-  func repeater(for session: RemoteNodeSessionDTO) -> RepeaterModels {
+  func repeater(for session: RemoteAdminTargetDTO) -> RepeaterModels {
     let key = Key(radioID: session.radioID, publicKey: session.publicKey)
     if let existing = repeaters[key] {
       return existing
@@ -48,7 +48,7 @@ final class RemoteAdminWorkspaces {
     return created
   }
 
-  func room(for session: RemoteNodeSessionDTO) -> RoomModels {
+  func room(for session: RoomMembershipDTO) -> RoomModels {
     let key = Key(radioID: session.radioID, publicKey: session.publicKey)
     if let existing = rooms[key] {
       return existing
@@ -63,7 +63,7 @@ final class RemoteAdminWorkspaces {
     return created
   }
 
-  func sensor(for session: RemoteNodeSessionDTO) -> SensorModels {
+  func sensor(for session: RemoteAdminTargetDTO) -> SensorModels {
     let key = Key(radioID: session.radioID, publicKey: session.publicKey)
     if let existing = sensors[key] { return existing }
     let created = SensorModels(settings: SensorSettingsViewModel(), cli: NodeCLIViewModel(), session: session)
@@ -73,7 +73,7 @@ final class RemoteAdminWorkspaces {
 
   @discardableResult
   func configureSensor(
-    for session: RemoteNodeSessionDTO,
+    for session: RemoteAdminTargetDTO,
     remoteNodeService: @escaping @MainActor () -> RemoteNodeService?,
     dataStore: @escaping @MainActor () -> PersistenceStore?,
     connectionState: @escaping @MainActor () -> DeviceConnectionState
@@ -141,7 +141,7 @@ final class RemoteAdminWorkspaces {
       if let send = models.settings.makeNodeCLISendClosure(session: models.session) {
         models.cli.configure(
           sessionName: models.session.name,
-          remoteTarget: CLIRemoteTarget(role: models.session.role),
+          remoteTarget: .room,
           sendRawCommand: send
         )
       }
@@ -160,7 +160,7 @@ final class RemoteAdminWorkspaces {
       if let send = models.settings.makeNodeCLISendClosure(session: models.session) {
         models.cli.configure(
           sessionName: models.session.name,
-          remoteTarget: CLIRemoteTarget(role: models.session.role),
+          remoteTarget: .room,
           sendRawCommand: send
         )
       }

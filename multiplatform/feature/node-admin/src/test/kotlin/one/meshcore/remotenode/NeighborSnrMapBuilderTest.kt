@@ -31,7 +31,7 @@ class NeighborSnrMapBuilderTest {
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)
 
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = listOf(contact),
         )
@@ -64,7 +64,7 @@ class NeighborSnrMapBuilderTest {
         )
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = HEARD_SECONDS_AGO, snr = mediumSnr)
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = listOf(contact),
         )
@@ -107,7 +107,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -121.9,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(
                 Neighbour(publicKeyPrefix = ridgePrefix, secondsAgo = 30, snr = 9.0),
                 Neighbour(publicKeyPrefix = valleyPrefix, secondsAgo = 30, snr = 9.0),
@@ -141,7 +141,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -122.1,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
         )
@@ -175,7 +175,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -123.0,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = listOf(saved),
             options = NeighborSnrMapBuilder.Options(
@@ -206,7 +206,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -122.1,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
@@ -228,7 +228,7 @@ class NeighborSnrMapBuilderTest {
         val first = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x01)
         val second = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x02)
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(
                 Neighbour(publicKeyPrefix = first, secondsAgo = 30, snr = 9.0),
                 Neighbour(publicKeyPrefix = second, secondsAgo = 30, snr = 9.0),
@@ -248,7 +248,7 @@ class NeighborSnrMapBuilderTest {
         val session = testSession().copy(latitude = 0.0, longitude = 0.0)
         val prefix = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x01)
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = emptyList(),
         )
@@ -287,7 +287,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -122.1,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
         )
@@ -328,7 +328,7 @@ class NeighborSnrMapBuilderTest {
         val byteCount = NeighborPrefixResolver.MIN_KEY_DISPLAY_BYTE_COUNT
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = HEARD_SECONDS_AGO, snr = unresolvedSnr)
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(keyDisplayByteCount = byteCount),
@@ -351,7 +351,7 @@ class NeighborSnrMapBuilderTest {
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 2.0)
 
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = listOf(far, near),
             options = NeighborSnrMapBuilder.Options(
@@ -380,7 +380,7 @@ class NeighborSnrMapBuilderTest {
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)
 
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
@@ -429,7 +429,7 @@ class NeighborSnrMapBuilderTest {
             isFavorite = false,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(
                 Neighbour(publicKeyPrefix = favoritePrefix, secondsAgo = 10, snr = 4.0),
                 Neighbour(publicKeyPrefix = otherPrefix, secondsAgo = 10, snr = 3.0),
@@ -463,7 +463,7 @@ class NeighborSnrMapBuilderTest {
         val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)
 
         val withDiscovered = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
@@ -474,7 +474,7 @@ class NeighborSnrMapBuilderTest {
         assertEquals(1, withDiscovered.points.count { it.pinStyle == PinStyle.REPEATER })
 
         val withoutDiscovered = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(neighbor),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
@@ -502,7 +502,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -122.1,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
@@ -526,7 +526,7 @@ class NeighborSnrMapBuilderTest {
             longitude = -122.1,
         )
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
             options = NeighborSnrMapBuilder.Options(filter = MapFilterState(showRepeater = false)),
@@ -629,7 +629,7 @@ class NeighborSnrMapBuilderTest {
         )
 
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = neighbors,
             contacts = listOf(local, regional, outlier),
         )
@@ -663,7 +663,7 @@ class NeighborSnrMapBuilderTest {
         )
 
         val plot = NeighborSnrMapBuilder.build(
-            session = session,
+            target = session,
             neighbors = listOf(Neighbour(nearPrefix, 10, 5.0), Neighbour(farPrefix, 20, 1.0)),
             contacts = listOf(near, far600Km),
         )

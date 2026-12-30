@@ -1291,7 +1291,8 @@ public actor SyncCoordinator {
             !rawContactIDs.isEmpty else { return }
       notifyConversationsChanged(scope: currentScope(for: matchedRadioID))
 
-    case .remoteSessionUpdated, .remoteSessionRemoved:
+    case .roomMembershipUpdated, .remoteAdminTargetUpdated,
+         .roomMembershipRemoved, .remoteAdminTargetRemoved:
       notifyConversationsChanged()
 
     case let .inboundMessageCommitted(eventRadioID, rawMessageID, rawContactID, rawChannelID, suppressNotification):
@@ -1303,10 +1304,10 @@ public actor SyncCoordinator {
         suppressNotification: suppressNotification
       )
 
-    case let .roomMessageCommitted(eventRadioID, rawSessionID, rawMessageID, isFromSelf):
+    case let .roomMessageCommitted(eventRadioID, rawRoomMembershipID, rawMessageID, isFromSelf):
       await handleRoomMessageCommitted(
         radioID: eventRadioID,
-        rawSessionID: rawSessionID,
+        rawSessionID: rawRoomMembershipID,
         rawMessageID: rawMessageID,
         isFromSelf: isFromSelf
       )
@@ -1488,12 +1489,12 @@ public actor SyncCoordinator {
           isActive, scope.isCurrent else {
       return
     }
-    let room = try? await dataStore.fetchRemoteNodeSession(id: sessionID)
+    let room = try? await dataStore.fetchRoomMembership(id: sessionID)
     guard isActive, scope.isCurrent else { return }
     if !isFromSelf, let room, let notificationService {
       await notificationService.postRoomMessageNotification(
         roomName: room.name,
-        sessionID: roomMessage.sessionID,
+        sessionID: roomMessage.roomMembershipID,
         senderName: roomMessage.authorName,
         messageText: roomMessage.text,
         messageID: roomMessage.id,

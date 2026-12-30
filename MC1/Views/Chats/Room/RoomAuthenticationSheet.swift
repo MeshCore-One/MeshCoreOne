@@ -4,8 +4,8 @@ import SwiftUI
 struct RoomAuthenticationSheet: View {
   @Environment(\.appState) private var appState
 
-  let session: RemoteNodeSessionDTO
-  let onSuccess: (RemoteNodeSessionDTO) -> Void
+  let session: RoomMembershipDTO
+  let onSuccess: (RoomMembershipDTO) -> Void
 
   @State private var contact: ContactDTO?
   @State private var isLoading = true
@@ -20,7 +20,11 @@ struct RoomAuthenticationSheet: View {
           contact: contact,
           role: .roomServer,
           hideNodeDetails: true,
-          onSuccess: onSuccess
+          onSuccess: { authenticated in
+            if case let .room(membership) = authenticated {
+              onSuccess(membership)
+            }
+          }
         )
       } else {
         ContentUnavailableView(

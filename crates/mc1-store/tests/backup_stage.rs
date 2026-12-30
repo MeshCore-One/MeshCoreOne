@@ -97,12 +97,12 @@ fn stage_all_repo_backup_fixtures() {
     let lc = Connection::open(sl.staging_path().unwrap()).unwrap();
     assert_eq!(
         lc.query_row::<(i64, String), _, _>(
-            "SELECT notification_level, flood_scope_mode_raw_value FROM channels LIMIT 1",
+            "SELECT notification_level, flood_scope FROM channels LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?))
         )
         .unwrap(),
-        (2, "specific".to_owned())
+        (2, "named:Germany".to_owned())
     );
 
     let sec: Value =
@@ -429,19 +429,15 @@ fn stage_reads_back_route_type_firmware_version_out_path_and_flood_scope_modes()
         .unwrap(),
         (2, None)
     );
-    for (idx, expected_mode, expected_region) in [
-        (0i64, "inherit", None),
-        (1, "allRegions", None),
-        (2, "specific", Some("us-west".to_owned())),
-    ] {
+    for (idx, expected_scope) in [(0i64, "inherit"), (1, "unscoped"), (2, "named:us-west")] {
         assert_eq!(
-            conn.query_row::<(String, Option<String>), _, _>(
-                "SELECT flood_scope_mode_raw_value, region_scope FROM channels WHERE legacy_channel_index = ?1",
+            conn.query_row::<String, _, _>(
+                "SELECT flood_scope FROM channels WHERE legacy_channel_index = ?1",
                 [idx],
-                |r| Ok((r.get(0)?, r.get(1)?))
+                |r| r.get(0)
             )
             .unwrap(),
-            (expected_mode.to_owned(), expected_region)
+            expected_scope
         );
     }
     for (text, expected_rt) in [
@@ -1670,5 +1666,326 @@ fn stage_version_conditional_session_keys_dual_upcast_and_room_post_author_rejec
     assert!(matches!(
         stage_val(&v3_zero_prefix, tmp.path(), &cancel),
         Err(BackupError::Json(_))
+    ));
+}
+
+#[test]
+fn stage_upcasts_v1_v2_trace_paths_flood_scopes_and_preferences_and_enforces_version_gates() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use mc1_store::{PresetLocation, PresetLocationSource, TranslationTargetPreference};
+
+    let tmp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let rid = "A2000000-0000-4000-8000-000000000001";
+
+    let v2_env = |user_defaults: Value, hash_size: i64| -> Value {
+        json!({
+            "version": 2,
+            "exportDate": 1_750_000_000.0,
+            "appVersion": "1.9",
+            "appBuild": "90",
+            "manifest": {
+                "blockedChannelSenderCount": 0,
+                "channelCount": 3,
+                "contactCount": 0,
+                "deviceCount": 1,
+                "discoveredNodeCount": 0,
+                "messageCount": 0,
+                "messageRepeatCount": 0,
+                "nodeStatusSnapshotCount": 0,
+                "reactionCount": 0,
+                "remoteNodeSessionCount": 0,
+                "roomMessageCount": 0,
+                "savedTracePathCount": 1
+            },
+            "devices": [{
+                "id": "A2000000-0000-4000-8000-000000000002",
+                "radioID": rid,
+                "publicKey": B64.encode([0x12u8; 32]),
+                "nodeName": "LegacyRadio",
+                "firmwareVersion": 10,
+                "firmwareVersionString": "1.19.0",
+                "manufacturerName": "M",
+                "buildDate": "2026-01-01",
+                "maxContacts": 100,
+                "maxChannels": 8,
+                "frequency": 915000,
+                "bandwidth": 250000,
+                "spreadingFactor": 10,
+                "codingRate": 5,
+                "txPower": 20,
+                "maxTxPower": 20,
+                "latitude": 0.0,
+                "longitude": 0.0,
+                "blePin": 0,
+                "defaultFloodScopeName": "*",
+                "manualAddContacts": false,
+                "multiAcks": 2,
+                "telemetryModeBase": 2,
+                "telemetryModeLoc": 0,
+                "telemetryModeEnv": 0,
+                "advertLocationPolicy": 0,
+                "lastConnected": 100.0,
+                "lastContactSync": 100,
+                "isActive": false,
+                "connectionMethods": [],
+                "knownRegions": []
+            }],
+            "contacts": [],
+            "channels": [
+                {
+                    "id": "B2000000-0000-4000-8000-000000000001",
+                    "radioID": rid,
+                    "index": 0,
+                    "name": "StarScope",
+                    "secret": B64.encode([0x11u8; 16]),
+                    "isEnabled": true,
+                    "unreadCount": 0,
+                    "regionScope": "*",
+                    "floodScopeModeRawValue": "specific"
+                },
+                {
+                    "id": "B2000000-0000-4000-8000-000000000002",
+                    "radioID": rid,
+                    "index": 1,
+                    "name": "NullScope",
+                    "secret": B64.encode([0x22u8; 16]),
+                    "isEnabled": true,
+                    "unreadCount": 0,
+                    "regionScope": "<null>",
+                    "floodScopeModeRawValue": "specific"
+                },
+                {
+                    "id": "B2000000-0000-4000-8000-000000000003",
+                    "radioID": rid,
+                    "index": 2,
+                    "name": "NamedScope",
+                    "secret": B64.encode([0x33u8; 16]),
+                    "isEnabled": true,
+                    "unreadCount": 0,
+                    "regionScope": "Pacific",
+                    "floodScopeModeRawValue": "specific"
+                }
+            ],
+            "messages": [],
+            "messageRepeats": [],
+            "reactions": [],
+            "remoteNodeSessions": [],
+            "roomMessages": [],
+            "savedTracePaths": [{
+                "id": "C2000000-0000-4000-8000-000000000001",
+                "radioID": rid,
+                "name": "PalindromeLegacy",
+                "pathBytes": B64.encode([0xAAu8, 0xBB, 0xAA]),
+                "hashSize": hash_size,
+                "createdDate": 123.0,
+                "runs": []
+            }],
+            "blockedChannelSenders": [],
+            "nodeStatusSnapshots": [],
+            "discoveredNodes": [],
+            "userDefaults": user_defaults
+        })
+    };
+
+    let staged_ok = stage_val(
+        &v2_env(
+            json!({
+                "regionSelection": {
+                    "countryCode": "US",
+                    "administrativeAreaCode": "US-WA",
+                    "countyKey": "king",
+                    "source": "location"
+                },
+                "translationTargetLanguage": "es",
+                "useDefaultTranslationApp": true
+            }),
+            2,
+        ),
+        tmp.path(),
+        &cancel,
+    )
+    .unwrap();
+    let ud = staged_ok.user_defaults.as_ref().unwrap();
+    assert_eq!(
+        ud.preset_location,
+        Some(PresetLocation {
+            administrative_area_code: Some("US-WA".to_owned()),
+            country_code: "US".to_owned(),
+            county_key: Some("king".to_owned()),
+            source: PresetLocationSource::Location,
+        })
+    );
+    assert_eq!(
+        ud.translation_target_preference,
+        Some(TranslationTargetPreference::SystemOverlay)
+    );
+
+    let conn = Connection::open(staged_ok.staging_path().unwrap()).unwrap();
+    assert_eq!(
+        conn.query_row::<Option<String>, _, _>(
+            "SELECT default_flood_scope_name FROM devices LIMIT 1",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        None
+    );
+    for (idx, expected) in [(0i64, "unscoped"), (1, "inherit"), (2, "named:Pacific")] {
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT flood_scope FROM channels WHERE legacy_channel_index = ?1",
+                [idx],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        conn.query_row::<(i64, bool), _, _>(
+            "SELECT hash_width, is_auto_return FROM saved_trace_paths LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        )
+        .unwrap(),
+        (2, false)
+    );
+
+    for (ud_json, expected_pref) in [
+        (
+            json!({ "translationTargetLanguage": "overlay", "useDefaultTranslationApp": false }),
+            Some(TranslationTargetPreference::SystemOverlay),
+        ),
+        (
+            json!({ "translationTargetLanguage": "app", "useDefaultTranslationApp": false }),
+            Some(TranslationTargetPreference::MatchAppLanguage),
+        ),
+        (
+            json!({ "translationTargetLanguage": "fr", "useDefaultTranslationApp": false }),
+            Some(TranslationTargetPreference::Language("fr".to_owned())),
+        ),
+        (
+            json!({ "useDefaultTranslationApp": false }),
+            Some(TranslationTargetPreference::MatchAppLanguage),
+        ),
+    ] {
+        let staged = stage_val(&v2_env(ud_json, 1), tmp.path(), &cancel).unwrap();
+        assert_eq!(
+            staged
+                .user_defaults
+                .as_ref()
+                .unwrap()
+                .translation_target_preference,
+            expected_pref
+        );
+    }
+
+    assert!(matches!(
+        stage_val(&v2_env(json!({}), 3), tmp.path(), &cancel),
+        Err(BackupError::Json(_))
+    ));
+
+    let v2_with_v3_ud = v2_env(
+        json!({
+            "presetLocation": { "countryCode": "US", "source": "manual" }
+        }),
+        1,
+    );
+    assert!(matches!(
+        stage_val(&v2_with_v3_ud, tmp.path(), &cancel),
+        Err(BackupError::InvalidFile)
+    ));
+
+    let v3_base = |ud_val: Value, trace_val: Value| -> Value {
+        json!({
+            "version": 3,
+            "exportDate": 1_750_000_000.0,
+            "appVersion": "2.0",
+            "appBuild": "200",
+            "manifest": {
+                "blockedChannelSenderCount": 0,
+                "channelCount": 0,
+                "contactCount": 0,
+                "deviceCount": 0,
+                "discoveredNodeCount": 0,
+                "messageCount": 0,
+                "messageRepeatCount": 0,
+                "nodeStatusSnapshotCount": 0,
+                "reactionCount": 0,
+                "remoteAdminTargetCount": 0,
+                "roomMembershipCount": 0,
+                "roomMessageCount": 0,
+                "savedTracePathCount": 1
+            },
+            "devices": [],
+            "contacts": [],
+            "channels": [],
+            "messages": [],
+            "messageRepeats": [],
+            "reactions": [],
+            "roomMemberships": [],
+            "remoteAdminTargets": [],
+            "roomMessages": [],
+            "savedTracePaths": [trace_val],
+            "blockedChannelSenders": [],
+            "nodeStatusSnapshots": [],
+            "discoveredNodes": [],
+            "userDefaults": ud_val
+        })
+    };
+
+    let valid_v3_trace = json!({
+        "id": "C2000000-0000-4000-8000-000000000009",
+        "radioID": rid,
+        "name": "ValidV3",
+        "pathBytes": B64.encode([0xAAu8, 0xBB]),
+        "hashWidth": "fourByte",
+        "isAutoReturn": true,
+        "createdDate": 200.0,
+        "runs": []
+    });
+
+    assert!(matches!(
+        stage_val(
+            &v3_base(
+                json!({ "regionSelection": { "countryCode": "US", "source": "manual" } }),
+                valid_v3_trace.clone()
+            ),
+            tmp.path(),
+            &cancel
+        ),
+        Err(BackupError::InvalidFile)
+    ));
+    assert!(matches!(
+        stage_val(
+            &v3_base(
+                json!({ "translationTargetLanguage": "es" }),
+                valid_v3_trace.clone()
+            ),
+            tmp.path(),
+            &cancel
+        ),
+        Err(BackupError::InvalidFile)
+    ));
+    assert!(matches!(
+        stage_val(
+            &v3_base(
+                json!({}),
+                json!({
+                    "id": "C2000000-0000-4000-8000-000000000010",
+                    "radioID": rid,
+                    "name": "LegacyInV3",
+                    "pathBytes": B64.encode([0xAAu8]),
+                    "hashSize": 1,
+                    "createdDate": 200.0,
+                    "runs": []
+                })
+            ),
+            tmp.path(),
+            &cancel
+        ),
+        Err(BackupError::InvalidFile)
     ));
 }

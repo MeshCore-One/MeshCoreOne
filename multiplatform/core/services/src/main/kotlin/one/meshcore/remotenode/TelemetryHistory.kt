@@ -33,10 +33,8 @@ data class TelemetryChartGroup(
     val title: String,
     val sensorType: LPPSensorType?,
     val points: List<TelemetryChartPoint>,
-) {
-    val isMcuTemperature: Boolean
-        get() = key.endsWith("-${LPPSensorType.TEMPERATURE.wireName}-mcu")
-}
+    val isMcuTemperature: Boolean = key.endsWith("-${LPPSensorType.TEMPERATURE.wireName}-mcu"),
+)
 
 data class ChannelGroup(val channel: Int, val charts: List<TelemetryChartGroup>) {
     companion object {
@@ -48,51 +46,49 @@ data class ChannelGroup(val channel: Int, val charts: List<TelemetryChartGroup>)
         fun groups(snapshots: List<NodeStatusSnapshotDto>, locale: TelemetryLocale): List<ChannelGroup> =
             groupConverted(snapshots) { type, value -> type.convertedValue(value, locale) }
 
+        private data class ChartBucketKey(val sensorType: LPPSensorType, val isMcuTemperature: Boolean)
+
         private fun groupConverted(
             snapshots: List<NodeStatusSnapshotDto>,
             convert: (LPPSensorType, Double) -> Double,
         ): List<ChannelGroup> {
-            val byChannelType = linkedMapOf<Int, LinkedHashMap<String, MutableList<TelemetryChartPoint>>>()
+            val byChannelType = linkedMapOf<Int, LinkedHashMap<ChartBucketKey, MutableList<TelemetryChartPoint>>>()
 
             for (snapshot in snapshots) {
-                val temperatureCountByChannel = mutableMapOf<Int, Int>()
                 for (entry in snapshot.telemetryEntries.orEmpty()) {
-                    val sensorType = LPPSensorType.fromName(entry.type)
-                    val value = sensorType?.let { convert(it, entry.value) } ?: entry.value
-                    val chartType = chartType(entry.channel, entry.type, sensorType, temperatureCountByChannel)
+                    val value = convert(entry.sensorType, entry.value)
+                    val bucketKey = ChartBucketKey(
+                        sensorType = entry.sensorType,
+                        isMcuTemperature = entry.isMcuTemperature && entry.sensorType == LPPSensorType.TEMPERATURE,
+                    )
                     byChannelType
                         .getOrPut(entry.channel) { linkedMapOf() }
-                        .getOrPut(chartType) { mutableListOf() }
+                        .getOrPut(bucketKey) { mutableListOf() }
                         .add(TelemetryChartPoint(snapshot.id, snapshot.timestamp, value))
                 }
             }
 
             return byChannelType.keys.sorted().map { channel ->
                 val charts = byChannelType.getValue(channel).entries
-                    .map { (type, points) ->
-                        val sensorType = LPPSensorType.fromName(type.removeSuffix("-mcu"))
+                    .map { (bucket, points) ->
+                        val suffix = if (bucket.isMcuTemperature) "-mcu" else ""
                         TelemetryChartGroup(
-                            key = "$channel-$type",
-                            title = sensorType?.wireName ?: type,
-                            sensorType = sensorType,
+                            key = "$channel-${bucket.sensorType.wireName}$suffix",
+                            title = bucket.sensorType.wireName,
+                            sensorType = bucket.sensorType,
                             points = points,
+                            isMcuTemperature = bucket.isMcuTemperature,
                         )
                     }
-                    .sortedWith(compareBy({ it.sensorType?.chartSortPriority ?: 1 }, { it.title }))
+                    .sortedWith(
+                        compareBy(
+                            { it.sensorType?.chartSortPriority ?: 1 },
+                            { it.title },
+                            { it.isMcuTemperature },
+                        ),
+                    )
                 ChannelGroup(channel = channel, charts = charts)
             }
-        }
-
-        private fun chartType(
-            channel: Int,
-            type: String,
-            sensorType: LPPSensorType?,
-            temperatureCountByChannel: MutableMap<Int, Int>,
-        ): String {
-            if (sensorType != LPPSensorType.TEMPERATURE) return type
-            val seen = temperatureCountByChannel.getOrDefault(channel, 0)
-            temperatureCountByChannel[channel] = seen + 1
-            return if (seen > 0) "$type-mcu" else type
         }
     }
 }
@@ -139,15 +135,22 @@ fun isMcuTemperatureAt(index: Int, points: List<LPPDataPoint>): Boolean {
         }
 }
 
-fun List<LPPDataPoint>.telemetrySnapshotEntries(): List<TelemetrySnapshotEntry> =
-    displayablePoints().mapNotNull { point ->
+fun List<LPPDataPoint>.telemetrySnapshotEntries(): List<TelemetrySnapshotEntry> {
+    val displayable = displayablePoints()
+    return displayable.mapIndexedNotNull { index, point ->
         val numericValue = when (val value = point.value) {
             is LPPValue.FloatValue -> value.value
             is LPPValue.Integer -> value.value.toDouble()
             else -> null
-        } ?: return@mapNotNull null
-        TelemetrySnapshotEntry(channel = point.channel, type = point.type.wireName, value = numericValue)
+        } ?: return@mapIndexedNotNull null
+        TelemetrySnapshotEntry(
+            channel = point.channel,
+            sensorType = point.type,
+            value = numericValue,
+            isMcuTemperature = isMcuTemperatureAt(index, displayable),
+        )
     }
+}
 
 typealias TelemetryModes = one.meshcore.settings.TelemetryModes
 

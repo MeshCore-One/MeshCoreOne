@@ -20,7 +20,7 @@ struct FailedSendConversationKeysTests {
 
     #expect(keys.contactIDs == [contactID])
     #expect(keys.channelIDs.isEmpty)
-    #expect(keys.roomSessionIDs.isEmpty)
+    #expect(keys.roomMembershipIDs.isEmpty)
   }
 
   @Test
@@ -62,7 +62,7 @@ struct FailedSendConversationKeysTests {
 
     #expect(keys.contactIDs.isEmpty)
     #expect(keys.channelIDs.isEmpty)
-    #expect(keys.roomSessionIDs.isEmpty)
+    #expect(keys.roomMembershipIDs.isEmpty)
   }
 
   @Test
@@ -80,7 +80,7 @@ struct FailedSendConversationKeysTests {
 
     #expect(keys.channelIDs == [channelID])
     #expect(keys.contactIDs.isEmpty)
-    #expect(keys.roomSessionIDs.isEmpty)
+    #expect(keys.roomMembershipIDs.isEmpty)
   }
 
   @Test
@@ -151,10 +151,10 @@ struct FailedSendConversationKeysTests {
     let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
     let otherKeys = try await store.fetchFailedSendConversationKeys(radioID: otherRadioID)
 
-    #expect(keys.roomSessionIDs == [sessionID])
-    #expect(!keys.roomSessionIDs.contains(otherSessionID))
-    #expect(otherKeys.roomSessionIDs == [otherSessionID])
-    #expect(!otherKeys.roomSessionIDs.contains(sessionID))
+    #expect(keys.roomMembershipIDs == [sessionID])
+    #expect(!keys.roomMembershipIDs.contains(otherSessionID))
+    #expect(otherKeys.roomMembershipIDs == [otherSessionID])
+    #expect(!otherKeys.roomMembershipIDs.contains(sessionID))
   }
 
   @Test
@@ -293,10 +293,10 @@ struct FailedSendConversationKeysTests {
     )
     defer { runtime.shutdown() }
 
-    try await store.markFailedSendsSeen(roomSessionID: seenID)
+    try await store.markFailedSendsSeen(roomMembershipID: seenID)
     let keys = try await store.fetchFailedSendConversationKeys(radioID: radioID)
 
-    #expect(keys.roomSessionIDs == [otherID])
+    #expect(keys.roomMembershipIDs == [otherID])
   }
 
   @Test

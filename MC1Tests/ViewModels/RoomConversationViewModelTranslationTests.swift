@@ -263,12 +263,11 @@ struct RoomConversationViewModelTranslationTests {
     isFromSelf: Bool = false
   ) -> RoomMessageDTO {
     RoomMessageDTO(
-      sessionID: sessionID,
-      authorKeyPrefix: Data([0xAA]),
+      roomMembershipID: sessionID,
+      author: isFromSelf ? .selfLocal : .remote(prefix: Data([0xAA])),
       authorName: "Alice",
       text: text,
-      timestamp: timestamp,
-      isFromSelf: isFromSelf
+      timestamp: timestamp
     )
   }
 }

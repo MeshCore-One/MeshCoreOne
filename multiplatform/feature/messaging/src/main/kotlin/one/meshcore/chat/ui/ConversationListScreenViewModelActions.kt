@@ -11,7 +11,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.ChannelService
 import one.meshcore.chat.ChannelDeleteFailure
 import one.meshcore.chat.ChannelPreviewKey
@@ -122,7 +122,7 @@ private fun ConversationListScreenViewModel.applyReadState(conversation: Convers
 private fun ConversationListScreenViewModel.restoreReadState(original: Conversation) = when (original) {
     is Conversation.Direct -> mutateBuffer(original, contact = { original.contact }, channel = { it }, room = { it })
     is Conversation.Channel -> mutateBuffer(original, contact = { it }, channel = { original.channel }, room = { it })
-    is Conversation.Room -> mutateBuffer(original, contact = { it }, channel = { it }, room = { original.session })
+    is Conversation.Room -> mutateBuffer(original, contact = { it }, channel = { it }, room = { original.room })
 }
 
 internal fun ConversationListScreenViewModel.setConversationError(
@@ -297,7 +297,7 @@ internal suspend fun ConversationListScreenViewModel.applyObservedConversations(
     radioID: Uuid,
     fetchedContacts: List<ContactDto>,
     fetchedChannels: List<ChannelDto>,
-    fetchedRooms: List<RemoteNodeSessionDto>,
+    fetchedRooms: List<RoomMembershipDto>,
 ) {
     val conversationsToPrewarm: List<Conversation>? = reloadMutex.withLock {
         if (!ownsReload(currentStore, radioID)) return@withLock null
@@ -335,7 +335,7 @@ internal suspend fun ConversationListScreenViewModel.applyObservedConversations(
 }
 
 private suspend fun fetchRoomRows(store: ConversationListStore, radioID: Uuid) =
-    runReportingException(onFailure = { _ -> null }) { store.fetchRooms(radioID) }
+    runReportingException(onFailure = { _ -> null }) { store.fetchRoomMemberships(radioID) }
 
 private suspend fun fetchFailedSendIds(
     store: ConversationListStore,
@@ -451,7 +451,7 @@ internal inline fun ConversationListScreenViewModel.mutateBuffer(
     conversation: Conversation,
     contact: (ContactDto) -> ContactDto,
     channel: (ChannelDto) -> ChannelDto,
-    room: (RemoteNodeSessionDto) -> RemoteNodeSessionDto,
+    room: (RoomMembershipDto) -> RoomMembershipDto,
 ) = listState.update { current ->
     val id = conversation.id
     when (conversation) {
@@ -471,10 +471,10 @@ private inline fun List<ChannelDto>.replacingChannel(
     transform: (ChannelDto) -> ChannelDto,
 ): List<ChannelDto> = map { if (it.id == id) transform(it) else it }
 
-private inline fun List<RemoteNodeSessionDto>.replacingRoom(
+private inline fun List<RoomMembershipDto>.replacingRoom(
     id: Uuid,
-    transform: (RemoteNodeSessionDto) -> RemoteNodeSessionDto,
-): List<RemoteNodeSessionDto> = map { if (it.id == id) transform(it) else it }
+    transform: (RoomMembershipDto) -> RoomMembershipDto,
+): List<RoomMembershipDto> = map { if (it.id == id) transform(it) else it }
 
 suspend fun ConversationListScreenViewModel.deleteConversation(conversation: Conversation): Boolean =
     when (conversation) {
@@ -592,7 +592,7 @@ private suspend fun ConversationListScreenViewModel.radioDeleteAction(
             null
         }
     }
-    is Conversation.Room -> suspend { store.leaveRoom(conversation.session) }
+    is Conversation.Room -> suspend { store.leaveRoom(conversation.room) }
     is Conversation.Direct -> suspend { }
 }
 
@@ -630,7 +630,7 @@ internal fun ConversationListScreenViewModel.restoreConversation(conversation: C
                 }
             is Conversation.Room ->
                 if (current.rooms.none { it.id == conversation.id }) {
-                    current.copy(rooms = current.rooms + conversation.session)
+                    current.copy(rooms = current.rooms + conversation.room)
                 } else {
                     current
                 }

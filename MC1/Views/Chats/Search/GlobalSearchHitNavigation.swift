@@ -30,7 +30,7 @@ enum GlobalSearchHitNavigation {
       }.map { .channel($0) }
     case .room:
       return viewModel.roomSessions.first {
-        $0.id == hit.conversationID && $0.isRoom
+        $0.id == hit.conversationID
       }.map { .room($0) }
     }
   }
@@ -58,9 +58,8 @@ enum GlobalSearchHitNavigation {
       }
       return .channel(channel)
     case .room:
-      guard let session = try? await dataStore.fetchRemoteNodeSession(id: hit.conversationID),
-            session.radioID == radioID,
-            session.isRoom else {
+      guard let session = try? await dataStore.fetchRoomMembership(id: hit.conversationID),
+            session.radioID == radioID else {
         return nil
       }
       return .room(session)

@@ -8,7 +8,7 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.text.MessageTextLinkifier
 import one.meshcore.chat.text.channelSenderNamesMatch
 import one.meshcore.mcoimg.MCOImageCodec
@@ -18,7 +18,6 @@ import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
-import one.meshcore.remotenode.isRoom
 import java.io.File
 import kotlin.math.abs
 
@@ -256,7 +255,7 @@ fun ConversationListState.recomputed(): ConversationListState {
         .filter { (it.name.isNotEmpty() || it.hasSecret) && it.id !in pendingRemovalIds }
         .map { Conversation.Channel(it) }
     val roomConvos = rooms
-        .filter { it.isRoom && it.id !in pendingRemovalIds }
+        .filter { it.id !in pendingRemovalIds }
         .map { Conversation.Room(it) }
     val all = directs + channelConvos + roomConvos
 
@@ -276,7 +275,7 @@ fun ConversationListState.reconciledPendingRemovals(): ConversationListState {
 data class ConversationListState(
     val contacts: List<ContactDto> = emptyList(),
     val channels: List<ChannelDto> = emptyList(),
-    val rooms: List<RemoteNodeSessionDto> = emptyList(),
+    val rooms: List<RoomMembershipDto> = emptyList(),
     val retainingDirectContactIDs: Set<Uuid>? = null,
     val snapshot: ConversationSnapshot = ConversationSnapshot.EMPTY,
     val snapshotGeneration: Long = 0,
@@ -334,7 +333,7 @@ interface ConversationListStore : ConversationListWrites {
 
     fun observeChannels(radioID: Uuid): Flow<List<ChannelDto>> = emptyFlow()
 
-    fun observeRooms(radioID: Uuid): Flow<List<RemoteNodeSessionDto>> = emptyFlow()
+    fun observeRoomMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> = emptyFlow()
 
     suspend fun fetchConversationContacts(radioID: Uuid): List<ContactDto>
 
@@ -342,7 +341,7 @@ interface ConversationListStore : ConversationListWrites {
 
     suspend fun fetchChannels(radioID: Uuid): List<ChannelDto>
 
-    suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto>
+    suspend fun fetchRoomMemberships(radioID: Uuid): List<RoomMembershipDto>
 
     suspend fun fetchFailedSendConversationKeys(radioID: Uuid): FailedSendConversationKeys
 

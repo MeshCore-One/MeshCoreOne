@@ -23,13 +23,30 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.AppBackupError
+import one.meshcore.backup.NodeStatusSnapshotDto
+import one.meshcore.backup.RoomPostAuthor
+import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.chat.ChatConversationID
 import one.meshcore.chat.ChatFilter
 import one.meshcore.chat.ChatSearchQuery
 import one.meshcore.connection.RadioEndpoint
+import one.meshcore.contact.ContactLocalFieldsPatch
+import one.meshcore.contact.ContactOcvPatchValue
+import one.meshcore.contact.FieldPatch
+import one.meshcore.contact.PrefixMatch
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
+import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
+import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
+import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.LPPSensorType
+import one.meshcore.remotenode.NodePasswordLoadOutcome
+import one.meshcore.remotenode.NodePasswordScope
+import one.meshcore.remotenode.RemoteNodeError
+import one.meshcore.remotenode.ScopedNodePasswordMigration
+import one.meshcore.remotenode.SnapshotSampleKind
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
@@ -42,8 +59,9 @@ import one.meshcore.testing.testChannelDto
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testMessageDto
+import one.meshcore.testing.testRemoteAdminTargetDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.testing.testRoomMessageDto
-import one.meshcore.testing.testRoomSessionDto
 import one.meshcore.textrules.TextRulesPreference
 import one.meshcore.textrules.TextRulesStore
 import one.meshcore.textrules.utf16HighlightToUtf8Span
@@ -231,8 +249,8 @@ class RustStoreAdaptersTest {
             }
             rt.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
-                remoteNodeSessions = listOf(
-                    testRoomSessionDto(
+                roomMemberships = listOf(
+                    testRoomMembershipDto(
                         id = sessionId,
                         radioID = radioId,
                         publicKey = ByteArray(32) { 0x33 },
@@ -242,8 +260,8 @@ class RustStoreAdaptersTest {
                 roomMessages = rows,
             )
 
-            val roomStore = RustRoomReadStore(rt.hostProvider)
-            assertNotNull(roomStore.fetchSessionById(sessionId))
+            val roomStore = RustRoomMembershipStore(rt.hostProvider)
+            assertNotNull(roomStore.fetchMembershipById(sessionId))
 
             val newestPage = roomStore.fetchLatestRoomMessages(radioId, sessionId, 51)
             assertEquals(seededIds.takeLast(51), newestPage.map { it.id })
@@ -362,8 +380,8 @@ class RustStoreAdaptersTest {
         ).use { rt ->
             rt.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = selfPk)),
-                remoteNodeSessions = listOf(
-                    testRoomSessionDto(id = sessionId, radioID = radioId, publicKey = roomPk, name = "Room"),
+                remoteAdminTargets = listOf(
+                    testRemoteAdminTargetDto(id = sessionId, radioID = radioId, publicKey = roomPk, name = "Repeater"),
                 ),
             )
             val host = rt.host
@@ -432,13 +450,13 @@ class RustStoreAdaptersTest {
                 val removedSessions = CopyOnWriteArrayList<Uuid>()
                 val eventJob = bridgeScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     host.events.collect { event ->
-                        if (event is PushEvent.RemoteSessionRemoved) {
-                            removedSessions += event.sessionId.toMc1Uuid()
+                        if (event is PushEvent.RemoteAdminTargetRemoved) {
+                            removedSessions += event.targetId.toMc1Uuid()
                         }
                     }
                 }
 
-                host.dispatch(FfiSessionAction.RemoveRemoteNodeSession(sessionId.toFfiBytes()))
+                host.dispatch(FfiSessionAction.RemoveRemoteAdminTarget(sessionId.toFfiBytes()))
                 val burstCount = 300
                 for (i in 0 until burstCount) {
                     val frame = byteArrayOf(
@@ -715,7 +733,7 @@ class RustStoreAdaptersTest {
         TestRustRuntime("mc1-text-rules-sqlite-").use { rt ->
             rt.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x51 })),
-                remoteNodeSessions = listOf(testRoomSessionDto(id = roomId, radioID = radioId, name = "Lobby")),
+                roomMemberships = listOf(testRoomMembershipDto(id = roomId, radioID = radioId, name = "Lobby")),
                 roomMessages = listOf(
                     testRoomMessageDto(
                         id = plainMsgId,
@@ -731,7 +749,7 @@ class RustStoreAdaptersTest {
                     ),
                 ),
             )
-            val roomStore = RustRoomReadStore(rt.hostProvider) { radioId }
+            val roomStore = RustRoomMembershipStore(rt.hostProvider)
             assertFalse(assertNotNull(roomStore.fetchRoomMessage(plainMsgId)).hasInlineMedia)
             assertTrue(assertNotNull(roomStore.fetchRoomMessage(mediaMsgId)).hasInlineMedia)
 
@@ -777,6 +795,245 @@ class RustStoreAdaptersTest {
             assertEquals(
                 TextRulesPreference.Selection.All,
                 reloaded.state.value?.selection(TextRulesPreference.Kind.DIRECT_MESSAGE),
+            )
+        }
+    }
+
+    @Test
+    fun scopedNodePasswordMigrationPreservesSiblingAndPreventsResurrection() = runBlocking {
+        val key = ByteArray(32) { 0x5A }
+        val store = InMemoryNodePasswordStore()
+        store.storePassword(key, "legacy-1x")
+
+        assertEquals("legacy-1x", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
+        assertEquals("legacy-1x", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
+
+        store.deletePassword(NodePasswordScope.ROOM_MEMBER, key)
+        assertNull(store.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
+        assertEquals("legacy-1x", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
+        assertFalse(store.hasPassword(NodePasswordScope.ROOM_MEMBER, key))
+        assertTrue(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, key))
+
+        val store2 = InMemoryNodePasswordStore()
+        store2.storePassword(key, "legacy-shared")
+        store2.storePassword(NodePasswordScope.ROOM_MEMBER, key, "room-only")
+        assertEquals("room-only", store2.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
+        assertEquals("legacy-shared", store2.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
+        store2.deletePassword(NodePasswordScope.ROOM_MEMBER, key)
+        assertNull(store2.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
+        assertEquals("legacy-shared", store2.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
+
+        var legacyDeleted = false
+        assertFailsWith<RemoteNodeError.DeviceLocked> {
+            ScopedNodePasswordMigration.deleteScoped(
+                scope = NodePasswordScope.ROOM_MEMBER,
+                hasSlot = { false },
+                loadLegacy = { NodePasswordLoadOutcome.DeviceLocked },
+                saveSlot = { _, _ -> },
+                deleteSlot = {},
+                deleteLegacy = { legacyDeleted = true },
+            )
+        }
+        assertFalse(legacyDeleted)
+    }
+
+    @Test
+    fun splitRoomMembershipAndRemoteAdminTargetStoresPrefixMatchAndFieldPatchWork() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-split-stores-").use { rt ->
+            val radioId = Uuid("50000000-0000-4000-8000-000000000001")
+            val roomId = Uuid("50000000-0000-4000-8000-000000000002")
+            val targetId = Uuid("50000000-0000-4000-8000-000000000003")
+            val uniqueContactId = Uuid("50000000-0000-4000-8000-000000000004")
+            val ambigAId = Uuid("50000000-0000-4000-8000-000000000005")
+            val ambigBId = Uuid("50000000-0000-4000-8000-000000000006")
+            val selfMsgId = Uuid("50000000-0000-4000-8000-000000000007")
+            val remoteMsgId = Uuid("50000000-0000-4000-8000-000000000008")
+
+            val uniqueKey = ByteArray(32) { 0x10 }.apply {
+                this[0] = 0x11
+                this[1] = 0x22
+                this[2] = 0x33
+                this[3] = 0x44
+            }
+            val ambigKeyA = ByteArray(32) { 0xAA.toByte() }.apply { this[31] = 0x01 }
+            val ambigKeyB = ByteArray(32) { 0xAA.toByte() }.apply { this[31] = 0x02 }
+            val roomKey = ByteArray(32) { 0x55 }
+            val repeaterKey = ByteArray(32) { 0x66 }
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x01 })),
+                contacts = listOf(
+                    testContactDto(id = uniqueContactId, radioID = radioId, publicKey = uniqueKey, name = "Unique"),
+                    testContactDto(id = ambigAId, radioID = radioId, publicKey = ambigKeyA, name = "AmbigA"),
+                    testContactDto(id = ambigBId, radioID = radioId, publicKey = ambigKeyB, name = "AmbigB"),
+                ),
+                roomMemberships = listOf(
+                    testRoomMembershipDto(
+                        id = roomId,
+                        radioID = radioId,
+                        publicKey = roomKey,
+                        name = "Camp Room",
+                        permissionLevel = RoomPermissionLevel.READ_WRITE,
+                    ),
+                ),
+                remoteAdminTargets = listOf(
+                    testRemoteAdminTargetDto(
+                        id = targetId,
+                        radioID = radioId,
+                        publicKey = repeaterKey,
+                        name = "Ridge Repeater",
+                        role = RemoteNodeRole.REPEATER,
+                        permissionLevel = RoomPermissionLevel.ADMIN,
+                    ),
+                ),
+                roomMessages = listOf(
+                    testRoomMessageDto(
+                        id = selfMsgId,
+                        sessionID = roomId,
+                        text = "outbound",
+                        isFromSelf = true,
+                        status = RoomMessageStatus.SENT,
+                        deduplicationKey = "dk-self",
+                    ),
+                    testRoomMessageDto(
+                        id = remoteMsgId,
+                        sessionID = roomId,
+                        authorKeyPrefix = byteArrayOf(0x11, 0x22, 0x33, 0x44),
+                        authorName = "Unique",
+                        text = "inbound",
+                        isFromSelf = false,
+                        status = RoomMessageStatus.Received,
+                        deduplicationKey = "dk-remote",
+                    ),
+                ),
+            )
+
+            assertEquals(roomId, rt.roomMembershipStore.fetchMembershipById(roomId)?.id)
+            assertNull(rt.roomMembershipStore.fetchMembershipById(targetId))
+            assertEquals(targetId, rt.remoteAdminTargetStore.fetchTargetById(targetId)?.id)
+            assertNull(rt.remoteAdminTargetStore.fetchTargetById(roomId))
+
+            val selfMsg = assertNotNull(rt.roomMembershipStore.fetchRoomMessage(selfMsgId))
+            assertEquals(RoomPostAuthor.SelfLocal, selfMsg.author)
+            val remoteMsg = assertNotNull(rt.roomMembershipStore.fetchRoomMessage(remoteMsgId))
+            assertEquals(RoomPostAuthor.Remote(byteArrayOf(0x11, 0x22, 0x33, 0x44)), remoteMsg.author)
+            assertEquals(
+                RoomPostAuthor.Remote(byteArrayOf(0x11, 0x22, 0x33, 0x44)).hashCode(),
+                remoteMsg.author.hashCode(),
+            )
+
+            assertEquals(
+                PrefixMatch.None,
+                rt.contactStore.fetchContactByPrefix(radioId, byteArrayOf(0x77, 0x77, 0x77, 0x77)),
+            )
+            val uniqueMatch = rt.contactStore.fetchContactByPrefix(radioId, uniqueKey.copyOf(4))
+            assertEquals(uniqueContactId, (uniqueMatch as PrefixMatch.Unique).contact.id)
+            assertEquals(
+                PrefixMatch.Ambiguous,
+                rt.contactStore.fetchContactByPrefix(radioId, ambigKeyA.copyOf(4)),
+            )
+            assertNull(rt.roomMembershipStore.findContactNameByKeyPrefix(radioId, ambigKeyA.copyOf(4)))
+            assertEquals("Unique", rt.roomMembershipStore.findContactNameByKeyPrefix(radioId, uniqueKey.copyOf(4)))
+
+            assertTrue(
+                rt.contactStore.updateContactLocalFields(
+                    uniqueContactId,
+                    ContactLocalFieldsPatch(
+                        nickname = FieldPatch.Set("Nick"),
+                        ocv = FieldPatch.Set(ContactOcvPatchValue(preset = "custom", customArray = "4200,3600")),
+                    ),
+                ),
+            )
+            val afterSet = assertNotNull(rt.contactStore.fetchContact(uniqueContactId))
+            assertEquals("Nick", afterSet.nickname)
+            assertEquals("custom", afterSet.ocvPreset)
+            assertEquals("4200,3600", afterSet.customOCVArrayString)
+
+            assertTrue(
+                rt.contactStore.updateContactLocalFields(
+                    uniqueContactId,
+                    ContactLocalFieldsPatch(isPinned = true),
+                ),
+            )
+            val afterUnchanged = assertNotNull(rt.contactStore.fetchContact(uniqueContactId))
+            assertEquals("Nick", afterUnchanged.nickname)
+            assertEquals("custom", afterUnchanged.ocvPreset)
+            assertTrue(afterUnchanged.isPinned)
+
+            assertTrue(
+                rt.contactStore.updateContactLocalFields(
+                    uniqueContactId,
+                    ContactLocalFieldsPatch(nickname = FieldPatch.Clear, ocv = FieldPatch.Clear),
+                ),
+            )
+            val afterClear = assertNotNull(rt.contactStore.fetchContact(uniqueContactId))
+            assertNull(afterClear.nickname)
+            assertNull(afterClear.ocvPreset)
+            assertNull(afterClear.customOCVArrayString)
+        }
+    }
+
+    @Test
+    fun nodeSnapshotHistoryTracksHasAnyHistorySampleKindAndTypedTelemetry() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-snapshots-").use { rt ->
+            val radioId = Uuid("60000000-0000-4000-8000-000000000001")
+            val nodeKey = ByteArray(32) { 0x42 }
+            val unknownKey = ByteArray(32) { 0x99.toByte() }
+            val statusId = Uuid("60000000-0000-4000-8000-000000000002")
+            val telemetryId = Uuid("60000000-0000-4000-8000-000000000003")
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x01 })),
+                nodeStatusSnapshots = listOf(
+                    NodeStatusSnapshotDto(
+                        id = statusId,
+                        timestamp = 1_700_000_100.0,
+                        nodePublicKey = nodeKey,
+                        batteryMillivolts = 3920,
+                        sampleKind = SnapshotSampleKind.STATUS,
+                    ),
+                    NodeStatusSnapshotDto(
+                        id = telemetryId,
+                        timestamp = 1_700_000_200.0,
+                        nodePublicKey = nodeKey,
+                        telemetryEntries = listOf(
+                            TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 22.5, isMcuTemperature = false),
+                            TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 39.0, isMcuTemperature = true),
+                        ),
+                        sampleKind = SnapshotSampleKind.TELEMETRY,
+                    ),
+                ),
+            )
+
+            val snapshots = RustNodeSnapshotStore(rt.hostProvider)
+            val emptyHistory = snapshots.fetchSnapshotHistory(unknownKey, since = null)
+            assertFalse(emptyHistory.hasAnyHistory)
+            assertTrue(emptyHistory.snapshots.isEmpty())
+
+            val futureWindow = snapshots.fetchSnapshotHistory(nodeKey, since = 1_800_000_000.0)
+            assertTrue(futureWindow.hasAnyHistory)
+            assertTrue(futureWindow.snapshots.isEmpty())
+
+            val fullHistory = snapshots.fetchSnapshotHistory(nodeKey, since = null)
+            assertTrue(fullHistory.hasAnyHistory)
+            assertEquals(2, fullHistory.snapshots.size)
+
+            val latestStatus = assertNotNull(snapshots.fetchLatestSnapshotByKind(nodeKey, SnapshotSampleKind.STATUS))
+            assertEquals(statusId, latestStatus.id)
+            assertEquals(SnapshotSampleKind.STATUS, latestStatus.sampleKind)
+
+            val latestTelemetry = assertNotNull(
+                snapshots.fetchLatestSnapshotByKind(nodeKey, SnapshotSampleKind.TELEMETRY),
+            )
+            assertEquals(telemetryId, latestTelemetry.id)
+            assertEquals(
+                listOf(
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 22.5, isMcuTemperature = false),
+                    TelemetrySnapshotEntry(1, LPPSensorType.TEMPERATURE, 39.0, isMcuTemperature = true),
+                ),
+                latestTelemetry.telemetryEntries,
             )
         }
     }

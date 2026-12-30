@@ -1,14 +1,14 @@
 use crate::backup::commit::{AvatarRank, avatar_outranks};
-use crate::backup::dto::{PairingState, RadioEndpoint};
+use crate::backup::dto::{ContactNodeType, PairingState, RadioEndpoint};
 use crate::backup::wire_v1_v2::WireConnectionMethodV1V2;
 use crate::channel_slots::{
-    ChannelFloodScope, ChannelKind, is_empty_zero_secret_channel, normalize_legacy_channel_secret,
+    ChannelKind, FloodScope, is_empty_zero_secret_channel, normalize_legacy_channel_secret,
 };
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::blob_uuid;
 use crate::error::StorageError;
 use crate::migration::local_store::{
-    LocalMigrationWriter, check_cancel, check_finite, check_opt_finite, default_override,
+    LocalMigrationWriter, check_cancel, check_finite, check_opt_finite,
     normalize_notification_level, normalize_out_path_length,
 };
 use crate::migration::records::{
@@ -70,8 +70,7 @@ macro_rules! channel_non_key_updates {
          last_message_date=excluded.last_message_date, unread_count=excluded.unread_count, \
          unread_mention_count=excluded.unread_mention_count, \
          notification_level=excluded.notification_level, is_pinned=excluded.is_pinned, \
-         region_scope=excluded.region_scope, \
-         flood_scope_mode_raw_value=excluded.flood_scope_mode_raw_value"
+         flood_scope=excluded.flood_scope"
     };
 }
 
@@ -131,8 +130,8 @@ const UPSERT_CONTACT_SQL: &str = concat!(
 const UPSERT_CHANNEL_BY_ID_SQL: &str = concat!(
     "INSERT INTO channels (id, radio_id, name, secret, canonical_secret, kind, is_enabled, \
      last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, \
-     region_scope, flood_scope_mode_raw_value) \
-     VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) \
+     flood_scope) \
+     VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8,?9,?10,?11,?12) \
      ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, ",
     channel_non_key_updates!(),
     ";"
@@ -165,6 +164,9 @@ impl LocalMigrationWriter {
                     .cloned()
                     .map(WireConnectionMethodV1V2::into_endpoint)
                     .collect();
+                let normalized_default_scope = FloodScope::normalize_default_scope_name(
+                    row.default_flood_scope_name.as_deref(),
+                );
                 let effective_radio_id: UuidBytes = stmt.query_row(
                     params![
                         &row.radio_id[..],
@@ -187,7 +189,7 @@ impl LocalMigrationWriter {
                         row.ble_pin,
                         row.client_repeat,
                         row.path_hash_mode,
-                        row.default_flood_scope_name.as_deref(),
+                        normalized_default_scope.as_deref(),
                         row.pre_repeat_frequency,
                         row.pre_repeat_bandwidth,
                         row.pre_repeat_spreading_factor,
@@ -285,18 +287,14 @@ impl LocalMigrationWriter {
                 } else {
                     row.flags & !meshcore::ContactFlags::FAVORITE.0
                 };
-                let unread_count =
-                    if row.type_raw_value == meshcore::ContactType::Repeater.as_byte() {
-                        0
-                    } else {
-                        row.unread_count
-                    };
-                let unread_mention_count =
-                    if row.type_raw_value == meshcore::ContactType::Repeater.as_byte() {
-                        0
-                    } else {
-                        row.unread_mention_count
-                    };
+                let is_repeater =
+                    ContactNodeType::from_byte(row.type_raw_value) == ContactNodeType::Repeater;
+                let unread_count = if is_repeater { 0 } else { row.unread_count };
+                let unread_mention_count = if is_repeater {
+                    0
+                } else {
+                    row.unread_mention_count
+                };
                 stmt.execute(params![
                     &row.id[..],
                     &row.radio_id[..],
@@ -367,7 +365,7 @@ impl LocalMigrationWriter {
         {
             let mut find_by_secret = tx.prepare(
                 "SELECT id, name, is_enabled, last_message_date, unread_count, unread_mention_count,
-                        notification_level, is_pinned, region_scope, flood_scope_mode_raw_value
+                        notification_level, is_pinned, flood_scope
                  FROM channels
                  WHERE radio_id = ?1 AND canonical_secret = ?2
                  LIMIT 1;",
@@ -376,7 +374,7 @@ impl LocalMigrationWriter {
                 "UPDATE channels
                  SET name = ?2, kind = ?3, is_enabled = ?4, last_message_date = ?5,
                      unread_count = ?6, unread_mention_count = ?7, notification_level = ?8,
-                     is_pinned = ?9, region_scope = ?10, flood_scope_mode_raw_value = ?11
+                     is_pinned = ?9, flood_scope = ?10
                  WHERE id = ?1;",
             )?;
             let mut ins_stmt = tx.prepare(UPSERT_CHANNEL_BY_ID_SQL)?;
@@ -392,14 +390,10 @@ impl LocalMigrationWriter {
                 check_opt_finite(row.last_message_date, "last_message_date")?;
                 let notif =
                     normalize_notification_level(row.notification_level, row.legacy_is_muted);
-                let base_mode = default_override(&row.flood_scope_mode_raw_value);
-                let mode = if base_mode == "inherit"
-                    && row.region_scope.as_deref().is_some_and(|s| !s.is_empty())
-                {
-                    "specific"
-                } else {
-                    base_mode
-                };
+                let incoming_scope = FloodScope::from_legacy(
+                    Some(&row.flood_scope_mode_raw_value),
+                    row.region_scope.as_deref(),
+                );
                 let norm_secret = normalize_legacy_channel_secret(
                     &row.name,
                     &row.secret,
@@ -416,8 +410,7 @@ impl LocalMigrationWriter {
                             r.get::<_, i64>(5)?,
                             r.get::<_, u8>(6)?,
                             r.get::<_, bool>(7)?,
-                            r.get::<_, Option<String>>(8)?,
-                            r.get::<_, String>(9)?,
+                            r.get::<_, String>(8)?,
                         ))
                     })
                     .optional()?;
@@ -430,8 +423,7 @@ impl LocalMigrationWriter {
                     existing_mention,
                     existing_notif,
                     existing_pinned,
-                    existing_region,
-                    existing_mode,
+                    existing_scope_raw,
                 )) = existing
                 {
                     let name = if existing_id == row.id || existing_name.trim().is_empty() {
@@ -449,18 +441,13 @@ impl LocalMigrationWriter {
                     } else {
                         existing_notif
                     };
-                    let (merged_mode, merged_region) =
-                        if ChannelFloodScope::recompose(&existing_mode, existing_region.as_deref())
-                            == ChannelFloodScope::Inherit
-                        {
-                            match ChannelFloodScope::recompose(mode, row.region_scope.as_deref()) {
-                                ChannelFloodScope::Inherit => (existing_mode, existing_region),
-                                ChannelFloodScope::AllRegions => ("allRegions".to_owned(), None),
-                                ChannelFloodScope::Region(r) => ("specific".to_owned(), Some(r)),
-                            }
-                        } else {
-                            (existing_mode, existing_region)
-                        };
+                    let existing_scope = FloodScope::from_sql_str(&existing_scope_raw)?;
+                    let merged_scope = if existing_scope == FloodScope::Inherit {
+                        incoming_scope
+                    } else {
+                        existing_scope
+                    };
+                    let merged_scope_sql = merged_scope.to_sql_string();
                     merge_stmt.execute(params![
                         &existing_id[..],
                         name,
@@ -471,12 +458,12 @@ impl LocalMigrationWriter {
                         existing_mention.max(row.unread_mention_count),
                         merged_notif,
                         existing_pinned || row.is_pinned,
-                        merged_region.as_deref(),
-                        merged_mode.as_str(),
+                        &merged_scope_sql,
                     ])?;
                     existing_id
                 } else {
                     let kind = ChannelKind::classify(&row.name, &norm_secret);
+                    let scope_sql = incoming_scope.to_sql_string();
                     ins_stmt.execute(params![
                         &row.id[..],
                         &row.radio_id[..],
@@ -489,8 +476,7 @@ impl LocalMigrationWriter {
                         row.unread_mention_count,
                         notif,
                         row.is_pinned,
-                        row.region_scope.as_deref(),
-                        mode,
+                        &scope_sql,
                     ])?;
                     row.id
                 };

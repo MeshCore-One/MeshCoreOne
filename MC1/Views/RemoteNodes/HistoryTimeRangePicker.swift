@@ -23,6 +23,19 @@ enum HistoryTimeRange: String, CaseIterable {
     case .all: nil
     }
   }
+
+  private var spanRank: Int {
+    switch self {
+    case .week: 0
+    case .month: 1
+    case .threeMonths: 2
+    case .all: 3
+    }
+  }
+
+  func isWider(than other: HistoryTimeRange) -> Bool {
+    spanRank > other.spanRank
+  }
 }
 
 /// Segmented picker for selecting a history time range, styled for use in a List section.

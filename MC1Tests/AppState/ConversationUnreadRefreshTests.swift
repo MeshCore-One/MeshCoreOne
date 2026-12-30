@@ -32,9 +32,9 @@ struct ConversationUnreadRefreshTests {
     )
     try await store.saveChannel(channel)
     await harness.radio.setChannel(index: 1, name: channel.name, secret: channel.secret)
-    try await store.saveRemoteNodeSessionDTO(RemoteNodeSessionDTO(
+    try await store.saveRoomMembershipDTO(RoomMembershipDTO(
       radioID: radioID, publicKey: Data(repeating: 0xCD, count: 32), name: "Room",
-      role: .roomServer, unreadCount: 5, notificationLevel: .all
+      unreadCount: 5, notificationLevel: .all
     ))
     _ = try await harness.connect()
     appState.syncDataEventsTask?.cancel()

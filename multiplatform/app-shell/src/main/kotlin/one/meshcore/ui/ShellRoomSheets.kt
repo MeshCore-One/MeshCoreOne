@@ -30,7 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.translation.TranslationTargetPreference
 import one.meshcore.chat.translation.platformPreferredLanguage
 import one.meshcore.chat.translation.presentMessageTranslation
@@ -184,7 +184,7 @@ internal fun RoomConversationSheetHost(
 internal fun RoomAuthSheetHost(
     sessionId: String,
     rootViewModel: AppRootViewModel? = null,
-    onSuccess: (RemoteNodeSessionDto) -> Unit,
+    onSuccess: (RoomMembershipDto) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val currentRoomService = rootViewModel?.activeSession?.services?.roomServerService
@@ -251,7 +251,11 @@ internal fun RoomAuthSheetHost(
                 viewModel = authViewModel,
                 contact = resolved.contact,
                 role = RemoteNodeRole.ROOM_SERVER,
-                onSuccess = onSuccess,
+                onSuccess = { authenticated ->
+                    if (authenticated is one.meshcore.remotenode.ui.AuthenticatedRemoteNode.Room) {
+                        onSuccess(authenticated.membership)
+                    }
+                },
                 onDismiss = onDismiss,
                 hideNodeDetails = true,
             )
@@ -286,7 +290,18 @@ internal fun RoomStatusSheetHost(
                 ?: remember(ready.id, ready.radioID, ready.publicKey.contentHashCode()) {
                     RoomStatusViewModel(
                         scope = scope,
-                        session = ready,
+                        target = one.meshcore.backup.RemoteAdminTargetDto(
+                            id = ready.id,
+                            radioID = ready.radioID,
+                            publicKey = ready.publicKey,
+                            name = ready.name,
+                            role = RemoteNodeRole.ROOM_SERVER,
+                            latitude = ready.latitude,
+                            longitude = ready.longitude,
+                            isConnected = ready.isConnected,
+                            permissionLevel = ready.permissionLevel,
+                            lastConnectedDate = ready.lastConnectedDate,
+                        ),
                         dependencies = RoomStatusViewModel.Dependencies(
                             roomAdminService = { rootViewModel?.activeSession?.services?.roomAdminService },
                             nodeSnapshotService = { rootViewModel?.activeSession?.services?.nodeSnapshotService },

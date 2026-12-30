@@ -116,16 +116,87 @@ public struct NeighborSnapshotEntry: Codable, Sendable, Equatable {
   }
 }
 
+public enum SnapshotSampleKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+  case status
+  case telemetry
+  case neighbors
+  case locationFix
+}
+
+public struct NodeStatusSnapshotHistory: Sendable, Equatable {
+  public let snapshots: [NodeStatusSnapshotDTO]
+  public let hasAnyHistory: Bool
+
+  public init(snapshots: [NodeStatusSnapshotDTO], hasAnyHistory: Bool) {
+    self.snapshots = snapshots
+    self.hasAnyHistory = hasAnyHistory
+  }
+}
+
 /// Codable entry representing a single telemetry reading at snapshot time.
 public struct TelemetrySnapshotEntry: Codable, Sendable, Equatable {
   public let channel: Int
-  public let type: String
+  public let sensorType: LPPSensorType
+  public let isMcuTemperature: Bool
   public let value: Double
 
-  public init(channel: Int, type: String, value: Double) {
+  public var type: String {
+    sensorType.name
+  }
+
+  public init(
+    channel: Int,
+    sensorType: LPPSensorType,
+    value: Double,
+    isMcuTemperature: Bool = false
+  ) {
     self.channel = channel
-    self.type = type
+    self.sensorType = sensorType
+    self.isMcuTemperature = isMcuTemperature
     self.value = value
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case channel
+    case sensorType
+    case type
+    case isMcuTemperature
+    case value
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    channel = try container.decode(Int.self, forKey: .channel)
+    value = try container.decode(Double.self, forKey: .value)
+    isMcuTemperature = try container.decodeIfPresent(Bool.self, forKey: .isMcuTemperature) ?? false
+    if let raw = try container.decodeIfPresent(UInt8.self, forKey: .sensorType) {
+      guard let decoded = LPPSensorType(rawValue: raw) else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .sensorType,
+          in: container,
+          debugDescription: "Unknown LPPSensorType raw value: \(raw)"
+        )
+      }
+      sensorType = decoded
+    } else {
+      let typeName = try container.decode(String.self, forKey: .type)
+      guard let decoded = LPPSensorType(name: typeName) ?? LPPSensorType(wireName: typeName) else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .type,
+          in: container,
+          debugDescription: "Unknown LPPSensorType name: \(typeName)"
+        )
+      }
+      sensorType = decoded
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(channel, forKey: .channel)
+    try container.encode(sensorType.rawValue, forKey: .sensorType)
+    try container.encode(isMcuTemperature, forKey: .isMcuTemperature)
+    try container.encode(value, forKey: .value)
   }
 }
 
@@ -136,6 +207,7 @@ public struct NodeStatusSnapshotDTO: Sendable, Equatable, Identifiable {
   public let timestamp: Date
   public let nodePublicKey: Data
   public let selfRadioID: UUID?
+  public let sampleKind: SnapshotSampleKind
   public let batteryMillivolts: UInt16?
   public let lastSNR: Double?
   public let lastRSSI: Int16?
@@ -167,6 +239,7 @@ public struct NodeStatusSnapshotDTO: Sendable, Equatable, Identifiable {
     timestamp: Date = .now,
     nodePublicKey: Data,
     selfRadioID: UUID? = nil,
+    sampleKind: SnapshotSampleKind = .status,
     batteryMillivolts: UInt16? = nil,
     lastSNR: Double? = nil,
     lastRSSI: Int16? = nil,
@@ -194,6 +267,7 @@ public struct NodeStatusSnapshotDTO: Sendable, Equatable, Identifiable {
     self.timestamp = timestamp
     self.nodePublicKey = nodePublicKey
     self.selfRadioID = selfRadioID
+    self.sampleKind = sampleKind
     self.batteryMillivolts = batteryMillivolts
     self.lastSNR = lastSNR
     self.lastRSSI = lastRSSI

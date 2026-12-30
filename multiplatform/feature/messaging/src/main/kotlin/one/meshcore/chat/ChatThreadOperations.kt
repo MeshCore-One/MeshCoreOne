@@ -17,6 +17,7 @@ import one.meshcore.chat.linkpreview.previewIconBytes
 import one.meshcore.chat.linkpreview.previewImageBytes
 import one.meshcore.chat.linkpreview.requestPreviewFetch
 import one.meshcore.chat.linkpreview.retryFetch
+import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.runExceptionFallback
@@ -890,7 +891,7 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             messageID = messageID,
             contactID = contact.id,
             isResend = isResend,
-            isSingleAttempt = message?.reactionTargetMessageID != null,
+            isSingleAttempt = message?.let { ReactionParser.isSentReactionText(it.text, isDM = true) } == true,
             messageText = message?.text,
         )
         val preserveDelivered = message?.status?.isDelivered == true

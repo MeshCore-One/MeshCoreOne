@@ -130,8 +130,10 @@ macro_rules! channels_cols_ddl {
     unread_mention_count INTEGER NOT NULL DEFAULT 0,
     notification_level INTEGER NOT NULL DEFAULT 2,
     is_pinned INTEGER NOT NULL DEFAULT 0,
-    region_scope TEXT,
-    flood_scope_mode_raw_value TEXT NOT NULL DEFAULT 'inherit',
+    flood_scope TEXT NOT NULL DEFAULT 'inherit' CHECK (
+        flood_scope IN ('inherit', 'unscoped')
+        OR (flood_scope LIKE 'named:%' AND LENGTH(flood_scope) > 6)
+    ),
     text_rules_override TEXT"#
     };
 }
@@ -281,7 +283,8 @@ macro_rules! saved_trace_paths_cols_ddl {
     radio_id BLOB NOT NULL,
     name TEXT NOT NULL,
     path_bytes BLOB NOT NULL,
-    hash_size INTEGER NOT NULL DEFAULT 1,
+    hash_width INTEGER NOT NULL DEFAULT 1 CHECK (hash_width IN (1, 2, 4)),
+    is_auto_return INTEGER NOT NULL DEFAULT 0 CHECK (is_auto_return IN (0, 1)),
     created_date REAL NOT NULL"#
     };
 }

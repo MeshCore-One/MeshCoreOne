@@ -2,12 +2,14 @@ package one.meshcore.remotenode
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.connection.meshErrorFromBridge
 import one.meshcore.contact.displayName
@@ -28,6 +30,7 @@ import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.ffi.toMc1Uuid
+import one.meshcore.rust.toDomainScope
 import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rust.withFloodRetryObserver
 import one.meshcore.settings.CommandAuditLogger
@@ -46,6 +49,7 @@ import uniffi.meshcore.LppDataPoint
 import uniffi.meshcore.LppSensorType
 import uniffi.meshcore.LppValue
 import uniffi.meshcore.StatusTail
+import one.meshcore.meshcore.StatusTail as DomainStatusTail
 import uniffi.meshcore.Neighbour as RustNeighbour
 
 private const val EVENT_BUFFER: Int = 32
@@ -96,7 +100,7 @@ internal suspend inline fun <T> RustRuntimeHost.execRemoteOp(
 ): T = execOp(FfiException::toRemoteNodeError, block)
 
 @Suppress("CyclomaticComplexMethod")
-private fun LppSensorType.toDomainSensorType(): LPPSensorType? = when (this) {
+internal fun LppSensorType.toDomainSensorType(): LPPSensorType? = when (this) {
     LppSensorType.DIGITAL_INPUT -> LPPSensorType.DIGITAL_INPUT
     LppSensorType.DIGITAL_OUTPUT -> LPPSensorType.DIGITAL_OUTPUT
     LppSensorType.ANALOG_INPUT -> LPPSensorType.ANALOG_INPUT
@@ -125,6 +129,37 @@ private fun LppSensorType.toDomainSensorType(): LPPSensorType? = when (this) {
     LppSensorType.GPS -> LPPSensorType.GPS
     LppSensorType.SWITCH_VALUE -> LPPSensorType.SWITCH_VALUE
     LppSensorType.POLYLINE -> null
+}
+
+@Suppress("CyclomaticComplexMethod")
+internal fun LPPSensorType.toFfiSensorType(): LppSensorType = when (this) {
+    LPPSensorType.DIGITAL_INPUT -> LppSensorType.DIGITAL_INPUT
+    LPPSensorType.DIGITAL_OUTPUT -> LppSensorType.DIGITAL_OUTPUT
+    LPPSensorType.ANALOG_INPUT -> LppSensorType.ANALOG_INPUT
+    LPPSensorType.ANALOG_OUTPUT -> LppSensorType.ANALOG_OUTPUT
+    LPPSensorType.GENERIC_SENSOR -> LppSensorType.GENERIC_SENSOR
+    LPPSensorType.ILLUMINANCE -> LppSensorType.ILLUMINANCE
+    LPPSensorType.PRESENCE -> LppSensorType.PRESENCE
+    LPPSensorType.TEMPERATURE -> LppSensorType.TEMPERATURE
+    LPPSensorType.HUMIDITY -> LppSensorType.HUMIDITY
+    LPPSensorType.ACCELEROMETER -> LppSensorType.ACCELEROMETER
+    LPPSensorType.BAROMETER -> LppSensorType.BAROMETER
+    LPPSensorType.VOLTAGE -> LppSensorType.VOLTAGE
+    LPPSensorType.CURRENT -> LppSensorType.CURRENT
+    LPPSensorType.FREQUENCY -> LppSensorType.FREQUENCY
+    LPPSensorType.PERCENTAGE -> LppSensorType.PERCENTAGE
+    LPPSensorType.ALTITUDE -> LppSensorType.ALTITUDE
+    LPPSensorType.LOAD -> LppSensorType.LOAD
+    LPPSensorType.CONCENTRATION -> LppSensorType.CONCENTRATION
+    LPPSensorType.POWER -> LppSensorType.POWER
+    LPPSensorType.DISTANCE -> LppSensorType.DISTANCE
+    LPPSensorType.ENERGY -> LppSensorType.ENERGY
+    LPPSensorType.DIRECTION -> LppSensorType.DIRECTION
+    LPPSensorType.UNIX_TIME -> LppSensorType.UNIX_TIME
+    LPPSensorType.GYROMETER -> LppSensorType.GYROMETER
+    LPPSensorType.COLOUR -> LppSensorType.COLOUR
+    LPPSensorType.GPS -> LppSensorType.GPS
+    LPPSensorType.SWITCH_VALUE -> LppSensorType.SWITCH_VALUE
 }
 
 internal fun LppDataPoint.toDomainLpp(): LPPDataPoint? {
@@ -162,6 +197,12 @@ internal suspend fun RustRuntimeHost.requestRemoteStatus(
         )
     }
     val t = s.tail
+    val domainTail = when (t) {
+        StatusTail.Legacy48 -> DomainStatusTail.Legacy48
+        is StatusTail.Unresolved -> DomainStatusTail.Unresolved(t.v1)
+        is StatusTail.Room52 -> DomainStatusTail.Room52(t.postedCount.toInt(), t.postPushCount.toInt())
+        is StatusTail.Repeater56 -> DomainStatusTail.Repeater56(t.rxAirtime.toLong(), t.receiveErrors.toLong())
+    }
     val isRoom = t is StatusTail.Room52
     return StatusResponse(
         if (isRoom) "roomServer" else "repeater",
@@ -173,6 +214,7 @@ internal suspend fun RustRuntimeHost.requestRemoteStatus(
         (t as? StatusTail.Repeater56)?.receiveErrors?.toLong() ?: 0L,
         (t as? StatusTail.Room52)?.postedCount?.toInt(),
         (t as? StatusTail.Room52)?.postPushCount?.toInt(),
+        tail = domainTail,
     )
 }
 
@@ -211,7 +253,7 @@ internal suspend fun RustRuntimeHost.requestRemoteOwnerInfo(
 }
 
 class RemoteNodeService(
-    val store: RemoteNodeStore,
+    val store: RemoteAdminTargetStore,
     val passwordStore: NodePasswordStore,
     val scope: CoroutineScope,
     val engine: RustRuntimeHost,
@@ -287,7 +329,7 @@ suspend fun RemoteNodeService.loginContact(
         ),
         onRetryingViaFlood = options.onRetryingViaFlood,
     )
-    return completed.sessionId.toMc1Uuid() to completed.toLoginResult(contact.publicKey)
+    return completed.id.toMc1Uuid() to completed.toLoginResult(contact.publicKey)
 }
 
 suspend fun RemoteNodeService.login(
@@ -295,7 +337,7 @@ suspend fun RemoteNodeService.login(
     password: String? = null,
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): LoginResult {
-    val session = store.fetchSessionById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
     val pwdSource = if (password != null) {
         LoginPasswordSource.Explicit(password.encodeToByteArray())
     } else {
@@ -303,9 +345,9 @@ suspend fun RemoteNodeService.login(
     }
     val completed = host.executeLogin(
         target = FfiRemoteLoginTarget.Node(
-            publicKey = session.publicKey.toFfiPublicKey(),
-            role = session.role.raw.toUByte(),
-            name = session.name,
+            publicKey = target.publicKey.toFfiPublicKey(),
+            role = target.role.raw.toUByte(),
+            name = target.name,
             password = pwdSource,
             passwordPersistence = LoginPasswordPersistence.PreserveStored,
             requireAdmin = false,
@@ -313,7 +355,7 @@ suspend fun RemoteNodeService.login(
             useFloodOverride = false,
         ),
     )
-    return completed.toLoginResult(session.publicKey)
+    return completed.toLoginResult(target.publicKey)
 }
 
 private fun RemoteLoginOutcome.toLoginResult(publicKey: ByteArray): LoginResult = LoginResult(
@@ -326,19 +368,25 @@ private fun RemoteLoginOutcome.toLoginResult(publicKey: ByteArray): LoginResult 
     },
     publicKeyPrefix = publicKey.addressingPrefix(),
     firmwareLevel = firmwareLevel?.toInt(),
+    scope = scope.toDomainScope(),
 )
 
 suspend fun RemoteNodeService.requestStatus(
     sessionID: Uuid,
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): StatusResponse {
-    val session = store.fetchSessionById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (session.isSensor) throw RemoteNodeError.InvalidResponse
-    val target = auditTarget(session)
-    auditLogger.logStatusRequest(target, session.publicKey)
-    val targetType = if (session.isRoom) ContactType.ROOM else ContactType.REPEATER
-    val response = mapExchangeMeshError { host.requestRemoteStatus(session.publicKey, targetType, priority) }
-    auditLogger.logStatusResponse(target, session.publicKey, batteryMv = response.battery, uptimeSec = response.uptime)
+    val targetDto = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (targetDto.isSensor) throw RemoteNodeError.InvalidResponse
+    val target = auditTarget(targetDto)
+    auditLogger.logStatusRequest(target, targetDto.publicKey)
+    val targetType = if (targetDto.isRoom) ContactType.ROOM else ContactType.REPEATER
+    val response = mapExchangeMeshError { host.requestRemoteStatus(targetDto.publicKey, targetType, priority) }
+    auditLogger.logStatusResponse(
+        target,
+        targetDto.publicKey,
+        batteryMv = response.battery,
+        uptimeSec = response.uptime,
+    )
     return response
 }
 
@@ -346,11 +394,11 @@ suspend fun RemoteNodeService.requestTelemetry(
     sessionID: Uuid,
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): TelemetryResponse {
-    val session = store.fetchSessionById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    val target = auditTarget(session)
-    auditLogger.logTelemetryRequest(target, session.publicKey)
-    val response = mapExchangeMeshError { host.requestRemoteTelemetry(session.publicKey, priority) }
-    auditLogger.logTelemetryResponse(target, session.publicKey, pointCount = response.rawData.size)
+    val targetDto = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    val target = auditTarget(targetDto)
+    auditLogger.logTelemetryRequest(target, targetDto.publicKey)
+    val response = mapExchangeMeshError { host.requestRemoteTelemetry(targetDto.publicKey, priority) }
+    auditLogger.logTelemetryResponse(target, targetDto.publicKey, pointCount = response.rawData.size)
     return response
 }
 
@@ -358,13 +406,13 @@ suspend fun RemoteNodeService.requestOwnerInfo(
     sessionID: Uuid,
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): OwnerInfoResponse {
-    val session = store.fetchSessionById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (session.isSensor) throw RemoteNodeError.InvalidResponse
-    return mapExchangeMeshError { host.requestRemoteOwnerInfo(session.publicKey, priority) }
+    val targetDto = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (targetDto.isSensor) throw RemoteNodeError.InvalidResponse
+    return mapExchangeMeshError { host.requestRemoteOwnerInfo(targetDto.publicKey, priority) }
 }
 
-internal fun RemoteNodeService.auditTarget(session: RemoteNodeSessionDto): CommandAuditLogger.Target =
-    auditTarget(session.role)
+internal fun RemoteNodeService.auditTarget(target: RemoteAdminTargetDto): CommandAuditLogger.Target =
+    auditTarget(target.role)
 
 internal fun auditTarget(role: RemoteNodeRole): CommandAuditLogger.Target = when (role) {
     RemoteNodeRole.REPEATER -> CommandAuditLogger.Target.REPEATER
@@ -381,7 +429,11 @@ private inline fun <T> mapExchangeMeshError(block: () -> T): T = try {
 }
 
 suspend fun RemoteNodeService.removeSession(id: Uuid, @Suppress("UNUSED_PARAMETER") publicKey: ByteArray) {
-    host.dispatch(FfiSessionAction.RemoveRemoteNodeSession(id.toFfiBytes()))
+    host.dispatch(FfiSessionAction.RemoveRemoteAdminTarget(id.toFfiBytes()))
+}
+
+suspend fun RemoteNodeService.removeAdminTarget(targetID: Uuid) {
+    host.dispatch(FfiSessionAction.RemoveRemoteAdminTarget(targetID.toFfiBytes()))
 }
 
 suspend fun RemoteNodeService.disconnect(sessionID: Uuid) {
@@ -394,7 +446,7 @@ suspend fun RemoteNodeService.startSessionKeepAlive(
     @Suppress("UNUSED_PARAMETER") publicKey: ByteArray,
 ) {
     synchronized(keepAliveLock) { activeKeepAliveSessionId = sessionID }
-    host.dispatch(FfiSessionAction.SetActiveRoomSession(sessionId = sessionID.toFfiBytes()))
+    host.dispatch(FfiSessionAction.SetActiveRoomMembership(roomMembershipId = sessionID.toFfiBytes()))
 }
 
 suspend fun RemoteNodeService.stopSessionKeepAlive(sessionID: Uuid) {
@@ -407,12 +459,12 @@ suspend fun RemoteNodeService.stopSessionKeepAlive(sessionID: Uuid) {
         }
     }
     if (!shouldClear) return
-    host.dispatch(FfiSessionAction.SetActiveRoomSession(null))
+    host.dispatch(FfiSessionAction.SetActiveRoomMembership(null))
 }
 
 suspend fun RemoteNodeService.stopAllKeepAlives() {
     synchronized(keepAliveLock) { activeKeepAliveSessionId = null }
-    host.dispatch(FfiSessionAction.SetActiveRoomSession(null))
+    host.dispatch(FfiSessionAction.SetActiveRoomMembership(null))
 }
 
 suspend fun RemoteNodeService.sendKeepAlive(sessionID: Uuid) {
@@ -432,12 +484,18 @@ private fun requirePublicKeyLength(contact: ContactDto) {
     }
 }
 
-interface RemoteNodeStore : RemoteNodeContactStore {
-    suspend fun fetchSessionById(sessionID: Uuid): RemoteNodeSessionDto?
-    suspend fun fetchSessionByPublicKey(publicKey: ByteArray): RemoteNodeSessionDto?
-    suspend fun fetchSessionByPrefix(prefix: ByteArray): RemoteNodeSessionDto?
-    suspend fun fetchConnectedSessions(): List<RemoteNodeSessionDto> = emptyList()
-    suspend fun fetchSessionsByRadioId(radioID: Uuid): List<RemoteNodeSessionDto> = emptyList()
+interface RemoteAdminTargetStore : RemoteNodeContactStore {
+    fun observeTargets(radioID: Uuid): Flow<List<RemoteAdminTargetDto>> = emptyFlow()
+
+    suspend fun fetchTargetById(targetID: Uuid): RemoteAdminTargetDto?
+
+    suspend fun fetchTargets(radioID: Uuid): List<RemoteAdminTargetDto>
+
+    suspend fun fetchConnectedTargets(radioID: Uuid): List<RemoteAdminTargetDto>
+
+    suspend fun fetchTargetByPublicKey(radioID: Uuid, publicKey: ByteArray): RemoteAdminTargetDto?
+
+    suspend fun fetchTargetByPrefix(radioID: Uuid, prefix: ByteArray): RemoteAdminTargetDto?
 }
 
 class NodeSnapshotService(private val store: NodeSnapshotStore) {
@@ -458,6 +516,21 @@ class NodeSnapshotService(private val store: NodeSnapshotStore) {
 
     suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double? = null): List<NodeStatusSnapshotDto> =
         store.fetchSnapshots(nodePublicKey, since)
+
+    suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double? = null): NodeStatusSnapshotHistory =
+        store.fetchSnapshotHistory(nodePublicKey, since)
+
+    suspend fun fetchLatestSnapshotByKind(
+        nodePublicKey: ByteArray,
+        sampleKind: SnapshotSampleKind,
+    ): NodeStatusSnapshotDto? = store.fetchLatestSnapshotByKind(nodePublicKey, sampleKind)
+
+    suspend fun fetchLatestBatterySnapshots(nodePublicKeys: Collection<ByteArray>): List<NodeStatusSnapshotDto> =
+        store.fetchLatestBatterySnapshots(nodePublicKeys)
+
+    suspend fun fetchLatestTelemetryBatterySnapshots(
+        nodePublicKeys: Collection<ByteArray>,
+    ): List<NodeStatusSnapshotDto> = store.fetchLatestTelemetryBatterySnapshots(nodePublicKeys)
 
     suspend fun pruneOldSnapshots(cutoff: Double) = store.deleteSnapshotsOlderThan(cutoff)
 }

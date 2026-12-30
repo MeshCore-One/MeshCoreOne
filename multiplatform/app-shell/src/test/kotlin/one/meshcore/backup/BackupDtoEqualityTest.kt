@@ -12,8 +12,8 @@ import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testDiscoveredNodeDto
 import one.meshcore.testing.testMessageDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.testing.testRoomMessageDto
-import one.meshcore.testing.testRoomSessionDto
 import one.meshcore.testing.testSavedTracePathDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -140,7 +140,7 @@ class BackupDtoEqualityTest {
         maxRetryAttempts = 3,
     )
 
-    private fun session(bytes: ByteArray) = testRoomSessionDto(
+    private fun session(bytes: ByteArray) = testRoomMembershipDto(
         id = idA,
         radioID = idB,
         publicKey = bytes.copyOf(),

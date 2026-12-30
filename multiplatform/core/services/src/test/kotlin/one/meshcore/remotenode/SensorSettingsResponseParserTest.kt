@@ -39,7 +39,7 @@ class SensorSettingsResponseParserTest {
                 contacts = listOf(contact),
             )
             val connectedRadioId = runtime.connectLink(link)
-            val store = runtime.remoteNodeStore { connectedRadioId }
+            val store = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remote = RemoteNodeService(store, passwords, this, runtime.host)
             val cli = NodeCliCoordinator(store, runtime.host)
@@ -85,7 +85,7 @@ class SensorSettingsResponseParserTest {
                 contacts = listOf(contact),
             )
             val connectedRadioId = runtime.connectLink(link)
-            val store = runtime.remoteNodeStore { connectedRadioId }
+            val store = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remote = RemoteNodeService(store, passwords, this, runtime.host)
             val cli = NodeCliCoordinator(store, runtime.host)
@@ -94,11 +94,11 @@ class SensorSettingsResponseParserTest {
 
             val upperReply = service.sendRawCommand(session.id, "REBOOT")
             assertEquals("Unknown command", upperReply)
-            assertNotNull(service.getConnectedSession(sensorPk.copyOfRange(0, 6)))
+            assertNotNull(service.getConnectedSession(connectedRadioId, sensorPk.copyOfRange(0, 6)))
 
             val lowerReply = service.sendRawCommand(session.id, "reboot")
             assertEquals("", lowerReply)
-            assertNull(service.getConnectedSession(sensorPk.copyOfRange(0, 6)))
+            assertNull(service.getConnectedSession(connectedRadioId, sensorPk.copyOfRange(0, 6)))
         }
     }
 

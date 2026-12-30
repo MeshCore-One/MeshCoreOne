@@ -1,4 +1,4 @@
-use crate::backup::dto::DiscoveredNodeDto;
+use crate::backup::dto::{ContactNodeType, DiscoveredNodeDto};
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, pool::WriterState, query_all, sql_placeholders};
 use crate::error::StorageError;
@@ -117,7 +117,7 @@ macro_rules! discovered_node_params {
             &$n.radio_id[..],
             &$n.public_key,
             &$n.name,
-            $n.type_raw_value,
+            $n.node_type.as_byte(),
             $n.last_heard,
             $n.last_advert_timestamp,
             $n.latitude,
@@ -132,9 +132,11 @@ macro_rules! discovered_node_params {
 pub(crate) use discovered_node_params;
 
 pub(crate) fn map_discovered_node_row(row: &Row<'_>) -> Result<DiscoveredNodeDto, StorageError> {
+    let type_raw: u8 = row.get(4)?;
     let out_len: i64 = row.get(9)?;
     crate::db::row_dto!(row => DiscoveredNodeDto {
-        id: u 0, radio_id: u 1, public_key: g 2, name: g 3, type_raw_value: g 4,
+        id: u 0, radio_id: u 1, public_key: g 2, name: g 3,
+        node_type = ContactNodeType::from_byte(type_raw),
         last_heard: g 5, last_advert_timestamp: g 6, latitude: g 7, longitude: g 8,
         out_path_length = (out_len as i8) as u8, out_path: g 10,
         inbound_hop_count: g 11, inbound_hop_advert_timestamp: g 12,
@@ -154,7 +156,7 @@ pub(crate) fn insert_discovered_node_tx(
         radio_id: *radio_id,
         public_key: frame.public_key.to_vec(),
         name: frame.advertised_name.clone(),
-        type_raw_value: frame.contact_type.as_byte(),
+        node_type: ContactNodeType::from_wire(frame.contact_type),
         last_heard: received_at,
         last_advert_timestamp: frame.last_advertisement_secs,
         latitude: frame.latitude(),
@@ -234,7 +236,7 @@ impl SqliteStore {
             let (dto, is_new) = if let Some(mut cur) = existing_by_pk.remove(&pk_vec) {
                 if received_at >= cur.last_heard {
                     cur.name = frame.advertised_name.clone();
-                    cur.type_raw_value = frame.contact_type.as_byte();
+                    cur.node_type = ContactNodeType::from_wire(frame.contact_type);
                     cur.last_heard = received_at;
                     cur.last_advert_timestamp = frame.last_advertisement_secs;
                     cur.latitude = frame.latitude();
@@ -255,7 +257,7 @@ impl SqliteStore {
                 }
                 tx.execute(
                     "UPDATE discovered_nodes SET name=?2, type_raw_value=?3, last_heard=?4, last_advert_timestamp=?5, latitude=?6, longitude=?7, out_path_length=?8, out_path=?9, inbound_hop_count=?10, inbound_hop_advert_timestamp=?11 WHERE id = ?1;",
-                    params![&cur.id[..], &cur.name, cur.type_raw_value, cur.last_heard, cur.last_advert_timestamp, cur.latitude, cur.longitude, i64::from(cur.out_path_length), &cur.out_path, cur.inbound_hop_count, cur.inbound_hop_advert_timestamp],
+                    params![&cur.id[..], &cur.name, cur.node_type.as_byte(), cur.last_heard, cur.last_advert_timestamp, cur.latitude, cur.longitude, i64::from(cur.out_path_length), &cur.out_path, cur.inbound_hop_count, cur.inbound_hop_advert_timestamp],
                 )?;
                 (cur, false)
             } else {

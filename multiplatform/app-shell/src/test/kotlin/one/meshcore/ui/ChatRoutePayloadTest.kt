@@ -480,7 +480,7 @@ class StagedSheetTeardownTest {
         val roomMsg = Uuid.random()
         val roomId = Uuid.random()
         val disconnectedRoom = Conversation.Room(
-            one.meshcore.testing.testRoomSessionDto(
+            one.meshcore.testing.testRoomMembershipDto(
                 id = roomId,
                 name = "OfflineLobby",
                 isConnected = false,

@@ -16,7 +16,8 @@ use mc1_store::backup::dto::MessagePayloadKind;
 use mc1_store::store::TextRulesPreference;
 use meshcore::{
     AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MeshContact, MessageSentInfo,
-    OwnerInfoResponse, PathInfo, RadioStats, SelfInfo, StatusResponse,
+    OwnerInfoResponse, PathInfo, RadioStats, RoutingHashWidth, SelfInfo, StatusResponse,
+    TraceHashWidth,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -869,11 +870,11 @@ impl Mc1Runtime {
     #[uniffi::method(default(cancel = None))]
     pub async fn set_path_hash_mode(
         &self,
-        mode: u8,
+        width: RoutingHashWidth,
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
-    ) -> Result<u8, FfiError> {
-        self.run_settings(clock, cancel, Sc::SetPathHashMode { mode }, |r| match r {
+    ) -> Result<RoutingHashWidth, FfiError> {
+        self.run_settings(clock, cancel, Sc::SetPathHashMode { width }, |r| match r {
             So::PathHashMode(m) => Ok(m),
             _ => Err(bad_resp()),
         })
@@ -957,7 +958,7 @@ impl Mc1Runtime {
         &self,
         radio_id: RadioId,
         tag: u32,
-        flags: u8,
+        hash_width: TraceHashWidth,
         path: Vec<u8>,
         mode: TraceExecutionMode,
         clock: EngineClock,
@@ -972,7 +973,7 @@ impl Mc1Runtime {
                 radio_id,
                 tag,
                 auth_code,
-                flags,
+                hash_width,
                 path,
                 mode,
             },
@@ -989,7 +990,7 @@ impl Mc1Runtime {
         &self,
         tag: u32,
         auth_code: u32,
-        flags: u8,
+        hash_width: TraceHashWidth,
         path: Vec<u8>,
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
@@ -1000,7 +1001,7 @@ impl Mc1Runtime {
             Sr::SendTrace {
                 tag,
                 auth_code,
-                flags,
+                hash_width,
                 path,
             },
             |r| match r {

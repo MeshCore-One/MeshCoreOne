@@ -1,6 +1,6 @@
 use crate::backup::{
     UnlinkGuard,
-    dto::{BackupManifest, DeviceDto, MessageDto, SavedTracePathDto},
+    dto::{BackupManifest, DeviceDto, MessageDto, SavedTracePathDto, TraceHashWidth},
     preferences::BackupUserDefaultsDto,
     serde_codecs::serialize_finite_number,
 };
@@ -36,8 +36,7 @@ use std::sync::{
 pub(crate) const SELECT_CONTACTS: &str = "SELECT c.id, c.radio_id, c.public_key, c.name, c.type_raw_value, c.flags, c.out_path_length, c.out_path, c.last_advert_timestamp, c.latitude, c.longitude, c.last_modified, c.last_heard_timestamp, c.nickname, c.is_blocked, c.is_muted, c.is_pinned, c.last_message_date, c.unread_count, c.unread_mention_count, c.ocv_preset, c.custom_ocv_array_string, c.is_my_node, c.my_node_firmware_version, c.last_read_watermark, c.has_unread_reminder, ca.image_data FROM contacts c LEFT JOIN contact_avatars ca ON ca.public_key = c.public_key;";
 pub(crate) const SELECT_MESSAGE_REPEATS: &str = "SELECT mr.id, mr.message_id, mr.received_at, mr.path_nodes, mr.path_length, mr.snr, mr.rssi, mr.rx_log_entry_id FROM message_repeats mr WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = mr.message_id);";
 pub(crate) const SELECT_ROOM_MESSAGES: &str = "SELECT rm.admitted_seq, rm.id, rm.room_membership_id, rm.author_kind, rm.author_key_prefix, rm.author_name, rm.text, rm.timestamp, rm.created_at, rm.deduplication_key, rm.status, rm.ack_code, rm.round_trip_time, rm.retry_attempt, rm.max_retry_attempts, rm.failure_seen, rm.has_inline_media FROM room_messages rm WHERE EXISTS (SELECT 1 FROM room_memberships m WHERE m.id = rm.room_membership_id);";
-pub(crate) const SELECT_SAVED_TRACE_PATHS: &str =
-    "SELECT id, radio_id, name, path_bytes, hash_size, created_date FROM saved_trace_paths;";
+pub(crate) const SELECT_SAVED_TRACE_PATHS: &str = "SELECT id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date FROM saved_trace_paths;";
 pub(crate) const SELECT_TRACE_PATH_RUNS: &str = "SELECT id, date, success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE saved_path_id = ?1 ORDER BY date ASC, id ASC;";
 
 const CANCEL_POLL_INTERVAL: usize = 500;
@@ -84,13 +83,17 @@ pub(crate) fn map_trace_path_row(
     while let Some(r) = runs_rows.next()? {
         runs.push(map_trace_run_row(r, 0)?);
     }
+    let raw_width: i64 = row.get(4)?;
+    let hash_width = TraceHashWidth::from_i64(raw_width)
+        .ok_or(StorageError::InvalidData("invalid trace hash width"))?;
     Ok(SavedTracePathDto {
         id,
         radio_id: blob_uuid(row, 1)?,
         name: row.get(2)?,
         path_bytes: row.get(3)?,
-        hash_size: row.get(4)?,
-        created_date: row.get(5)?,
+        hash_width,
+        is_auto_return: row.get(5)?,
+        created_date: row.get(6)?,
         runs,
     })
 }

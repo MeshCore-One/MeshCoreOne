@@ -18,7 +18,7 @@ import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.contact.ContactService
 import one.meshcore.model.ContactType
@@ -138,7 +138,7 @@ class RemoteAdminTestHarness private constructor(
     val link: TestMeshLink,
     val container: RustHostServices,
     val passwords: NodePasswordStore,
-    val sessions: List<RemoteNodeSessionDto>,
+    val sessions: List<RemoteAdminTargetDto>,
     scope: CoroutineScope,
     initialRadioId: Uuid,
 ) : AutoCloseable {
@@ -157,7 +157,7 @@ class RemoteAdminTestHarness private constructor(
     val repeater: RepeaterAdminService = container.repeaterAdminService
     val room: RoomAdminService = container.roomAdminService
     val remote: RemoteNodeService = container.remoteNodeService
-    val defaultSession: RemoteNodeSessionDto get() = sessions.first()
+    val defaultSession: RemoteAdminTargetDto get() = sessions.first()
 
     var currentRepeater: RepeaterAdminService? = repeater
     var currentRoom: RoomAdminService? = room
@@ -205,7 +205,7 @@ class RemoteAdminTestHarness private constructor(
             scope: CoroutineScope,
             radioId: Uuid = testUuid(99),
             deviceId: Uuid = DEFAULT_DEVICE_ID,
-            sessions: List<RemoteNodeSessionDto> = listOf(
+            sessions: List<RemoteAdminTargetDto> = listOf(
                 testSession(
                     radioID = radioId,
                     isConnected = true,
@@ -253,7 +253,7 @@ class RemoteAdminTestHarness private constructor(
                 runtime.seedBackup(
                     devices = listOf(device),
                     contacts = resolvedContacts,
-                    remoteNodeSessions = sessions,
+                    remoteAdminTargets = sessions,
                     nodeStatusSnapshots = nodeStatusSnapshots,
                 )
                 val link = TestMeshLink(
@@ -354,6 +354,6 @@ suspend fun TestScope.repeaterStatusHarness(thrown: MutableList<Throwable>): Rem
 
 fun repeaterStatusViewModel(harness: RemoteAdminTestHarness): NodeStatusViewModel = NodeStatusViewModel(
     scope = harness.container.scope,
-    session = harness.defaultSession,
+    target = harness.defaultSession,
     dependencies = NodeStatusViewModel.Dependencies(repeaterAdminService = { harness.repeater }),
 )

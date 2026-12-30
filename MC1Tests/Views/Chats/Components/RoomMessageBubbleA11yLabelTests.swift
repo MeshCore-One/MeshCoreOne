@@ -8,7 +8,7 @@ import Testing
 struct RoomMessageBubbleA11yLabelTests {
   @Test(arguments: ["im3:g/5WjAL`NA", "im4:AAAAA", "im5:unknown"])
   func `MCOimg messages announce their localized content`(_ text: String) throws {
-    let message = RoomMessageDTO(sessionID: UUID(), authorKeyPrefix: Data([0xAA]),
+    let message = RoomMessageDTO(roomMembershipID: UUID(), author: .remote(prefix: Data([0xAA])),
                                  authorName: "Alice", text: text, timestamp: 100)
     let content = try #require(MCOImageCodec.content(from: text))
     let bubble = RoomMessageBubble(message: message, showTimestamp: false, showSenderName: false, showAvatar: true)
@@ -19,8 +19,8 @@ struct RoomMessageBubbleA11yLabelTests {
   @Test
   func `incoming follow-up label still includes the author`() {
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0xAA]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0xAA])),
       authorName: "Alice",
       text: "follow up",
       timestamp: 100
@@ -49,8 +49,8 @@ struct RoomMessageBubbleA11yLabelTests {
   private func roomBubble(stored: String) -> RoomMessageBubble {
     RoomMessageBubble(
       message: RoomMessageDTO(
-        sessionID: UUID(),
-        authorKeyPrefix: Data([0xAA]),
+        roomMembershipID: UUID(),
+        author: .remote(prefix: Data([0xAA])),
         authorName: "Alice",
         text: stored,
         timestamp: 100
@@ -64,8 +64,8 @@ struct RoomMessageBubbleA11yLabelTests {
   @Test
   func `incoming cluster-start announces the author once`() {
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0xAA]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0xAA])),
       authorName: "Alice",
       text: "hello",
       timestamp: 100
@@ -84,12 +84,11 @@ struct RoomMessageBubbleA11yLabelTests {
   @Test
   func `outgoing label includes status once`() {
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x42]),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "hello",
       timestamp: 100,
-      isFromSelf: true,
       status: .outgoing(.sent)
     )
     let bubble = RoomMessageBubble(
@@ -108,12 +107,11 @@ struct RoomMessageBubbleA11yLabelTests {
   func `failed outgoing exposes a retry accessibility action`() {
     var retried = false
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x42]),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "hello",
       timestamp: 100,
-      isFromSelf: true,
       status: .outgoing(.failed)
     )
     let bubble = RoomMessageBubble(
@@ -131,12 +129,11 @@ struct RoomMessageBubbleA11yLabelTests {
   @Test
   func `sent outgoing does not expose a retry accessibility action`() {
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x42]),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "hello",
       timestamp: 100,
-      isFromSelf: true,
       status: .outgoing(.sent)
     )
     let bubble = RoomMessageBubble(
@@ -152,8 +149,8 @@ struct RoomMessageBubbleA11yLabelTests {
   @Test
   func `https body text yields a named open-link action`() {
     let message = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0xAA]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0xAA])),
       authorName: "Alice",
       text: "see https://example.com",
       timestamp: 100
@@ -209,8 +206,8 @@ struct RoomMessageBubbleA11yLabelTests {
     #expect(multiBubble.accessibilityMessageLabel == "Alice: Listen and, \(untitledContent.accessibilityLabel), \(titledContent.accessibilityLabel)")
 
     let translatedMsg = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0xAA]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0xAA])),
       authorName: "Alice",
       text: "Hör zu \(titled)",
       timestamp: 100

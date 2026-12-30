@@ -4,25 +4,64 @@ use QuickReplySegmentDto::{Text, Token};
 use QuickReplyToken::{Hops, LastHop, Path, Sender, Snr};
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum RegionSelectionSourceDto {
+pub enum PresetLocationSource {
     #[serde(rename = "location")]
     Location,
     #[serde(rename = "manual")]
     Manual,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
-pub struct RegionSelectionDto {
+pub struct PresetLocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub administrative_area_code: Option<String>,
     pub country_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub county_key: Option<String>,
-    pub source: RegionSelectionSourceDto,
+    pub source: PresetLocationSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "kind", content = "languageCode")]
+pub enum TranslationTargetPreference {
+    #[default]
+    #[serde(rename = "matchAppLanguage")]
+    MatchAppLanguage,
+    #[serde(rename = "systemOverlay")]
+    SystemOverlay,
+    #[serde(rename = "language")]
+    Language(String),
+}
+
+impl TranslationTargetPreference {
+    pub fn from_raw_value(raw: &str) -> Self {
+        match raw.trim() {
+            "" | "app" => Self::MatchAppLanguage,
+            "overlay" => Self::SystemOverlay,
+            code => Self::Language(code.to_owned()),
+        }
+    }
+
+    pub fn from_legacy(
+        language_raw: Option<&str>,
+        use_default_translation_app: Option<bool>,
+    ) -> Option<Self> {
+        if use_default_translation_app == Some(true) {
+            return Some(Self::SystemOverlay);
+        }
+        match language_raw.map(str::trim) {
+            Some("overlay") => Some(Self::SystemOverlay),
+            Some("" | "app") => Some(Self::MatchAppLanguage),
+            Some(code) => Some(Self::Language(code.to_owned())),
+            None if use_default_translation_app == Some(false) => Some(Self::MatchAppLanguage),
+            None => None,
+        }
+    }
 }
 
 macro_rules! user_defaults_dto {
@@ -91,9 +130,9 @@ user_defaults_dto! {
     notify_new_contacts_room: bool,
     notify_reactions: bool,
     notify_room_messages: bool,
+    preset_location: PresetLocation,
     quick_replies_preferences: QuickRepliesPreferencesDto,
     recent_emojis: Vec<String>,
-    region_selection: RegionSelectionDto,
     remote_flood_fallback: bool,
     reply_with_quote: bool,
     rx_log_filter: String,
@@ -108,8 +147,7 @@ user_defaults_dto! {
     show_map_preview_thumbnails: bool,
     trace_path_view_mode: String,
     translation_offers_enabled: bool,
-    translation_target_language: String,
-    use_default_translation_app: bool,
+    translation_target_preference: TranslationTargetPreference,
 }
 
 const fn default_template_id(idx: u8) -> [u8; 16] {

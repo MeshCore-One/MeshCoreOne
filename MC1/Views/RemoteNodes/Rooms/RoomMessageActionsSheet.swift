@@ -96,24 +96,23 @@ struct RoomMessageActionsSheet: View {
 
 #Preview("Incoming") {
   let message = RoomMessageDTO(
-    sessionID: UUID(),
-    authorKeyPrefix: Data(repeating: 0x55, count: 4),
+    roomMembershipID: UUID(),
+    author: .remote(prefix: Data(repeating: 0x55, count: 4)),
     authorName: "Alice",
     text: "Anyone near the north trailhead? Roads are washed out past the bridge.",
     timestamp: UInt32(Date().timeIntervalSince1970)
   )
-  let session = RemoteNodeSessionDTO(
+  let session = RoomMembershipDTO(
     radioID: UUID(),
     publicKey: Data(repeating: 0x42, count: 32),
     name: "Test Room",
-    role: .roomServer,
     isConnected: true,
     permissionLevel: .readWrite
   )
   return Color.clear.sheet(isPresented: .constant(true)) {
     RoomMessageActionsSheet(
       message: message,
-      availability: RoomMessageActionAvailability(message: message, session: session),
+      availability: RoomMessageActionAvailability(message: message, canPost: session.canPost),
       onAction: { _ in }
     )
   }
@@ -121,27 +120,25 @@ struct RoomMessageActionsSheet: View {
 
 #Preview("Outgoing") {
   let message = RoomMessageDTO(
-    sessionID: UUID(),
-    authorKeyPrefix: Data(repeating: 0x42, count: 4),
+    roomMembershipID: UUID(),
+    author: .selfLocal,
     authorName: "Me",
     text: "Copy that, heading your way.",
     timestamp: UInt32(Date().timeIntervalSince1970),
-    isFromSelf: true,
     status: .outgoing(.sent),
     roundTripTime: 842
   )
-  let session = RemoteNodeSessionDTO(
+  let session = RoomMembershipDTO(
     radioID: UUID(),
     publicKey: Data(repeating: 0x42, count: 32),
     name: "Test Room",
-    role: .roomServer,
     isConnected: true,
     permissionLevel: .readWrite
   )
   return Color.clear.sheet(isPresented: .constant(true)) {
     RoomMessageActionsSheet(
       message: message,
-      availability: RoomMessageActionAvailability(message: message, session: session),
+      availability: RoomMessageActionAvailability(message: message, canPost: session.canPost),
       onAction: { _ in }
     )
   }

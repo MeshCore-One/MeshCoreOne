@@ -402,7 +402,7 @@ impl AppEngine {
         let store_ct = self
             .store
             .fetch_contact_without_avatar_by_public_key(radio_id.0, &public_key.0)?
-            .and_then(|c| ContactType::from_known_byte(c.type_raw_value));
+            .and_then(|c| ContactType::from_known_byte(c.node_type.as_byte()));
         let effective_ct = store_ct.or(match &kind {
             RemoteQueryKind::Single(BinaryQueryRequest::Status { contact_type, .. }) => {
                 *contact_type

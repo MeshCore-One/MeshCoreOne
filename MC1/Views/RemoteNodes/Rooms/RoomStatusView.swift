@@ -6,7 +6,7 @@ struct RoomStatusView: View {
   @Environment(\.appState) private var appState
   @Environment(\.dismiss) private var dismiss
 
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   @State private var viewModel = RoomStatusViewModel()
 
   var body: some View {
@@ -61,11 +61,10 @@ struct RoomStatusView: View {
 
 #Preview {
   RoomStatusView(
-    session: RemoteNodeSessionDTO(
+    session: RoomMembershipDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Room",
-      role: .roomServer,
       isConnected: true,
       permissionLevel: .admin
     )

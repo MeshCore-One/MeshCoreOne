@@ -53,7 +53,7 @@ internal fun ChatRoute.refreshedPayload(conversations: List<Conversation>): Chat
         is ChatRoute.Channel -> copy(displayTitle = match.displayName)
         is ChatRoute.Room -> copy(
             displayTitle = match.displayName,
-            isConnected = (match as Conversation.Room).session.isConnected,
+            isConnected = (match as Conversation.Room).room.isConnected,
         )
     }
 }
@@ -70,7 +70,7 @@ internal fun NavigationCoordinator.openConversation(conversation: Conversation) 
     is Conversation.Room -> navigateToRoom(
         conversation.id.value,
         displayTitle = conversation.displayName,
-        isConnected = conversation.session.isConnected,
+        isConnected = conversation.room.isConnected,
     )
 }
 
@@ -100,7 +100,7 @@ internal fun NavigationCoordinator.openGlobalSearchHit(
         navigateToRoom(
             sessionId = hit.conversationID.value,
             displayTitle = hit.conversationTitle,
-            isConnected = room?.session?.isConnected == true,
+            isConnected = room?.room?.isConnected == true,
             scrollToMessageId = hit.id,
             allowDisconnectedHistory = true,
             highlightTokens = queryTokens,

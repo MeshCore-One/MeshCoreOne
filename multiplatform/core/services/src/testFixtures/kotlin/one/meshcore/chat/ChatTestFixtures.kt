@@ -6,7 +6,7 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.ChannelService
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
@@ -41,7 +41,7 @@ class FakeConversationListStore : ConversationListStore {
     var fetchContactIDsFailure: Throwable? = null
     var beforeContactIDsFetch: suspend () -> Unit = {}
     var channels: List<ChannelDto> = emptyList()
-    var rooms: List<RemoteNodeSessionDto> = emptyList()
+    var rooms: List<RoomMembershipDto> = emptyList()
     var contactPreviews: Map<Uuid, List<MessageDto>> = emptyMap()
     var channelPreviews: Map<Uuid, List<MessageDto>> = emptyMap()
     var failedSendKeys: FailedSendConversationKeys = FailedSendConversationKeys()
@@ -87,7 +87,7 @@ class FakeConversationListStore : ConversationListStore {
         return channels
     }
 
-    override suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto> {
+    override suspend fun fetchRoomMemberships(radioID: Uuid): List<RoomMembershipDto> {
         fetchRoomsFailure?.let { throw it }
         return rooms
     }
@@ -157,10 +157,10 @@ class FakeConversationListStore : ConversationListStore {
         contacts = contacts.filterNot { it.id == contactID }
     }
 
-    override suspend fun leaveRoom(session: RemoteNodeSessionDto) {
-        failIfArmed(session.id)
-        leftRooms += session.id
-        rooms = rooms.filterNot { it.id == session.id }
+    override suspend fun leaveRoom(room: RoomMembershipDto) {
+        failIfArmed(room.id)
+        leftRooms += room.id
+        rooms = rooms.filterNot { it.id == room.id }
     }
 
     override suspend fun setConversationReadState(conversation: Conversation, isRead: Boolean) {
@@ -174,7 +174,7 @@ class FakeConversationListStore : ConversationListStore {
                 val next = ReadStateCounts(row.unreadCount, row.unreadMentionCount).after(isRead)
                 row.copy(unreadCount = next.unreadCount, unreadMentionCount = next.unreadMentionCount)
             }
-            is Conversation.Room -> rooms = rooms.withReadState(conversation.id, RemoteNodeSessionDto::id) { row ->
+            is Conversation.Room -> rooms = rooms.withReadState(conversation.id, RoomMembershipDto::id) { row ->
                 val next = ReadStateCounts(row.unreadCount, unreadMentionCount = 0).after(isRead)
                 row.copy(unreadCount = next.unreadCount)
             }

@@ -1091,7 +1091,7 @@ struct RustDataStoreTests {
     let readChannel = try #require(try await store.fetchChannel(id: channelID))
     #expect(!readChannel.hasUnreadReminder)
 
-    let roomMessages = try await store.fetchRoomMessages(radioID: radioID, sessionID: sessionID)
+    let roomMessages = try await store.fetchRoomMessages(radioID: radioID, roomMembershipID: sessionID)
     let roomIncoming = try #require(roomMessages.first { $0.id == roomIncomingID })
     let roomOutgoing = try #require(roomMessages.first { $0.id == roomOutgoingID })
     #expect(roomIncoming.status == .received)
@@ -1100,15 +1100,15 @@ struct RustDataStoreTests {
     #expect(roomOutgoing.admittedSeq > roomIncoming.admittedSeq)
 
     try await store.setRoomReadState(sessionID, isRead: false)
-    let unreadSession = try #require(try await store.fetchRemoteNodeSession(id: sessionID))
+    let unreadSession = try #require(try await store.fetchRoomMembership(id: sessionID))
     #expect(unreadSession.hasUnreadReminder)
     try await store.resetRoomUnreadCount(sessionID)
-    let readSession = try #require(try await store.fetchRemoteNodeSession(id: sessionID))
+    let readSession = try #require(try await store.fetchRoomMembership(id: sessionID))
     #expect(!readSession.hasUnreadReminder)
     #expect(readSession.lastReadWatermark == roomOutgoing.admittedSeq)
 
     try await store.clearRoomConversation(sessionID: sessionID)
-    let afterClear = try await store.fetchRoomMessages(radioID: radioID, sessionID: sessionID)
+    let afterClear = try await store.fetchRoomMessages(radioID: radioID, roomMembershipID: sessionID)
     #expect(afterClear.isEmpty)
   }
 
@@ -1117,5 +1117,290 @@ struct RustDataStoreTests {
     let normalized = MC1Services.ChannelSenderDisplayName.normalize("  Alice  ")
     #expect(normalized?.display == "Alice")
     #expect(MC1Services.ChannelSenderDisplayName.matches("Alice", "  Alice  "))
+  }
+
+  @Test
+  func `fetchContactByPrefix distinguishes none unique and ambiguous matches`() async throws {
+    let radioID = UUID()
+    let uniqueID = UUID()
+    let keyUnique = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]) + Data(repeating: 0x01, count: 26)
+    let keyAmbigA = Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]) + Data(repeating: 0x02, count: 26)
+    let keyAmbigB = Data([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02]) + Data(repeating: 0x03, count: 26)
+
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [
+        .init(id: uniqueID, radioID: radioID, publicKey: keyUnique, name: "Solo"),
+        .init(id: UUID(), radioID: radioID, publicKey: keyAmbigA, name: "TwinA"),
+        .init(id: UUID(), radioID: radioID, publicKey: keyAmbigB, name: "TwinB")
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let noneMatch = try await store.fetchContactByPrefix(radioID: radioID, publicKeyPrefix: Data([0xFF, 0xFE]))
+    #expect(noneMatch == .none)
+
+    let uniqueMatch = try await store.fetchContactByPrefix(radioID: radioID, publicKeyPrefix: Data([0x11, 0x22, 0x33]))
+    if case let .unique(contact) = uniqueMatch {
+      #expect(contact.id == uniqueID)
+      #expect(contact.name == "Solo")
+    } else {
+      Issue.record("Expected unique contact match, got \(uniqueMatch)")
+    }
+
+    let ambiguousMatch = try await store.fetchContactByPrefix(radioID: radioID, publicKeyPrefix: Data([0xAA, 0xBB, 0xCC]))
+    #expect(ambiguousMatch == .ambiguous)
+  }
+
+  @Test
+  func `updateContactLocalFields applies FieldPatch unchanged clear and set semantics`() async throws {
+    let radioID = UUID()
+    let contactID = UUID()
+    let key = Data(repeating: 0x55, count: 32)
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID, publicKey: key, name: "Relay")]
+    )
+    defer { runtime.shutdown() }
+
+    try await store.updateContactLocalFields(
+      contactID: contactID,
+      nickname: .set("Summit"),
+      ocv: .set(OCVPatchValue(preset: "liIon", customArray: nil))
+    )
+    var contact = try #require(try await store.fetchContact(id: contactID))
+    #expect(contact.nickname == "Summit")
+    #expect(contact.ocvPreset == "liIon")
+
+    try await store.updateContactLocalFields(
+      contactID: contactID,
+      nickname: .unchanged,
+      isFavorite: true,
+      ocv: .unchanged
+    )
+    contact = try #require(try await store.fetchContact(id: contactID))
+    #expect(contact.nickname == "Summit")
+    #expect(contact.ocvPreset == "liIon")
+    #expect(contact.isFavorite)
+
+    try await store.updateContactLocalFields(
+      contactID: contactID,
+      nickname: .clear,
+      ocv: .clear
+    )
+    contact = try #require(try await store.fetchContact(id: contactID))
+    #expect(contact.nickname == nil)
+    #expect(contact.ocvPreset == nil)
+    #expect(contact.customOCVArrayString == nil)
+    #expect(contact.isFavorite)
+  }
+
+  @Test
+  func `RoomMembershipDTO and RemoteAdminTargetDTO partition cleanly and RoomPostAuthor round trips`() async throws {
+    let radioID = UUID()
+    let roomID = UUID()
+    let adminID = UUID()
+    let roomKey = Data(repeating: 0x71, count: 32)
+    let adminKey = Data(repeating: 0x72, count: 32)
+    let remotePrefix = Data([0x12, 0x34, 0x56, 0x78])
+
+    let (runtime, store) = try TestRustSeed.open(devices: [.init(radioID: radioID)])
+    defer { runtime.shutdown() }
+
+    let membershipDTO = RoomMembershipDTO(
+      id: roomID,
+      radioID: radioID,
+      publicKey: roomKey,
+      name: "Lobby",
+      permissionLevel: .readWrite,
+      unreadCount: 3,
+      isPinned: true
+    )
+    let targetDTO = RemoteAdminTargetDTO(
+      id: adminID,
+      radioID: radioID,
+      publicKey: adminKey,
+      name: "RidgeRepeater",
+      role: .repeater,
+      permissionLevel: .admin
+    )
+    try await store.saveRoomMembershipDTO(membershipDTO)
+    try await store.saveRemoteAdminTargetDTO(targetDTO)
+
+    let fetchedRooms = try await store.fetchRoomMemberships(radioID: radioID)
+    let fetchedTargets = try await store.fetchRemoteAdminTargets(radioID: radioID)
+    #expect(fetchedRooms.map(\.id) == [roomID])
+    #expect(fetchedRooms.first?.isPinned == true)
+    #expect(fetchedRooms.first?.unreadCount == 3)
+    #expect(fetchedTargets.map(\.id) == [adminID])
+    #expect(fetchedTargets.first?.role == .repeater)
+    #expect(fetchedTargets.first?.isAdmin == true)
+
+    let selfMsgID = UUID()
+    let remoteMsgID = UUID()
+    let anonMsgID = UUID()
+    try await store.saveRoomMessage(RoomMessageDTO(
+      id: selfMsgID,
+      roomMembershipID: roomID,
+      author: .selfLocal,
+      text: "mine",
+      timestamp: 1_700_001_000,
+      status: .outgoing(.sent)
+    ))
+    try await store.saveRoomMessage(RoomMessageDTO(
+      id: remoteMsgID,
+      roomMembershipID: roomID,
+      author: .remote(prefix: remotePrefix),
+      authorName: "Alice",
+      text: "hers",
+      timestamp: 1_700_001_010,
+      status: .received
+    ))
+    try await store.saveRoomMessage(RoomMessageDTO(
+      id: anonMsgID,
+      roomMembershipID: roomID,
+      author: .remote(prefix: nil),
+      text: "anon",
+      timestamp: 1_700_001_020,
+      status: .received
+    ))
+
+    let messages = try await store.fetchRoomMessages(radioID: radioID, roomMembershipID: roomID)
+    let selfMsg = try #require(messages.first { $0.id == selfMsgID })
+    let remoteMsg = try #require(messages.first { $0.id == remoteMsgID })
+    let anonMsg = try #require(messages.first { $0.id == anonMsgID })
+    #expect(selfMsg.author == .selfLocal)
+    #expect(selfMsg.isFromSelf)
+    #expect(selfMsg.roomMembershipID == roomID)
+    #expect(remoteMsg.author == .remote(prefix: remotePrefix))
+    #expect(remoteMsg.authorKeyPrefix == remotePrefix)
+    #expect(anonMsg.author == .remote(prefix: nil))
+    #expect(anonMsg.authorKeyPrefix.isEmpty)
+  }
+
+  @Test
+  func `NodeStatusSnapshotHistory sampleKind telemetry entries and battery snapshot queries stay exact`() async throws {
+    let radioID = UUID()
+    let nodeKey = Data(repeating: 0x88, count: 32)
+    let emptyKey = Data(repeating: 0x89, count: 32)
+    let (runtime, store) = try TestRustSeed.open(devices: [.init(radioID: radioID)])
+    defer { runtime.shutdown() }
+
+    let statusDate = Date(timeIntervalSince1970: 1_700_000_000)
+    let telemetryDate = Date(timeIntervalSince1970: 1_700_002_000)
+    let statusID = UUID()
+    let telemetryID = UUID()
+
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: statusID,
+      timestamp: statusDate,
+      nodePublicKey: nodeKey,
+      sampleKind: .status,
+      batteryMillivolts: 3900
+    ))
+    try await store.saveNodeStatusSnapshot(NodeStatusSnapshotDTO(
+      id: telemetryID,
+      timestamp: telemetryDate,
+      nodePublicKey: nodeKey,
+      sampleKind: .telemetry,
+      batteryMillivolts: 4100,
+      telemetryEntries: [
+        TelemetrySnapshotEntry(channel: 1, sensorType: .temperature, value: 42.5, isMcuTemperature: true),
+        TelemetrySnapshotEntry(channel: 1, sensorType: .voltage, value: 4.1, isMcuTemperature: false)
+      ]
+    ))
+
+    let filteredHistory = try await store.fetchNodeStatusSnapshotHistory(
+      nodePublicKey: nodeKey,
+      since: Date(timeIntervalSince1970: 1_700_005_000)
+    )
+    #expect(filteredHistory.snapshots.isEmpty)
+    #expect(filteredHistory.hasAnyHistory)
+
+    let emptyHistory = try await store.fetchNodeStatusSnapshotHistory(nodePublicKey: emptyKey)
+    #expect(emptyHistory.snapshots.isEmpty)
+    #expect(!emptyHistory.hasAnyHistory)
+
+    let latestStatus = try #require(
+      try await store.fetchLatestNodeStatusSnapshotByKind(nodePublicKey: nodeKey, sampleKind: .status)
+    )
+    let latestTelemetry = try #require(
+      try await store.fetchLatestNodeStatusSnapshotByKind(nodePublicKey: nodeKey, sampleKind: .telemetry)
+    )
+    #expect(latestStatus.id == statusID)
+    #expect(latestStatus.sampleKind == .status)
+    #expect(latestTelemetry.id == telemetryID)
+    #expect(latestTelemetry.sampleKind == .telemetry)
+    let mcuEntry = try #require(latestTelemetry.telemetryEntries?.first { $0.sensorType == .temperature })
+    #expect(mcuEntry.isMcuTemperature)
+    #expect(mcuEntry.value == 42.5)
+
+    let batteries = try await store.fetchLatestBatterySnapshots(nodePublicKeys: [nodeKey])
+    let telemetryBatteries = try await store.fetchLatestTelemetryBatterySnapshots(nodePublicKeys: [nodeKey])
+    #expect(batteries[nodeKey]?.batteryMillivolts == 4100)
+    #expect(telemetryBatteries[nodeKey]?.id == telemetryID)
+
+    let encodedEntry = try JSONEncoder().encode(mcuEntry)
+    let decodedEntry = try JSONDecoder().decode(TelemetrySnapshotEntry.self, from: encodedEntry)
+    #expect(decodedEntry == mcuEntry)
+  }
+
+  @Test
+  func `StatusTail and BackupManifest preserve lossless FFI shapes`() {
+    let unresolvedBytes = Data([1, 2, 3, 4, 5, 6, 7, 8])
+    let baseStatus = MC1FFIBindings.StatusResponse(
+      publicKeyPrefix: Data(repeating: 0xAA, count: 6),
+      batteryMv: 4000,
+      txQueueLength: 1,
+      noiseFloor: -95,
+      lastRssi: -70,
+      packetsReceived: 10,
+      packetsSent: 5,
+      airtime: 100,
+      uptime: 200,
+      sentFlood: 2,
+      sentDirect: 3,
+      receivedFlood: 4,
+      receivedDirect: 6,
+      fullEvents: 0,
+      lastSnrQuarterDb: 20,
+      directDuplicates: 0,
+      floodDuplicates: 0,
+      tail: .legacy48
+    )
+    #expect(StatusResponse(ffi: baseStatus).tail == .legacy48)
+
+    var roomStatus = baseStatus
+    roomStatus.tail = .room52(postedCount: 12, postPushCount: 9)
+    #expect(StatusResponse(ffi: roomStatus).tail == .room52(postedCount: 12, postPushCount: 9))
+
+    var repeaterStatus = baseStatus
+    repeaterStatus.tail = .repeater56(rxAirtime: 55, receiveErrors: 3)
+    #expect(StatusResponse(ffi: repeaterStatus).tail == .repeater56(rxAirtime: 55, receiveErrors: 3))
+
+    var unresolvedStatus = baseStatus
+    unresolvedStatus.tail = .unresolved(unresolvedBytes)
+    #expect(StatusResponse(ffi: unresolvedStatus).tail == .unresolved(unresolvedBytes))
+
+    let ffiManifest = MC1FFIBindings.BackupManifest(
+      blockedChannelSenderCount: 1,
+      channelCount: 2,
+      contactCount: 3,
+      deviceCount: 4,
+      discoveredNodeCount: 5,
+      messageCount: 6,
+      messageRepeatCount: 7,
+      nodeStatusSnapshotCount: 8,
+      reactionCount: 9,
+      remoteAdminTargetCount: 10,
+      roomMembershipCount: 11,
+      roomMessageCount: 12,
+      savedTracePathCount: 13
+    )
+    let manifest = BackupManifest(ffi: ffiManifest)
+    #expect(manifest.count(for: .remoteAdminTargets) == 10)
+    #expect(manifest.count(for: .roomMemberships) == 11)
+    #expect(BackupModelKind(ffi: .remoteAdminTargets) == .remoteAdminTargets)
+    #expect(BackupModelKind(ffi: .roomMemberships) == .roomMemberships)
   }
 }

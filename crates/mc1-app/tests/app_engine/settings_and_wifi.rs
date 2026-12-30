@@ -866,7 +866,9 @@ fn single_shot_settings_commands_serialize_strictly_behind_multi_step_preset() {
         send_frames(&step_s(
             &mut engine,
             1102,
-            SettingsCommand::SetPathHashMode { mode: 2 },
+            SettingsCommand::SetPathHashMode {
+                width: meshcore::RoutingHashWidth::ThreeByte,
+            },
             1_010
         ))
         .is_empty()
@@ -909,7 +911,9 @@ fn single_shot_settings_commands_serialize_strictly_behind_multi_step_preset() {
         e,
         EngineEffect::Op(OpCompletion::SettingsOpCompleted {
             op_id: RemoteOpId(1102),
-            result: Ok(SettingsOutput::PathHashMode(2))
+            result: Ok(SettingsOutput::PathHashMode(
+                meshcore::RoutingHashWidth::ThreeByte
+            ))
         })
     )));
     assert_eq!(send_frames(&fx3)[0].2[0], CommandCode::Reboot.as_byte());
@@ -998,7 +1002,7 @@ fn watchlist_removal_and_unfavorite_succeed_after_contact_role_changes_to_sensor
         .fetch_contact_without_avatar_by_id(cid)
         .unwrap()
         .unwrap();
-    assert_eq!(updated.type_raw_value, ContactType::Sensor.as_byte());
+    assert_eq!(updated.node_type, mc1_store::ContactNodeType::Sensor);
     assert!(updated.is_my_node && updated.is_favorite);
 
     let fx_blocked_unfav = engine

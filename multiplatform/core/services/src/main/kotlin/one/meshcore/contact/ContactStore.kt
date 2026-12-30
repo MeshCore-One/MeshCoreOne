@@ -31,6 +31,8 @@ interface ContactStore :
 
     suspend fun fetchContact(radioID: Uuid, publicKey: ByteArray): ContactDto?
 
+    suspend fun fetchContactByPrefix(radioID: Uuid, publicKeyPrefix: ByteArray): PrefixMatch = PrefixMatch.None
+
     suspend fun updateContactAvatar(contactID: Uuid, imageData: ByteArray?): ContactDto?
 
     suspend fun removeFromWatchlist(contactID: Uuid, radioID: Uuid): ContactDto

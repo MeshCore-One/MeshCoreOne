@@ -522,7 +522,7 @@ impl AppEngine {
                         coding_rate: settings.coding_rate,
                         client_repeat,
                         applied_preset_id: None,
-                        preset_path_hash_mode: None,
+                        preset_path_hash_width: None,
                     },
                     None,
                     true,

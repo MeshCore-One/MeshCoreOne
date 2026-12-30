@@ -134,6 +134,7 @@ pub use mc1_codecs::{
     channel_sender_display_names_match, normalize_channel_sender_display_name,
 };
 pub use mc1_store::{log_redaction, mc1_log};
+pub use meshcore::{OutboundRoute, PacketPath, RoutingHashWidth, TraceHashWidth, TraceHopEntry};
 pub use node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, CoordinateField, ImportAction,
     NodeConfig, NodeConfigChannel, NodeConfigContact, NodeConfigOtherSettings,

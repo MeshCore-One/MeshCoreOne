@@ -6,8 +6,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
@@ -18,7 +19,6 @@ import one.meshcore.remotenode.RemoteNodeService
 import one.meshcore.remotenode.canPost
 import one.meshcore.remotenode.execRemoteOp
 import one.meshcore.remotenode.executeLogin
-import one.meshcore.remotenode.isRoom
 import one.meshcore.remotenode.toRemoteNodeError
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toFfiBytes
@@ -42,7 +42,7 @@ private const val SELF_AUTHOR_NAME = "Me"
 @OptIn(ExperimentalTime::class)
 class RoomServerService(
     internal val remoteNodeService: RemoteNodeService,
-    internal val store: RoomStore,
+    internal val store: RoomMembershipStore,
     val scope: CoroutineScope,
     val engine: RustRuntimeHost,
     edges: RoomServerEdges = RoomServerEdges(),
@@ -68,7 +68,7 @@ suspend fun RoomServerService.joinRoom(
     contact: ContactDto,
     password: String?,
     login: RoomServerLogin = RoomServerLogin(),
-): RemoteNodeSessionDto {
+): RoomMembershipDto {
     val pwdSource = if (password != null) {
         LoginPasswordSource.Explicit(password.encodeToByteArray())
     } else {
@@ -88,15 +88,13 @@ suspend fun RoomServerService.joinRoom(
         ),
         onRetryingViaFlood = login.onRetryingViaFlood,
     )
-    return store.fetchSession(completed.sessionId.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
+    return store.fetchMembershipById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
 }
 
-@Suppress("ThrowsCount")
-suspend fun RoomServerService.reconnectRoom(sessionID: Uuid): RemoteNodeSessionDto {
-    val existing = store.fetchSession(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!existing.isRoom) throw RemoteNodeError.InvalidResponse
-    host.executeLogin(FfiRemoteLoginTarget.ReconnectRoom(sessionID.toFfiBytes(), useFloodOverride = false))
-    return store.fetchSession(sessionID) ?: throw RemoteNodeError.SessionNotFound
+suspend fun RoomServerService.reconnectRoom(roomMembershipID: Uuid): RoomMembershipDto {
+    store.fetchMembershipById(roomMembershipID) ?: throw RemoteNodeError.SessionNotFound
+    host.executeLogin(FfiRemoteLoginTarget.ReconnectRoom(roomMembershipID.toFfiBytes(), useFloodOverride = false))
+    return store.fetchMembershipById(roomMembershipID) ?: throw RemoteNodeError.SessionNotFound
 }
 
 suspend fun RoomServerService.leaveRoom(sessionID: Uuid, @Suppress("UNUSED_PARAMETER") publicKey: ByteArray) {
@@ -143,12 +141,11 @@ private fun RoomServerService.buildLocalMessage(
     timestamp: Long,
 ): RoomMessageDto = RoomMessageDto(
     id = newId(),
-    sessionID = sessionID,
-    authorKeyPrefix = authorPrefix,
+    roomMembershipID = sessionID,
+    author = RoomPostAuthor.SelfLocal,
     text = text,
     timestamp = timestamp,
     createdAt = timestamp.toDouble(),
-    isFromSelf = true,
     deduplicationKey = RoomMessageDedup.generateDeduplicationKey(timestamp.toUInt(), authorPrefix, text),
     status = RoomMessageStatus.PENDING,
     retryAttempt = 0,
@@ -196,10 +193,11 @@ data class RoomMessageActionAvailability(val canReply: Boolean, val canSendDm: B
         }
 
     companion object {
-        fun of(message: RoomMessageDto, session: RemoteNodeSessionDto): RoomMessageActionAvailability =
+        fun of(message: RoomMessageDto, room: RoomMembershipDto): RoomMessageActionAvailability =
             RoomMessageActionAvailability(
-                canReply = !message.isFromSelf && session.canPost,
-                canSendDm = !message.isFromSelf && message.authorName != null,
+                canReply = !message.isFromSelf && room.canPost,
+                canSendDm = !message.isFromSelf &&
+                    (message.author.remotePrefix?.isNotEmpty() == true || message.authorName != null),
                 canSendAgain = message.isFromSelf,
             )
     }
@@ -252,7 +250,10 @@ object RoomMessageDedup {
 }
 
 val RoomMessageDto.authorDisplayName: String
-    get() = authorName ?: authorKeyPrefix.toUppercaseHex()
+    get() = authorName ?: when (val a = author) {
+        RoomPostAuthor.SelfLocal -> SELF_AUTHOR_NAME
+        is RoomPostAuthor.Remote -> a.prefix?.toUppercaseHex().orEmpty()
+    }
 
 interface RoomMessageStore {
     suspend fun fetchRoomMessage(id: Uuid): RoomMessageDto?

@@ -14,7 +14,7 @@ struct RepeaterStatusViewModelTests {
     let container: TestRustContainer
     let bridge: AppleRustEngineBridge
     let services: ServiceContainer
-    let session: RemoteNodeSessionDTO
+    let session: RemoteAdminTargetDTO
     let viewModel: RepeaterStatusViewModel
 
     func close() async {
@@ -89,7 +89,7 @@ struct RepeaterStatusViewModelTests {
         dataStore: { services.dataStore },
         deviceHashSize: { nil }
       )
-      viewModel.helper.session = session
+      viewModel.helper.session = .adminTarget(session)
       return TestContext(
         container: container,
         bridge: bridge,

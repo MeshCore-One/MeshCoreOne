@@ -6,7 +6,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import one.meshcore.model.toUppercaseHex
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.security.AndroidKeystoreAead
 import one.meshcore.security.KeystoreSecretKeyProvider
@@ -54,31 +53,54 @@ class KeystoreNodePasswordStore internal constructor(
         onKeyDestroyed = onKeyDestroyed,
     )
 
-    @Suppress("TooGenericExceptionCaught")
     override suspend fun storePassword(publicKey: ByteArray, password: String) {
-        val key = prefKey(publicKey)
+        val key = NodePasswordStorageKeys.legacyKey(publicKey)
         prefsMutex.withLock {
-            keyDestroyedDuringOp.set(false)
-            val encoded = withContext(ioDispatcher) { encryptPasswordRecord(publicKey, password) }
-            if (keyDestroyedDuringOp.getAndSet(false)) {
-                clearAllEntriesLocked()
-            }
-            try {
-                prefs.putString(key, encoded)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(LOG_TAG, "node password preference write failed: ${error::class.simpleName}")
-                throw error
-            }
+            putEncryptedLocked(key = key, aad = publicKey, password = password)
+            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey))
+            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        }
+    }
+
+    override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) {
+        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
+        prefsMutex.withLock {
+            ScopedNodePasswordMigration.saveScoped(
+                scope = scope,
+                password = password,
+                hasSlot = { slot -> prefs.getString(NodePasswordStorageKeys.scopedKey(slot, publicKey)) != null },
+                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
+                saveSlot = { slot, secret ->
+                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
+                    putEncryptedLocked(key = slotKey, aad = slotKey.encodeToByteArray(), password = secret)
+                },
+                deleteLegacy = { prefs.remove(legacyKey) },
+            )
         }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun encryptPasswordRecord(publicKey: ByteArray, password: String): String {
+    private suspend fun putEncryptedLocked(key: String, aad: ByteArray, password: String) {
+        keyDestroyedDuringOp.set(false)
+        val encoded = withContext(ioDispatcher) { encryptPasswordRecord(aad, password) }
+        if (keyDestroyedDuringOp.getAndSet(false)) {
+            clearAllEntriesLocked()
+        }
+        try {
+            prefs.putString(key, encoded)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(LOG_TAG, "node password preference write failed: ${error::class.simpleName}")
+            throw error
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun encryptPasswordRecord(aad: ByteArray, password: String): String {
         val plaintext = password.encodeToByteArray()
         return try {
-            Base64.encode(aead.encrypt(plaintext, aad = publicKey))
+            Base64.encode(aead.encrypt(plaintext, aad = aad))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -99,47 +121,106 @@ class KeystoreNodePasswordStore internal constructor(
         }
 
     override suspend fun retrievePasswordOutcome(publicKey: ByteArray): NodePasswordLoadOutcome {
-        val key = prefKey(publicKey)
+        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
+        val adminKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)
+        val roomKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey)
         return prefsMutex.withLock {
-            val stored = prefs.getString(key) ?: return@withLock NodePasswordLoadOutcome.NotFound
-            keyDestroyedDuringOp.set(false)
-            when (val outcome = withContext(ioDispatcher) { decryptStored(publicKey, stored) }) {
-                is RetrieveOutcome.Success -> NodePasswordLoadOutcome.Found(outcome.password)
-                RetrieveOutcome.PermanentInvalid -> {
-                    Log.w(LOG_TAG, "node password entry undecryptable; discarding")
-                    if (keyDestroyedDuringOp.getAndSet(false)) {
-                        clearAllEntriesLocked()
-                    } else {
-                        prefs.remove(key)
+            when (val legacy = retrieveEntryLocked(legacyKey, aad = publicKey)) {
+                NodePasswordLoadOutcome.NotFound -> {
+                    when (val admin = retrieveEntryLocked(adminKey, aad = adminKey.encodeToByteArray())) {
+                        NodePasswordLoadOutcome.NotFound ->
+                            retrieveEntryLocked(roomKey, aad = roomKey.encodeToByteArray())
+                        else -> admin
                     }
-                    NodePasswordLoadOutcome.NotFound
                 }
-                is RetrieveOutcome.TransientError -> {
-                    Log.w(LOG_TAG, "transient keystore error reading node password: ${outcome.reason}")
-                    NodePasswordLoadOutcome.IoError(outcome.reason)
+                else -> legacy
+            }
+        }
+    }
+
+    override suspend fun retrievePasswordOutcome(
+        scope: NodePasswordScope,
+        publicKey: ByteArray,
+    ): NodePasswordLoadOutcome {
+        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
+        return prefsMutex.withLock {
+            ScopedNodePasswordMigration.loadScoped(
+                scope = scope,
+                loadSlot = { slot ->
+                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
+                    retrieveEntryLocked(slotKey, aad = slotKey.encodeToByteArray())
+                },
+                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
+            )
+        }
+    }
+
+    private suspend fun retrieveEntryLocked(key: String, aad: ByteArray): NodePasswordLoadOutcome {
+        val stored = prefs.getString(key) ?: return NodePasswordLoadOutcome.NotFound
+        keyDestroyedDuringOp.set(false)
+        return when (val outcome = withContext(ioDispatcher) { decryptStored(aad, stored) }) {
+            is RetrieveOutcome.Success -> NodePasswordLoadOutcome.Found(outcome.password)
+            RetrieveOutcome.PermanentInvalid -> {
+                Log.w(LOG_TAG, "node password entry undecryptable; discarding")
+                if (keyDestroyedDuringOp.getAndSet(false)) {
+                    clearAllEntriesLocked()
+                } else {
+                    prefs.remove(key)
                 }
+                NodePasswordLoadOutcome.NotFound
+            }
+            is RetrieveOutcome.TransientError -> {
+                Log.w(LOG_TAG, "transient keystore error reading node password: ${outcome.reason}")
+                NodePasswordLoadOutcome.IoError(outcome.reason)
             }
         }
     }
 
     override suspend fun deletePassword(publicKey: ByteArray) {
         prefsMutex.withLock {
-            prefs.remove(prefKey(publicKey))
+            prefs.remove(NodePasswordStorageKeys.legacyKey(publicKey))
+            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey))
+            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey))
         }
     }
 
-    override suspend fun hasPassword(publicKey: ByteArray): Boolean =
-        prefsMutex.withLock { prefs.getString(prefKey(publicKey)) != null }
+    override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
+        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
+        prefsMutex.withLock {
+            ScopedNodePasswordMigration.deleteScoped(
+                scope = scope,
+                hasSlot = { slot -> prefs.getString(NodePasswordStorageKeys.scopedKey(slot, publicKey)) != null },
+                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
+                saveSlot = { slot, secret ->
+                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
+                    putEncryptedLocked(key = slotKey, aad = slotKey.encodeToByteArray(), password = secret)
+                },
+                deleteSlot = { slot -> prefs.remove(NodePasswordStorageKeys.scopedKey(slot, publicKey)) },
+                deleteLegacy = { prefs.remove(legacyKey) },
+            )
+        }
+    }
+
+    override suspend fun hasPassword(publicKey: ByteArray): Boolean = prefsMutex.withLock {
+        prefs.getString(NodePasswordStorageKeys.legacyKey(publicKey)) != null ||
+            prefs.getString(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)) != null ||
+            prefs.getString(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey)) != null
+    }
+
+    override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = prefsMutex.withLock {
+        prefs.getString(NodePasswordStorageKeys.scopedKey(scope, publicKey)) != null ||
+            prefs.getString(NodePasswordStorageKeys.legacyKey(publicKey)) != null
+    }
 
     private suspend fun clearAllEntriesLocked() {
-        val staleKeys = prefs.snapshot().keys.filter { it.startsWith(KEY_PREFIX) }
+        val staleKeys = prefs.snapshot().keys.filter { it.startsWith(NodePasswordStorageKeys.LEGACY_PREFIX) }
         for (key in staleKeys) {
             prefs.remove(key)
         }
     }
 
     @Suppress("TooGenericExceptionCaught", "ReturnCount")
-    private fun decryptStored(publicKey: ByteArray, stored: String): RetrieveOutcome {
+    private fun decryptStored(aad: ByteArray, stored: String): RetrieveOutcome {
         val record = try {
             Base64.decode(stored)
         } catch (_: IllegalArgumentException) {
@@ -150,7 +231,7 @@ class KeystoreNodePasswordStore internal constructor(
         }
 
         return try {
-            RetrieveOutcome.Success(decryptWithAead(record, aad = publicKey))
+            RetrieveOutcome.Success(decryptWithAead(record, aad = aad))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: AEADBadTagException) {
@@ -177,8 +258,6 @@ class KeystoreNodePasswordStore internal constructor(
         else -> RetrieveOutcome.TransientError(error::class.simpleName ?: "DecryptError")
     }
 
-    private fun prefKey(publicKey: ByteArray): String = KEY_PREFIX + publicKey.toUppercaseHex()
-
     internal sealed interface RetrieveOutcome {
         data class Success(val password: String) : RetrieveOutcome {
             override fun toString(): String = "Success(password=[REDACTED])"
@@ -194,6 +273,5 @@ class KeystoreNodePasswordStore internal constructor(
         const val IV_BYTES = AndroidKeystoreAead.IV_BYTES
         private const val LOG_TAG = "NodePasswordStore"
         private const val KEY_ALIAS = "one.meshcore.node_password_key"
-        private const val KEY_PREFIX = "nodepw."
     }
 }

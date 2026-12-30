@@ -127,6 +127,13 @@ public struct OwnerInfoResponse: Sendable, Equatable {
   }
 }
 
+public enum StatusTail: Sendable, Equatable {
+  case legacy48
+  case unresolved(Data)
+  case room52(postedCount: UInt16, postPushCount: UInt16)
+  case repeater56(rxAirtime: UInt32, receiveErrors: UInt32)
+}
+
 public struct StatusResponse: Sendable, Equatable {
   public enum Layout: Sendable, Equatable {
     case repeater
@@ -134,6 +141,7 @@ public struct StatusResponse: Sendable, Equatable {
   }
 
   public let layout: Layout
+  public let tail: StatusTail
   public let publicKeyPrefix: Data
   public let battery: Int
   public let txQueueLength: Int
@@ -158,6 +166,7 @@ public struct StatusResponse: Sendable, Equatable {
 
   public init(
     layout: Layout = .repeater,
+    tail: StatusTail? = nil,
     publicKeyPrefix: Data,
     battery: Int,
     txQueueLength: Int,
@@ -181,6 +190,13 @@ public struct StatusResponse: Sendable, Equatable {
     roomServerPostPushCount: UInt16? = nil
   ) {
     self.layout = layout
+    self.tail = tail ?? Self.defaultTail(
+      layout: layout,
+      rxAirtime: rxAirtime,
+      receiveErrors: receiveErrors,
+      roomServerPostedCount: roomServerPostedCount,
+      roomServerPostPushCount: roomServerPostPushCount
+    )
     self.publicKeyPrefix = publicKeyPrefix
     self.battery = battery
     self.txQueueLength = txQueueLength
@@ -202,6 +218,24 @@ public struct StatusResponse: Sendable, Equatable {
     self.receiveErrors = receiveErrors
     self.roomServerPostedCount = roomServerPostedCount
     self.roomServerPostPushCount = roomServerPostPushCount
+  }
+
+  private static func defaultTail(
+    layout: Layout,
+    rxAirtime: UInt32,
+    receiveErrors: UInt32,
+    roomServerPostedCount: UInt16?,
+    roomServerPostPushCount: UInt16?
+  ) -> StatusTail {
+    switch layout {
+    case .roomServer:
+      if let roomServerPostedCount, let roomServerPostPushCount {
+        return .room52(postedCount: roomServerPostedCount, postPushCount: roomServerPostPushCount)
+      }
+      return .legacy48
+    case .repeater:
+      return .repeater56(rxAirtime: rxAirtime, receiveErrors: receiveErrors)
+    }
   }
 }
 

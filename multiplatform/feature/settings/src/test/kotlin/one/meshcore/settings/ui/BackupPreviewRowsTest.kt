@@ -23,6 +23,7 @@ class BackupPreviewRowsTest {
         val rows = backupPreviewRows(preview())
 
         assertEquals(rows.size, rows.map { it.count }.toSet().size)
+        assertEquals(21, rows.first { it.count == 21 }.count)
     }
 
     @Test
@@ -45,7 +46,8 @@ class BackupPreviewRowsTest {
                 devicesInserted = 1,
                 contactsInserted = 2,
                 channelsInserted = 3,
-                sessionsInserted = 4,
+                roomMembershipsInserted = 4,
+                remoteAdminTargetsInserted = 13,
                 messagesInserted = 5,
                 reactionsInserted = 6,
                 messageRepeatsInserted = 7,
@@ -58,6 +60,7 @@ class BackupPreviewRowsTest {
         )
         assertEquals(KINDS_CARRIED_BY_THE_PREVIEW, rows.size)
         assertEquals(rows.size, rows.map { it.count }.toSet().size)
+        assertTrue(rows.any { it.count == 17 })
     }
 
     @Test
@@ -79,7 +82,8 @@ class BackupPreviewRowsTest {
                 reactionsSkipped = 6,
                 messageRepeatsSkipped = 7,
                 savedTracePathsSkipped = 8,
-                sessionsSkipped = 9,
+                roomMembershipsSkipped = 9,
+                remoteAdminTargetsSkipped = 14,
                 blockedChannelSendersSkipped = 10,
                 nodeStatusSnapshotsSkipped = 11,
                 discoveredNodesSkipped = 12,
@@ -89,6 +93,7 @@ class BackupPreviewRowsTest {
         assertEquals(allSkipped.size, allSkipped.map { it.count }.toSet().size)
         assertEquals(1, allSkipped.first().count)
         assertEquals(12, allSkipped.last().count)
+        assertTrue(allSkipped.any { it.count == 23 })
 
         val partial = backupImportAlreadyHereRows(
             BackupImportResult(messagesSkipped = 4, devicesSkipped = 2, contactsMerged = 2, devicesMerged = 1),
@@ -97,7 +102,12 @@ class BackupPreviewRowsTest {
 
         assertTrue(
             backupImportAlreadyHereRows(
-                BackupImportResult(contactsMerged = 2, channelsMerged = 1, sessionsMerged = 1),
+                BackupImportResult(
+                    contactsMerged = 2,
+                    channelsMerged = 1,
+                    roomMembershipsMerged = 1,
+                    remoteAdminTargetsMerged = 1,
+                ),
             ).isEmpty(),
         )
     }
@@ -130,7 +140,8 @@ class BackupPreviewRowsTest {
         messageRepeatCount = 5,
         reactionCount = 6,
         roomMessageCount = 7,
-        remoteNodeSessionCount = 8,
+        roomMembershipCount = 8,
+        remoteAdminTargetCount = 13,
         savedTracePathCount = 9,
         blockedChannelSenderCount = 10,
         nodeStatusSnapshotCount = 11,
@@ -146,7 +157,8 @@ class BackupPreviewRowsTest {
         messageRepeatCount = 0,
         reactionCount = 0,
         roomMessageCount = 0,
-        remoteNodeSessionCount = 0,
+        roomMembershipCount = 0,
+        remoteAdminTargetCount = 0,
         savedTracePathCount = 0,
         blockedChannelSenderCount = 0,
         nodeStatusSnapshotCount = 0,

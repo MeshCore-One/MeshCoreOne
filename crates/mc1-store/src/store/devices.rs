@@ -38,12 +38,17 @@ pub struct ImportIdentityOutcome {
 pub(crate) fn map_radio_row(row: &Row<'_>) -> Result<DeviceDto, StorageError> {
     let pairing_state_raw: String = row.get(35)?;
     let pairing_state = PairingState::from_sql_str(&pairing_state_raw)?;
+    let raw_default_scope: Option<String> = row.get(20)?;
+    let default_flood_scope_name = crate::channel_slots::FloodScope::normalize_default_scope_name(
+        raw_default_scope.as_deref(),
+    );
     crate::db::row_dto!(row => DeviceDto {
         radio_id: u 0, public_key: g 1, node_name: g 2, firmware_version: g 3,
         firmware_version_string: g 4, manufacturer_name: g 5, build_date: g 6, max_contacts: g 7,
         max_channels: g 8, frequency: g 9, bandwidth: g 10, spreading_factor: g 11,
         coding_rate: g 12, tx_power: g 13, max_tx_power: g 14, latitude: g 15, longitude: g 16,
-        ble_pin: g 17, client_repeat: g 18, path_hash_mode: g 19, default_flood_scope_name: g 20,
+        ble_pin: g 17, client_repeat: g 18, path_hash_mode: g 19,
+        default_flood_scope_name = default_flood_scope_name,
         pre_repeat_frequency: g 21, pre_repeat_bandwidth: g 22, pre_repeat_spreading_factor: g 23,
         pre_repeat_coding_rate: g 24, manual_add_contacts: g 25, auto_add_config: g 26,
         auto_add_max_hops: g 27, multi_acks: g 28, telemetry_mode_base: g 29,

@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.OCVPreset
 import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactService
@@ -40,7 +40,7 @@ import kotlin.time.ExperimentalTime
 
 class RoomStatusViewModel(
     scope: CoroutineScope,
-    private var session: RemoteNodeSessionDto,
+    private var target: RemoteAdminTargetDto,
     private val dependencies: Dependencies,
 ) : AutoCloseable {
     private val ownerJob = SupervisorJob(scope.coroutineContext[Job])
@@ -65,7 +65,7 @@ class RoomStatusViewModel(
     private var historyJob: Job? = null
     val refresh = RoomStatusRefresh(
         scope = this.scope,
-        sessionProvider = { this.session },
+        sessionProvider = { this.target },
         dependencies = dependencies,
         state = _state,
         reloadHistory = ::loadHistory,
@@ -74,7 +74,7 @@ class RoomStatusViewModel(
     private val ocv = OcvCurveController(
         scope = this.scope,
         access = OcvCurveAccess(
-            publicKey = session.publicKey,
+            publicKey = target.publicKey,
             contactService = dependencies.contactService,
             radioId = dependencies.radioId,
             isRadioConnected = dependencies.isRadioConnected,
@@ -97,7 +97,7 @@ class RoomStatusViewModel(
         historyJob = scope.launch {
             val rows = currentRemoteRequest({ !isClosed && dependencies.nodeSnapshotService() === snapshots }) {
                 runExceptionFallback(onFailure = { emptyList() }) {
-                    snapshots.fetchSnapshots(session.publicKey)
+                    snapshots.fetchSnapshots(target.publicKey)
                 }
             }
             _state.update { it.copy(historySnapshots = rows) }
@@ -136,8 +136,8 @@ class RoomStatusViewModel(
         if (!isClosed) refresh.requestTelemetry()
     }
 
-    internal fun updateSession(value: RemoteNodeSessionDto) {
-        session = value.copy(publicKey = value.publicKey.copyOf())
+    internal fun updateTarget(value: RemoteAdminTargetDto) {
+        target = value.copy(publicKey = value.publicKey.copyOf())
     }
 
     override fun close() {
@@ -172,7 +172,7 @@ data class RoomStatusState(
 
 class RoomStatusRefresh(
     private val scope: CoroutineScope,
-    private val sessionProvider: () -> RemoteNodeSessionDto,
+    private val sessionProvider: () -> RemoteAdminTargetDto,
     private val dependencies: RoomStatusViewModel.Dependencies,
     private val state: MutableStateFlow<RoomStatusState>,
     private val reloadHistory: () -> Unit,

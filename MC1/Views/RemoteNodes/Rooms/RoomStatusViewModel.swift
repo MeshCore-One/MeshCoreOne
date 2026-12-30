@@ -76,9 +76,9 @@ final class RoomStatusViewModel {
 
   // MARK: - Status
 
-  func requestStatus(for session: RemoteNodeSessionDTO) async {
+  func requestStatus(for session: RoomMembershipDTO) async {
     guard let roomAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .room(session) }
 
     statusEpoch.bump()
     let ticket = statusEpoch.ticket()
@@ -106,9 +106,9 @@ final class RoomStatusViewModel {
 
   // MARK: - Telemetry
 
-  func requestTelemetry(for session: RemoteNodeSessionDTO) async {
+  func requestTelemetry(for session: RoomMembershipDTO) async {
     guard let roomAdminService else { return }
-    if helper.session == nil { helper.session = session }
+    if helper.session == nil { helper.session = .room(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "telemetry",

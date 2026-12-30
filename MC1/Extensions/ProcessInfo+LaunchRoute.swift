@@ -146,27 +146,24 @@ import MC1Services
 
     static func matchRoomSession(
       query: String,
-      in sessions: [RemoteNodeSessionDTO]
-    ) -> RemoteNodeSessionDTO? {
+      in sessions: [RoomMembershipDTO]
+    ) -> RoomMembershipDTO? {
       let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { return nil }
-
-      let rooms = sessions.filter { $0.role == .roomServer }
-      guard !rooms.isEmpty else { return nil }
+      guard !trimmed.isEmpty, !sessions.isEmpty else { return nil }
 
       let normalizedQuery = normalizeName(trimmed, stripLeadingHashtag: false)
       let hexQuery = trimmed.lowercased()
 
-      if let exact = rooms.first(where: { normalizeName($0.name, stripLeadingHashtag: false) == normalizedQuery }) {
+      if let exact = sessions.first(where: { normalizeName($0.name, stripLeadingHashtag: false) == normalizedQuery }) {
         return exact
       }
-      if let prefix = rooms.first(where: { normalizeName($0.name, stripLeadingHashtag: false).hasPrefix(normalizedQuery) }) {
+      if let prefix = sessions.first(where: { normalizeName($0.name, stripLeadingHashtag: false).hasPrefix(normalizedQuery) }) {
         return prefix
       }
-      if let keyMatch = rooms.first(where: { hexString($0.publicKey).hasPrefix(hexQuery) }) {
+      if let keyMatch = sessions.first(where: { hexString($0.publicKey).hasPrefix(hexQuery) }) {
         return keyMatch
       }
-      return rooms.first(where: { normalizeName($0.name, stripLeadingHashtag: false).contains(normalizedQuery) })
+      return sessions.first(where: { normalizeName($0.name, stripLeadingHashtag: false).contains(normalizedQuery) })
     }
 
     private static func parseChatsRoute(segments: [String]) -> LaunchRoute? {

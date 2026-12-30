@@ -5,8 +5,10 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.PairingState
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.ChannelKind
@@ -247,12 +249,11 @@ fun testMessageDto(
     deduplicationKey = deduplicationKey,
 )
 
-fun testRoomSessionDto(
+fun testRoomMembershipDto(
     id: Uuid = Uuid.random(),
     radioID: Uuid = DEFAULT_TEST_RADIO_ID,
     publicKey: ByteArray = ByteArray(DEFAULT_PUBLIC_KEY_SIZE),
     name: String = "Room",
-    role: RemoteNodeRole = RemoteNodeRole.ROOM_SERVER,
     latitude: Double = 0.0,
     longitude: Double = 0.0,
     isConnected: Boolean = false,
@@ -260,10 +261,36 @@ fun testRoomSessionDto(
     unreadCount: Int = 0,
     notificationLevel: NotificationLevel = NotificationLevel.ALL,
     isPinned: Boolean = false,
-    neighborCount: Int = 0,
     lastSyncTimestamp: Long = 0L,
     lastMessageDate: Double? = null,
-): RemoteNodeSessionDto = RemoteNodeSessionDto(
+): RoomMembershipDto = RoomMembershipDto(
+    id = id,
+    radioID = radioID,
+    publicKey = publicKey,
+    name = name,
+    latitude = latitude,
+    longitude = longitude,
+    isConnected = isConnected,
+    permissionLevel = permissionLevel,
+    unreadCount = unreadCount,
+    notificationLevel = notificationLevel,
+    isPinned = isPinned,
+    lastSyncTimestamp = lastSyncTimestamp,
+    lastMessageDate = lastMessageDate,
+)
+
+fun testRemoteAdminTargetDto(
+    id: Uuid = Uuid.random(),
+    radioID: Uuid = DEFAULT_TEST_RADIO_ID,
+    publicKey: ByteArray = ByteArray(DEFAULT_PUBLIC_KEY_SIZE),
+    name: String = "Repeater",
+    role: RemoteNodeRole = RemoteNodeRole.REPEATER,
+    latitude: Double = 0.0,
+    longitude: Double = 0.0,
+    isConnected: Boolean = false,
+    permissionLevel: RoomPermissionLevel = RoomPermissionLevel.ADMIN,
+    lastConnectedDate: Double? = null,
+): RemoteAdminTargetDto = RemoteAdminTargetDto(
     id = id,
     radioID = radioID,
     publicKey = publicKey,
@@ -273,12 +300,7 @@ fun testRoomSessionDto(
     longitude = longitude,
     isConnected = isConnected,
     permissionLevel = permissionLevel,
-    unreadCount = unreadCount,
-    notificationLevel = notificationLevel,
-    isPinned = isPinned,
-    neighborCount = neighborCount,
-    lastSyncTimestamp = lastSyncTimestamp,
-    lastMessageDate = lastMessageDate,
+    lastConnectedDate = lastConnectedDate,
 )
 
 fun testRoomMessageDto(
@@ -298,14 +320,18 @@ fun testRoomMessageDto(
     authorName: String? = null,
     ackCode: Long? = null,
     roundTripTime: Long? = null,
+    author: RoomPostAuthor = if (isFromSelf) {
+        RoomPostAuthor.SelfLocal
+    } else {
+        RoomPostAuthor.Remote(authorKeyPrefix.takeIf { it.isNotEmpty() })
+    },
 ): RoomMessageDto = RoomMessageDto(
     id = id,
-    sessionID = sessionID,
-    authorKeyPrefix = authorKeyPrefix,
+    roomMembershipID = sessionID,
+    author = author,
     text = text,
     timestamp = timestamp,
     createdAt = createdAt,
-    isFromSelf = isFromSelf,
     deduplicationKey = deduplicationKey,
     status = status,
     admittedSeq = admittedSeq,

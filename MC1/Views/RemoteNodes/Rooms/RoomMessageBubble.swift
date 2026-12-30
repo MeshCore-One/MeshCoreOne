@@ -398,12 +398,11 @@ private struct StatusIndicator: View {
 #Preview("Self Message") {
   RoomMessageBubble(
     message: RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data(repeating: 0x42, count: 4),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "Hello from me!",
-      timestamp: UInt32(Date().timeIntervalSince1970),
-      isFromSelf: true
+      timestamp: UInt32(Date().timeIntervalSince1970)
     ),
     showTimestamp: true,
     showSenderName: false,
@@ -414,12 +413,11 @@ private struct StatusIndicator: View {
 #Preview("Other Message") {
   RoomMessageBubble(
     message: RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data(repeating: 0x55, count: 4),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data(repeating: 0x55, count: 4)),
       authorName: "Alice",
       text: "Hello from Alice!",
-      timestamp: UInt32(Date().timeIntervalSince1970),
-      isFromSelf: false
+      timestamp: UInt32(Date().timeIntervalSince1970)
     ),
     showTimestamp: true,
     showSenderName: true,
@@ -430,12 +428,11 @@ private struct StatusIndicator: View {
 #Preview("Pending Message") {
   RoomMessageBubble(
     message: RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data(repeating: 0x42, count: 4),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "Sending...",
       timestamp: UInt32(Date().timeIntervalSince1970),
-      isFromSelf: true,
       status: .outgoing(.pending)
     ),
     showTimestamp: true,
@@ -447,12 +444,11 @@ private struct StatusIndicator: View {
 #Preview("Failed Message") {
   RoomMessageBubble(
     message: RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data(repeating: 0x42, count: 4),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "This failed to send",
       timestamp: UInt32(Date().timeIntervalSince1970),
-      isFromSelf: true,
       status: .outgoing(.failed)
     ),
     showTimestamp: true,

@@ -11,7 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.pathdetail.loadContacts
 import one.meshcore.chat.pathdetail.loadDiscoveredNodes
 import one.meshcore.contact.ContactService
@@ -24,6 +25,7 @@ import one.meshcore.contact.pathHops
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.ActionResult
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.PasswordApplyResult
 import one.meshcore.remotenode.RegionOpResult
@@ -34,11 +36,30 @@ import one.meshcore.remotenode.SensorAdminService
 import one.meshcore.remotenode.SensorLogin
 import one.meshcore.remotenode.SettingsApplyResult
 import one.meshcore.remotenode.SyncTimeResult
+import one.meshcore.remotenode.isAdmin
 import one.meshcore.remotenode.passwordFitsByteLimit
 import one.meshcore.room.RoomServerLogin
 import one.meshcore.room.RoomServerService
 import one.meshcore.room.joinRoom
 import one.meshcore.settings.PersistentLogger
+
+@Immutable
+sealed interface AuthenticatedRemoteNode {
+    val id: Uuid
+    val isAdmin: Boolean
+
+    @Immutable
+    data class Room(val membership: RoomMembershipDto) : AuthenticatedRemoteNode {
+        override val id: Uuid get() = membership.id
+        override val isAdmin: Boolean get() = membership.isAdmin
+    }
+
+    @Immutable
+    data class AdminTarget(val target: RemoteAdminTargetDto) : AuthenticatedRemoteNode {
+        override val id: Uuid get() = target.id
+        override val isAdmin: Boolean get() = target.isAdmin
+    }
+}
 
 @Immutable
 sealed interface NodeAuthError {
@@ -139,8 +160,14 @@ class NodeAuthViewModel(
         _state.update { it.copy(useFloodRouting = value) }
     }
 
+    internal val passwordScope: NodePasswordScope
+        get() = when (role) {
+            RemoteNodeRole.ROOM_SERVER -> NodePasswordScope.ROOM_MEMBER
+            RemoteNodeRole.REPEATER, RemoteNodeRole.SENSOR -> NodePasswordScope.REMOTE_ADMIN
+        }
+
     suspend fun loadSavedPassword() {
-        val saved = dependencies.passwordStore()?.retrievePassword(contact.publicKey) ?: return
+        val saved = dependencies.passwordStore()?.retrievePassword(passwordScope, contact.publicKey) ?: return
         savedPassword = saved
         _state.update { it.copy(password = saved, hasSavedPassword = true) }
     }
@@ -151,7 +178,7 @@ class NodeAuthViewModel(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    fun authenticate(onSuccess: (RemoteNodeSessionDto) -> Unit) {
+    fun authenticate(onSuccess: (AuthenticatedRemoteNode) -> Unit) {
         if (isClosed) return
         authJob?.cancel()
         val generation = ++authGeneration
@@ -301,7 +328,7 @@ internal class NodeAuthLogin(
     private val path: NodeAuthPath,
     private val useSavedPassword: () -> Boolean,
 ) {
-    internal suspend fun connect(): RemoteNodeSessionDto {
+    internal suspend fun connect(): AuthenticatedRemoteNode {
         val radioID = loginRadioId()
         return performLogin(radioID, path.shouldUseFloodOverride())
     }
@@ -315,7 +342,7 @@ internal class NodeAuthLogin(
         }
     }
 
-    private suspend fun performLogin(radioID: Uuid, useFloodOverride: Boolean): RemoteNodeSessionDto {
+    private suspend fun performLogin(radioID: Uuid, useFloodOverride: Boolean): AuthenticatedRemoteNode {
         val password = if (useSavedPassword()) null else state.value.password
         val remember = state.value.rememberPassword
         val waitingJob = scope.launch {
@@ -334,46 +361,52 @@ internal class NodeAuthLogin(
             }
         }
         try {
-            val login: (suspend () -> RemoteNodeSessionDto)? = when (role) {
+            val login: (suspend () -> AuthenticatedRemoteNode)? = when (role) {
                 RemoteNodeRole.ROOM_SERVER -> dependencies.roomServerService()?.let { service ->
                     {
-                        service.joinRoom(
-                            radioID,
-                            contact,
-                            password,
-                            RoomServerLogin(
-                                rememberPassword = remember,
-                                useFloodOverride = useFloodOverride,
-                                onRetryingViaFlood = onRetryingViaFlood,
+                        AuthenticatedRemoteNode.Room(
+                            service.joinRoom(
+                                radioID,
+                                contact,
+                                password,
+                                RoomServerLogin(
+                                    rememberPassword = remember,
+                                    useFloodOverride = useFloodOverride,
+                                    onRetryingViaFlood = onRetryingViaFlood,
+                                ),
                             ),
                         )
                     }
                 }
                 RemoteNodeRole.SENSOR -> dependencies.sensorAdminService()?.let { service ->
                     {
-                        service.connectSensor(
-                            radioID,
-                            contact,
-                            password,
-                            SensorLogin(
-                                rememberPassword = remember,
-                                requireAdmin = requireAdmin,
-                                useFloodOverride = useFloodOverride,
-                                onRetryingViaFlood = onRetryingViaFlood,
+                        AuthenticatedRemoteNode.AdminTarget(
+                            service.connectSensor(
+                                radioID,
+                                contact,
+                                password,
+                                SensorLogin(
+                                    rememberPassword = remember,
+                                    requireAdmin = requireAdmin,
+                                    useFloodOverride = useFloodOverride,
+                                    onRetryingViaFlood = onRetryingViaFlood,
+                                ),
                             ),
                         )
                     }
                 }
                 RemoteNodeRole.REPEATER -> dependencies.repeaterAdminService()?.let { service ->
                     {
-                        service.connectAsAdmin(
-                            radioID,
-                            contact,
-                            password,
-                            RepeaterAdminLogin(
-                                rememberPassword = remember,
-                                useFloodOverride = useFloodOverride,
-                                onRetryingViaFlood = onRetryingViaFlood,
+                        AuthenticatedRemoteNode.AdminTarget(
+                            service.connectAsAdmin(
+                                radioID,
+                                contact,
+                                password,
+                                RepeaterAdminLogin(
+                                    rememberPassword = remember,
+                                    useFloodOverride = useFloodOverride,
+                                    onRetryingViaFlood = onRetryingViaFlood,
+                                ),
                             ),
                         )
                     }

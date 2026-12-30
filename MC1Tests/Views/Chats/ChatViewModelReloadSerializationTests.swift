@@ -52,13 +52,12 @@ struct ChatViewModelReloadSerializationTests {
     name: String = "Room",
     isPinned: Bool = false,
     lastMessageDate: Date? = Date()
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: radioID,
       publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
       name: name,
-      role: .roomServer,
       isConnected: true,
       isPinned: isPinned,
       lastMessageDate: lastMessageDate

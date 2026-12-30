@@ -33,7 +33,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.contact.DiscoveredNodeRecord
 import one.meshcore.contact.UserLocation
 import one.meshcore.contact.displayName
@@ -64,7 +63,7 @@ fun NodeAuthenticationSheet(
     viewModel: NodeAuthViewModel,
     contact: ContactDto,
     role: RemoteNodeRole,
-    onSuccess: (RemoteNodeSessionDto) -> Unit,
+    onSuccess: (AuthenticatedRemoteNode) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     hideNodeDetails: Boolean = false,

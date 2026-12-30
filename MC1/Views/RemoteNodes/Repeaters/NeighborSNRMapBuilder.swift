@@ -37,7 +37,7 @@ enum NeighborSNRMapBuilder {
   }
 
   static func build(
-    session: RemoteNodeSessionDTO,
+    session: RemoteAdminTargetDTO,
     neighbors: [NeighbourInfo],
     contacts: [ContactDTO],
     discoveredNodes: [DiscoveredNodeDTO],

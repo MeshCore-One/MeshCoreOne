@@ -200,11 +200,11 @@ fn deferred_normalizations_on_one_way_migration() {
         );
         assert_eq!(
             conn.query_row::<String, _, _>(
-                "SELECT flood_scope_mode_raw_value FROM channels WHERE id = ?1;",
+                "SELECT flood_scope FROM channels WHERE id = ?1;",
                 [&uid(6, 1)[..]],
                 |r| r.get(0)
             )?,
-            "specific"
+            "named:north"
         );
         let (dk_out, sort): (Option<String>, f64) = conn.query_row(
             "SELECT deduplication_key, sort_date FROM messages WHERE id = ?1;",
@@ -525,17 +525,16 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
             )?;
             assert_eq!(avatar, b"AV21");
 
-            let (ch_name, ch_secret, ch_kind, ch_enabled, ch_region, ch_mode): (String, Vec<u8>, String, i64, Option<String>, String) = conn.query_row(
-                "SELECT name, secret, kind, is_enabled, region_scope, flood_scope_mode_raw_value FROM channels WHERE radio_id = ?1 AND canonical_secret = ?2;",
+            let (ch_name, ch_secret, ch_kind, ch_enabled, ch_scope): (String, Vec<u8>, String, i64, String) = conn.query_row(
+                "SELECT name, secret, kind, is_enabled, flood_scope FROM channels WHERE radio_id = ?1 AND canonical_secret = ?2;",
                 rusqlite::params![&imp_rid[..], &[0xAAu8; 16][..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
             assert_eq!(ch_name, "Ch0");
             assert_eq!(ch_secret, vec![0xAA; 16]);
             assert_eq!(ch_kind, "private");
             assert_eq!(ch_enabled, 1);
-            assert_eq!(ch_region.as_deref(), Some("bay"));
-            assert_eq!(ch_mode, "specific");
+            assert_eq!(ch_scope, "named:bay");
 
             let (msg_text, lp_url, lp_title, route_type, sender_name): (String, Option<String>, Option<String>, Option<i64>, Option<String>) = conn.query_row(
                 "SELECT text, link_preview_url, link_preview_title, route_type_raw_value, sender_node_name FROM messages WHERE id = ?1;",
@@ -589,12 +588,15 @@ fn unredacted_local_migration_preserves_all_20_tables_and_exports_redacted_backu
                 ("room hi", "rdk-1", Some(77))
             );
 
-            let (tp_name, tp_bytes, tp_hs): (String, Vec<u8>, i64) = conn.query_row(
-                "SELECT name, path_bytes, hash_size FROM saved_trace_paths WHERE id = ?1;",
+            let (tp_name, tp_bytes, tp_hw, tp_auto): (String, Vec<u8>, i64, bool) = conn.query_row(
+                "SELECT name, path_bytes, hash_width, is_auto_return FROM saved_trace_paths WHERE id = ?1;",
                 [&uid(9, 1)[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-            assert_eq!((tp_name.as_str(), tp_bytes.as_slice(), tp_hs), ("Loop", &[1, 2][..], 1));
+            assert_eq!(
+                (tp_name.as_str(), tp_bytes.as_slice(), tp_hw, tp_auto),
+                ("Loop", &[1, 2][..], 1, false)
+            );
             let (run_ok, run_rtt, run_hops, run_end): (i64, i64, Vec<u8>, Option<f64>) = conn.query_row(
                 "SELECT success, round_trip_ms, hops_data, end_snr FROM trace_path_runs WHERE id = ?1;",
                 [&uid(9, 2)[..]],
@@ -2257,8 +2259,7 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
     assert!(got_pub.is_enabled);
     assert_eq!(got_pub.unread_count, 4);
     assert_eq!(got_pub.notification_level, 2);
-    assert_eq!(got_pub.region_scope, None);
-    assert_eq!(got_pub.flood_scope_mode_raw_value, "inherit");
+    assert_eq!(got_pub.flood_scope, mc1_store::FloodScope::Inherit);
     assert_eq!(got_pub.last_message_date, Some(DISTANT_PAST));
 
     let got_dup_a = store.fetch_channel_by_index(rid, 1).unwrap().unwrap();
@@ -2267,8 +2268,10 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
     assert_eq!(got_dup_a.kind, mc1_store::ChannelKind::Private);
     assert_eq!(got_dup_a.slot_index, Some(1));
     assert_eq!(got_dup_a.notification_level, 0);
-    assert_eq!(got_dup_a.region_scope.as_deref(), Some("us-west"));
-    assert_eq!(got_dup_a.flood_scope_mode_raw_value, "specific");
+    assert_eq!(
+        got_dup_a.flood_scope,
+        mc1_store::FloodScope::Named("us-west".to_owned())
+    );
 
     let got_dup_b = store.fetch_channel_by_index(rid, 2).unwrap().unwrap();
     assert_eq!(got_dup_b.id, ch_dup_a_id);
@@ -2289,7 +2292,7 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
     assert_eq!(got_overflow.secret, vec![0xCC; 16]);
     assert_eq!(got_overflow.kind, mc1_store::ChannelKind::Private);
     assert_eq!(got_overflow.slot_index, None);
-    assert_eq!(got_overflow.flood_scope_mode_raw_value, "allRegions");
+    assert_eq!(got_overflow.flood_scope, mc1_store::FloodScope::Unscoped);
 
     assert!(store.fetch_message(orphan_msg_id).unwrap().is_none());
 
@@ -2749,8 +2752,10 @@ fn local_migration_wave2_channels_overflow_pending_sends_and_sync_survival() {
     assert_eq!(got_dup.id, ch_dup_a_id);
     assert_eq!(got_dup.notification_level, 0);
     assert!(got_dup.is_pinned);
-    assert_eq!(got_dup.region_scope.as_deref(), Some("nw"));
-    assert_eq!(got_dup.flood_scope_mode_raw_value, "specific");
+    assert_eq!(
+        got_dup.flood_scope,
+        mc1_store::FloodScope::Named("nw".to_owned())
+    );
     assert_eq!(
         store.fetch_slots_for_channel(rid, ch_dup_a_id).unwrap(),
         vec![2, 3]
@@ -3978,4 +3983,128 @@ fn migration_splits_1x_multi_modality_snapshots_and_upcasts_lpp_sensors() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn migration_upcasts_saved_trace_paths_without_guessing_auto_return_and_normalizes_flood_scopes() {
+    use mc1_store::{FloodScope, TraceHashWidth};
+
+    let tmp = TempDir::new().unwrap();
+    let paths = StoragePaths::with_single_dir(tmp.path());
+    let cancel = AtomicBool::new(false);
+    let mut w = LocalMigrationWriter::create(&paths, 1_750_000_000.0).unwrap();
+
+    let rid = uid(70, 1);
+    let mut dev = device_row(uid(70, 2), rid, [0x70; 32].to_vec());
+    dev.node_name = "MigratedRadio".to_owned();
+    dev.default_flood_scope_name = Some("*".to_owned());
+    w.ingest_devices_batch(&[dev], &cancel).unwrap();
+
+    let mut ch_star = channel_row(uid(71, 1), rid, 1);
+    ch_star.name = "StarSpecific".to_owned();
+    ch_star.secret = [0x11; 16].to_vec();
+    ch_star.flood_scope_mode_raw_value = "specific".to_owned();
+    ch_star.region_scope = Some("*".to_owned());
+
+    let mut ch_inherit_star = channel_row(uid(71, 2), rid, 2);
+    ch_inherit_star.name = "StarInherit".to_owned();
+    ch_inherit_star.secret = [0x22; 16].to_vec();
+    ch_inherit_star.flood_scope_mode_raw_value = "inherit".to_owned();
+    ch_inherit_star.region_scope = Some("*".to_owned());
+
+    let mut ch_null_sentinel = channel_row(uid(71, 3), rid, 3);
+    ch_null_sentinel.name = "NullSentinel".to_owned();
+    ch_null_sentinel.secret = [0x33; 16].to_vec();
+    ch_null_sentinel.flood_scope_mode_raw_value = "specific".to_owned();
+    ch_null_sentinel.region_scope = Some("<null>".to_owned());
+
+    let mut ch_named = channel_row(uid(71, 4), rid, 4);
+    ch_named.name = "Cascadia".to_owned();
+    ch_named.secret = [0x44; 16].to_vec();
+    ch_named.flood_scope_mode_raw_value = "specific".to_owned();
+    ch_named.region_scope = Some("Cascadia".to_owned());
+
+    w.ingest_channels_batch(
+        &[ch_star, ch_inherit_star, ch_null_sentinel, ch_named],
+        &cancel,
+    )
+    .unwrap();
+
+    let mut tp_palindrome = trace_path_row(uid(72, 1), rid);
+    tp_palindrome.name = "Palindrome1B".to_owned();
+    tp_palindrome.path_bytes = vec![0xAA, 0xBB, 0xAA];
+    tp_palindrome.hash_size = 1;
+
+    let mut tp_two_byte = trace_path_row(uid(72, 2), rid);
+    tp_two_byte.name = "Palindrome2B".to_owned();
+    tp_two_byte.path_bytes = vec![0x11, 0x22, 0x33, 0x44, 0x11, 0x22];
+    tp_two_byte.hash_size = 2;
+
+    let mut tp_four_byte = trace_path_row(uid(72, 3), rid);
+    tp_four_byte.name = "FourByte".to_owned();
+    tp_four_byte.path_bytes = vec![0x01; 8];
+    tp_four_byte.hash_size = 4;
+
+    w.ingest_saved_trace_paths_batch(&[tp_palindrome, tp_two_byte, tp_four_byte], &cancel)
+        .unwrap();
+
+    let mut tp_bad = trace_path_row(uid(72, 4), rid);
+    tp_bad.hash_size = 3;
+    assert!(matches!(
+        w.ingest_saved_trace_paths_batch(&[tp_bad], &cancel),
+        Err(StorageError::InvalidData(_))
+    ));
+
+    w.finalize("fp-4b1", &cancel).unwrap();
+
+    let store = SqliteStore::open(paths).unwrap();
+    let migrated_dev = store.fetch_device_by_radio_id(rid).unwrap().unwrap();
+    assert_eq!(migrated_dev.default_flood_scope_name, None);
+    assert_eq!(migrated_dev.default_flood_scope(), FloodScope::Unscoped);
+
+    assert_eq!(
+        store
+            .fetch_channel_by_id(uid(71, 1))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Unscoped
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(uid(71, 2))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Unscoped
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(uid(71, 3))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Inherit
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(uid(71, 4))
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Named("Cascadia".to_owned())
+    );
+
+    let got_p1 = store.fetch_saved_trace_path(uid(72, 1)).unwrap().unwrap();
+    assert_eq!(got_p1.hash_width, TraceHashWidth::OneByte);
+    assert!(!got_p1.is_auto_return);
+    assert_eq!(got_p1.path_bytes, vec![0xAA, 0xBB, 0xAA]);
+
+    let got_p2 = store.fetch_saved_trace_path(uid(72, 2)).unwrap().unwrap();
+    assert_eq!(got_p2.hash_width, TraceHashWidth::TwoByte);
+    assert!(!got_p2.is_auto_return);
+
+    let got_p4 = store.fetch_saved_trace_path(uid(72, 3)).unwrap().unwrap();
+    assert_eq!(got_p4.hash_width, TraceHashWidth::FourByte);
+    assert!(!got_p4.is_auto_return);
 }

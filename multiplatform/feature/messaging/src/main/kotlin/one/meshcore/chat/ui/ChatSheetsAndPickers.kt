@@ -319,11 +319,14 @@ fun SendDMSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     userLocation: UserLocation? = null,
+    publicKeyPrefix: ByteArray? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val nowSeconds = remember { Clock.System.now().epochSeconds }
 
-    LaunchedEffect(viewModel, serviceOwner, senderName, radioID) { viewModel.load(senderName, radioID) }
+    LaunchedEffect(viewModel, serviceOwner, senderName, radioID, publicKeyPrefix?.contentHashCode()) {
+        viewModel.load(senderName, radioID, publicKeyPrefix)
+    }
 
     McModalBottomSheet(onDismiss = onDismiss, modifier = modifier) { sheetDismiss ->
         ExpressiveSheetContent(modifier = pickerSheetSizeModifier(SHEET_HEIGHT_FRACTION)) {

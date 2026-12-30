@@ -3,18 +3,17 @@ package one.meshcore.testing.chat
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.model.ChannelKind
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
 import one.meshcore.testing.sequentialTestUuid
 import one.meshcore.testing.testChannelDto
 import one.meshcore.testing.testContactDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 
 fun putU32be(bytes: ByteArray, offset: Int, value: Int) {
     bytes[offset] = ((value ushr 24) and 0xFF).toByte()
@@ -182,12 +181,10 @@ object ChatFixtures {
         isPinned: Boolean = false,
         lastMessageDate: Double? = null,
         id: Uuid = freshUuid(),
-        role: RemoteNodeRole = RemoteNodeRole.ROOM_SERVER,
-    ): RemoteNodeSessionDto = testRoomSessionDto(
+    ): RoomMembershipDto = testRoomMembershipDto(
         id = id,
         radioID = RADIO,
         name = name,
-        role = role,
         unreadCount = unreadCount,
         notificationLevel = notificationLevel,
         isPinned = isPinned,

@@ -13,9 +13,13 @@ pub mod text_rules;
 pub mod watchlist;
 
 pub use crate::backup::dto::{
-    BroadcastDeliveryStatus, DmDeliveryStatus, LppSensorType, MessagePayloadKind, MessageStatus,
-    ReactionStatus, RemoteAdminTargetDto, RoomMembershipDto, RoomMessageStatus, RoomPostAuthor,
-    SnapshotSampleKind,
+    BroadcastDeliveryStatus, ContactNodeType, DmDeliveryStatus, LppSensorType, MessagePayloadKind,
+    MessageStatus, OutboundRoute, PacketPath, ReactionStatus, RemoteAdminTargetDto,
+    RoomMembershipDto, RoomMessageStatus, RoomPostAuthor, RoutingHashWidth, SnapshotSampleKind,
+    TraceHashWidth,
+};
+pub use crate::backup::preferences::{
+    PresetLocation, PresetLocationSource, TranslationTargetPreference,
 };
 pub(crate) use crate::db::{blob_uuid, opt_blob_uuid};
 pub use crate::text_rules::{
@@ -23,7 +27,10 @@ pub use crate::text_rules::{
     TextRulesKind, TextRulesPreference, TextRulesSelection,
 };
 pub use channels::{UnassignedChannelFrame, UnassignedChannelMessage};
-pub use contacts::PrefixMatch;
+pub use contacts::{
+    MeshNodeCoordinate, MeshNodeDirectory, MeshNodeEntry, MeshNodePrefixMatch, MeshNodeSource,
+    PrefixMatch,
+};
 pub use diagnostics::NodeStatusSnapshotHistory;
 pub use mc1_codecs::reactions::ReactionSummaryEntry;
 pub use message_window::MAX_INITIAL_PAGE_SIZE;
@@ -76,6 +83,19 @@ pub struct RxLogEntryDto {
     pub datagram_data: Option<Vec<u8>>,
     #[serde(skip)]
     pub summary: meshcore::RxLogPacketSummary,
+}
+
+impl RxLogEntryDto {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        self.summary.packet_path.clone().or_else(|| {
+            let rt = u8::try_from(self.route_type)
+                .ok()
+                .and_then(meshcore::RouteType::from_byte)?;
+            let pt = meshcore::PayloadType::from_byte(u8::try_from(self.payload_type).ok()?);
+            let pl = u8::try_from(self.path_length).ok()?;
+            PacketPath::from_rx_log_wire(rt, pt, pl, &self.path_nodes)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -369,7 +389,7 @@ pub struct WatchlistFailureEntry {
     pub failed_at_unix: u32,
 }
 
-pub use crate::{ChannelFloodScope, ChannelKind, PUBLIC_CHANNEL_SECRET, RadioChannelSlotBinding};
+pub use crate::{ChannelKind, FloodScope, PUBLIC_CHANNEL_SECRET, RadioChannelSlotBinding};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactNicknameUpdate {

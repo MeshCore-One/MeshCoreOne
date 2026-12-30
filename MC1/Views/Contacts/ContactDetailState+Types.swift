@@ -6,11 +6,11 @@ extension ContactDetailState {
   enum ActiveSheet: Identifiable, Hashable {
     case nodeAuth
     case adminAuth
-    case repeaterStatus(RemoteNodeSessionDTO)
-    case roomStatus(RemoteNodeSessionDTO)
+    case repeaterStatus(RemoteAdminTargetDTO)
+    case roomStatus(RoomMembershipDTO)
     case nodeTelemetry(ContactDTO)
     case remoteCLI(ContactDTO)
-    case adminSettings(RemoteNodeSessionDTO)
+    case adminSettings(AuthenticatedRemoteNode)
 
     var id: String {
       switch self {

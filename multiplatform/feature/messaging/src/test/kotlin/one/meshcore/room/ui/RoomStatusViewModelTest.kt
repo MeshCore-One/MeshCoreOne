@@ -7,7 +7,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.battery.OCVPreset
 import one.meshcore.battery.OcvCurveError
@@ -19,10 +20,9 @@ import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPValue
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.testPublicKey
-import one.meshcore.remotenode.testUuid
 import one.meshcore.remotenode.ui.NodeSectionError
 import one.meshcore.room.RoomAdminService
-import one.meshcore.room.RoomStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.room.roomSession
 import one.meshcore.rust.StatusWireReply
 import one.meshcore.rust.TelemetryWireReply
@@ -41,7 +41,7 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomStatusViewModelTest {
-    private class StatusHarness(val rig: ConnectedRoomRustRig, val session: RemoteNodeSessionDto) : AutoCloseable {
+    private class StatusHarness(val rig: ConnectedRoomRustRig, val session: RoomMembershipDto) : AutoCloseable {
         val admin: RoomAdminService get() = rig.services.roomAdminService
         val snapshots: NodeSnapshotService get() = rig.services.nodeSnapshotService
         val link: TestMeshLink get() = rig.link
@@ -69,7 +69,7 @@ class RoomStatusViewModelTest {
         nowEpochSeconds: () -> Double = { ROOM_RIG_UNIX_SECS.toDouble() },
     ): RoomStatusViewModel = RoomStatusViewModel(
         scope = backgroundScope,
-        session = harness.session,
+        target = harness.session.toTarget(),
         dependencies = RoomStatusViewModel.Dependencies(
             roomAdminService = { harness.admin },
             nodeSnapshotService = { harness.snapshots },
@@ -100,7 +100,7 @@ class RoomStatusViewModelTest {
         var reads = 0
         val vm = RoomStatusViewModel(
             scope = backgroundScope,
-            session = roomSession(),
+            target = roomSession().toTarget(),
             dependencies = RoomStatusViewModel.Dependencies(
                 roomAdminService = { null.also { reads += 1 } },
                 contactService = { null.also { reads += 1 } },
@@ -147,10 +147,14 @@ class RoomStatusViewModelTest {
     @Test
     fun requestStatusUnknownSessionSurfacesFailed() = runTest {
         withIdleRustRuntime { runtime ->
-            val admin = RoomAdminService(runtime.roomStore { testUuid(99) }, engine = runtime.host)
+            val admin = RoomAdminService(
+                runtime.roomMembershipStore,
+                runtime.remoteAdminTargetStore,
+                engine = runtime.host,
+            )
             val vm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = roomSession(),
+                target = roomSession().toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(roomAdminService = { admin }),
             )
             vm.requestStatus()
@@ -189,7 +193,7 @@ class RoomStatusViewModelTest {
             val rows = vm.state.value.historySnapshots
             assertTrue(rows.isNotEmpty())
             assertEquals(
-                listOf(TelemetrySnapshotEntry(1, "Voltage", 3.99)),
+                listOf(TelemetrySnapshotEntry(1, one.meshcore.remotenode.LPPSensorType.VOLTAGE, 3.99)),
                 rows.last().telemetryEntries.orEmpty(),
             )
             vm.close()
@@ -267,10 +271,14 @@ class RoomStatusViewModelTest {
     @Test
     fun requestTelemetryUnknownSessionSurfacesFailed() = runTest {
         withIdleRustRuntime { runtime ->
-            val admin = RoomAdminService(runtime.roomStore { testUuid(99) }, engine = runtime.host)
+            val admin = RoomAdminService(
+                runtime.roomMembershipStore,
+                runtime.remoteAdminTargetStore,
+                engine = runtime.host,
+            )
             val vm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = roomSession(),
+                target = roomSession().toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(roomAdminService = { admin }),
             )
             vm.requestTelemetry()
@@ -291,7 +299,7 @@ class RoomStatusViewModelTest {
             )
             val failingVm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = roomSession(),
+                target = roomSession().toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(roomAdminService = { failingAdmin }),
             )
             failingVm.requestStatus()
@@ -309,7 +317,7 @@ class RoomStatusViewModelTest {
             )
             val cancellingVm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = roomSession(),
+                target = roomSession().toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(roomAdminService = { cancellingAdmin }),
             )
             cancellingVm.requestStatus()
@@ -404,9 +412,10 @@ class RoomStatusViewModelTest {
                         typeRawValue = ContactType.ROOM.raw,
                     ).copy(ocvPreset = OCVPreset.LI_FE_PO4.rawValue),
                 ),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
-            val admin = RoomAdminService(runtime.roomStore { radioId }, engine = runtime.host)
+            val admin =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, engine = runtime.host)
             val contactService = ContactService(
                 store = runtime.contactStore,
                 now = { 0L },
@@ -414,7 +423,7 @@ class RoomStatusViewModelTest {
             )
             val vm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session.toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(
                     roomAdminService = { admin },
                     contactService = { contactService },
@@ -459,10 +468,11 @@ class RoomStatusViewModelTest {
                         typeRawValue = ContactType.ROOM.raw,
                     ).copy(ocvPreset = OCVPreset.LI_FE_PO4.rawValue),
                 ),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
             val backing = runtime.contactStore
-            val admin = RoomAdminService(runtime.roomStore { radioId }, engine = runtime.host)
+            val admin =
+                RoomAdminService(runtime.roomMembershipStore, runtime.remoteAdminTargetStore, engine = runtime.host)
 
             val failLoadStore = object : ContactStore by backing {
                 override suspend fun fetchContact(radioID: Uuid, publicKey: ByteArray): ContactDto? = error("disk full")
@@ -470,7 +480,7 @@ class RoomStatusViewModelTest {
             val failLoadService = ContactService(failLoadStore, { 0L }, runtime.host)
             val failLoadVm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session.toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(
                     roomAdminService = { admin },
                     contactService = { failLoadService },
@@ -507,7 +517,7 @@ class RoomStatusViewModelTest {
             val faultService = ContactService(faultStore, { 0L }, runtime.host)
             val vm = RoomStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session.toTarget(),
                 dependencies = RoomStatusViewModel.Dependencies(
                     roomAdminService = { admin },
                     contactService = { faultService },
@@ -543,12 +553,25 @@ class RoomStatusViewModelTest {
         }
     }
 
-    private fun throwingRoomStore(runtime: TestRustRuntime, failure: () -> Throwable): RoomStore {
-        val delegate = runtime.roomStore { testUuid(99) }
-        return object : RoomStore by delegate {
-            override suspend fun fetchSession(id: Uuid): RemoteNodeSessionDto? = throw failure()
+    private fun throwingRoomStore(runtime: TestRustRuntime, failure: () -> Throwable): RoomMembershipStore {
+        val delegate = runtime.roomMembershipStore
+        return object : RoomMembershipStore by delegate {
+            override suspend fun fetchMembershipById(roomMembershipID: Uuid): RoomMembershipDto? = throw failure()
         }
     }
+
+    private fun RoomMembershipDto.toTarget(): RemoteAdminTargetDto = RemoteAdminTargetDto(
+        id = id,
+        radioID = radioID,
+        publicKey = publicKey,
+        name = name,
+        role = one.meshcore.model.RemoteNodeRole.ROOM_SERVER,
+        latitude = latitude,
+        longitude = longitude,
+        isConnected = isConnected,
+        permissionLevel = permissionLevel,
+        lastConnectedDate = lastConnectedDate,
+    )
 
     private companion object {
         const val GPS_LATITUDE = 10.0

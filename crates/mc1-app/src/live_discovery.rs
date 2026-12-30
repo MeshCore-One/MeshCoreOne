@@ -137,7 +137,7 @@ impl AppEngine {
                 continue;
             };
             if is_new {
-                push_discovered(fx, rid, n.id, pk, n.name, n.type_raw_value, suppress);
+                push_discovered(fx, rid, n.id, pk, n.name, n.node_type.as_byte(), suppress);
             } else if self.is_in_foreground {
                 fx.push(EngineEffect::Push(
                     crate::types::PushEvent::ContactAdvertisementApplied {
@@ -445,7 +445,7 @@ impl AppEngine {
                 .store
                 .fetch_contact_without_avatar_by_public_key(rid.0, &pk)?
             {
-                push_discovered(fx, rid, c.id, pk, c.name, c.type_raw_value, suppress);
+                push_discovered(fx, rid, c.id, pk, c.name, c.node_type.as_byte(), suppress);
                 emitted = true;
             }
         }

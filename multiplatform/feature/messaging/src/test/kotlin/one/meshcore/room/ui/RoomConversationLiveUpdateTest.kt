@@ -17,12 +17,12 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.chat.ConversationSearchHit
 import one.meshcore.chat.RoomMessageNotice
 import one.meshcore.model.NotificationLevel
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ActiveConversationState
 import one.meshcore.notification.NotificationCoordinator
@@ -36,7 +36,7 @@ import one.meshcore.remotenode.stopAllKeepAlives
 import one.meshcore.room.RoomNotificationSink
 import one.meshcore.room.RoomOfflineHistoryStore
 import one.meshcore.room.roomSession
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -48,18 +48,16 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomConversationLiveUpdateTest {
-    private fun TestScope.viewModel(
-        rig: ConnectedRoomRustRig,
-        session: RemoteNodeSessionDto,
-    ): RoomConversationViewModel = RoomConversationViewModel(
-        scope = backgroundScope,
-        session = session,
-        dependencies = RoomConversationViewModel.Dependencies(
-            roomServerService = { rig.services.roomServerService },
-            loadFailedMessage = { ROOM_TEST_LOAD_ERROR },
-            sendFailedMessage = { ROOM_TEST_SEND_ERROR },
-        ),
-    )
+    private fun TestScope.viewModel(rig: ConnectedRoomRustRig, session: RoomMembershipDto): RoomConversationViewModel =
+        RoomConversationViewModel(
+            scope = backgroundScope,
+            session = session,
+            dependencies = RoomConversationViewModel.Dependencies(
+                roomServerService = { rig.services.roomServerService },
+                loadFailedMessage = { ROOM_TEST_LOAD_ERROR },
+                sendFailedMessage = { ROOM_TEST_SEND_ERROR },
+            ),
+        )
 
     @Test
     fun incomingRoomMessageReachesTheOpenConversation() = runTest {
@@ -318,12 +316,11 @@ class RoomConversationNotificationTest {
         ),
     )
 
-    private fun session() = testRoomSessionDto(
+    private fun session() = testRoomMembershipDto(
         id = SESSION,
         radioID = RADIO,
         publicKey = ByteArray(PUBLIC_KEY_BYTES) { 3 },
         name = "Ops",
-        role = RemoteNodeRole.ROOM_SERVER,
     )
 
     private class CoordinatorRoomSink(
@@ -400,12 +397,11 @@ class RoomDetailScreenViewModelTest {
         }
     }
 
-    private fun fakeSession() = testRoomSessionDto(
+    private fun fakeSession() = testRoomMembershipDto(
         id = Uuid.normalized("D0000000-0000-0000-0000-000000000001"),
         radioID = Uuid.normalized("D0000000-0000-0000-0000-000000000002"),
         publicKey = ByteArray(PUBLIC_KEY_BYTES) { 3 },
         name = "Room",
-        role = RemoteNodeRole.ROOM_SERVER,
     )
 
     private companion object {
@@ -608,26 +604,25 @@ class RoomKeepAliveLifecycleTest {
         val cachedRows = (0 until 75).map { idx ->
             RoomMessageDto(
                 id = Uuid.random(),
-                sessionID = session.id,
-                authorKeyPrefix = byteArrayOf(1, 2, 3, 4),
+                roomMembershipID = session.id,
+                author = RoomPostAuthor.Remote(byteArrayOf(1, 2, 3, 4)),
                 authorName = "Alice",
                 text = if (idx == 5) "archive-needle" else "cached-$idx",
                 timestamp = NOW + idx,
                 createdAt = (NOW + idx).toDouble(),
-                isFromSelf = false,
                 deduplicationKey = "offline-$idx",
             )
         }
         val offlineStore = object : RoomOfflineHistoryStore {
             override suspend fun fetchLatestRoomMessages(
                 radioID: Uuid,
-                sessionID: Uuid,
+                roomMembershipID: Uuid,
                 limit: Int,
             ): List<RoomMessageDto> = cachedRows.takeLast(limit)
 
             override suspend fun fetchRoomMessagesOlderThan(
                 radioID: Uuid,
-                sessionID: Uuid,
+                roomMembershipID: Uuid,
                 before: RoomMessageDto,
                 limit: Int,
             ): List<RoomMessageDto> = cachedRows.filter { it.timestamp < before.timestamp }.takeLast(limit)
@@ -651,7 +646,7 @@ class RoomKeepAliveLifecycleTest {
                                 timestamp = row.timestamp,
                                 text = row.text,
                                 senderName = row.authorName,
-                                authorKeyPrefix = row.authorKeyPrefix,
+                                authorKeyPrefix = row.author.remotePrefix,
                                 isOutgoing = row.isFromSelf,
                             )
                         }
@@ -682,13 +677,12 @@ class RoomKeepAliveLifecycleTest {
         val cachedRows = List(110) { index ->
             RoomMessageDto(
                 id = Uuid("20000000-0000-4000-8000-${(4_000 + index).toString().padStart(12, '0')}"),
-                sessionID = session.id,
-                authorKeyPrefix = ByteArray(4) { 0x10 },
+                roomMembershipID = session.id,
+                author = RoomPostAuthor.Remote(ByteArray(4) { 0x10 }),
                 authorName = "Peer",
                 text = "row-$index",
                 timestamp = NOW + index,
                 createdAt = (NOW + index).toDouble(),
-                isFromSelf = false,
                 deduplicationKey = "dk-wait-$index",
             )
         }

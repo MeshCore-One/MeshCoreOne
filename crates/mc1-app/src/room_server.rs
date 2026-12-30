@@ -843,6 +843,28 @@ impl AppEngine {
         failed
     }
 
+    pub(crate) fn on_room_membership_disconnected(&mut self, mid: UuidBytes, cx: &mut Cx) {
+        self.drain_room_refreshes(
+            Some(mid),
+            OpError::Cancelled,
+            Some((cx.clock, cx.sq)),
+            cx.fx,
+        );
+        let stop_ka = self.active.as_mut().is_some_and(|a| {
+            a.rooms.last_status_poke_mono.remove(&mid);
+            if a.rooms.active_room_membership == Some(mid) {
+                a.rooms.active_room_membership = None;
+            }
+            a.rooms
+                .keep_alive
+                .as_ref()
+                .is_some_and(|k| k.room_membership_id == mid)
+        });
+        if stop_ka {
+            self.stop_active_keep_alive_into(cx);
+        }
+    }
+
     pub(crate) fn on_room_membership_removed(&mut self, mid: UuidBytes, cx: &mut Cx) -> AppRes {
         self.drain_room_refreshes(
             Some(mid),

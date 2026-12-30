@@ -12,7 +12,7 @@ struct NodeAuthenticationSheet: View {
   let hideNodeDetails: Bool
   /// Optional custom title. If nil, uses default based on role ("Join Room" or "Admin Access")
   let customTitle: String?
-  let onSuccess: (RemoteNodeSessionDTO) -> Void
+  let onSuccess: (AuthenticatedRemoteNode) -> Void
 
   @State private var viewModel: NodeAuthenticationViewModel
 
@@ -22,7 +22,7 @@ struct NodeAuthenticationSheet: View {
     hideNodeDetails: Bool = false,
     requireAdmin: Bool = true,
     customTitle: String? = nil,
-    onSuccess: @escaping (RemoteNodeSessionDTO) -> Void
+    onSuccess: @escaping (AuthenticatedRemoteNode) -> Void
   ) {
     self.role = role
     self.hideNodeDetails = hideNodeDetails

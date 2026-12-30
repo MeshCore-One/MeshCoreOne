@@ -17,7 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.OCVPreset
 import one.meshcore.battery.OcvCurveError
 import one.meshcore.contact.ContactService
@@ -94,7 +94,7 @@ data class NodeStatusState(
 
 class NodeStatusViewModel(
     scope: CoroutineScope,
-    internal var session: RemoteNodeSessionDto,
+    internal var target: RemoteAdminTargetDto,
     val dependencies: Dependencies,
 ) : AutoCloseable {
     private val ownerJob = SupervisorJob(scope.coroutineContext[Job])
@@ -119,7 +119,7 @@ class NodeStatusViewModel(
     private val ocv = OcvCurveController(
         scope = this.scope,
         access = OcvCurveAccess(
-            publicKey = session.publicKey,
+            publicKey = target.publicKey,
             contactService = dependencies.contactService,
             radioId = dependencies.radioId,
             isRadioConnected = dependencies.isRadioConnected,
@@ -158,8 +158,8 @@ class NodeStatusViewModel(
         statusState.update { it.copy(routePathExpanded = expanded) }
     }
 
-    internal fun updateSession(value: RemoteNodeSessionDto) {
-        session = value.copy(publicKey = value.publicKey.copyOf())
+    internal fun updateTarget(value: RemoteAdminTargetDto) {
+        target = value.copy(publicKey = value.publicKey.copyOf())
     }
 
     override fun close() {
@@ -255,7 +255,7 @@ interface StatusReadingState {
 
 @Suppress("TooGenericExceptionCaught")
 fun NodeStatusViewModel.startDiscovery() {
-    if (isClosed || !session.isAdmin || statusState.value.isDiscovering) return
+    if (isClosed || !target.isAdmin || statusState.value.isDiscovering) return
     val service = dependencies.repeaterAdminService() ?: return
     val generation = ++discoveryGeneration
     discoverJob?.cancel()
@@ -272,7 +272,7 @@ fun NodeStatusViewModel.startDiscovery() {
         try {
             currentRemoteRequest({
                 !isClosed && generation == discoveryGeneration && dependencies.repeaterAdminService() === service
-            }) { service.sendCommand(session.id, NodeStatusViewModel.DISCOVER_NEIGHBORS_COMMAND) }
+            }) { service.sendCommand(target.id, NodeStatusViewModel.DISCOVER_NEIGHBORS_COMMAND) }
         } catch (cancelled: CancellationException) {
             if (scope.isActive && generation == discoveryGeneration) clearDiscovery()
             throw cancelled
@@ -365,7 +365,7 @@ private suspend fun NodeStatusViewModel.pollNeighborsDuringDiscovery(generation:
         !isClosed && generation == discoveryGeneration && dependencies.repeaterAdminService() === service
     }
     try {
-        val response = currentRemoteRequest(isCurrent) { service.fetchAllNeighbors(session.id) }
+        val response = currentRemoteRequest(isCurrent) { service.fetchAllNeighbors(target.id) }
         applyNeighbors(response.neighbours, isCurrent)
     } catch (cancelled: CancellationException) {
         currentCoroutineContext().ensureActive()
@@ -412,11 +412,11 @@ private fun NodeStatusViewModel.clearDiscovery() {
 suspend fun NodeStatusViewModel.applyStatus(response: StatusResponse, isCurrent: () -> Boolean = { true }): Boolean {
     val currentOwner = { !isClosed && isCurrent() }
     currentRemoteRequest(currentOwner) { Unit }
-    if (!response.publicKeyPrefix.contentEquals(session.publicKeyPrefix)) return false
+    if (!response.publicKeyPrefix.contentEquals(target.publicKeyPrefix)) return false
     val previous = currentRemoteRequest(currentOwner) {
         previousStatusSnapshotOrNull(
             snapshots = dependencies.nodeSnapshotService(),
-            nodePublicKey = session.publicKey,
+            nodePublicKey = target.publicKey,
             before = dependencies.nowEpochSeconds(),
         )
     }
@@ -442,7 +442,7 @@ internal suspend fun NodeStatusViewModel.applyTelemetry(
     val currentOwner = { !isClosed && isCurrent() }
     currentRemoteRequest(currentOwner) { Unit }
     val prefix = response.publicKeyPrefix
-    val mismatch = prefix.isNotEmpty() && !prefix.contentEquals(session.publicKeyPrefix)
+    val mismatch = prefix.isNotEmpty() && !prefix.contentEquals(target.publicKeyPrefix)
     if (mismatch) return false
     val points = response.points.displayablePoints()
     statusState.update {
@@ -459,7 +459,7 @@ internal suspend fun NodeStatusViewModel.applyTelemetry(
 
 internal suspend fun NodeStatusViewModel.loadNeighborBaseline(): NeighborBaseline? {
     val snapshots = dependencies.nodeSnapshotService() ?: return null
-    return runExceptionFallback(onFailure = { null }) { snapshots.neighborBaseline(session.publicKey) }
+    return runExceptionFallback(onFailure = { null }) { snapshots.neighborBaseline(target.publicKey) }
 }
 
 internal fun NodeStatusViewModel.failStatus(error: NodeSectionError) {
@@ -522,7 +522,7 @@ fun NodeStatusViewModel.requestStatus() {
     ) {
         val isCurrent = { !isClosed && dependencies.repeaterAdminService() === service }
         val response = currentRemoteRequest(isCurrent) {
-            service.requestStatus(session.id, MeshRequestPriority.INTERACTIVE)
+            service.requestStatus(target.id, MeshRequestPriority.INTERACTIVE)
         }
         if (!applyStatus(response, isCurrent)) statusState.update { it.copy(isLoadingStatus = false) }
     }
@@ -542,7 +542,7 @@ fun NodeStatusViewModel.requestTelemetry() {
     ) {
         val isCurrent = { !isClosed && dependencies.repeaterAdminService() === service }
         val response = currentRemoteRequest(isCurrent) {
-            service.requestTelemetry(session.id, MeshRequestPriority.INTERACTIVE)
+            service.requestTelemetry(target.id, MeshRequestPriority.INTERACTIVE)
         }
         if (!applyTelemetry(response, isCurrent)) statusState.update { it.copy(isLoadingTelemetry = false) }
     }
@@ -562,7 +562,7 @@ fun NodeStatusViewModel.requestOwnerInfo() {
     ) {
         val isCurrent = { !isClosed && dependencies.repeaterAdminService() === service }
         val response = currentRemoteRequest(isCurrent) {
-            service.requestOwnerInfo(session.id, MeshRequestPriority.INTERACTIVE)
+            service.requestOwnerInfo(target.id, MeshRequestPriority.INTERACTIVE)
         }
         statusState.update {
             it.copy(
@@ -590,7 +590,7 @@ fun NodeStatusViewModel.requestNeighbors() {
     ) {
         val isCurrent = { !isClosed && dependencies.repeaterAdminService() === service }
         val response = currentRemoteRequest(isCurrent) {
-            service.fetchAllNeighbors(session.id, priority = MeshRequestPriority.INTERACTIVE)
+            service.fetchAllNeighbors(target.id, priority = MeshRequestPriority.INTERACTIVE)
         }
         applyNeighbors(response.neighbours, isCurrent)
     }

@@ -9,7 +9,9 @@ use mc1_ffi::events::{EngineConnectionState, PushEvent};
 use mc1_ffi::migration::{FfiLocalMigrationWriter, FfiMigrationTable};
 use mc1_ffi::mutations::PureStoreMutation;
 use mc1_ffi::runtime::FfiCancelToken;
-use mc1_store::backup::preferences::BackupUserDefaultsDto;
+use mc1_store::backup::preferences::{
+    BackupUserDefaultsDto, PresetLocation, PresetLocationSource, TranslationTargetPreference,
+};
 use mc1_store::db::MIGRATION_COPY_DIR_PREFIX;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -26,6 +28,13 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
 
     let exported_defaults = BackupUserDefaultsDto {
         app_color_scheme_preference: Some("dark".into()),
+        preset_location: Some(PresetLocation {
+            administrative_area_code: Some("CA".into()),
+            country_code: "US".into(),
+            county_key: Some("us-ca-sf".into()),
+            source: PresetLocationSource::Manual,
+        }),
+        translation_target_preference: Some(TranslationTargetPreference::Language("es".into())),
         ..BackupUserDefaultsDto::default()
     };
     let manifest = env

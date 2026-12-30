@@ -103,9 +103,16 @@ final class NodeAuthenticationViewModel {
     )
   }
 
+  var secretScope: RemoteSecretScope {
+    role == .roomServer ? .roomMember : .remoteAdmin
+  }
+
   func loadSavedCredentials() async {
     guard let generation = connectionGeneration, let remoteNodeService else { return }
-    if let saved = await remoteNodeService.retrievePassword(forContact: currentContact) {
+    if let saved = await remoteNodeService.retrievePassword(
+      forContact: currentContact,
+      scope: secretScope
+    ) {
       guard accepts(generation: generation), password.isEmpty, !isAuthenticating else { return }
       password = saved
     }
@@ -131,7 +138,7 @@ final class NodeAuthenticationViewModel {
     isRetryingViaFlood = false
   }
 
-  func authenticate(onSuccess: @escaping @MainActor (RemoteNodeSessionDTO) -> Void) {
+  func authenticate(onSuccess: @escaping @MainActor (AuthenticatedRemoteNode) -> Void) {
     guard password.utf8.count <= Self.maxPasswordBytes else {
       errorMessage = RemoteNodeError.invalidPasswordLength.userFacingMessage
       return
@@ -163,7 +170,7 @@ final class NodeAuthenticationViewModel {
     submittedPassword: String,
     submittedRememberPassword: Bool,
     ticket: Epoch.Ticket,
-    onSuccess: @MainActor (RemoteNodeSessionDTO) -> Void
+    onSuccess: @MainActor (AuthenticatedRemoteNode) -> Void
   ) async {
     do {
       guard accepts(generation: generation, ticket: ticket) else { return }
@@ -193,7 +200,7 @@ final class NodeAuthenticationViewModel {
         pathLength = currentContact.outPathLength
       }
 
-      let session: RemoteNodeSessionDTO
+      let session: AuthenticatedRemoteNode
       do {
         session = try await performLogin(
           generation: generation,
@@ -253,7 +260,7 @@ final class NodeAuthenticationViewModel {
     rememberPassword: Bool,
     ticket: Epoch.Ticket,
     pathLength: UInt8
-  ) async throws -> RemoteNodeSessionDTO {
+  ) async throws -> AuthenticatedRemoteNode {
     guard accepts(generation: generation, ticket: ticket) else { throw CancellationError() }
     let onRetryingViaFlood: @Sendable () -> Void = { [weak self] in
       Task { @MainActor in
@@ -264,17 +271,17 @@ final class NodeAuthenticationViewModel {
     switch role {
     case .roomServer:
       guard let roomServerService else { throw RemoteNodeError.notConnected }
-      return try await roomServerService.joinRoom(
+      return try await .room(roomServerService.joinRoom(
         radioID: currentContact.radioID,
         contact: currentContact,
         password: password,
         rememberPassword: rememberPassword,
         pathLength: pathLength,
         onRetryingViaFlood: onRetryingViaFlood
-      )
+      ))
     case .sensor:
       guard let remoteNodeService else { throw RemoteNodeError.notConnected }
-      return try await remoteNodeService.connectSensor(
+      return try await .adminTarget(remoteNodeService.connectSensor(
         radioID: currentContact.radioID,
         contact: currentContact,
         password: password,
@@ -282,17 +289,17 @@ final class NodeAuthenticationViewModel {
         requireAdmin: requireAdmin,
         pathLength: pathLength,
         onRetryingViaFlood: onRetryingViaFlood
-      )
+      ))
     case .repeater:
       guard let repeaterAdminService else { throw RemoteNodeError.notConnected }
-      return try await repeaterAdminService.connectAsAdmin(
+      return try await .adminTarget(repeaterAdminService.connectAsAdmin(
         radioID: currentContact.radioID,
         contact: currentContact,
         password: password,
         rememberPassword: rememberPassword,
         pathLength: pathLength,
         onRetryingViaFlood: onRetryingViaFlood
-      )
+      ))
     }
   }
 

@@ -151,7 +151,7 @@ class ConversationListScreenViewModel(
                     conversation.channel.id,
                 )
                 is Conversation.Room ->
-                    notificationCoordinator.removeDeliveredForRoom(conversation.session.id)
+                    notificationCoordinator.removeDeliveredForRoom(conversation.room.id)
             }
         },
         removeConversationShortcut = { conversation ->
@@ -161,7 +161,7 @@ class ConversationListScreenViewModel(
                     conversation.channel.radioID,
                     conversation.channel.id,
                 )
-                is Conversation.Room -> ConversationKey.room(conversation.session.id)
+                is Conversation.Room -> ConversationKey.room(conversation.room.id)
             }
             if (key != null) {
                 notificationCoordinator.removeConversationShortcuts(listOf(key))
@@ -245,7 +245,7 @@ class ConversationListScreenViewModel(
                         combine(
                             currentStore.observeConversationContacts(radioID),
                             currentStore.observeChannels(radioID),
-                            currentStore.observeRooms(radioID),
+                            currentStore.observeRoomMemberships(radioID),
                         ) { contacts, channels, rooms -> Triple(contacts, channels, rooms) }
                             .conflate()
                             .collect { (contacts, channels, rooms) ->

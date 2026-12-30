@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.chat.NodeNameMatchKind
 import one.meshcore.chat.NodeNameResolution
 import one.meshcore.contact.DiscoveredNodeRecord
@@ -96,7 +96,7 @@ import one.meshcore.ui.radioConnectionHint
 fun NeighborsSection(
     viewModel: NodeStatusViewModel,
     state: NodeStatusState,
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     contacts: List<ContactDto>,
     discovered: List<DiscoveredNodeRecord>,
     userLocation: UserLocation?,
@@ -131,7 +131,7 @@ fun NeighborsSection(
             onOpenMap = onOpenMap,
             onOpenNeighborChart = onOpenNeighborChart,
         )
-        if (session.isAdmin) {
+        if (target.isAdmin) {
             DiscoverNeighborsButton(viewModel = viewModel, state = state, isRadioReady = isRadioReady)
         }
         if (state.neighborsSectionError != null && !state.isDiscovering && state.neighborsLoaded) {
@@ -423,7 +423,7 @@ private val SPINNER_SIZE = 16.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NeighborsMapSheet(
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     neighbors: List<Neighbour>,
     contacts: List<ContactDto>,
     discovered: List<DiscoveredNodeRecord>,
@@ -452,13 +452,13 @@ fun NeighborsMapSheet(
         contacts,
         discovered,
         userLocation,
-        session,
+        target,
         mapFilter,
         keyDisplayByteCount,
         snrFormatter,
     ) {
         NeighborSnrMapBuilder.build(
-            session = session,
+            target = target,
             neighbors = neighbors,
             contacts = contacts,
             options = NeighborSnrMapBuilder.Options(
@@ -618,6 +618,8 @@ fun NeighborSnrChartSheet(
     snapshots: List<NodeStatusSnapshotDto>,
     nowEpochSeconds: Double,
     onDismiss: () -> Unit,
+    selectedRange: HistoryTimeRange? = null,
+    onRangeChange: ((HistoryTimeRange) -> Unit)? = null,
 ) {
     ShellCoverDialog(onDismiss = onDismiss, title = name) { innerPadding ->
         NeighborSnrChartContent(
@@ -625,6 +627,8 @@ fun NeighborSnrChartSheet(
             prefix = prefix,
             snapshots = snapshots,
             nowEpochSeconds = nowEpochSeconds,
+            selectedRange = selectedRange,
+            onRangeChange = onRangeChange,
             modifier = Modifier.padding(innerPadding),
         )
     }
@@ -637,8 +641,15 @@ fun NeighborSnrChartContent(
     snapshots: List<NodeStatusSnapshotDto>,
     nowEpochSeconds: Double,
     modifier: Modifier = Modifier,
+    selectedRange: HistoryTimeRange? = null,
+    onRangeChange: ((HistoryTimeRange) -> Unit)? = null,
 ) {
-    var range by remember { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    var localRange by remember { mutableStateOf(HistoryTimeRange.DEFAULT) }
+    val range = selectedRange ?: localRange
+    val setRange: (HistoryTimeRange) -> Unit = { next ->
+        if (selectedRange == null) localRange = next
+        onRangeChange?.invoke(next)
+    }
     val filtered = remember(snapshots, range, nowEpochSeconds) {
         range.filter(snapshots, nowEpochSeconds)
     }
@@ -658,7 +669,7 @@ fun NeighborSnrChartContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            TimeRangeChips(range = range, onSelect = { range = it })
+            TimeRangeChips(range = range, onSelect = setRange)
             if (points.isEmpty()) {
                 Column(
                     modifier = Modifier

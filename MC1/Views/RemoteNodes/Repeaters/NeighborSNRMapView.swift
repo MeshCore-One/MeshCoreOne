@@ -15,7 +15,7 @@ import SwiftUI
 struct NeighborSNRMapView: View {
   @Environment(\.appState) private var appState
 
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   let neighbors: [NeighbourInfo]
   let contacts: [ContactDTO]
   let discoveredNodes: [DiscoveredNodeDTO]

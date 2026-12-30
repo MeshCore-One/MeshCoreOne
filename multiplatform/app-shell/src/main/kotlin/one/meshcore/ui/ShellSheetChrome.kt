@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.contact.UserLocation
 import one.meshcore.core.resources.R
 import one.meshcore.map.LatLng
@@ -82,13 +81,13 @@ internal val NOT_CONNECTED_SPACING = 8.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ConnectedSessionSheet(
+internal fun <T> ConnectedSessionSheet(
     title: String,
-    session: ConnectedSessionLoad,
+    session: ConnectedSessionLoad<T>,
     onDismiss: () -> Unit,
     onConnect: () -> Unit,
     missing: (@Composable (PaddingValues) -> Unit)? = null,
-    content: @Composable (RemoteNodeSessionDto, PaddingValues) -> Unit,
+    content: @Composable (T, PaddingValues) -> Unit,
 ) {
     Scaffold(
         topBar = {

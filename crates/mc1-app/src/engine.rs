@@ -560,11 +560,11 @@ impl AppEngine {
                 radio_id,
                 tag,
                 auth_code,
-                flags,
+                hash_width,
                 path,
                 mode,
             } => self.handle_execute_trace(
-                op_id, radio_id, tag, auth_code, flags, path, mode, clock, fx,
+                op_id, radio_id, tag, auth_code, hash_width, path, mode, clock, fx,
             )?,
             I::TransportConnected {
                 endpoint,

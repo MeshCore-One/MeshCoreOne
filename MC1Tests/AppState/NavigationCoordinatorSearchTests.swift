@@ -43,16 +43,13 @@ struct NavigationCoordinatorSearchTests {
     )
   }
 
-  private static func makeRoom(id: UUID = UUID(), isConnected: Bool) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  private static func makeRoom(id: UUID = UUID(), isConnected: Bool) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: UUID(),
       publicKey: Data(repeating: 0xBB, count: 32),
       name: "Base Room",
-      role: .roomServer,
-      isConnected: isConnected,
-      lastConnectedDate: nil,
-      unreadCount: 0
+      isConnected: isConnected
     )
   }
 

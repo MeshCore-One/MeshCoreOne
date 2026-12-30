@@ -10,7 +10,7 @@ struct RoomStatusContent: View {
   @Environment(\.appTheme) private var theme
 
   let viewModel: RoomStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   let connectionState: DeviceConnectionState
   let connectedDeviceID: UUID?
 
@@ -23,7 +23,7 @@ struct RoomStatusContent: View {
       }
       NodeBatteryCurveDisclosureSection(
         helper: viewModel.helper,
-        session: session,
+        publicKey: session.publicKey,
         connectionState: connectionState,
         connectedDeviceID: connectedDeviceID
       )
@@ -39,7 +39,7 @@ struct RoomStatusContent: View {
 
 private struct RoomStatusSection: View {
   let viewModel: RoomStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   let connectionState: DeviceConnectionState
 
   var body: some View {

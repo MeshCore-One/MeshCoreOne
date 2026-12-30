@@ -348,7 +348,7 @@ struct NotificationActionHandlerTests {
 
     await services.notificationActionHandler.handleRoomMarkAsRead(sessionID: roomID)
 
-    let updated = try #require(try await store.fetchRemoteNodeSession(id: roomID))
+    let updated = try #require(try await store.fetchRoomMembership(id: roomID))
     #expect(updated.unreadCount == 0)
     #expect(recorder.removed == ["r1", "r2"])
   }

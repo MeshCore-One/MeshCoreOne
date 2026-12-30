@@ -34,7 +34,7 @@ private struct FailedSendIndicatorPreviewList: View {
   private let alice: ContactDTO
   private let bob: ContactDTO
   private let channel: ChannelDTO
-  private let room: RemoteNodeSessionDTO
+  private let room: RoomMembershipDTO
   private let now: Date
 
   init() {
@@ -95,12 +95,11 @@ private struct FailedSendIndicatorPreviewList: View {
       notificationLevel: .all,
       isPinned: false
     )
-    let room = RemoteNodeSessionDTO(
+    let room = RoomMembershipDTO(
       id: UUID(),
       radioID: radioID,
       publicKey: Data(repeating: 0x33, count: 32),
       name: "Summit Room",
-      role: .roomServer,
       isConnected: false,
       unreadCount: 1,
       lastMessageDate: now.addingTimeInterval(-3600)

@@ -193,5 +193,5 @@ private fun conversationPickerTitle(conversation: Conversation, unnamedTemplate:
     is Conversation.Channel -> conversation.channel.displayName {
         formatTemplate(unnamedTemplate, listOf(it))
     }
-    is Conversation.Room -> conversation.session.name
+    is Conversation.Room -> conversation.room.name
 }

@@ -18,13 +18,12 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.chat.ChatConstants
 import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.model.ContactType
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
@@ -36,11 +35,11 @@ import one.meshcore.room.ui.ROOM_SESSION_REFRESH_FAILED
 import one.meshcore.room.ui.RoomConversationViewModel
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.testing.testRoomMessageDto
-import one.meshcore.testing.testRoomSessionDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -60,8 +59,8 @@ class RoomConversationControllerTest {
     ) : AutoCloseable {
         val runtime = TestRustRuntime("mc1-room-conv-", ioDispatcher = ioDispatcher)
         private val radioPk = ByteArray(32) { 0x40 }
-        val store = runtime.roomStore { radioId }
-        val remoteStore = runtime.remoteNodeStore { radioId }
+        val store = runtime.roomMembershipStore
+        val remoteStore = runtime.remoteAdminTargetStore
         val passwords = InMemoryNodePasswordStore()
         val remoteNode = RemoteNodeService(remoteStore, passwords, scope, runtime.host)
         val service = RoomServerService(
@@ -74,18 +73,17 @@ class RoomConversationControllerTest {
         var viewedCount = 0
         val vm = RoomConversationViewModel(
             scope = scope,
-            session = testRoomSessionDto(
+            session = testRoomMembershipDto(
                 id = testUuid(1),
                 radioID = radioId,
                 publicKey = testPublicKey(),
                 name = "Test Room",
-                role = RemoteNodeRole.ROOM_SERVER,
                 isConnected = true,
                 permissionLevel = RoomPermissionLevel.READ_WRITE,
             ),
             dependencies = RoomConversationViewModel.Dependencies(
                 roomServerService = { service },
-                fetchSession = { id -> store.fetchSession(id) },
+                fetchSession = { id -> store.fetchMembershipById(id) },
                 onViewed = { viewedCount++ },
                 loadFailedMessage = { LOAD_ERROR },
                 sendFailedMessage = { SEND_ERROR },
@@ -93,10 +91,10 @@ class RoomConversationControllerTest {
             autoStartPresence = false,
         )
 
-        suspend fun seed(session: RemoteNodeSessionDto, messages: List<RoomMessageDto> = emptyList()) {
+        suspend fun seed(session: RoomMembershipDto, messages: List<RoomMessageDto> = emptyList()) {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
                 roomMessages = messages,
             )
         }
@@ -134,7 +132,7 @@ class RoomConversationControllerTest {
             assertEquals(2, f.vm.state.value.messages.size)
             assertTrue(f.vm.state.value.hasLoadedOnce)
             assertFalse(f.vm.state.value.isLoading)
-            assertEquals(0, f.store.fetchSession(sessionId)!!.unreadCount)
+            assertEquals(0, f.store.fetchMembershipById(sessionId)!!.unreadCount)
             assertEquals(1, f.viewedCount)
         }
     }
@@ -188,11 +186,11 @@ class RoomConversationControllerTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
             val activeRadio = runtime.connectLink(link)
-            val roomStore = runtime.roomStore { activeRadio }
-            val remoteStore = runtime.remoteNodeStore { activeRadio }
+            val roomStore = runtime.roomMembershipStore
+            val remoteStore = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remoteNode = RemoteNodeService(remoteStore, passwords, this, runtime.host)
             val service = RoomServerService(
@@ -207,7 +205,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> roomStore.fetchSession(id) },
+                    fetchSession = { id -> roomStore.fetchMembershipById(id) },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                 ),
@@ -254,11 +252,11 @@ class RoomConversationControllerTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
             val activeRadio = runtime.connectLink(link)
-            val roomStore = runtime.roomStore { activeRadio }
-            val remoteStore = runtime.remoteNodeStore { activeRadio }
+            val roomStore = runtime.roomMembershipStore
+            val remoteStore = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remoteNode = RemoteNodeService(remoteStore, passwords, this, runtime.host)
             val service = RoomServerService(
@@ -273,7 +271,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> roomStore.fetchSession(id) },
+                    fetchSession = { id -> roomStore.fetchMembershipById(id) },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                 ),
@@ -308,10 +306,10 @@ class RoomConversationControllerTest {
         TestRustRuntime("mc1-room-send-fault-").use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
-            val roomStore = runtime.roomStore { radioId }
-            val remoteStore = runtime.remoteNodeStore { radioId }
+            val roomStore = runtime.roomMembershipStore
+            val remoteStore = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remoteNode = RemoteNodeService(remoteStore, passwords, this, runtime.host)
             val service = RoomServerService(
@@ -326,7 +324,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> roomStore.fetchSession(id) },
+                    fetchSession = { id -> roomStore.fetchMembershipById(id) },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                 ),
@@ -354,10 +352,10 @@ class RoomConversationControllerTest {
         TestRustRuntime("mc1-room-send-copy-").use { runtime ->
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
-            val roomStore = runtime.roomStore { radioId }
-            val remoteStore = runtime.remoteNodeStore { radioId }
+            val roomStore = runtime.roomMembershipStore
+            val remoteStore = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remoteNode = RemoteNodeService(remoteStore, passwords, this, runtime.host)
             val service = RoomServerService(
@@ -372,7 +370,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> roomStore.fetchSession(id) },
+                    fetchSession = { id -> roomStore.fetchMembershipById(id) },
                     sendFailedMessage = { "send fail" },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                 ),
@@ -397,16 +395,22 @@ class RoomConversationControllerTest {
             val session = sampleSession()
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x45 })),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
             )
-            val inner = runtime.roomStore { radioId }
-            val store = object : RoomStore by inner {
-                override suspend fun fetchRoomMessages(sessionID: Uuid) = error("radio down")
+            val inner = runtime.roomMembershipStore
+            val store = object : RoomMembershipStore by inner {
+                override suspend fun fetchRoomMessages(
+                    radioID: Uuid,
+                    roomMembershipID: Uuid,
+                    limit: Int?,
+                    offset: Int?,
+                ) = error("radio down")
 
-                override suspend fun fetchLatestRoomMessages(sessionID: Uuid, limit: Int) = error("radio down")
+                override suspend fun fetchLatestRoomMessages(radioID: Uuid, roomMembershipID: Uuid, limit: Int) =
+                    error("radio down")
             }
             val passwords = InMemoryNodePasswordStore()
-            val remoteStore = runtime.remoteNodeStore { radioId }
+            val remoteStore = runtime.remoteAdminTargetStore
             val remoteNode = RemoteNodeService(remoteStore, passwords, backgroundScope, runtime.host)
             val service = RoomServerService(
                 remoteNode,
@@ -420,7 +424,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> store.fetchSession(id) },
+                    fetchSession = { id -> store.fetchMembershipById(id) },
                     loadFailedMessage = { "load fail" },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                 ),
@@ -474,12 +478,12 @@ class RoomConversationControllerTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = radioPk)),
                 contacts = listOf(contact),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
                 roomMessages = listOf(failed),
             )
             val activeRadio = runtime.connectLink(link)
-            val roomStore = runtime.roomStore { activeRadio }
-            val remoteStore = runtime.remoteNodeStore { activeRadio }
+            val roomStore = runtime.roomMembershipStore
+            val remoteStore = runtime.remoteAdminTargetStore
             val passwords = InMemoryNodePasswordStore()
             val remoteNode = RemoteNodeService(remoteStore, passwords, this, runtime.host)
             val service = RoomServerService(
@@ -494,7 +498,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> roomStore.fetchSession(id) },
+                    fetchSession = { id -> roomStore.fetchMembershipById(id) },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                 ),
@@ -879,16 +883,16 @@ class RoomConversationControllerTest {
             val im3 = "im3:g/5WjAL`NA"
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x46 })),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
                 roomMessages = listOf(
                     sampleMessage(seqId, sessionID = sessionId, timestamp = 100, text = ringtone),
                     sampleMessage(imgId, sessionID = sessionId, timestamp = 200, text = im3),
                     sampleMessage(mixedId, sessionID = sessionId, timestamp = 300, text = "listen $ringtone"),
                 ),
             )
-            val store = runtime.roomStore { radioId }
+            val store = runtime.roomMembershipStore
             val passwords = InMemoryNodePasswordStore()
-            val remoteStore = runtime.remoteNodeStore { radioId }
+            val remoteStore = runtime.remoteAdminTargetStore
             val remoteNode = RemoteNodeService(remoteStore, passwords, backgroundScope, runtime.host)
             val service = RoomServerService(
                 remoteNode,
@@ -905,7 +909,7 @@ class RoomConversationControllerTest {
                 session = session,
                 dependencies = RoomConversationViewModel.Dependencies(
                     roomServerService = { service },
-                    fetchSession = { id -> store.fetchSession(id) },
+                    fetchSession = { id -> store.fetchMembershipById(id) },
                     loadFailedMessage = { Fixture.LOAD_ERROR },
                     sendFailedMessage = { Fixture.SEND_ERROR },
                     computeDispatcher = dispatcher,
@@ -958,11 +962,11 @@ class RoomConversationControllerTest {
                 devices = listOf(
                     testDeviceDto(radioID = session.radioID),
                 ),
-                remoteNodeSessions = listOf(session),
+                roomMemberships = listOf(session),
                 roomMessages = rows,
             )
-            val roomStore = RustRoomReadStore(runtime.hostProvider)
-            val storedSession = kotlin.test.assertNotNull(roomStore.fetchSessionById(session.id))
+            val roomStore = RustRoomMembershipStore(runtime.hostProvider)
+            val storedSession = kotlin.test.assertNotNull(roomStore.fetchMembershipById(session.id))
             val vm = RoomConversationViewModel(
                 scope = controllerScope,
                 session = storedSession,
@@ -994,12 +998,11 @@ class RoomConversationControllerTest {
         publicKey: ByteArray = testPublicKey(),
         isConnected: Boolean = true,
         unreadCount: Int = 0,
-    ): RemoteNodeSessionDto = testRoomSessionDto(
+    ): RoomMembershipDto = testRoomMembershipDto(
         id = id,
         radioID = radioID,
         publicKey = publicKey,
         name = "Test Room",
-        role = RemoteNodeRole.ROOM_SERVER,
         isConnected = isConnected,
         permissionLevel = RoomPermissionLevel.READ_WRITE,
         unreadCount = unreadCount,

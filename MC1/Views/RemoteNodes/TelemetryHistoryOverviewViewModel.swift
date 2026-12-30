@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 final class TelemetryHistoryOverviewViewModel {
   struct LoadDependencies {
-    let snapshots: @MainActor () async throws -> [NodeStatusSnapshotDTO]
+    let snapshotHistory: @MainActor (_ since: Date?) async throws -> NodeStatusSnapshotHistory
     let contact: @MainActor () async throws -> ContactDTO?
     let contacts: @MainActor () async throws -> [ContactDTO]
     let discoveredNodes: @MainActor () async throws -> [DiscoveredNodeDTO]
@@ -14,11 +14,14 @@ final class TelemetryHistoryOverviewViewModel {
   // MARK: - State
 
   private(set) var snapshots: [NodeStatusSnapshotDTO] = []
+  private(set) var hasAnyHistory = false
+  private(set) var loadedRange: HistoryTimeRange?
   private(set) var ocvArray: [Int] = OCVPreset.liIon.ocvArray
   private(set) var contacts: [ContactDTO] = []
   private(set) var discoveredNodes: [DiscoveredNodeDTO] = []
   var timeRange: HistoryTimeRange = .default
   private var loadGeneration = 0
+  private var snapshotLoader: (@MainActor (_ since: Date?) async throws -> NodeStatusSnapshotHistory)?
 
   // MARK: - Computed
 
@@ -70,7 +73,9 @@ final class TelemetryHistoryOverviewViewModel {
 
   func loadData(dataStore: PersistenceStore, publicKey: Data, radioID: UUID) async {
     await loadData(dependencies: LoadDependencies(
-      snapshots: { try await dataStore.fetchNodeStatusSnapshots(nodePublicKey: publicKey, since: nil) },
+      snapshotHistory: { since in
+        try await dataStore.fetchNodeStatusSnapshotHistory(nodePublicKey: publicKey, since: since)
+      },
       contact: { try await dataStore.fetchContact(radioID: radioID, publicKey: publicKey) },
       contacts: { try await dataStore.fetchContacts(radioID: radioID) },
       discoveredNodes: { try await dataStore.fetchDiscoveredNodes(radioID: radioID) }
@@ -81,11 +86,14 @@ final class TelemetryHistoryOverviewViewModel {
     guard !Task.isCancelled else { return }
     loadGeneration += 1
     let generation = loadGeneration
-    let loadedSnapshots: [NodeStatusSnapshotDTO]
+    let requestedRange = timeRange
+    snapshotLoader = dependencies.snapshotHistory
+
+    let loadedHistory: NodeStatusSnapshotHistory?
     do {
-      loadedSnapshots = try await dependencies.snapshots()
+      loadedHistory = try await dependencies.snapshotHistory(requestedRange.startDate)
     } catch {
-      loadedSnapshots = []
+      loadedHistory = nil
     }
     guard !Task.isCancelled, generation == loadGeneration else { return }
 
@@ -104,10 +112,31 @@ final class TelemetryHistoryOverviewViewModel {
     let loadedDiscoveredNodes = await (try? dependencies.discoveredNodes()) ?? []
     guard !Task.isCancelled, generation == loadGeneration else { return }
 
-    snapshots = loadedSnapshots
+    snapshots = loadedHistory?.snapshots ?? []
+    hasAnyHistory = loadedHistory?.hasAnyHistory ?? false
+    loadedRange = loadedHistory == nil ? nil : requestedRange
     ocvArray = loadedOCVArray
     contacts = loadedContacts
     discoveredNodes = loadedDiscoveredNodes
+  }
+
+  func reloadForTimeRangeIfNeeded() async {
+    guard !Task.isCancelled, let snapshotLoader else { return }
+    let requestedRange = timeRange
+    if let loadedRange, !requestedRange.isWider(than: loadedRange) {
+      return
+    }
+    loadGeneration += 1
+    let generation = loadGeneration
+    do {
+      let loadedHistory = try await snapshotLoader(requestedRange.startDate)
+      guard !Task.isCancelled, generation == loadGeneration else { return }
+      snapshots = loadedHistory.snapshots
+      hasAnyHistory = loadedHistory.hasAnyHistory
+      loadedRange = requestedRange
+    } catch {
+      return
+    }
   }
 
   func cancelLoad() {

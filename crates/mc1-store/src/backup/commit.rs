@@ -36,8 +36,7 @@ use crate::store::{
     watchlist::zc_vcontact_public_key,
 };
 use crate::{
-    BackupDeviceCandidate, ChannelFloodScope, RadioIdMappingPlan, build_radio_id_mapping,
-    remap_radio_id,
+    BackupDeviceCandidate, FloodScope, RadioIdMappingPlan, build_radio_id_mapping, remap_radio_id,
 };
 use mc1_codecs::media::{
     MCO_IMAGE_APP_DATA_TYPE, MESH_SEQ_APP_DATA_TYPE, MessageTransport,
@@ -1214,8 +1213,7 @@ fn commit_channels_and_dropped(
         mention: i64,
         notif: i64,
         pinned: bool,
-        mode: String,
-        region: Option<String>,
+        flood_scope: FloodScope,
     }
     let read_meta = |r: &Row<'_>,
                      id: UuidBytes,
@@ -1223,6 +1221,8 @@ fn commit_channels_and_dropped(
                      raw_rid: UuidBytes,
                      legacy_idx: Option<u8>|
      -> Result<ChMeta, BackupError> {
+        let scope_raw: String = r.get(10)?;
+        let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
         Ok(ChMeta {
             id,
             rid,
@@ -1235,8 +1235,7 @@ fn commit_channels_and_dropped(
             mention: r.get(7)?,
             notif: r.get(8)?,
             pinned: r.get(9)?,
-            mode: r.get(10)?,
-            region: r.get(11)?,
+            flood_scope,
         })
     };
 
@@ -1244,7 +1243,7 @@ fn commit_channels_and_dropped(
     let mut skipped_orphan_radios = 0usize;
     for_each_row(
         tx,
-        "SELECT rowid, radio_id, id, name, secret, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope_mode_raw_value, region_scope, legacy_channel_index FROM staging.channels ORDER BY rowid ASC;",
+        "SELECT rowid, radio_id, id, name, secret, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, legacy_channel_index FROM staging.channels ORDER BY rowid ASC;",
         [],
         |r| {
             let raw_rid = staged_blob_16(r, 1)?;
@@ -1254,7 +1253,7 @@ fn commit_channels_and_dropped(
             };
             staged_radios.insert(rid);
             let staged_id = staged_blob_16(r, 2)?;
-            let legacy_idx = r.get::<_, Option<i64>>(12)?.map(|v| v as u8);
+            let legacy_idx = r.get::<_, Option<i64>>(11)?.map(|v| v as u8);
             staged.push((
                 r.get::<_, i64>(0)?,
                 read_meta(r, staged_id, rid, raw_rid, legacy_idx)?,
@@ -1275,7 +1274,7 @@ fn commit_channels_and_dropped(
         (HashMap::new(), Vec::new(), HashSet::new(), HashMap::new());
     for_each_row(
         tx,
-        "SELECT id, radio_id, id, name, canonical_secret, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope_mode_raw_value, region_scope, last_read_watermark FROM main.channels;",
+        "SELECT id, radio_id, id, name, canonical_secret, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, last_read_watermark FROM main.channels;",
         [],
         |r| {
             let id = main_blob_16(r, 0)?;
@@ -1284,7 +1283,7 @@ fn commit_channels_and_dropped(
             if !staged_radios.contains(&rid) {
                 return Ok(());
             }
-            let wm: Option<i64> = r.get(12)?;
+            let wm: Option<i64> = r.get(11)?;
             pre_existing_wm.insert(id, wm);
             let c = read_meta(r, id, rid, rid, None)?;
             let pos = locals.len();
@@ -1294,9 +1293,9 @@ fn commit_channels_and_dropped(
         },
     )?;
 
-    let mut upd = tx.prepare("UPDATE main.channels SET last_message_date = ?2, unread_count = ?3, unread_mention_count = ?4, notification_level = ?5, is_pinned = ?6, flood_scope_mode_raw_value = ?7, region_scope = ?8 WHERE id = ?1;")?;
+    let mut upd = tx.prepare("UPDATE main.channels SET last_message_date = ?2, unread_count = ?3, unread_mention_count = ?4, notification_level = ?5, is_pinned = ?6, flood_scope = ?7 WHERE id = ?1;")?;
     let ins_sql = format!(
-        "INSERT INTO main.channels ({CHANNEL_STAGE_COLS}) SELECT ?1, ?2, name, ?4, ?4, ?5, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value FROM staging.channels WHERE rowid = ?3;"
+        "INSERT INTO main.channels ({CHANNEL_STAGE_COLS}) SELECT ?1, ?2, name, ?4, ?4, ?5, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope FROM staging.channels WHERE rowid = ?3;"
     );
     let mut ins = tx.prepare(&ins_sql)?;
 
@@ -1333,20 +1332,12 @@ fn commit_channels_and_dropped(
             if c.pinned && !loc.pinned {
                 (loc.pinned, changed) = (true, true);
             }
-            if ChannelFloodScope::recompose(&loc.mode, loc.region.as_deref())
-                == ChannelFloodScope::Inherit
-            {
-                match ChannelFloodScope::recompose(&c.mode, c.region.as_deref()) {
-                    ChannelFloodScope::Inherit => {}
-                    ChannelFloodScope::AllRegions => {
-                        (loc.mode, loc.region, changed) = ("allRegions".to_owned(), None, true);
-                    }
-                    ChannelFloodScope::Region(name) => {
-                        (loc.mode, loc.region, changed) = ("specific".to_owned(), Some(name), true);
-                    }
-                }
+            if loc.flood_scope == FloodScope::Inherit && c.flood_scope != FloodScope::Inherit {
+                loc.flood_scope = c.flood_scope.clone();
+                changed = true;
             }
             if changed {
+                let flood_scope_sql = loc.flood_scope.to_sql_string();
                 upd.execute(params![
                     &loc.id[..],
                     loc.last_msg,
@@ -1354,8 +1345,7 @@ fn commit_channels_and_dropped(
                     loc.mention,
                     loc.notif,
                     loc.pinned,
-                    &loc.mode,
-                    loc.region.as_deref()
+                    &flood_scope_sql,
                 ])?;
                 merged += 1;
             } else {
@@ -3058,7 +3048,10 @@ fn commit_saved_trace_paths(
     ctx: &mut CommitCtx<'_>,
 ) -> Result<(), BackupError> {
     let mut find_existing_path = tx.prepare(
-        "SELECT id FROM main.saved_trace_paths WHERE radio_id = ?1 AND path_bytes = ?2 AND hash_size = ?3 LIMIT 1;",
+        "SELECT id, is_auto_return FROM main.saved_trace_paths WHERE radio_id = ?1 AND path_bytes = ?2 AND hash_width = ?3 LIMIT 1;",
+    )?;
+    let mut upd_auto_return = tx.prepare(
+        "UPDATE main.saved_trace_paths SET is_auto_return = 1 WHERE id = ?1 AND is_auto_return = 0;",
     )?;
     let mut path_ids = IdResolver::new(tx, "saved_trace_paths")?;
     let mut run_ids = IdResolver::with_owner(tx, "trace_path_runs", "saved_path_id")?;
@@ -3077,13 +3070,13 @@ fn commit_saved_trace_paths(
     let mut sel_runs = tx.prepare(
         "SELECT rowid, id FROM staging.trace_path_runs WHERE saved_path_id = ?1 ORDER BY rowid ASC;",
     )?;
-    let mut ins_path = tx.prepare("INSERT INTO main.saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) SELECT ?3, ?2, name, path_bytes, hash_size, created_date FROM staging.saved_trace_paths WHERE rowid = ?1;")?;
+    let mut ins_path = tx.prepare("INSERT INTO main.saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date) SELECT ?3, ?2, name, path_bytes, hash_width, is_auto_return, created_date FROM staging.saved_trace_paths WHERE rowid = ?1;")?;
     let mut ins_run = tx.prepare("INSERT OR IGNORE INTO main.trace_path_runs (id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr) SELECT ?3, ?2, date, success, round_trip_ms, hops_data, end_snr FROM staging.trace_path_runs WHERE rowid = ?1;")?;
 
     let (mut inserted, mut merged, mut skipped) = (0usize, 0usize, 0usize);
     for_each_row(
         tx,
-        "SELECT rowid, id, radio_id, path_bytes, hash_size FROM staging.saved_trace_paths ORDER BY rowid ASC;",
+        "SELECT rowid, id, radio_id, path_bytes, hash_width, is_auto_return FROM staging.saved_trace_paths ORDER BY rowid ASC;",
         [],
         |r| {
             ctx.check_cancel()?;
@@ -3092,19 +3085,25 @@ fn commit_saved_trace_paths(
                 skipped += 1;
                 return Ok(());
             };
-            let (path_bytes, hash_size): (Vec<u8>, i64) = (r.get(3)?, r.get(4)?);
+            let (path_bytes, hash_width, staged_auto_return): (Vec<u8>, i64, bool) =
+                (r.get(3)?, r.get(4)?, r.get(5)?);
             let existing = find_existing_path
-                .query_row(params![&rid[..], &path_bytes, hash_size], |x| {
-                    crate::db::blob_uuid(x, 0)
+                .query_row(params![&rid[..], &path_bytes, hash_width], |x| {
+                    Ok((crate::db::blob_uuid(x, 0)?, x.get::<_, bool>(1)?))
                 })
                 .optional()?;
-            let (target_path_id, is_existing) = match existing {
-                Some(eid) => (eid, true),
+            let (target_path_id, is_existing, updated_meta) = match existing {
+                Some((eid, local_auto_return)) => {
+                    let upgraded = !local_auto_return
+                        && staged_auto_return
+                        && upd_auto_return.execute([&eid[..]])? > 0;
+                    (eid, true, upgraded)
+                }
                 None => {
                     let target_id = path_ids.fresh(id)?;
                     ins_path.execute(params![rowid, &rid[..], &target_id[..]])?;
                     inserted += 1;
-                    (target_id, false)
+                    (target_id, false, false)
                 }
             };
             let (mut appended, mut r_rows) = (false, sel_runs.query([&id[..]])?);
@@ -3131,7 +3130,7 @@ fn commit_saved_trace_paths(
                 }
             }
             if is_existing {
-                if appended {
+                if appended || updated_meta {
                     merged += 1;
                 } else {
                     skipped += 1;

@@ -1,5 +1,6 @@
 package one.meshcore.meshcore
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.remotenode.LPPDataPoint
 
 data class SelfInfo(
@@ -96,6 +97,26 @@ data class PathInfo(
     private fun eqFields(): Array<Any?> = arrayOf(publicKeyPrefix, outPathLength, outPath, inPathLength, inPath)
 }
 
+@Immutable
+sealed interface StatusTail {
+    @Immutable
+    data object Legacy48 : StatusTail
+
+    @Immutable
+    data class Unresolved(val rawBytes: ByteArray) : StatusTail {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is Unresolved && rawBytes.contentEquals(other.rawBytes))
+
+        override fun hashCode(): Int = rawBytes.contentHashCode()
+    }
+
+    @Immutable
+    data class Room52(val postedCount: Int, val postPushCount: Int) : StatusTail
+
+    @Immutable
+    data class Repeater56(val rxAirtime: Long, val receiveErrors: Long) : StatusTail
+}
+
 data class StatusResponse(
     val layout: String,
     val publicKeyPrefix: ByteArray,
@@ -119,6 +140,12 @@ data class StatusResponse(
     val receiveErrors: Long,
     val roomServerPostedCount: Int? = null,
     val roomServerPostPushCount: Int? = null,
+    val tail: StatusTail = when {
+        roomServerPostedCount != null || roomServerPostPushCount != null ->
+            StatusTail.Room52(roomServerPostedCount ?: 0, roomServerPostPushCount ?: 0)
+        layout == "repeater" -> StatusTail.Repeater56(rxAirtime, receiveErrors)
+        else -> StatusTail.Legacy48
+    },
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is StatusResponse && eqFields().contentDeepEquals(other.eqFields()))
@@ -129,6 +156,7 @@ data class StatusResponse(
         layout, publicKeyPrefix, battery, txQueueLength, noiseFloor, lastRSSI, packetsReceived, packetsSent,
         airtime, uptime, sentFlood, sentDirect, receivedFlood, receivedDirect, fullEvents, lastSNR,
         directDuplicates, floodDuplicates, rxAirtime, receiveErrors, roomServerPostedCount, roomServerPostPushCount,
+        tail,
     )
 }
 

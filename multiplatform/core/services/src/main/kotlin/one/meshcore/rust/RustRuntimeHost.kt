@@ -34,6 +34,7 @@ import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.remotenode.NodePasswordLoadOutcome
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.rust.bridge.RustBridgeClock
@@ -68,6 +69,7 @@ import uniffi.mc1_ffi.Mc1EventObserver
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.generateVanityKeypair
+import uniffi.mc1_store.SecretScope
 import uniffi.mc1_store.WatchlistFailureEntry
 import java.io.Closeable
 import java.util.concurrent.CompletableFuture
@@ -472,11 +474,12 @@ private class NodePasswordFfiSecretStore(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    override fun loadSecret(publicKey: PublicKey): FfiSecretLoadResult {
+    override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult {
         val store = passwordStore ?: return FfiSecretLoadResult.NotFound
         val rawKey = publicKey.toBytes()
+        val domainScope = scope.toDomainScope()
         return try {
-            when (val r = awaitSuspend { store.retrievePasswordOutcome(rawKey) }) {
+            when (val r = awaitSuspend { store.retrievePasswordOutcome(domainScope, rawKey) }) {
                 is NodePasswordLoadOutcome.Found -> FfiSecretLoadResult.Found(r.password.encodeToByteArray())
                 NodePasswordLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
                 NodePasswordLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
@@ -503,25 +506,33 @@ private class NodePasswordFfiSecretStore(
         FfiSecretWriteResult.IoError(error.message ?: error::class.simpleName.orEmpty())
     }
 
-    override fun saveSecret(publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult = try {
-        val store = passwordStore
-        if (store == null) {
-            FfiSecretWriteResult.Ok
-        } else {
-            val rawKey = publicKey.toBytes()
-            runWrite { store.storePassword(rawKey, secretUtf8.decodeToString()) }
+    override fun saveSecret(scope: SecretScope, publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult =
+        try {
+            val store = passwordStore
+            if (store == null) {
+                FfiSecretWriteResult.Ok
+            } else {
+                val rawKey = publicKey.toBytes()
+                val domainScope = scope.toDomainScope()
+                runWrite { store.storePassword(domainScope, rawKey, secretUtf8.decodeToString()) }
+            }
+        } finally {
+            secretUtf8.fill(0)
         }
-    } finally {
-        secretUtf8.fill(0)
-    }
 
-    override fun deleteSecret(publicKey: PublicKey): FfiSecretWriteResult {
+    override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult {
         val store = passwordStore ?: return FfiSecretWriteResult.Ok
         val rawKey = publicKey.toBytes()
-        return runWrite { store.deletePassword(rawKey) }
+        val domainScope = scope.toDomainScope()
+        return runWrite { store.deletePassword(domainScope, rawKey) }
     }
 
     override fun close() = scope.cancel()
+}
+
+internal fun SecretScope.toDomainScope(): NodePasswordScope = when (this) {
+    SecretScope.ROOM_MEMBER -> NodePasswordScope.ROOM_MEMBER
+    SecretScope.REMOTE_ADMIN -> NodePasswordScope.REMOTE_ADMIN
 }
 
 internal fun <T> RustRuntimeHostProvider.observeDistinct(

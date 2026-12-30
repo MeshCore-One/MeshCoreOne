@@ -293,23 +293,21 @@ struct MessageMetadataItemTests {
   @Test
   func `room incoming and outgoing items expose Received vs Round Trip and MECP payload`() {
     let incoming = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0x11, 0x22, 0x33, 0x44])),
       authorName: "Alice",
       text: "MECP/0/M01",
       timestamp: 1_700_000_000,
       createdAt: baseDate.addingTimeInterval(4),
-      isFromSelf: false,
       status: .received
     )
     let outgoing = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x55, 0x66, 0x77, 0x88]),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "Plain reply",
       timestamp: 1_700_000_000,
       createdAt: baseDate,
-      isFromSelf: true,
       status: .outgoing(.sent),
       roundTripTime: 250
     )
@@ -408,12 +406,11 @@ struct MessageMetadataItemTests {
     #expect(item("meshseqPayload", in: mixedItems) != nil)
 
     let roomMulti = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x01]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0x01])),
       authorName: "Ada",
       text: "\(ringtone) and \(ringtone)",
-      timestamp: 100,
-      isFromSelf: false
+      timestamp: 100
     )
     let roomItems = MessageMetadataItem.items(for: roomMulti)
     let durationIDs = roomItems.filter { $0.id.hasPrefix("meshseqDuration") }.map(\.id)

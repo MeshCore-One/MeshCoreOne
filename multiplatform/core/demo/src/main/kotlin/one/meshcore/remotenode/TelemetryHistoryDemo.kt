@@ -80,17 +80,17 @@ object TelemetryHistoryDemo {
                 telemetryEntries = listOf(
                     TelemetrySnapshotEntry(
                         channel = 1,
-                        type = "Temperature",
+                        sensorType = LPPSensorType.TEMPERATURE,
                         value = BASE_TEMP_C + index * TEMP_STEP,
                     ),
                     TelemetrySnapshotEntry(
                         channel = 1,
-                        type = "Humidity",
+                        sensorType = LPPSensorType.HUMIDITY,
                         value = BASE_HUMIDITY + index * HUMIDITY_STEP,
                     ),
                     TelemetrySnapshotEntry(
                         channel = 1,
-                        type = "Voltage",
+                        sensorType = LPPSensorType.VOLTAGE,
                         value = BASE_VOLTAGE + index * VOLTAGE_STEP,
                     ),
                 ),

@@ -114,6 +114,10 @@ extension MC1Services.LPPSensorType {
     guard ffi != .polyline else { return nil }
     self.init(rawValue: ffi.rawValue)
   }
+
+  var ffiValue: MC1FFIBindings.LppSensorType {
+    MC1FFIBindings.LppSensorType(rawValue: rawValue) ?? .genericSensor
+  }
 }
 
 extension MC1Services.LPPValue {
@@ -251,6 +255,7 @@ extension MC1Services.RadioStats {
 extension MC1Services.StatusResponse {
   init(ffi: MC1FFIBindings.StatusResponse) {
     let layout: Layout
+    let tail: MC1Services.StatusTail
     let rxAirtime: UInt32
     let receiveErrors: UInt32
     let postedCount: UInt16?
@@ -259,24 +264,28 @@ extension MC1Services.StatusResponse {
     switch ffi.tail {
     case .legacy48:
       layout = .repeater
+      tail = .legacy48
       rxAirtime = 0
       receiveErrors = 0
       postedCount = nil
       postPushCount = nil
     case let .repeater56(rx, errors):
       layout = .repeater
+      tail = .repeater56(rxAirtime: rx, receiveErrors: errors)
       rxAirtime = rx
       receiveErrors = errors
       postedCount = nil
       postPushCount = nil
     case let .room52(posted, postPush):
       layout = .roomServer
+      tail = .room52(postedCount: posted, postPushCount: postPush)
       rxAirtime = 0
       receiveErrors = 0
       postedCount = posted
       postPushCount = postPush
     case let .unresolved(tailBytes):
       layout = .repeater
+      tail = .unresolved(tailBytes)
       if tailBytes.count >= 8 {
         rxAirtime = Self.readUInt32LE(tailBytes, offset: 0)
         receiveErrors = Self.readUInt32LE(tailBytes, offset: 4)
@@ -290,6 +299,7 @@ extension MC1Services.StatusResponse {
 
     self.init(
       layout: layout,
+      tail: tail,
       publicKeyPrefix: ffi.publicKeyPrefix,
       battery: Int(ffi.batteryMv),
       txQueueLength: Int(ffi.txQueueLength),

@@ -2,10 +2,9 @@ package one.meshcore.navigation
 
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.contact.displayName
 import one.meshcore.model.ContactType
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.model.toLowercaseHex
 import one.meshcore.remotenode.NodeAuthPurpose
@@ -137,16 +136,15 @@ sealed interface LaunchRoute {
                 ?: pool.firstOrNull { contactMatches(it, needle) { value, q -> value.contains(q) } }
         }
 
-        fun matchRoomSession(query: String, sessions: List<RemoteNodeSessionDto>): RemoteNodeSessionDto? {
+        fun matchRoomSession(query: String, sessions: List<RoomMembershipDto>): RoomMembershipDto? {
             val trimmed = query.trim()
-            val rooms = sessions.filter { it.role == RemoteNodeRole.ROOM_SERVER }
-            if (trimmed.isEmpty() || rooms.isEmpty()) return null
+            if (trimmed.isEmpty() || sessions.isEmpty()) return null
             val needle = normalizeName(trimmed, stripLeadingHashtag = false)
             val hexQuery = trimmed.lowercase(Locale.ROOT)
-            return rooms.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false) == needle }
-                ?: rooms.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false).startsWith(needle) }
-                ?: rooms.firstOrNull { it.publicKey.toLowercaseHex().startsWith(hexQuery) }
-                ?: rooms.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false).contains(needle) }
+            return sessions.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false) == needle }
+                ?: sessions.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false).startsWith(needle) }
+                ?: sessions.firstOrNull { it.publicKey.toLowercaseHex().startsWith(hexQuery) }
+                ?: sessions.firstOrNull { normalizeName(it.name, stripLeadingHashtag = false).contains(needle) }
         }
 
         private fun parseChatsRoute(segments: List<String>): LaunchRoute? = when {
@@ -244,7 +242,7 @@ suspend fun NavigationCoordinator.applyLaunchRoute(
     activeRadioId: Uuid?,
     fetchChannels: suspend (Uuid) -> List<ChannelDto> = { emptyList() },
     fetchContacts: suspend (Uuid) -> List<ContactDto> = { emptyList() },
-    fetchRoomSessions: suspend (Uuid) -> List<RemoteNodeSessionDto> = { emptyList() },
+    fetchRoomSessions: suspend (Uuid) -> List<RoomMembershipDto> = { emptyList() },
     isDeviceConnected: Boolean = true,
     onWarning: (String) -> Unit = {},
 ) {
@@ -320,7 +318,7 @@ private suspend fun NavigationCoordinator.applyDirectMessageRoute(
 
 private suspend fun NavigationCoordinator.applyRoomRoute(
     query: String,
-    fetchRoomSessions: suspend (Uuid) -> List<RemoteNodeSessionDto>,
+    fetchRoomSessions: suspend (Uuid) -> List<RoomMembershipDto>,
     fetchContacts: suspend (Uuid) -> List<ContactDto>,
     activeRadioId: Uuid?,
     onWarning: (String) -> Unit,

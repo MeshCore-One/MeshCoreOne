@@ -1,5 +1,6 @@
 package one.meshcore.remotenode
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.map.localeUsesMetric
 
 enum class MeasurementSystem {
@@ -26,36 +28,37 @@ enum class MeasurementSystem {
     }
 }
 
-// wireName is persisted in TelemetrySnapshotEntry.type and keyed by fromName; keep exact.
+// wireName matches English display labels; jsonWireName matches the v3 backup JSON schema.
+@Immutable
 @Serializable(with = LPPSensorTypeRawSerializer::class)
-enum class LPPSensorType(val raw: Int, val wireName: String, val unit: String) {
-    DIGITAL_INPUT(0, "Digital Input", ""),
-    DIGITAL_OUTPUT(1, "Digital Output", ""),
-    ANALOG_INPUT(2, "Analog Input", ""),
-    ANALOG_OUTPUT(3, "Analog Output", ""),
-    GENERIC_SENSOR(100, "Sensor", ""),
-    ILLUMINANCE(101, "Illuminance", "lux"),
-    PRESENCE(102, "Presence", ""),
-    TEMPERATURE(103, "Temperature", "°C"),
-    HUMIDITY(104, "Humidity", "%"),
-    ACCELEROMETER(113, "Accelerometer", ""),
-    BAROMETER(115, "Pressure", "hPa"),
-    VOLTAGE(116, "Voltage", "V"),
-    CURRENT(117, "Current", "A"),
-    FREQUENCY(118, "Frequency", "Hz"),
-    PERCENTAGE(120, "Percentage", "%"),
-    ALTITUDE(121, "Altitude", "m"),
-    LOAD(122, "Load", "kg"),
-    CONCENTRATION(125, "Concentration", "ppm"),
-    POWER(128, "Power", "W"),
-    DISTANCE(130, "Distance", "m"),
-    ENERGY(131, "Energy", "kWh"),
-    DIRECTION(132, "Direction", "°"),
-    UNIX_TIME(133, "Time", ""),
-    GYROMETER(134, "Gyrometer", ""),
-    COLOUR(135, "Colour", ""),
-    GPS(136, "GPS", ""),
-    SWITCH_VALUE(142, "Switch", ""),
+enum class LPPSensorType(val raw: Int, val wireName: String, val unit: String, val jsonWireName: String) {
+    DIGITAL_INPUT(0, "Digital Input", "", "digitalInput"),
+    DIGITAL_OUTPUT(1, "Digital Output", "", "digitalOutput"),
+    ANALOG_INPUT(2, "Analog Input", "", "analogInput"),
+    ANALOG_OUTPUT(3, "Analog Output", "", "analogOutput"),
+    GENERIC_SENSOR(100, "Sensor", "", "genericSensor"),
+    ILLUMINANCE(101, "Illuminance", "lux", "illuminance"),
+    PRESENCE(102, "Presence", "", "presence"),
+    TEMPERATURE(103, "Temperature", "°C", "temperature"),
+    HUMIDITY(104, "Humidity", "%", "humidity"),
+    ACCELEROMETER(113, "Accelerometer", "", "accelerometer"),
+    BAROMETER(115, "Pressure", "hPa", "barometer"),
+    VOLTAGE(116, "Voltage", "V", "voltage"),
+    CURRENT(117, "Current", "A", "current"),
+    FREQUENCY(118, "Frequency", "Hz", "frequency"),
+    PERCENTAGE(120, "Percentage", "%", "percentage"),
+    ALTITUDE(121, "Altitude", "m", "altitude"),
+    LOAD(122, "Load", "kg", "load"),
+    CONCENTRATION(125, "Concentration", "ppm", "concentration"),
+    POWER(128, "Power", "W", "power"),
+    DISTANCE(130, "Distance", "m", "distance"),
+    ENERGY(131, "Energy", "kWh", "energy"),
+    DIRECTION(132, "Direction", "°", "direction"),
+    UNIX_TIME(133, "Time", "", "unixTime"),
+    GYROMETER(134, "Gyrometer", "", "gyrometer"),
+    COLOUR(135, "Colour", "", "colour"),
+    GPS(136, "GPS", "", "gps"),
+    SWITCH_VALUE(142, "Switch", "", "switchValue"),
     ;
 
     val chartSortPriority: Int
@@ -134,6 +137,17 @@ enum class LPPSensorType(val raw: Int, val wireName: String, val unit: String) {
         fun fromName(wireName: String): LPPSensorType? = entries.firstOrNull { it.wireName == wireName }
     }
 }
+
+@Immutable
+enum class SnapshotSampleKind(val wireName: String) {
+    STATUS("status"),
+    TELEMETRY("telemetry"),
+    NEIGHBORS("neighbors"),
+    LOCATION_FIX("locationFix"),
+}
+
+@Immutable
+data class NodeStatusSnapshotHistory(val snapshots: List<NodeStatusSnapshotDto>, val hasAnyHistory: Boolean)
 
 @Serializable(with = LPPValueSerializer::class)
 sealed interface LPPValue {

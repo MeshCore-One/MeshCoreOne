@@ -219,7 +219,7 @@ impl<S: CliStream> Host<S> {
     }
     fn login(&mut self, c: &ContactDto, pw: &str, admin: bool) -> Res<RemoteLoginOutcome> {
         let pk = <[u8; 32]>::try_from(c.public_key.as_slice()).map_err(|_| proto("bad key"))?;
-        step_wait!(self, LoginRemoteNode { op_id: RemoteOpId(1), public_key: PublicKey(pk), role: c.type_raw_value, name: c.name.clone(), password: LoginPasswordSource::Explicit(SecretString::new(pw)), password_persistence: LoginPasswordPersistence::PreserveStored, require_admin: admin, priority: MeshRequestPriority::Interactive, use_flood_override: false } =>
+        step_wait!(self, LoginRemoteNode { op_id: RemoteOpId(1), public_key: PublicKey(pk), role: c.node_type.as_byte(), name: c.name.clone(), password: LoginPasswordSource::Explicit(SecretString::new(pw)), password_persistence: LoginPasswordPersistence::PreserveStored, require_admin: admin, priority: MeshRequestPriority::Interactive, use_flood_override: false } =>
             Eff::Op(mc1_app::OpCompletion::RemoteLoginCompleted { op_id: RemoteOpId(1), result, .. }) => Some(result.clone().map_err(CliError::Op)),
         )
     }
@@ -264,7 +264,13 @@ fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> 
         }
         S::Contacts => {
             let cs: Vec<Value> = st.fetch_contacts_without_avatars(rid.0).map_err(proto)?.iter().map(|c| {
-                let k = ["unknown", "chat", "repeater", "room", "sensor"].get(usize::from(c.type_raw_value)).copied().unwrap_or("unknown");
+                let k = match c.node_type {
+                    ContactNodeType::Chat => "chat",
+                    ContactNodeType::Repeater => "repeater",
+                    ContactNodeType::Room => "room",
+                    ContactNodeType::Sensor => "sensor",
+                    ContactNodeType::Unknown(_) => "unknown",
+                };
                 json!({ "public_key_hex": hex(&c.public_key), "prefix_hex": pfx(&c.public_key), "contact_type": k, "out_path_length": c.out_path_length, "out_path_hex": hex(&c.out_path), "name": c.name })
             }).collect();
             json!({ "count": cs.len(), "contacts": cs })
@@ -302,7 +308,7 @@ fn dispatch<S: CliStream>(h: &mut Host<S>, st: &SqliteStore, args: &CliArgs) -> 
         }
         S::Login(to, pw) => {
             let c = resolve(st, rid, to)?;
-            let fl = u8::from(c.out_path_length == FLOOD_PATH_LEN_SENTINEL);
+            let fl = u8::from(c.outbound_route().is_flood());
             let o = h.login(&c, pw, false)?;
             json!({ "to_prefix_hex": pfx(&c.public_key), "succeeded": true, "is_admin": o.is_admin, "permissions": o.permission_level, "budget_ms": login_timeout_ms(fl, 0) })
         }

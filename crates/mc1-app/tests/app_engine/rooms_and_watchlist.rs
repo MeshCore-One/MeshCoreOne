@@ -87,7 +87,7 @@ fn contact_dto(
         public_key: pk.to_vec(),
         name: name.into(),
         nickname,
-        type_raw_value,
+        node_type: mc1_store::ContactNodeType::from_byte(type_raw_value),
         flags: 0,
         out_path_length: 0,
         out_path: Vec::new(),

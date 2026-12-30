@@ -18,7 +18,7 @@ final class NavigationCoordinator {
   /// Room session a notification tap wants the user to authenticate into, set
   /// when the tapped room is not currently connected. ChatsView presents
   /// RoomAuthenticationSheet, mirroring a disconnected-room list tap.
-  var pendingRoomAuthentication: RemoteNodeSessionDTO?
+  var pendingRoomAuthentication: RoomMembershipDTO?
 
   /// Kept in memory because Contact payloads carry radio identity and public keys.
   var nodesSelection: NodesSelection? {
@@ -142,7 +142,7 @@ final class NavigationCoordinator {
   }
 
   func navigateToRoom(
-    with session: RemoteNodeSessionDTO,
+    with session: RoomMembershipDTO,
     scrollToMessageID: UUID? = nil,
     allowDisconnectedHistory: Bool = false,
     highlightTokens: [String] = []
@@ -165,7 +165,7 @@ final class NavigationCoordinator {
   }
 
   /// Closes the open chat and asks Chats to present room auth. Does not change the selected tab.
-  func presentDisconnectedRoom(_ session: RemoteNodeSessionDTO) {
+  func presentDisconnectedRoom(_ session: RoomMembershipDTO) {
     setChatsRoute(nil)
     pendingRoomAuthentication = session
   }
@@ -440,7 +440,7 @@ final class NavigationCoordinator {
       }
 
     case let .roomTap(sessionID):
-      guard let session = try? await dataStore.fetchRemoteNodeSession(id: sessionID),
+      guard let session = try? await dataStore.fetchRoomMembership(id: sessionID),
             session.radioID == activeRadioID else { return }
       navigateToRoom(with: session)
 

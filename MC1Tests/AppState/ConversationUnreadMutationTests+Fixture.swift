@@ -94,11 +94,11 @@ extension ConversationUnreadMutationTests {
         let savedChannel = try #require(try await store.fetchChannel(id: channel.id))
         conversation = .channel(savedChannel)
       case .room:
-        let room = RemoteNodeSessionDTO(
+        let room = RoomMembershipDTO(
           radioID: radioID, publicKey: Data(repeating: 0xCD, count: 32), name: "Room",
-          role: .roomServer, unreadCount: 3, notificationLevel: level, lastMessageDate: Date()
+          unreadCount: 3, notificationLevel: level, lastMessageDate: Date()
         )
-        try await store.saveRemoteNodeSessionDTO(room)
+        try await store.saveRoomMembershipDTO(room)
         conversation = .room(room)
       }
       let snapshot = try await harness.connect()

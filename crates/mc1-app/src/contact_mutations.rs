@@ -14,7 +14,7 @@ use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::BlockTransition;
 use mc1_store::store::contacts::ContactLocalFieldsPatch;
 use mc1_store::store::watchlist::zc_vcontact_public_key;
-use meshcore::{Command, ContactFlags, ContactType, FLOOD_PATH_LEN_SENTINEL, MeshContact};
+use meshcore::{Command, ContactFlags, FLOOD_PATH_LEN_SENTINEL, MeshContact};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -62,7 +62,7 @@ pub(crate) fn contact_dto_to_mesh_contact(
 ) -> Option<MeshContact> {
     Some(MeshContact {
         public_key: dto.public_key.as_slice().try_into().ok()?,
-        contact_type: ContactType::from_byte(dto.type_raw_value),
+        contact_type: dto.node_type.to_wire(),
         flags: ContactFlags(flags),
         out_path: meshcore::MeshPath::from_wire_lossy(out_path_length, &out_path),
         advertised_name: dto.name.clone(),

@@ -58,7 +58,7 @@ final class ConversationListViewModel {
   @ObservationIgnored var conversations: [ContactDTO] = []
   var retainingDirectContactIDs: Set<UUID>?
   @ObservationIgnored var channels: [ChannelDTO] = []
-  @ObservationIgnored var roomSessions: [RemoteNodeSessionDTO] = []
+  @ObservationIgnored var roomSessions: [RoomMembershipDTO] = []
   @ObservationIgnored var pendingRemovalIDs: Set<UUID> = []
   var deletingIDs: Set<UUID> = []
   @ObservationIgnored var reloadTask: Task<Void, Never>?
@@ -304,7 +304,7 @@ final class ConversationListViewModel {
     _ conversation: Conversation,
     direct mapDirect: (ContactDTO) -> ContactDTO,
     channel mapChannel: (ChannelDTO) -> ChannelDTO,
-    room mapRoom: (RemoteNodeSessionDTO) -> RemoteNodeSessionDTO
+    room mapRoom: (RoomMembershipDTO) -> RoomMembershipDTO
   ) {
     switch conversation {
     case let .direct(contact):
@@ -437,8 +437,7 @@ final class ConversationListViewModel {
 
     let fetchedChannels = try? await dataStore.fetchChannels(radioID: radioID)
     if Task.isCancelled { return }
-    let fetchedRooms = await (try? dataStore.fetchRemoteNodeSessions(radioID: radioID))?
-      .filter(\.isRoom)
+    let fetchedRooms = await (try? dataStore.fetchRoomMemberships(radioID: radioID))
     if Task.isCancelled { return }
     let fetchedContactIDs = await fetchRetainingDirectContactIDs(radioID: radioID)
     if Task.isCancelled { return }
@@ -549,7 +548,7 @@ final class ConversationListViewModel {
   func applyFailedSendKeys(_ keys: FailedSendConversationKeys) {
     failedSendConversationIDs = keys.contactIDs
       .union(keys.channelIDs)
-      .union(keys.roomSessionIDs)
+      .union(keys.roomMembershipIDs)
   }
 
   func refreshFailedSendIndicators() async {

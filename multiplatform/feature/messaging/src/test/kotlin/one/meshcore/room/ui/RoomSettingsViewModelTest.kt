@@ -5,7 +5,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.contact.MAX_USABLE_NAME_BYTES
 import one.meshcore.remotenode.NodeSettingsController
 import one.meshcore.remotenode.NodeSettingsResponseParser
@@ -474,7 +474,7 @@ private suspend fun TestScope.answerRustCli(
 
 private data class RoomHarness(
     val rig: ConnectedRoomRustRig,
-    val session: RemoteNodeSessionDto,
+    val session: RoomMembershipDto,
     val vm: RoomSettingsViewModel,
 )
 

@@ -75,7 +75,7 @@ import one.meshcore.rust.TestRustRuntime
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.persistence.seedDevice
 import one.meshcore.testing.testContactDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.uitesting.chat.ui.JvmTimestampFormatter
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -731,7 +731,7 @@ class ChatSheetDismissAndAccessibilityTest {
             isFromSelf = false,
             status = RoomMessageStatus.Received,
         )
-        val session = testRoomSessionDto(radioID = ChatFixtures.RADIO)
+        val session = testRoomMembershipDto(radioID = ChatFixtures.RADIO)
         lateinit var copyLabel: String
         lateinit var expectedStatus: String
         composeRule.mainClock.autoAdvance = false

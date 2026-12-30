@@ -11,21 +11,21 @@ extension ContactDetailState {
     activeSheet = next
   }
 
-  func queueAdminSheet(for session: RemoteNodeSessionDTO, context: OperationContext) {
+  func queueAdminSheet(for session: AuthenticatedRemoteNode, context: OperationContext) {
     guard accepts(context), matchesCurrentContact(session) else { return }
     guard !session.isSensor || (session.isConnected && session.isAdmin) else { return }
     if session.isAdmin {
       pendingSheet = .adminSettings(session)
-    } else if session.isRoom {
-      pendingSheet = .roomStatus(session)
-    } else {
-      pendingSheet = .repeaterStatus(session)
+    } else if case let .room(membership) = session {
+      pendingSheet = .roomStatus(membership)
+    } else if case let .adminTarget(target) = session {
+      pendingSheet = .repeaterStatus(target)
     }
     pendingSheetContext = context
     activeSheet = nil
   }
 
-  private func matchesCurrentContact(_ session: RemoteNodeSessionDTO) -> Bool {
+  private func matchesCurrentContact(_ session: AuthenticatedRemoteNode) -> Bool {
     session.publicKey == currentContact.publicKey && session.radioID == currentContact.radioID
       && session.role == RemoteNodeRole(contactType: currentContact.type)
   }

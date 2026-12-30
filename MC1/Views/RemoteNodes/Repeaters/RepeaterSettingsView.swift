@@ -8,7 +8,7 @@ struct RepeaterSettingsView: View {
   @Environment(\.dismiss) private var dismiss
   @FocusState private var focusedField: NodeSettingsField?
 
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   @State private var viewModel = RepeaterSettingsViewModel()
   @State private var statusViewModel = RepeaterStatusViewModel()
   @State private var managementTab: NodeManagementTab = .settings
@@ -557,7 +557,7 @@ private struct RegionsSection: View {
 #Preview("Repeater Settings") {
   NavigationStack {
     RepeaterSettingsView(
-      session: RemoteNodeSessionDTO(
+      session: RemoteAdminTargetDTO(
         id: UUID(),
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),

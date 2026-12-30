@@ -14,7 +14,8 @@ extension BackupModelKind {
     case .reactions: L10n.Settings.Settings.Backup.Import.Preview.reactions
     case .messageRepeats: L10n.Settings.Settings.Backup.Import.Preview.messageRepeats
     case .savedTracePaths: L10n.Settings.Settings.Backup.Import.Preview.savedPaths
-    case .remoteNodeSessions: L10n.Settings.Settings.Backup.Import.Preview.remoteNodeSessions
+    case .roomMemberships: L10n.Contacts.Contacts.Segment.rooms
+    case .remoteAdminTargets: L10n.Settings.Settings.Backup.Import.Preview.remoteNodeSessions
     case .blockedChannelSenders: L10n.Settings.Settings.Backup.Import.Preview.blockedSenders
     case .nodeStatusSnapshots: L10n.Settings.Settings.Backup.Import.Preview.nodeStatusSnapshots
     case .discoveredNodes: L10n.Settings.Settings.Backup.Import.Preview.discoveredNodes

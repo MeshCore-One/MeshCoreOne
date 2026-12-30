@@ -34,11 +34,11 @@ import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.ui.NodeAuthError
 import one.meshcore.remotenode.ui.resolveNodeAuthErrorText
 import one.meshcore.rust.TestRustRuntime
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.uitesting.InertBleScanController
 import one.meshcore.uitesting.InertConnectionActions
 import org.junit.runner.RunWith
@@ -145,7 +145,7 @@ class OverlayViewModelsTest {
                     activeSession = activeSession,
                     activePartition = tracker,
                     contactStore = contactStore,
-                    roomReadStore = RustRoomReadStore(runtime.hostProvider),
+                    roomMembershipStore = RustRoomMembershipStore(runtime.hostProvider),
                     nodePasswordStore = InMemoryNodePasswordStore(),
                     discoveredNodeStore = discoveredNodes,
                     locationService = null,
@@ -190,19 +190,17 @@ class OverlayViewModelsTest {
                 name = "Foreign Relay",
                 typeRawValue = ContactType.REPEATER.raw,
             )
-            val activeRoom = testRoomSessionDto(
+            val activeRoom = testRoomMembershipDto(
                 id = Uuid.normalized("C0000000-0000-0000-0000-000000000010"),
                 radioID = activeRadioId,
                 publicKey = ByteArray(32) { 0x33 },
                 name = "Active Room",
-                role = RemoteNodeRole.ROOM_SERVER,
             )
-            val foreignRoom = testRoomSessionDto(
+            val foreignRoom = testRoomMembershipDto(
                 id = Uuid.normalized("C0000000-0000-0000-0000-000000000020"),
                 radioID = foreignRadioId,
                 publicKey = ByteArray(32) { 0x44 },
                 name = "Foreign Room",
-                role = RemoteNodeRole.ROOM_SERVER,
             )
             runtime.seedBackup(
                 devices = listOf(
@@ -210,7 +208,7 @@ class OverlayViewModelsTest {
                     testDeviceDto(radioID = foreignRadioId, publicKey = ByteArray(32) { 0x02 }),
                 ),
                 contacts = listOf(activeContact, foreignContact),
-                remoteNodeSessions = listOf(activeRoom, foreignRoom),
+                roomMemberships = listOf(activeRoom, foreignRoom),
             )
             var currentRadio: Uuid? = activeRadioId
             val tracker = ActivePartitionTracker(
@@ -227,7 +225,7 @@ class OverlayViewModelsTest {
                 actions = InertConnectionActions(),
                 activePartition = tracker,
                 contactStore = runtime.contactStore,
-                roomReadStore = RustRoomReadStore(runtime.hostProvider),
+                roomMembershipStore = RustRoomMembershipStore(runtime.hostProvider),
             )
 
             assertEquals(activeContact.id, rootVm.fetchContactForActiveRadio(activeContact.id)?.id)

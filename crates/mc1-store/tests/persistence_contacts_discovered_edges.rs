@@ -569,3 +569,292 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
             .is_none()
     );
 }
+
+#[test]
+fn mesh_node_directory_merges_contacts_discovered_excludes_vcontact_and_preserves_unknown_type() {
+    use mc1_store::{
+        ContactNodeType, MeshNodeCoordinate, MeshNodePrefixMatch, MeshNodeSource,
+        backup::dto::PairingState,
+        store::{ContactNicknameUpdate, contacts::ContactLocalFieldsPatch},
+    };
+    use meshcore::{ContactFlags, MeshContact, MeshPath};
+
+    let (_tmp, store) = open_temp_store();
+    let rid = seed_uuid(9_001);
+    let radio_pk = [0x42u8; 32];
+    store
+        .save_device(&make_device(
+            rid,
+            radio_pk.to_vec(),
+            "Radio",
+            PairingState::Paired,
+            vec![],
+            vec![],
+        ))
+        .unwrap();
+
+    let saved_only_pk = [0x11u8; 32];
+    let mut saved_only_frame =
+        make_contact_frame(saved_only_pk, "SavedChat", ContactType::Chat, 0, 200);
+    saved_only_frame.latitude_e6 = 37_774_900;
+    saved_only_frame.longitude_e6 = -122_419_400;
+    let (saved_only_id, _) = store
+        .save_contact_from_frame(rid, &saved_only_frame)
+        .unwrap();
+    store
+        .update_contact_local_fields(
+            saved_only_id,
+            ContactLocalFieldsPatch {
+                nickname: ContactNicknameUpdate::Set("Alice Nick".to_owned()),
+                is_blocked: None,
+                is_favorite: Some(true),
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: None,
+            },
+        )
+        .unwrap();
+
+    let disc_only_pk = [0x22u8; 32];
+    let mut disc_only_frame =
+        make_contact_frame(disc_only_pk, "DiscRepeater", ContactType::Repeater, 0, 300);
+    disc_only_frame.latitude_e6 = 45_515_200;
+    disc_only_frame.longitude_e6 = -122_678_400;
+    let disc_only = store
+        .batch_upsert_discovered_nodes(rid, &[(&disc_only_frame, 1_500.0)])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .0;
+    store
+        .set_inbound_hop_count(rid, &disc_only_pk, 3, Some(300))
+        .unwrap();
+
+    let mut merged_disc_newer_pk = [0x33u8; 32];
+    merged_disc_newer_pk[0] = 0xAB;
+    let mut merged_contact_frame = MeshContact {
+        public_key: merged_disc_newer_pk,
+        contact_type: ContactType::Repeater,
+        flags: ContactFlags(0),
+        out_path: MeshPath::direct(1, vec![0x01, 0x02]).unwrap(),
+        advertised_name: "TowerAlpha".to_owned(),
+        last_advertisement_secs: 400,
+        latitude_e6: 10_000_000,
+        longitude_e6: 20_000_000,
+        last_modified_secs: 400,
+    };
+    let (merged_contact_id, _) = store
+        .save_contact_from_frame(rid, &merged_contact_frame)
+        .unwrap();
+    store
+        .update_contact_local_fields(
+            merged_contact_id,
+            ContactLocalFieldsPatch {
+                nickname: ContactNicknameUpdate::Set("Hilltop".to_owned()),
+                is_blocked: None,
+                is_favorite: Some(true),
+                clear_remote_cli: false,
+                is_pinned: None,
+                is_muted: None,
+                ocv: None,
+            },
+        )
+        .unwrap();
+    merged_contact_frame.last_advertisement_secs = 550;
+    merged_contact_frame.latitude_e6 = 47_606_200;
+    merged_contact_frame.longitude_e6 = -122_332_100;
+    let merged_disc_dto = store
+        .batch_upsert_discovered_nodes(rid, &[(&merged_contact_frame, 2_000.0)])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .0;
+    store
+        .set_inbound_hop_count(rid, &merged_disc_newer_pk, 2, Some(550))
+        .unwrap();
+
+    let mut merged_contact_newer_pk = [0x44u8; 32];
+    merged_contact_newer_pk[0] = 0xAB;
+    let mut newer_contact = MeshContact {
+        public_key: merged_contact_newer_pk,
+        contact_type: ContactType::Chat,
+        flags: ContactFlags(0),
+        out_path: MeshPath::flood(),
+        advertised_name: "MobilePeer".to_owned(),
+        last_advertisement_secs: 900,
+        latitude_e6: 34_052_200,
+        longitude_e6: -118_243_700,
+        last_modified_secs: 900,
+    };
+    store.save_contact_from_frame(rid, &newer_contact).unwrap();
+    newer_contact.last_advertisement_secs = 600;
+    newer_contact.latitude_e6 = 1_000_000;
+    newer_contact.longitude_e6 = 2_000_000;
+    store
+        .batch_upsert_discovered_nodes(rid, &[(&newer_contact, 1_900.0)])
+        .unwrap();
+    store
+        .set_inbound_hop_count(rid, &merged_contact_newer_pk, 4, Some(600))
+        .unwrap();
+
+    let null_island_pk = [0x55u8; 32];
+    let mut null_contact = MeshContact {
+        public_key: null_island_pk,
+        contact_type: ContactType::Unknown(0x7F),
+        flags: ContactFlags(0),
+        out_path: MeshPath::flood(),
+        advertised_name: "FutureRole".to_owned(),
+        last_advertisement_secs: 800,
+        latitude_e6: 0,
+        longitude_e6: 0,
+        last_modified_secs: 800,
+    };
+    store.save_contact_from_frame(rid, &null_contact).unwrap();
+    null_contact.last_advertisement_secs = 700;
+    null_contact.latitude_e6 = 51_507_400;
+    null_contact.longitude_e6 = -127_800;
+    store
+        .batch_upsert_discovered_nodes(rid, &[(&null_contact, 1_800.0)])
+        .unwrap();
+
+    let vpk = mc1_codecs::zc_vcontact_public_key(&radio_pk).unwrap();
+    let vcontact_frame = MeshContact {
+        public_key: vpk,
+        contact_type: ContactType::Chat,
+        flags: ContactFlags(0),
+        out_path: MeshPath::flood(),
+        advertised_name: "zc-vcontact".to_owned(),
+        last_advertisement_secs: 999,
+        latitude_e6: 12_345_600,
+        longitude_e6: 65_432_100,
+        last_modified_secs: 999,
+    };
+    let (vcontact_id, _) = store.save_contact_from_frame(rid, &vcontact_frame).unwrap();
+    store
+        .batch_upsert_discovered_nodes(rid, &[(&vcontact_frame, 3_000.0)])
+        .unwrap();
+    assert!(
+        store
+            .fetch_contact_by_id(rid, vcontact_id)
+            .unwrap()
+            .unwrap()
+            .is_virtual_local_cli
+    );
+
+    let dir = store.fetch_mesh_node_directory(rid).unwrap();
+    assert_eq!(dir.radio_id, rid);
+    assert_eq!(dir.entries.len(), 5);
+    assert!(dir.get_by_public_key(&vpk).is_none());
+    assert!(
+        store
+            .fetch_mesh_node_by_public_key(rid, &vpk)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.fetch_mesh_node_by_prefix(rid, &vpk[..4]).unwrap(),
+        MeshNodePrefixMatch::None
+    );
+
+    let e_saved = dir.get_by_public_key(&saved_only_pk).unwrap();
+    assert_eq!(e_saved.source, MeshNodeSource::SavedContact);
+    assert!(e_saved.in_radio_contacts());
+    assert_eq!(e_saved.contact_id, Some(saved_only_id));
+    assert_eq!(e_saved.discovered_node_id, None);
+    assert_eq!(e_saved.display_name, "Alice Nick");
+    assert_eq!(e_saved.nickname.as_deref(), Some("Alice Nick"));
+    assert_eq!(e_saved.node_type, ContactNodeType::Chat);
+    assert_eq!(e_saved.inbound_hop_count, None);
+    assert_eq!(
+        e_saved.coordinate,
+        Some(MeshNodeCoordinate {
+            latitude: 37.7749,
+            longitude: -122.4194,
+        })
+    );
+    assert!(e_saved.is_favorite);
+
+    let e_disc = dir.get_by_public_key(&disc_only_pk).unwrap();
+    assert_eq!(e_disc.source, MeshNodeSource::DiscoveredOnly);
+    assert!(!e_disc.in_radio_contacts());
+    assert_eq!(e_disc.contact_id, None);
+    assert_eq!(e_disc.discovered_node_id, Some(disc_only.id));
+    assert_eq!(e_disc.display_name, "DiscRepeater");
+    assert_eq!(e_disc.node_type, ContactNodeType::Repeater);
+    assert_eq!(e_disc.inbound_hop_count, Some(3));
+    assert_eq!(e_disc.inbound_hop_advert_timestamp, Some(300));
+    assert_eq!(
+        e_disc.coordinate,
+        Some(MeshNodeCoordinate {
+            latitude: 45.5152,
+            longitude: -122.6784,
+        })
+    );
+
+    let e_merged_disc_newer = dir.get_by_public_key(&merged_disc_newer_pk).unwrap();
+    assert_eq!(e_merged_disc_newer.source, MeshNodeSource::Merged);
+    assert!(e_merged_disc_newer.in_radio_contacts());
+    assert_eq!(e_merged_disc_newer.contact_id, Some(merged_contact_id));
+    assert_eq!(
+        e_merged_disc_newer.discovered_node_id,
+        Some(merged_disc_dto.id)
+    );
+    assert_eq!(e_merged_disc_newer.display_name, "Hilltop");
+    assert_eq!(e_merged_disc_newer.inbound_hop_count, Some(2));
+    assert_eq!(e_merged_disc_newer.out_path, vec![0x01, 0x02]);
+    assert_eq!(e_merged_disc_newer.last_advert_timestamp, 550);
+    assert_eq!(
+        e_merged_disc_newer.coordinate,
+        Some(MeshNodeCoordinate {
+            latitude: 47.6062,
+            longitude: -122.3321,
+        })
+    );
+
+    let e_merged_contact_newer = dir.get_by_public_key(&merged_contact_newer_pk).unwrap();
+    assert_eq!(e_merged_contact_newer.source, MeshNodeSource::Merged);
+    assert_eq!(e_merged_contact_newer.inbound_hop_count, Some(4));
+    assert_eq!(
+        e_merged_contact_newer.coordinate,
+        Some(MeshNodeCoordinate {
+            latitude: 34.0522,
+            longitude: -118.2437,
+        })
+    );
+
+    let e_unknown = dir.get_by_public_key(&null_island_pk).unwrap();
+    assert_eq!(e_unknown.node_type, ContactNodeType::Unknown(0x7F));
+    assert_eq!(
+        e_unknown.coordinate,
+        Some(MeshNodeCoordinate {
+            latitude: 51.5074,
+            longitude: -0.1278,
+        })
+    );
+    let stored_contact = store
+        .fetch_contact_without_avatar_by_public_key(rid, &null_island_pk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_contact.node_type, ContactNodeType::Unknown(0x7F));
+    let json = serde_json::to_value(&stored_contact).unwrap();
+    assert_eq!(json["typeRawValue"], 0x7F);
+    let roundtripped: mc1_store::backup::dto::ContactDto = serde_json::from_value(json).unwrap();
+    assert_eq!(roundtripped.node_type, ContactNodeType::Unknown(0x7F));
+
+    match store.fetch_mesh_node_by_prefix(rid, &[0xAB]).unwrap() {
+        MeshNodePrefixMatch::Ambiguous(items) => assert_eq!(items.len(), 2),
+        other => panic!("expected Ambiguous for 0xAB, got {other:?}"),
+    }
+    match dir.match_prefix_of_type(&[0xAB], ContactNodeType::Repeater) {
+        MeshNodePrefixMatch::Unique(entry) => assert_eq!(entry.public_key, merged_disc_newer_pk),
+        other => panic!("expected Unique repeater for 0xAB, got {other:?}"),
+    }
+    assert_eq!(
+        store
+            .fetch_mesh_node_by_public_key(rid, &merged_disc_newer_pk)
+            .unwrap()
+            .as_ref(),
+        Some(e_merged_disc_newer)
+    );
+}

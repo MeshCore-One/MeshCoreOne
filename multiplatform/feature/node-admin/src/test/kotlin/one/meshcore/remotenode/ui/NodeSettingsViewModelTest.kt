@@ -13,7 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.meshcore.OwnerInfoResponse
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
@@ -1624,19 +1624,19 @@ class NodeSettingsRangeBannerTest {
         h.advanceRustClock(3_500)
         awaitRust { first.state.value.sessionEnded }
 
-        family.adoptSession(h.session.copy(isConnected = true))
+        family.adoptTarget(h.session.copy(isConnected = true))
         val sameVm = family.repeaterSettings()
         assertSame(first, sameVm)
         assertTrue(sameVm.state.value.sessionEnded)
         assertEquals(ApplyBanner.RebootSent, sameVm.state.value.applyBanner)
 
-        family.adoptSession(h.session.copy(isConnected = false))
-        family.adoptSession(h.session.copy(isConnected = true))
+        family.adoptTarget(h.session.copy(isConnected = false))
+        family.adoptTarget(h.session.copy(isConnected = true))
         val reauthenticated = family.repeaterSettings()
         assertNotSame(first, reauthenticated)
         assertFalse(reauthenticated.state.value.sessionEnded)
 
-        family.adoptSession(
+        family.adoptTarget(
             h.session.copy(
                 isConnected = true,
                 lastConnectedDate = (h.session.lastConnectedDate ?: 0.0) + 1.0,
@@ -1655,8 +1655,8 @@ class NodeSettingsRangeBannerTest {
         first.setName("Unsaved Draft")
         assertEquals("Unsaved Draft", first.state.value.identity.name)
 
-        family.adoptSession(h.session.copy(isConnected = false))
-        family.adoptSession(h.session.copy(isConnected = true))
+        family.adoptTarget(h.session.copy(isConnected = false))
+        family.adoptTarget(h.session.copy(isConnected = true))
 
         val replaced = family.repeaterSettings()
         assertNotSame(first, replaced)
@@ -1684,7 +1684,7 @@ class NodeSettingsRangeBannerTest {
 
         assertTrue(vm.state.value.sessionEnded)
         assertEquals(ApplyBanner.RebootSent, vm.state.value.applyBanner)
-        assertNull(h.admin.getConnectedSession(h.session.publicKeyPrefix))
+        assertNull(h.admin.getConnectedSession(h.session.radioID, h.session.publicKeyPrefix))
 
         val trafficAfterReboot = h.nodeSession.radioTraffic()
         vm.applyIdentity()
@@ -1851,7 +1851,7 @@ private suspend fun connectedHarness(
     return Harness(remote, session)
 }
 
-private class Harness(val remote: RemoteAdminTestHarness, val session: RemoteNodeSessionDto) {
+private class Harness(val remote: RemoteAdminTestHarness, val session: RemoteAdminTargetDto) {
     val nodeSession: TestMeshLink get() = remote.link
     val admin: RepeaterAdminService get() = remote.repeater
 

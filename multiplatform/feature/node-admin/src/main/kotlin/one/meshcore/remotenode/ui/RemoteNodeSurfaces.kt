@@ -38,7 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.ui.BatteryCurveSection
 import one.meshcore.chat.pathdetail.loadContacts
 import one.meshcore.chat.pathdetail.loadDiscoveredNodes
@@ -49,7 +49,9 @@ import one.meshcore.core.resources.R
 import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.ShellOverlayRoute
+import one.meshcore.remotenode.HistoryTimeRange
 import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeStatusSnapshotHistory
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.isAdmin
 import one.meshcore.ui.AcknowledgedAlertDialog
@@ -63,9 +65,10 @@ import one.meshcore.ui.preferenceHubScroll
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
+@OptIn(ExperimentalTime::class)
 @Composable
 fun NodeManagementSurface(
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     routePathContact: ContactDto,
     modifier: Modifier = Modifier,
     repeaterAdminService: (() -> RepeaterAdminService?)? = null,
@@ -88,28 +91,28 @@ fun NodeManagementSurface(
     val connectionState by surfaceViewModel.connectionState.collectAsStateWithLifecycle()
     val isRadioReady = connectionState.isReady
     val scope = rememberCoroutineScope()
-    val sessionId = session.id
-    val publicKeyHash = session.publicKey.contentHashCode()
+    val targetId = target.id
+    val publicKeyHash = target.publicKey.contentHashCode()
     val currentRepeaterAdminService by rememberUpdatedState(resolvedRepeaterAdminService)
     val currentNodeSnapshotService by rememberUpdatedState(resolvedNodeSnapshotService)
     val currentSurface by rememberUpdatedState(surfaceViewModel)
     val currentIsRadioConnected by rememberUpdatedState(resolvedIsRadioConnected)
     val currentAdminService = resolvedRepeaterAdminService()
     val currentSnapshotService = resolvedNodeSnapshotService()
-    val family = resolvedWorkspaces?.family(session)
+    val family = resolvedWorkspaces?.family(target)
     LaunchedEffect(resolvedWorkspaces, currentAdminService) { resolvedWorkspaces?.reattach() }
-    var tab by remember(sessionId, session.radioID) {
-        mutableStateOf(surfaceViewModel.selectedTab(session))
+    var tab by remember(targetId, target.radioID) {
+        mutableStateOf(surfaceViewModel.selectedTab(target))
     }
     val settingsViewModel = rememberNodeSettingsViewModel(
         visible = tab == AdminManagementTab.SETTINGS,
-        session = session,
+        target = target,
         admin = currentAdminService,
         family = family,
     ) {
         NodeSettingsViewModel(
             scope = scope,
-            sessionId = sessionId,
+            sessionId = targetId,
             dependencies = NodeSettingsViewModel.Dependencies(
                 repeaterAdminService = { currentRepeaterAdminService() },
             ),
@@ -119,7 +122,7 @@ fun NodeManagementSurface(
     val routeExpanded = settingsState?.routePathExpanded == true
     val liveRouteContact = rememberLiveRoutePathContact(
         seed = routePathContact,
-        session = session,
+        target = target,
         contactService = contactService,
         invalidations = resolvedContactListInvalidations,
         enabled = routeExpanded,
@@ -129,12 +132,12 @@ fun NodeManagementSurface(
     val currentContactStore = contactStore()
     val currentDiscoveredNodeStore = discoveredNodeStore()
     val currentRadioId = radioId()
-    var routeContacts by remember(sessionId, session.radioID, currentContactStore, currentRadioId) {
+    var routeContacts by remember(targetId, target.radioID, currentContactStore, currentRadioId) {
         mutableStateOf<List<ContactDto>>(emptyList())
     }
     var routeDiscovered by remember(
-        sessionId,
-        session.radioID,
+        targetId,
+        target.radioID,
         currentDiscoveredNodeStore,
         currentRadioId,
     ) {
@@ -142,8 +145,8 @@ fun NodeManagementSurface(
     }
     LaunchedEffect(
         routeExpanded,
-        sessionId,
-        session.radioID,
+        targetId,
+        target.radioID,
         currentContactService,
         currentContactStore,
         currentDiscoveredNodeStore,
@@ -162,12 +165,12 @@ fun NodeManagementSurface(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        if (session.isAdmin) {
+        if (target.isAdmin) {
             AdminManagementTabRow(
                 selected = tab,
                 onSelect = { selected ->
                     tab = selected
-                    surfaceViewModel.selectTab(session, selected)
+                    surfaceViewModel.selectTab(target, selected)
                 },
             )
         }
@@ -194,15 +197,15 @@ fun NodeManagementSurface(
             AdminManagementTab.CLI -> {
                 val cliMessages = rememberNodeCliMessages()
                 val currentCliMessages by rememberUpdatedState(cliMessages)
-                val cliViewModel = family?.cli(cliMessages) ?: remember(sessionId, session.radioID, session.name) {
+                val cliViewModel = family?.cli(cliMessages) ?: remember(targetId, target.radioID, target.name) {
                     NodeCliViewModel(
                         scope = scope,
-                        sessionName = session.name,
+                        sessionName = target.name,
                         messages = { currentCliMessages },
                         dependencies = NodeCliViewModel.Dependencies(
                             repeaterAdminService = { currentRepeaterAdminService() },
-                            sessionId = { sessionId },
-                            remoteTarget = session.role.toCliRemoteTarget(),
+                            sessionId = { targetId },
+                            remoteTarget = target.role.toCliRemoteTarget(),
                         ),
                     )
                 }
@@ -213,10 +216,10 @@ fun NodeManagementSurface(
                 NodeCliScreen(viewModel = cliViewModel)
             }
             AdminManagementTab.TELEMETRY -> {
-                val statusViewModel = family?.repeaterStatus() ?: remember(sessionId, session.radioID, publicKeyHash) {
+                val statusViewModel = family?.repeaterStatus() ?: remember(targetId, target.radioID, publicKeyHash) {
                     NodeStatusViewModel(
                         scope = scope,
-                        session = session,
+                        target = target,
                         dependencies = NodeStatusViewModel.Dependencies(
                             repeaterAdminService = { currentRepeaterAdminService() },
                             nodeSnapshotService = { currentNodeSnapshotService() },
@@ -230,18 +233,25 @@ fun NodeManagementSurface(
                     onDispose { if (resolvedWorkspaces == null) statusViewModel.close() }
                 }
                 val statusState by statusViewModel.state.collectAsStateWithLifecycle()
-                var liveSnapshots by remember(
-                    sessionId,
-                    session.radioID,
+                var historyRange by remember(targetId, target.radioID, publicKeyHash) {
+                    mutableStateOf(HistoryTimeRange.DEFAULT)
+                }
+                var loadedHistoryRange by remember(targetId, target.radioID, publicKeyHash) {
+                    mutableStateOf(HistoryTimeRange.DEFAULT)
+                }
+                var liveHistory by remember(
+                    targetId,
+                    target.radioID,
                     publicKeyHash,
                     currentSnapshotService,
                 ) {
-                    mutableStateOf<List<one.meshcore.backup.NodeStatusSnapshotDto>>(emptyList())
+                    mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
                 }
                 LaunchedEffect(
-                    sessionId,
+                    targetId,
                     publicKeyHash,
                     currentSnapshotService,
+                    loadedHistoryRange,
                     statusState.statusExpanded,
                     statusState.telemetryExpanded,
                     statusState.neighborsExpanded,
@@ -252,14 +262,24 @@ fun NodeManagementSurface(
                     if (!statusState.needsHistory) {
                         return@LaunchedEffect
                     }
-                    liveSnapshots = currentSnapshotService?.fetchSnapshots(session.publicKey).orEmpty()
+                    val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
+                    liveHistory = currentSnapshotService?.fetchSnapshotHistory(target.publicKey, since = since)
+                        ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
                 }
                 NodeStatusScreen(
                     viewModel = statusViewModel,
-                    session = session,
-                    telemetrySnapshots = liveSnapshots,
+                    target = target,
+                    telemetrySnapshots = liveHistory.snapshots,
                     routePathContact = routePathContact,
                     surfaceViewModel = surfaceViewModel,
+                    hasAnyHistory = liveHistory.hasAnyHistory,
+                    selectedHistoryRange = historyRange,
+                    onHistoryRangeChange = { next ->
+                        historyRange = next
+                        if (next.ordinal > loadedHistoryRange.ordinal) {
+                            loadedHistoryRange = next
+                        }
+                    },
                 )
             }
         }
@@ -269,26 +289,29 @@ fun NodeManagementSurface(
 @Composable
 private fun rememberNodeSettingsViewModel(
     visible: Boolean,
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     admin: RepeaterAdminService?,
     family: RemoteAdminFamily?,
     create: () -> NodeSettingsViewModel,
 ): NodeSettingsViewModel? {
     if (!visible) return null
-    return family?.repeaterSettings() ?: remember(session.id, session.radioID, admin, calculation = create)
+    return family?.repeaterSettings() ?: remember(target.id, target.radioID, admin, calculation = create)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalTime::class)
 @Composable
 fun NodeStatusScreen(
     viewModel: NodeStatusViewModel,
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     telemetrySnapshots: List<NodeStatusSnapshotDto> = emptyList(),
     nowEpochSeconds: Double = 0.0,
     modifier: Modifier = Modifier,
     routePathContact: ContactDto? = null,
     surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel(),
     contactId: String? = null,
+    hasAnyHistory: Boolean = telemetrySnapshots.isNotEmpty(),
+    selectedHistoryRange: HistoryTimeRange? = null,
+    onHistoryRangeChange: ((HistoryTimeRange) -> Unit)? = null,
 ) {
     val contactService = surfaceViewModel.contactService
     val contactStore = surfaceViewModel.contactStore
@@ -304,7 +327,7 @@ fun NodeStatusScreen(
     val mapDisplayPreferences = surfaceViewModel.mapDisplayPreferences
     val state by viewModel.state.collectAsStateWithLifecycle()
     val liveRouteContact = routePathContact?.let {
-        rememberLiveRoutePathContact(it, session, contactService, enabled = state.routePathExpanded)
+        rememberLiveRoutePathContact(it, target, contactService, enabled = state.routePathExpanded)
     }
     val mapChrome = rememberMapDisplayChrome(mapDisplayPreferences, preferences)
     DisposableEffect(viewModel) {
@@ -367,7 +390,7 @@ fun NodeStatusScreen(
     Box(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.preferenceHubScroll()) {
             NodeStatusHeader(
-                session = session,
+                target = target,
                 modifier = Modifier.padding(horizontal = PreferenceHubHorizontalPadding),
             )
             StatusCountersSection(
@@ -388,7 +411,7 @@ fun NodeStatusScreen(
             LiveTelemetrySection(
                 viewModel = viewModel,
                 state = state,
-                sessionName = session.name,
+                sessionName = target.name,
                 mapColorSchemePreference = mapColorSchemePreference,
                 isOffline = isOffline,
                 locationService = locationService,
@@ -408,7 +431,7 @@ fun NodeStatusScreen(
             NeighborsSection(
                 viewModel = viewModel,
                 state = state,
-                session = session,
+                target = target,
                 contacts = nameContacts,
                 discovered = nameDiscovered,
                 userLocation = userLocation(),
@@ -468,7 +491,7 @@ fun NodeStatusScreen(
 
         if (showNeighborsMap) {
             NeighborsMapSheet(
-                session = session,
+                target = target,
                 neighbors = state.neighbors,
                 contacts = mapContacts,
                 discovered = nameDiscovered,
@@ -490,6 +513,8 @@ fun NodeStatusScreen(
                 snapshots = historySnapshots,
                 nowEpochSeconds = resolvedNow,
                 onDismiss = { chartNeighbor = null },
+                selectedRange = selectedHistoryRange,
+                onRangeChange = onHistoryRangeChange,
             )
         }
 
@@ -510,6 +535,9 @@ fun NodeStatusScreen(
             locationService = locationService,
             userLocation = userLocation(),
             mapChrome = mapChrome,
+            hasAnyHistory = hasAnyHistory,
+            selectedRange = selectedHistoryRange,
+            onRangeChange = onHistoryRangeChange,
         )
     }
 }

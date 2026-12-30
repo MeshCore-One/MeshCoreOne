@@ -71,7 +71,7 @@ import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.stores.RustConversationListStore
 import one.meshcore.rust.stores.RustDebugLogStore
 import one.meshcore.rust.stores.RustDiscoveredNodeStore
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.rust.stores.RustRxLogStore
 import one.meshcore.rust.stores.RustUnreadCountsStore
 import one.meshcore.settings.ActiveDeviceSettings
@@ -465,7 +465,7 @@ class RadioCoordinatorsTest {
             }
             assertNotNull(sessionId)
             assertTrue(link.sentFrames.any { it.firstOrNull()?.toInt()?.and(0xFF) == 0x1A })
-            val storedSession = services.remoteNodeService.store.fetchSessionById(sessionId)
+            val storedSession = services.remoteNodeService.store.fetchTargetById(sessionId)
             assertNotNull(storedSession)
             assertTrue(storedSession.isConnected)
 
@@ -486,6 +486,14 @@ class RadioCoordinatorsTest {
         val passwords = object : one.meshcore.remotenode.NodePasswordStore by backingPasswords {
             override suspend fun deletePassword(publicKey: ByteArray) {
                 backingPasswords.deletePassword(publicKey)
+                passwordDeleted.complete(Unit)
+            }
+
+            override suspend fun deletePassword(
+                scope: one.meshcore.remotenode.NodePasswordScope,
+                publicKey: ByteArray,
+            ) {
+                backingPasswords.deletePassword(scope, publicKey)
                 passwordDeleted.complete(Unit)
             }
         }
@@ -570,7 +578,14 @@ class RadioCoordinatorsTest {
             withTimeout(5_000L) {
                 passwordDeleted.await()
             }
-            assertEquals(null, passwords.retrievePassword(repeaterKey))
+            assertEquals(
+                null,
+                passwords.retrievePassword(one.meshcore.remotenode.NodePasswordScope.REMOTE_ADMIN, repeaterKey),
+            )
+            assertEquals(
+                "keep-secret",
+                passwords.retrievePassword(one.meshcore.remotenode.NodePasswordScope.ROOM_MEMBER, repeaterKey),
+            )
 
             h.manager.disconnect()
         } finally {
@@ -607,7 +622,7 @@ class RadioCoordinatorsTest {
         val deviceStore = testRuntime.deviceStore
         val contactStore = testRuntime.contactStore
         val conversationListStore = RustConversationListStore(rustProvider)
-        val roomReadStore = RustRoomReadStore(rustProvider)
+        val roomMembershipStore = RustRoomMembershipStore(rustProvider)
         val activeSession = MutableActiveSessionProvider()
         val activeDeviceSettings = ActiveDeviceSettings(
             scope = scope,
@@ -645,7 +660,7 @@ class RadioCoordinatorsTest {
             navigation = navigation,
             deviceStore = deviceStore,
             contactStore = contactStore,
-            roomReadStore = roomReadStore,
+            roomMembershipStore = roomMembershipStore,
             activePartition = lazyOf(activePartition),
             unreadCountsStore = RustUnreadCountsStore(rustProvider),
             channels = channels,
@@ -715,7 +730,7 @@ class RadioCoordinatorsTest {
             deviceStore = deviceStore,
             contactStore = contactStore,
             conversationListStore = conversationListStore,
-            roomReadStore = roomReadStore,
+            roomMembershipStore = roomMembershipStore,
             preferences = prefs,
             locationPreferences = DeviceLocationPreferences(prefs),
             recentHopsStore = RecentHopsStore(prefs),

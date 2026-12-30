@@ -79,9 +79,12 @@ data class BackupImportResult(
     val channelsMerged: Int = 0,
     val channelsSkipped: Int = 0,
     val channelsDropped: Int = 0,
-    val sessionsInserted: Int = 0,
-    val sessionsMerged: Int = 0,
-    val sessionsSkipped: Int = 0,
+    val roomMembershipsInserted: Int = 0,
+    val roomMembershipsMerged: Int = 0,
+    val roomMembershipsSkipped: Int = 0,
+    val remoteAdminTargetsInserted: Int = 0,
+    val remoteAdminTargetsMerged: Int = 0,
+    val remoteAdminTargetsSkipped: Int = 0,
     val messagesInserted: Int = 0,
     val messagesMerged: Int = 0,
     val messagesSkipped: Int = 0,
@@ -108,20 +111,22 @@ data class BackupImportResult(
     val restoredDevices: List<ImportedBackupDevice> = emptyList(),
 ) {
     val totalInserted: Int
-        get() = devicesInserted + contactsInserted + channelsInserted + sessionsInserted +
+        get() = devicesInserted + contactsInserted + channelsInserted +
+            roomMembershipsInserted + remoteAdminTargetsInserted +
             messagesInserted + reactionsInserted + messageRepeatsInserted + roomMessagesInserted +
             savedTracePathsInserted + blockedChannelSendersInserted + nodeStatusSnapshotsInserted +
             discoveredNodesInserted
 
     val totalMerged: Int
-        get() = devicesMerged + contactsMerged + channelsMerged + sessionsMerged + messagesMerged +
+        get() = devicesMerged + contactsMerged + channelsMerged +
+            roomMembershipsMerged + remoteAdminTargetsMerged + messagesMerged +
             savedTracePathsMerged
 
     val totalSkipped: Int
         get() = messagesSkipped + contactsSkipped + channelsSkipped + devicesSkipped +
             roomMessagesSkipped + reactionsSkipped + messageRepeatsSkipped +
-            savedTracePathsSkipped + sessionsSkipped + blockedChannelSendersSkipped +
-            nodeStatusSnapshotsSkipped + discoveredNodesSkipped
+            savedTracePathsSkipped + roomMembershipsSkipped + remoteAdminTargetsSkipped +
+            blockedChannelSendersSkipped + nodeStatusSnapshotsSkipped + discoveredNodesSkipped
 
     val totalDropped: Int
         get() = channelsDropped + messagesDropped + reactionsDropped + discoveredNodesDropped

@@ -259,7 +259,7 @@ class MainActivity : AppCompatActivity() {
                 activeRadioId = activeRadioId,
                 fetchChannels = appGraph.conversationListStore::fetchChannels,
                 fetchContacts = appGraph.contactStore::fetchContacts,
-                fetchRoomSessions = appGraph.conversationListStore::fetchRooms,
+                fetchRoomSessions = appGraph.conversationListStore::fetchRoomMemberships,
                 isDeviceConnected = isDeviceConnected,
                 onWarning = { warning -> appGraph.appLoggers.connectionLogger.warning(warning) },
             )

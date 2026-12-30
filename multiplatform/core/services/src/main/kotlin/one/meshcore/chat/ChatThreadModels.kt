@@ -7,7 +7,7 @@ import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.MessageRepeatDto
 import one.meshcore.backup.OutgoingReactionRow
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.linkpreview.LinkPreviewController
 import one.meshcore.chat.linkpreview.LinkPreviewUrlExtractor
 import one.meshcore.chat.linkpreview.detectUrl
@@ -158,7 +158,7 @@ sealed interface Conversation {
         get() = when (this) {
             is Direct -> contact.unreadCount > 0 || contact.unreadMentionCount > 0 || contact.hasUnreadReminder
             is Channel -> channel.unreadCount > 0 || channel.unreadMentionCount > 0 || channel.hasUnreadReminder
-            is Room -> session.unreadCount > 0 || session.hasUnreadReminder
+            is Room -> room.unreadCount > 0 || room.hasUnreadReminder
         }
 
     val requiresDeleteConfirmation: Boolean
@@ -185,13 +185,13 @@ sealed interface Conversation {
         override val isPinned: Boolean get() = channel.isPinned
     }
 
-    data class Room(val session: RemoteNodeSessionDto) : Conversation {
-        override val id: Uuid get() = session.id
-        override val displayName: String get() = session.name
-        override val lastMessageDate: Double? get() = session.lastMessageDate
-        override val unreadCount: Int get() = session.unreadCount
-        override val notificationLevel: NotificationLevel get() = session.notificationLevel
-        override val isPinned: Boolean get() = session.isPinned
+    data class Room(val room: RoomMembershipDto) : Conversation {
+        override val id: Uuid get() = room.id
+        override val displayName: String get() = room.name
+        override val lastMessageDate: Double? get() = room.lastMessageDate
+        override val unreadCount: Int get() = room.unreadCount
+        override val notificationLevel: NotificationLevel get() = room.notificationLevel
+        override val isPinned: Boolean get() = room.isPinned
     }
 }
 

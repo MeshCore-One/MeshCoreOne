@@ -1,10 +1,14 @@
 use crate::backup::dto::{
     BackupManifest, BluetoothAddress, BroadcastDeliveryStatus, ChannelDto, ChannelKind, DeviceDto,
-    DmDeliveryStatus, LppSensorType, MessageDto, MessagePayloadKind, MessageStatus,
+    DmDeliveryStatus, FloodScope, LppSensorType, MessageDto, MessagePayloadKind, MessageStatus,
     NOTIFICATION_LEVEL_ALL, NeighborSnapshotEntryDto, NodeStatusSnapshotDto, PairingState,
     RadioEndpoint, ReactionDto, ReactionStatus, RemoteAdminTargetDto, RoomMembershipDto,
-    RoomMessageDto, RoomMessageStatus, RoomPostAuthor, SnapshotSampleKind,
-    TelemetrySnapshotEntryDto, WifiEndpoint, deserialize_message_dto_with_scope,
+    RoomMessageDto, RoomMessageStatus, RoomPostAuthor, SavedTracePathDto, SnapshotSampleKind,
+    TelemetrySnapshotEntryDto, TraceHashWidth, TracePathRunDto, WifiEndpoint,
+    deserialize_message_dto_with_scope,
+};
+use crate::backup::preferences::{
+    BackupUserDefaultsDto, PresetLocation, TranslationTargetPreference,
 };
 use crate::backup::serde_codecs::{base64_bytes, finite_ts, opt_finite_ts, opt_uuid_str, uuid_str};
 use crate::codec::uuid_v4::UuidBytes;
@@ -154,7 +158,9 @@ impl WireDeviceV1V2 {
             client_repeat: self.client_repeat,
             coding_rate: self.coding_rate,
             custom_ocv_array_string: self.custom_ocv_array_string,
-            default_flood_scope_name: self.default_flood_scope_name,
+            default_flood_scope_name: FloodScope::normalize_default_scope_name(
+                self.default_flood_scope_name.as_deref(),
+            ),
             endpoints: self
                 .connection_methods
                 .into_iter()
@@ -488,19 +494,15 @@ impl WireChannelV1V2 {
         if notification_level > NOTIFICATION_LEVEL_ALL {
             return Err(E::custom("invalid NotificationLevel value"));
         }
-        let flood_scope_mode_raw_value = self.flood_scope_mode_raw_value.unwrap_or_else(|| {
-            if self.region_scope.is_some() {
-                "specific"
-            } else {
-                "inherit"
-            }
-            .to_owned()
-        });
+        let flood_scope = FloodScope::from_legacy(
+            self.flood_scope_mode_raw_value.as_deref(),
+            self.region_scope.as_deref(),
+        );
         let kind = self
             .kind
             .unwrap_or_else(|| ChannelKind::classify(&self.name, &self.secret));
         let dto = ChannelDto {
-            flood_scope_mode_raw_value,
+            flood_scope,
             has_unread_reminder: false,
             id: self.id,
             is_enabled: self.is_enabled,
@@ -513,7 +515,6 @@ impl WireChannelV1V2 {
             name: self.name,
             notification_level,
             radio_id: self.radio_id,
-            region_scope: self.region_scope,
             secret: self.secret,
             slot_index: None,
             unread_count: self.unread_count,
@@ -533,7 +534,16 @@ pub(crate) struct StagedChannelWire {
 impl<'de> Deserialize<'de> for StagedChannelWire {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(d)?;
-        let saw_v1_v2 = map.contains_key("index") || map.contains_key("isFavorite");
+        let saw_v1_v2 = map.contains_key("index")
+            || map.contains_key("isFavorite")
+            || map.contains_key("floodScopeModeRawValue")
+            || map.contains_key("regionScope");
+        let saw_v3 = map.contains_key("floodScope");
+        if saw_v1_v2 && saw_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 fields in backup channel",
+            ));
+        }
         if saw_v1_v2 {
             let wire: WireChannelV1V2 =
                 serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
@@ -1236,6 +1246,135 @@ impl<'de> Deserialize<'de> for StagedNodeStatusSnapshotWire {
                 rows: legacy.into_modality_snapshots(),
                 saw_v1_v2: true,
                 saw_v3: false,
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSavedTracePathV1V2 {
+    #[serde(with = "finite_ts")]
+    pub created_date: f64,
+    pub hash_size: i64,
+    #[serde(with = "uuid_str")]
+    pub id: UuidBytes,
+    pub name: String,
+    #[serde(with = "base64_bytes")]
+    pub path_bytes: Vec<u8>,
+    #[serde(rename = "radioID", with = "uuid_str")]
+    pub radio_id: UuidBytes,
+    pub runs: Vec<TracePathRunDto>,
+}
+
+impl WireSavedTracePathV1V2 {
+    pub fn into_domain<E: serde::de::Error>(self) -> Result<SavedTracePathDto, E> {
+        let hash_width = TraceHashWidth::from_i64(self.hash_size)
+            .ok_or_else(|| E::custom("invalid trace hashSize"))?;
+        Ok(SavedTracePathDto {
+            created_date: self.created_date,
+            hash_width,
+            id: self.id,
+            is_auto_return: false,
+            name: self.name,
+            path_bytes: self.path_bytes,
+            radio_id: self.radio_id,
+            runs: self.runs,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StagedSavedTracePathWire {
+    pub(crate) dto: SavedTracePathDto,
+    pub(crate) saw_v1_v2: bool,
+    pub(crate) saw_v3: bool,
+}
+
+impl<'de> Deserialize<'de> for StagedSavedTracePathWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(d)?;
+        let saw_v1_v2 = map.contains_key("hashSize");
+        let saw_v3 = map.contains_key("hashWidth") || map.contains_key("isAutoReturn");
+        if saw_v1_v2 && saw_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 fields in backup savedTracePath",
+            ));
+        }
+        if saw_v1_v2 {
+            let legacy: WireSavedTracePathV1V2 =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self {
+                dto: legacy.into_domain::<D::Error>()?,
+                saw_v1_v2: true,
+                saw_v3: false,
+            })
+        } else {
+            let dto: SavedTracePathDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self {
+                dto,
+                saw_v1_v2: false,
+                saw_v3: true,
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StagedUserDefaultsWire {
+    pub(crate) dto: BackupUserDefaultsDto,
+    pub(crate) saw_v1_v2: bool,
+    pub(crate) saw_v3: bool,
+}
+
+impl<'de> Deserialize<'de> for StagedUserDefaultsWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(d)?;
+        let saw_v1_v2 = map.contains_key("regionSelection")
+            || map.contains_key("translationTargetLanguage")
+            || map.contains_key("useDefaultTranslationApp");
+        let saw_v3 =
+            map.contains_key("presetLocation") || map.contains_key("translationTargetPreference");
+        if saw_v1_v2 && saw_v3 {
+            return Err(D::Error::custom(
+                "mixed v1/v2 and v3 fields in backup userDefaults",
+            ));
+        }
+        if saw_v1_v2 {
+            let preset_location = match map.remove("regionSelection") {
+                Some(Value::Null) | None => None,
+                Some(v) => {
+                    Some(serde_json::from_value::<PresetLocation>(v).map_err(D::Error::custom)?)
+                }
+            };
+            let legacy_lang = match map.remove("translationTargetLanguage") {
+                Some(Value::Null) | None => None,
+                Some(v) => Some(serde_json::from_value::<String>(v).map_err(D::Error::custom)?),
+            };
+            let legacy_use_default = match map.remove("useDefaultTranslationApp") {
+                Some(Value::Null) | None => None,
+                Some(v) => Some(serde_json::from_value::<bool>(v).map_err(D::Error::custom)?),
+            };
+            let mut dto: BackupUserDefaultsDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            dto.preset_location = preset_location;
+            dto.translation_target_preference = TranslationTargetPreference::from_legacy(
+                legacy_lang.as_deref(),
+                legacy_use_default,
+            );
+            Ok(Self {
+                dto,
+                saw_v1_v2: true,
+                saw_v3: false,
+            })
+        } else {
+            let dto: BackupUserDefaultsDto =
+                serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+            Ok(Self {
+                dto,
+                saw_v1_v2: false,
+                saw_v3,
             })
         }
     }

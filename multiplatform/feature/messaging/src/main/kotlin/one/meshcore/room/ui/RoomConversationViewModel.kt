@@ -31,7 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import one.meshcore.app.AppSessionCoordinator
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.chat.ChatConstants
 import one.meshcore.chat.ChatScrollRequest
@@ -60,9 +60,9 @@ import one.meshcore.notification.setActiveRoom
 import one.meshcore.remotenode.RemoteNodeEvent
 import one.meshcore.remotenode.canPost
 import one.meshcore.remotenode.ui.resolveRemoteNodeErrorText
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.room.RoomNotificationSink
 import one.meshcore.room.RoomOfflineHistoryStore
-import one.meshcore.room.RoomReadStore
 import one.meshcore.room.RoomServerEvent
 import one.meshcore.room.RoomServerService
 import one.meshcore.room.fetchLatestMessages
@@ -84,7 +84,7 @@ import one.meshcore.ui.localizedForAppLocale
 
 class RoomConversationViewModel(
     scope: CoroutineScope? = null,
-    internal val session: RemoteNodeSessionDto,
+    internal val session: RoomMembershipDto,
     val dependencies: Dependencies,
     autoStartPresence: Boolean = true,
 ) : ViewModel(),
@@ -92,12 +92,12 @@ class RoomConversationViewModel(
     @Suppress("LongParameterList")
     @AssistedInject
     constructor(
-        @Assisted session: RemoteNodeSessionDto,
+        @Assisted session: RoomMembershipDto,
         @Assisted trackActiveNotifications: Boolean,
         appContext: Context,
         activeSession: ActiveSessionProvider,
         appState: AppSessionCoordinator,
-        roomReadStore: RoomReadStore,
+        roomMembershipStore: RoomMembershipStore,
         notificationCoordinator: NotificationCoordinator,
         activeConversation: ActiveConversationState,
         radioActionsPort: RadioActionsPort,
@@ -108,7 +108,7 @@ class RoomConversationViewModel(
         session = session,
         dependencies = Dependencies(
             roomServerService = { activeSession.services?.roomServerService },
-            offlineHistoryStore = { roomReadStore },
+            offlineHistoryStore = { roomMembershipStore },
             notifications = if (trackActiveNotifications) {
                 object : RoomNotificationSink {
                     override suspend fun setActiveRoom(sessionID: Uuid) =
@@ -141,7 +141,7 @@ class RoomConversationViewModel(
             },
             isRadioReady = { appState.connectionState.value.isReady },
             searchRoomMessages = { targetRadioId, targetSessionId, query, limit ->
-                roomReadStore.searchRoomMessages(targetRadioId, targetSessionId, query, limit)
+                roomMembershipStore.searchRoomMessages(targetRadioId, targetSessionId, query, limit)
             },
             searchErrorMessage = { appContext.localizedForAppLocale().getString(R.string.chats_search_error) },
             searchMessageUnavailableMessage = {
@@ -154,7 +154,7 @@ class RoomConversationViewModel(
     internal val stateUpdates = MutableStateFlow(RoomConversationState.fromSession(session))
     val state: StateFlow<RoomConversationState> = stateUpdates.asStateFlow()
 
-    var currentSession: RemoteNodeSessionDto = session
+    var currentSession: RoomMembershipDto = session
         internal set
 
     internal var reloadJob: Job? = null
@@ -163,7 +163,7 @@ class RoomConversationViewModel(
     internal var sessionRevision = 0L
     internal var loadGeneration = 0L
     internal val loadBusyFlow = MutableStateFlow(false)
-    internal val fetchSessionAction: (suspend (Uuid) -> RemoteNodeSessionDto?) =
+    internal val fetchSessionAction: (suspend (Uuid) -> RoomMembershipDto?) =
         dependencies.fetchSession ?: { id -> dependencies.roomServerService()?.fetchSession(id) }
 
     internal var isAtBottom = true
@@ -303,7 +303,7 @@ class RoomConversationViewModel(
     private fun hasInlineMediaPrefix(text: String): Boolean =
         MCOImageCodec.hasMCOImagePrefix(text) || text.contains(MeshSeqCodec.TEXT_PREFIX)
 
-    suspend fun loadMessages(targetSession: RemoteNodeSessionDto = currentSession) {
+    suspend fun loadMessages(targetSession: RoomMembershipDto = currentSession) {
         val sameSession = currentSession.hasSameRoomIdentity(targetSession)
         val keepAdoptedSnapshot = sessionRevision != 0L && sameSession
         if (!keepAdoptedSnapshot) {
@@ -337,7 +337,11 @@ class RoomConversationViewModel(
                     }
                 },
             ) {
-                val fetched = service?.fetchLatestMessages(targetSession.id, windowLimit + 1)
+                val fetched = service?.fetchLatestMessages(
+                    targetSession.radioID,
+                    targetSession.id,
+                    windowLimit + 1,
+                )
                     ?: offlineStore!!.fetchLatestRoomMessages(
                         targetSession.radioID,
                         targetSession.id,
@@ -389,10 +393,15 @@ class RoomConversationViewModel(
                     stateUpdates.update { it.copy(errorMessage = message) }
                 },
             ) {
-                val fetched = service?.fetchMessagesOlderThan(currentSession.id, oldest, pageSize + 1)
+                val fetched = service?.fetchMessagesOlderThan(
+                    currentSession.radioID,
+                    currentSession.id,
+                    oldest,
+                    pageSize + 1,
+                )
                     ?: offlineStore!!.fetchRoomMessagesOlderThan(
                         radioID = currentSession.radioID,
-                        sessionID = currentSession.id,
+                        roomMembershipID = currentSession.id,
                         before = oldest,
                         limit = pageSize + 1,
                     )
@@ -497,7 +506,7 @@ class RoomConversationViewModel(
         }
     }
 
-    fun adoptSessionSnapshot(snapshot: RemoteNodeSessionDto) {
+    fun adoptSessionSnapshot(snapshot: RoomMembershipDto) {
         if (isClosed || !currentSession.hasSameRoomIdentity(snapshot)) return
         sessionRevision += 1
         currentSession = snapshot
@@ -645,7 +654,7 @@ class RoomConversationViewModel(
     @ContributesIntoMap(AppScope::class)
     fun interface Factory : ManualViewModelAssistedFactory {
         fun create(
-            @Assisted session: RemoteNodeSessionDto,
+            @Assisted session: RoomMembershipDto,
             @Assisted trackActiveNotifications: Boolean,
         ): RoomConversationViewModel
     }
@@ -653,7 +662,7 @@ class RoomConversationViewModel(
     data class Dependencies(
         val roomServerService: () -> RoomServerService?,
         val offlineHistoryStore: () -> RoomOfflineHistoryStore? = { null },
-        val fetchSession: (suspend (Uuid) -> RemoteNodeSessionDto?)? = null,
+        val fetchSession: (suspend (Uuid) -> RoomMembershipDto?)? = null,
         val notifications: RoomNotificationSink = RoomNotificationSink.NONE,
         // Emits when the per-connection service graph is rebuilt on reconnect; SharedFlow never completes,
         // so without this tick an open room hangs collecting the dead container's events.
@@ -691,7 +700,7 @@ class RoomConversationViewModel(
             if (earlier.isFromSelf || later.isFromSelf) return false
             val gap = kotlin.math.abs(later.timestamp - earlier.timestamp)
             if (gap > MESSAGE_GROUPING_GAP_SECONDS) return false
-            return earlier.authorKeyPrefix.contentEquals(later.authorKeyPrefix)
+            return earlier.author == later.author
         }
 
         fun incomingBookends(messages: List<RoomMessageDto>): RoomIncomingBookends {
@@ -734,7 +743,7 @@ data class RoomMessagePrebaked(
 
 data class RoomIncomingBookends(val nameIDs: Set<Uuid>, val avatarIDs: Set<Uuid>)
 
-fun RemoteNodeSessionDto.hasSameRoomIdentity(other: RemoteNodeSessionDto): Boolean =
+fun RoomMembershipDto.hasSameRoomIdentity(other: RoomMembershipDto): Boolean =
     id == other.id && radioID == other.radioID && publicKey.contentEquals(other.publicKey)
 
 internal const val ROOM_CONVERSATION_LOG = "RoomConversation"
@@ -758,9 +767,9 @@ private suspend fun runRoomConversation(onFailure: (Throwable) -> Unit, command:
 }
 
 private suspend fun readRoomSessionForRefresh(
-    read: suspend () -> RemoteNodeSessionDto?,
+    read: suspend () -> RoomMembershipDto?,
     logWarning: (String) -> Unit,
-): RemoteNodeSessionDto? = suspendRunCatchingException {
+): RoomMembershipDto? = suspendRunCatchingException {
     read()
 }.getOrElse { error ->
     logWarning("$ROOM_SESSION_REFRESH_FAILED: ${error.message ?: error}")
@@ -803,7 +812,7 @@ data class RoomConversationState(
             suppressCharacterCount = suppressCharacterCount,
         )
     companion object {
-        fun fromSession(session: RemoteNodeSessionDto): RoomConversationState = RoomConversationState(
+        fun fromSession(session: RoomMembershipDto): RoomConversationState = RoomConversationState(
             sessionName = session.name,
             isConnected = session.isConnected,
             canPost = session.canPost,

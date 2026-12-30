@@ -14,7 +14,7 @@ import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NeighborSnapshotEntry
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.OCVPreset
 import one.meshcore.battery.OcvCurveError
@@ -31,6 +31,7 @@ import one.meshcore.remotenode.LPPValue
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.RemoteNodeError
+import one.meshcore.remotenode.SnapshotSampleKind
 import one.meshcore.remotenode.testNeighbour
 import one.meshcore.remotenode.testNeighboursResponse
 import one.meshcore.remotenode.testPublicKey
@@ -66,7 +67,7 @@ private suspend fun TestScope.withStatusHarness(
     publicKey: ByteArray = testPublicKey(),
     nodeStatusSnapshots: List<NodeStatusSnapshotDto> = emptyList(),
     linkConfigurator: TestMeshLink.() -> Unit = {},
-    block: suspend (RemoteAdminTestHarness, RemoteNodeSessionDto) -> Unit,
+    block: suspend (RemoteAdminTestHarness, RemoteAdminTargetDto) -> Unit,
 ) {
     val session = testSession(
         publicKey = publicKey,
@@ -89,12 +90,12 @@ private suspend fun TestScope.withStatusHarness(
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.viewModel(
     harness: RemoteAdminTestHarness,
-    session: RemoteNodeSessionDto = harness.defaultSession,
+    session: RemoteAdminTargetDto = harness.defaultSession,
     snapshotService: NodeSnapshotService? = null,
     nowEpochSeconds: Double = 10_000.0,
 ): NodeStatusViewModel = NodeStatusViewModel(
     scope = backgroundScope,
-    session = session,
+    target = session,
     dependencies = NodeStatusViewModel.Dependencies(
         repeaterAdminService = { harness.repeater },
         nodeSnapshotService = { snapshotService },
@@ -178,7 +179,7 @@ class NodeStatusViewModelTest {
         ) { h, session ->
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
                 ),
@@ -448,7 +449,7 @@ class NodeStatusViewModelSnapshotTest {
             val snapshots = NodeSnapshotService(snapshotStore)
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
                     nodeSnapshotService = { snapshots },
@@ -484,6 +485,7 @@ class NodeStatusViewModelSnapshotTest {
                         NeighborSnapshotEntry(publicKeyPrefix = oldPrefix, snr = 3.0, secondsAgo = 60),
                         NeighborSnapshotEntry(publicKeyPrefix = keepPrefix, snr = 5.0, secondsAgo = 30),
                     ),
+                    sampleKind = SnapshotSampleKind.NEIGHBORS,
                 ),
             ),
             linkConfigurator = {
@@ -500,7 +502,7 @@ class NodeStatusViewModelSnapshotTest {
             val snapshotService = NodeSnapshotService(snapshotStore)
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
                     nodeSnapshotService = { snapshotService },
@@ -569,7 +571,7 @@ class NodeStatusViewModelSnapshotTest {
         withStatusHarness(permissionLevel = RoomPermissionLevel.GUEST) { h, session ->
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
                 ),
@@ -700,7 +702,7 @@ class NodeStatusViewModelSnapshotTest {
             )
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { null },
                     contactService = { contactService },
@@ -742,7 +744,7 @@ class NodeStatusViewModelSnapshotTest {
             )
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { null },
                     contactService = { contactService },
@@ -787,7 +789,7 @@ class NodeStatusViewModelSnapshotTest {
             )
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { null },
                     contactService = { contactService },
@@ -830,7 +832,7 @@ class NodeStatusViewModelSnapshotTest {
             )
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
-                session = session,
+                target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { null },
                     contactService = { contactService },
@@ -980,7 +982,7 @@ class NodeStatusViewModelSnapshotTest {
         )
         return NodeStatusViewModel(
             scope = backgroundScope,
-            session = session,
+            target = session,
             dependencies = NodeStatusViewModel.Dependencies(
                 repeaterAdminService = { null },
                 contactService = { contactService },
@@ -1008,7 +1010,7 @@ private fun TestScope.quietRepeaterStatus(): QuietRepeaterStatus {
     val reads = QuietRepeaterStatusReads()
     val vm = NodeStatusViewModel(
         scope = backgroundScope,
-        session = testSession(),
+        target = testSession(),
         dependencies = NodeStatusViewModel.Dependencies(
             repeaterAdminService = {
                 reads.adminReads += 1

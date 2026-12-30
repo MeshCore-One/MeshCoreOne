@@ -15,7 +15,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.chat.ui.ConversationListScreenViewModel
 import one.meshcore.chat.ui.GlobalChatSearchController
 import one.meshcore.chat.ui.clearChannelDeleteFailure
@@ -219,7 +219,7 @@ class ConversationListViewModelTest {
             var activeCollectors = 0
             val contactFlow = MutableStateFlow<List<ContactDto>>(emptyList())
             val channelFlow = MutableStateFlow<List<ChannelDto>>(emptyList())
-            val roomFlow = MutableStateFlow<List<RemoteNodeSessionDto>>(emptyList())
+            val roomFlow = MutableStateFlow<List<RoomMembershipDto>>(emptyList())
             val store = object : ConversationListStore by delegate {
                 override fun observeConversationContacts(radioID: Uuid): Flow<List<ContactDto>> = contactFlow
                     .onStart { activeCollectors += 1 }
@@ -227,7 +227,7 @@ class ConversationListViewModelTest {
 
                 override fun observeChannels(radioID: Uuid): Flow<List<ChannelDto>> = channelFlow
 
-                override fun observeRooms(radioID: Uuid): Flow<List<RemoteNodeSessionDto>> = roomFlow
+                override fun observeRoomMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> = roomFlow
             }
             val vm = ConversationListScreenViewModel(
                 store = { store },

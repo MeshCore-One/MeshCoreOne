@@ -34,7 +34,7 @@ struct ChatListActionsPendingNavigationTests {
       container.shutdown()
     }
     let session = makeRoomSession()
-    try await appState.connectionManager.persistenceStore.saveRemoteNodeSessionDTO(session)
+    try await appState.connectionManager.persistenceStore.saveRoomMembershipDTO(session)
     let viewModel = ConversationListViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(
       dataStore: { appState.connectionManager.persistenceStore },
@@ -97,7 +97,7 @@ struct ChatListActionsPendingNavigationTests {
 
   private func makeActions(
     appState: AppState,
-    roomToAuthenticate: Binding<RemoteNodeSessionDTO?> = .constant(nil)
+    roomToAuthenticate: Binding<RoomMembershipDTO?> = .constant(nil)
   ) -> ChatListActions {
     ChatListActions(
       viewModel: ConversationListViewModel(),
@@ -111,13 +111,12 @@ struct ChatListActionsPendingNavigationTests {
     )
   }
 
-  private func makeRoomSession() -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  private func makeRoomSession() -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: UUID(),
       radioID: UUID(),
       publicKey: Data(repeating: 0xBB, count: ProtocolLimits.publicKeySize),
       name: "Room",
-      role: .roomServer,
       isConnected: false
     )
   }
@@ -125,5 +124,5 @@ struct ChatListActionsPendingNavigationTests {
 
 @MainActor
 private final class SessionBox {
-  var session: RemoteNodeSessionDTO?
+  var session: RoomMembershipDTO?
 }

@@ -18,7 +18,7 @@ import one.meshcore.backup.OutgoingReactionRow
 import one.meshcore.backup.ReactionDto
 import one.meshcore.backup.ReactionStatus
 import one.meshcore.backup.ReactionSummary
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.ChannelStore
 import one.meshcore.channel.RadioChannelSlot
 import one.meshcore.chat.CenteredMessageWindow
@@ -43,8 +43,11 @@ import one.meshcore.chat.postFilterGlobalSearchHits
 import one.meshcore.chat.postFilterSearchHits
 import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.contact.ContactLocalFieldsPatch
+import one.meshcore.contact.ContactOcvPatchValue
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.ContactStoreError
+import one.meshcore.contact.FieldPatch
+import one.meshcore.contact.PrefixMatch
 import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ChannelKind
@@ -77,8 +80,10 @@ import uniffi.mc1_ffi.FfiGlobalSearchScope
 import uniffi.mc1_ffi.FfiMessageContent
 import uniffi.mc1_ffi.FfiMessageCursorPage
 import uniffi.mc1_ffi.FfiMessageView
+import uniffi.mc1_ffi.FfiOcvPatch
 import uniffi.mc1_ffi.FfiReactionSummary
-import uniffi.mc1_ffi.FfiRemoteSessionQuery
+import uniffi.mc1_ffi.FfiRoomMembershipQuery
+import uniffi.mc1_ffi.FfiStringPatch
 import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_store.BroadcastDeliveryStatus as RustBroadcastDeliveryStatus
 import uniffi.mc1_store.ChannelDto as RustChannelRow
@@ -293,8 +298,6 @@ fun RustMessageRow.toDomainDto(
     routeType = routeType?.let { RouteType.fromRaw(it.toInt()) },
     regionScope = regionScope,
     regionScopeMatches = regionScopeMatches,
-    reactionTargetMessageID = reactionTargetMessageId?.toMc1Uuid(),
-    reactionSenderName = reactionSenderName,
     rssi = rssi?.toInt(),
     payloadKind = payloadKind.toDomain(),
     mediaBlob = mediaBlob,
@@ -605,6 +608,11 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
         it.fetchContact(FfiContactQuery.ByPublicKey(radioID.toFfiRadioId(), publicKey))?.toDomainDto()
     }
 
+    override suspend fun fetchContactByPrefix(radioID: Uuid, publicKeyPrefix: ByteArray): PrefixMatch =
+        hostProvider.io {
+            it.fetchContactByPrefix(radioID.toFfiRadioId(), publicKeyPrefix).toDomain()
+        }
+
     override suspend fun updateContactAvatar(contactID: Uuid, imageData: ByteArray?): ContactDto? {
         val host = hostProvider.awaitHost()
         val bytes = imageData?.takeIf { it.isNotEmpty() }
@@ -617,17 +625,14 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
     override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean = try {
         hostProvider.engineMutate(
             EngineStoreMutation.UpdateContactLocalFields(
-                id.toFfiBytes(),
-                patch.updateNickname,
-                if (patch.updateNickname) patch.nickname?.trim()?.ifEmpty { null } else null,
-                patch.isBlocked,
-                patch.isFavorite,
-                patch.clearRemoteCli,
-                patch.isPinned,
-                patch.isMuted,
-                patch.updateOcv,
-                if (patch.updateOcv) patch.ocvPreset else null,
-                if (patch.updateOcv) patch.customOCVArrayString else null,
+                contactId = id.toFfiBytes(),
+                nickname = patch.nickname.toFfiStringPatch(),
+                isBlocked = patch.isBlocked,
+                isFavorite = patch.isFavorite,
+                clearRemoteCli = patch.clearRemoteCli,
+                isPinned = patch.isPinned,
+                isMuted = patch.isMuted,
+                ocv = patch.ocv.toFfiOcvPatch(),
             ),
         )
         true
@@ -689,12 +694,13 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         hostProvider.observeDistinct({ it.channels }) { rt -> rt.fetchChannels(rid).map { it.toDomainDto() } }
     }
 
-    override fun observeRooms(radioID: Uuid): Flow<List<RemoteNodeSessionDto>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.rooms }) { rt ->
-            rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(rid, connectedOnly = false))
-                .map { it.toDomainDto() }
+    override fun observeRoomMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> =
+        radioID.toFfiRadioId().let { rid ->
+            hostProvider.observeDistinct({ it.rooms }) { rt ->
+                rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(rid, connectedOnly = false))
+                    .map { it.toDomainDto() }
+            }
         }
-    }
 
     override suspend fun fetchConversationContacts(radioID: Uuid): List<ContactDto> = hostProvider.io { rt ->
         rt.fetchContacts(radioID.toFfiRadioId(), FfiContactListFilter.CONVERSATIONS).map { it.toDomainDto() }
@@ -734,8 +740,8 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes()),
     )
 
-    override suspend fun fetchRooms(radioID: Uuid): List<RemoteNodeSessionDto> = hostProvider.io { rt ->
-        rt.fetchRemoteNodeSessions(FfiRemoteSessionQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
+    override suspend fun fetchRoomMemberships(radioID: Uuid): List<RoomMembershipDto> = hostProvider.io { rt ->
+        rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioID.toFfiRadioId(), connectedOnly = false))
             .map { it.toDomainDto() }
     }
 
@@ -787,7 +793,7 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
             FailedSendConversationKeys(
                 contactIDs = k.contactIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
                 channelIDs = k.channelIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
-                roomSessionIDs = k.roomSessionIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+                roomMembershipIDs = k.roomMembershipIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
                 unseenFailedDMCount = k.unseenFailedDmCount.toInt(),
                 newestFailedDMRepeatsHeard = k.newestFailedDmRepeatsHeard.toInt(),
                 newestFailedDMContactID = k.newestFailedDmContactId?.toMc1Uuid(),
@@ -841,7 +847,14 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
 
     override suspend fun setContactMuted(contactID: Uuid, isMuted: Boolean) = hostProvider.engineMutate(
         EngineStoreMutation.UpdateContactLocalFields(
-            contactID.toFfiBytes(), false, null, null, null, false, null, isMuted, false, null, null,
+            contactId = contactID.toFfiBytes(),
+            nickname = FfiStringPatch.Unchanged,
+            isBlocked = null,
+            isFavorite = null,
+            clearRemoteCli = false,
+            isPinned = null,
+            isMuted = isMuted,
+            ocv = FfiOcvPatch.Unchanged,
         ),
     )
 
@@ -867,8 +880,8 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
 
     override suspend fun clearDirectConversation(contactID: Uuid) = hostProvider.deleteDirectConversation(contactID)
 
-    override suspend fun leaveRoom(session: RemoteNodeSessionDto) =
-        hostProvider.awaitHost().execRemoteOp { rt, c -> rt.leaveRoom(session.id.toFfiBytes(), c) }
+    override suspend fun leaveRoom(room: RoomMembershipDto) =
+        hostProvider.awaitHost().execRemoteOp { rt, c -> rt.leaveRoom(room.id.toFfiBytes(), c) }
 
     override suspend fun setConversationReadState(conversation: Conversation, isRead: Boolean) {
         val kind = when (conversation) {
@@ -878,4 +891,16 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         }
         hostProvider.pureMutate(PureStoreMutation.SetConversationReadState(kind, conversation.id.toFfiBytes(), isRead))
     }
+}
+
+private fun FieldPatch<String>.toFfiStringPatch(): FfiStringPatch = when (this) {
+    FieldPatch.Unchanged -> FfiStringPatch.Unchanged
+    FieldPatch.Clear -> FfiStringPatch.Clear
+    is FieldPatch.Set -> value.trim().takeIf { it.isNotEmpty() }?.let { FfiStringPatch.Set(it) } ?: FfiStringPatch.Clear
+}
+
+private fun FieldPatch<ContactOcvPatchValue>.toFfiOcvPatch(): FfiOcvPatch = when (this) {
+    FieldPatch.Unchanged -> FfiOcvPatch.Unchanged
+    FieldPatch.Clear -> FfiOcvPatch.Clear
+    is FieldPatch.Set -> FfiOcvPatch.Set(preset = value.preset, customArray = value.customArray)
 }

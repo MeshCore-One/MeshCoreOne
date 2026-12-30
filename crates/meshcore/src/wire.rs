@@ -525,12 +525,11 @@ pub fn parse_packet(bytes: &[u8]) -> Result<InboundPacket, WireError> {
             let path = hashes
                 .chunks_exact(hs)
                 .zip(snrs)
-                .map(|(h, &s)| TraceNode {
-                    hash_bytes: h.iter().any(|&b| b != 0xFF).then(|| h.to_vec()),
+                .map(|(h, &s)| TraceHopEntry::Intermediate {
+                    hop_hash: h.iter().any(|&b| b != 0xFF).then(|| h.to_vec()),
                     snr_quarter_db: s as i8,
                 })
-                .chain(core::iter::once(TraceNode {
-                    hash_bytes: None,
+                .chain(core::iter::once(TraceHopEntry::LocalReceiverSnr {
                     snr_quarter_db: final_snr,
                 }))
                 .collect();

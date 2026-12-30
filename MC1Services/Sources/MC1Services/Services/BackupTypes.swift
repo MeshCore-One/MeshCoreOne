@@ -9,7 +9,8 @@ public enum BackupModelKind: String, CaseIterable, Sendable {
   case reactions
   case messageRepeats
   case savedTracePaths
-  case remoteNodeSessions
+  case roomMemberships
+  case remoteAdminTargets
   case blockedChannelSenders
   case nodeStatusSnapshots
   case discoveredNodes
@@ -39,7 +40,8 @@ public struct BackupManifest: Sendable, Equatable {
   public var messageRepeatCount: Int
   public var reactionCount: Int
   public var roomMessageCount: Int
-  public var remoteNodeSessionCount: Int
+  public var roomMembershipCount: Int
+  public var remoteAdminTargetCount: Int
   public var savedTracePathCount: Int
   public var blockedChannelSenderCount: Int
   public var nodeStatusSnapshotCount: Int
@@ -53,7 +55,8 @@ public struct BackupManifest: Sendable, Equatable {
     messageRepeatCount: Int = 0,
     reactionCount: Int = 0,
     roomMessageCount: Int = 0,
-    remoteNodeSessionCount: Int = 0,
+    roomMembershipCount: Int = 0,
+    remoteAdminTargetCount: Int = 0,
     savedTracePathCount: Int = 0,
     blockedChannelSenderCount: Int = 0,
     nodeStatusSnapshotCount: Int = 0,
@@ -66,7 +69,8 @@ public struct BackupManifest: Sendable, Equatable {
     self.messageRepeatCount = messageRepeatCount
     self.reactionCount = reactionCount
     self.roomMessageCount = roomMessageCount
-    self.remoteNodeSessionCount = remoteNodeSessionCount
+    self.roomMembershipCount = roomMembershipCount
+    self.remoteAdminTargetCount = remoteAdminTargetCount
     self.savedTracePathCount = savedTracePathCount
     self.blockedChannelSenderCount = blockedChannelSenderCount
     self.nodeStatusSnapshotCount = nodeStatusSnapshotCount
@@ -83,7 +87,8 @@ public struct BackupManifest: Sendable, Equatable {
     case .reactions: reactionCount
     case .messageRepeats: messageRepeatCount
     case .savedTracePaths: savedTracePathCount
-    case .remoteNodeSessions: remoteNodeSessionCount
+    case .roomMemberships: roomMembershipCount
+    case .remoteAdminTargets: remoteAdminTargetCount
     case .blockedChannelSenders: blockedChannelSenderCount
     case .nodeStatusSnapshots: nodeStatusSnapshotCount
     case .discoveredNodes: discoveredNodeCount

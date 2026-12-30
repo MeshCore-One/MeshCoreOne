@@ -52,10 +52,17 @@ pub struct RadioPresetSpec {
 }
 
 impl RadioPresetSpec {
-    pub const fn path_hash_mode(&self) -> Option<u8> {
+    pub const fn routing_hash_width(&self) -> Option<meshcore::RoutingHashWidth> {
         match self.path_hash_size {
-            Some(size @ 1..=3) => Some(size - 1),
-            _ => None,
+            Some(size) => meshcore::RoutingHashWidth::from_byte_len(size),
+            None => None,
+        }
+    }
+
+    pub const fn path_hash_mode(&self) -> Option<u8> {
+        match self.routing_hash_width() {
+            Some(width) => Some(width.wire_mode()),
+            None => None,
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::backup::dto::{ContactDto, NodeStatusSnapshotDto};
+use crate::backup::dto::{ContactDto, ContactNodeType, NodeStatusSnapshotDto};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::{SqliteStore, query_all, query_exists, query_opt};
 use crate::error::StorageError;
@@ -10,7 +10,6 @@ use crate::store::{
     },
 };
 pub use mc1_codecs::zc_vcontact_public_key;
-use meshcore::ContactType;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 
@@ -32,8 +31,8 @@ impl SqliteStore {
             }
             if is_member
                 && !matches!(
-                    ContactType::from_byte(contact.type_raw_value),
-                    ContactType::Chat | ContactType::Repeater
+                    contact.node_type,
+                    ContactNodeType::Chat | ContactNodeType::Repeater
                 )
             {
                 return Err(StorageError::InvalidData(
@@ -60,7 +59,7 @@ impl SqliteStore {
             if contact.radio_id != radio_id {
                 return Err(StorageError::ContactNotFound);
             }
-            if contact.type_raw_value != ContactType::Repeater.as_byte() {
+            if contact.node_type != ContactNodeType::Repeater {
                 return Err(StorageError::InvalidData(
                     "only repeaters support watchlist firmware",
                 ));
@@ -248,30 +247,30 @@ fn is_watchlist_failure_reconciled_conn(
         return Ok(true);
     }
     let failed_at = f64::from(entry.failed_at_unix);
-    if type_raw == ContactType::Repeater.as_byte() {
-        let newer_battery = query_exists(
-            conn,
-            "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND timestamp > ?2);",
-            params![pk.as_slice(), failed_at],
-        )?;
-        if newer_battery {
-            return Ok(true);
+    match ContactNodeType::from_byte(type_raw) {
+        ContactNodeType::Repeater => {
+            let newer_battery = query_exists(
+                conn,
+                "SELECT EXISTS(SELECT 1 FROM node_status_snapshots WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND timestamp > ?2);",
+                params![pk.as_slice(), failed_at],
+            )?;
+            if newer_battery {
+                return Ok(true);
+            }
+            let newer_login = query_exists(
+                conn,
+                "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_date > ?3);",
+                params![&radio_id[..], pk.as_slice(), failed_at],
+            )?;
+            Ok(newer_login)
         }
-        let newer_login = query_exists(
-            conn,
-            "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE radio_id = ?1 AND public_key = ?2 AND last_connected_date > ?3);",
-            params![&radio_id[..], pk.as_slice(), failed_at],
-        )?;
-        return Ok(newer_login);
-    }
-    if type_raw == ContactType::Chat.as_byte() {
-        return query_exists(
+        ContactNodeType::Chat => query_exists(
             conn,
             "SELECT EXISTS(SELECT 1 FROM node_status_snapshots INDEXED BY idx_node_status_latest_battery WHERE node_public_key = ?1 AND self_radio_id IS NULL AND battery_millivolts IS NOT NULL AND sample_kind = 'telemetry' AND timestamp > ?2);",
             params![pk.as_slice(), failed_at],
-        );
+        ),
+        ContactNodeType::Room | ContactNodeType::Sensor | ContactNodeType::Unknown(_) => Ok(false),
     }
-    Ok(false)
 }
 
 fn fetch_reconciled_watchlist_failures_conn(

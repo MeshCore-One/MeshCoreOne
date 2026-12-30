@@ -19,8 +19,8 @@ import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
 import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
+import one.meshcore.remotenode.RemoteAdminTargetStore
 import one.meshcore.remotenode.RemoteNodeService
-import one.meshcore.remotenode.RemoteNodeStore
 import one.meshcore.remotenode.removeSession
 import one.meshcore.runExceptionFallback
 import one.meshcore.rust.ffi.toFfiBytes
@@ -193,16 +193,13 @@ suspend fun ContactService.readContactsOrNull(radioID: Uuid): List<ContactDto>? 
     runExceptionFallback({ null }) { getContacts(radioID) }
 
 class RemoteNodeServiceSessionCleanup(
-    private val store: RemoteNodeStore,
+    private val store: RemoteAdminTargetStore,
     private val remoteNodeService: RemoteNodeService,
     private val radioID: () -> Uuid?,
 ) : RemoteNodeSessionCleanup {
     override suspend fun findSessionId(publicKey: ByteArray): Uuid? {
         val currentRadio = radioID() ?: return null
-        return store
-            .fetchSessionsByRadioId(currentRadio)
-            .firstOrNull { it.publicKey.contentEquals(publicKey) }
-            ?.id
+        return store.fetchTargetByPublicKey(currentRadio, publicKey)?.id
     }
 
     override suspend fun removeSession(publicKey: ByteArray) {

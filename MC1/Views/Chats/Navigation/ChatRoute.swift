@@ -4,7 +4,7 @@ import MC1Services
 enum ChatRoute: Hashable {
   case direct(ContactDTO)
   case channel(ChannelDTO)
-  case room(RemoteNodeSessionDTO)
+  case room(RoomMembershipDTO)
 
   enum Kind: UInt8, Hashable {
     case direct

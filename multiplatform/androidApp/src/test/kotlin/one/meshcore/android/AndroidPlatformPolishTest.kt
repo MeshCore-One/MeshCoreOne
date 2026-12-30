@@ -30,11 +30,11 @@ import one.meshcore.notification.ConversationKey
 import one.meshcore.notification.QuickReplyFailedNotification
 import one.meshcore.notification.ReactionNotification
 import one.meshcore.rust.RustRuntimeHostProvider
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.testing.backup.writeCompressedBackupFixture
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testMessageDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -343,8 +343,8 @@ class AndroidPlatformPolishTest {
                         archive.writeCompressedBackupFixture(
                             devices = listOf(testDeviceDto(radioID = radioId, nodeName = "Radio")),
                             messages = listOf(testMessageDto(id = messageId, radioID = radioId)),
-                            remoteNodeSessions = listOf(
-                                testRoomSessionDto(id = sessionId, radioID = radioId, unreadCount = 3),
+                            roomMemberships = listOf(
+                                testRoomMembershipDto(id = sessionId, radioID = radioId, unreadCount = 3),
                             ),
                         )
                         val coordinator = graph.rustRuntimeController.awaitBackupCoordinator()
@@ -355,14 +355,14 @@ class AndroidPlatformPolishTest {
                     }
 
                     val hostProvider = RustRuntimeHostProvider { graph.rustRuntimeController.awaitHost() }
-                    val roomStore = RustRoomReadStore(hostProvider)
-                    assertEquals(3, roomStore.fetchSessionById(sessionId)?.unreadCount)
+                    val roomStore = RustRoomMembershipStore(hostProvider)
+                    assertEquals(3, roomStore.fetchMembershipById(sessionId)?.unreadCount)
 
                     graph.notificationActionsController
                         .handleNotificationMarkAsRead(ConversationKey.room(sessionId), messageID = messageId)
                         .join()
 
-                    val updatedSession = roomStore.fetchSessionById(sessionId)
+                    val updatedSession = roomStore.fetchMembershipById(sessionId)
                     assertEquals(0, updatedSession?.unreadCount)
                     assertEquals(false, updatedSession?.hasUnreadReminder)
                 } finally {

@@ -2,7 +2,7 @@ package one.meshcore.textrules
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.model.Uuid
 
@@ -49,7 +49,7 @@ interface RoomTextRulesFilter {
 
     suspend fun shouldSuppressRoom(
         message: RoomMessageDto,
-        room: RemoteNodeSessionDto,
+        room: RoomMembershipDto,
         preference: TextRulesPreference?,
     ): Boolean
 }

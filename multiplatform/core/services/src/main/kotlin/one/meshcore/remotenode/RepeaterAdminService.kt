@@ -1,7 +1,7 @@
 package one.meshcore.remotenode
 
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.connection.meshErrorFromBridge
 import one.meshcore.contact.displayName
 import one.meshcore.meshcore.AllNeighboursResponse
@@ -32,7 +32,7 @@ import kotlin.time.Duration
 class RepeaterAdminService(
     private val remoteNodeService: RemoteNodeService,
     private val cliCoordinator: NodeCliCoordinator,
-    private val store: RemoteNodeStore,
+    private val store: RemoteAdminTargetStore,
     @Suppress("UNUSED_PARAMETER") passwordStore: NodePasswordStore,
     val engine: RustRuntimeHost,
     edges: RepeaterAdminEdges = RepeaterAdminEdges(),
@@ -50,7 +50,7 @@ class RepeaterAdminService(
         contact: ContactDto,
         password: String?,
         login: RepeaterAdminLogin = RepeaterAdminLogin(),
-    ): RemoteNodeSessionDto {
+    ): RemoteAdminTargetDto {
         val pwdSource = if (password != null) {
             LoginPasswordSource.Explicit(password.encodeToByteArray())
         } else {
@@ -74,7 +74,7 @@ class RepeaterAdminService(
             ),
             onRetryingViaFlood = login.onRetryingViaFlood,
         )
-        return store.fetchSessionById(completed.sessionId.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
+        return store.fetchTargetById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
     }
 
     suspend fun disconnect(sessionID: Uuid, publicKey: ByteArray) {
@@ -82,11 +82,11 @@ class RepeaterAdminService(
         remoteNodeService.removeSession(sessionID, publicKey)
     }
 
-    suspend fun fetchRepeaterSessions(radioID: Uuid): List<RemoteNodeSessionDto> =
-        store.fetchSessionsByRadioId(radioID).filter { it.isRepeater }
+    suspend fun fetchRepeaterSessions(radioID: Uuid): List<RemoteAdminTargetDto> =
+        store.fetchTargets(radioID).filter { it.isRepeater }
 
-    suspend fun getConnectedSession(publicKeyPrefix: ByteArray): RemoteNodeSessionDto? =
-        store.fetchSessionByPrefix(publicKeyPrefix)?.takeIf { it.isRepeater && it.isConnected }
+    suspend fun getConnectedSession(radioID: Uuid, publicKeyPrefix: ByteArray): RemoteAdminTargetDto? =
+        store.fetchTargetByPrefix(radioID, publicKeyPrefix)?.takeIf { it.isRepeater && it.isConnected }
 
     suspend fun requestNeighbors(sessionID: Uuid, page: NeighborPageQuery = NeighborPageQuery()): NeighboursResponse =
         queries.requestNeighbors(sessionID, page)
@@ -128,14 +128,14 @@ internal class RepeaterAdminQueries(
     private val remoteNodeService: RemoteNodeService,
     private val cliCoordinator: NodeCliCoordinator,
     private val host: RustRuntimeHost,
-    private val store: RemoteNodeStore,
+    private val store: RemoteAdminTargetStore,
     edges: RepeaterAdminEdges,
 ) {
     private val auditLogger = edges.auditLogger
     private val logger = edges.logger
 
     suspend fun requestNeighbors(sessionID: Uuid, page: NeighborPageQuery): NeighboursResponse {
-        val session = store.fetchSessionById(sessionID)
+        val session = store.fetchTargetById(sessionID)
         if (session == null || !session.isRepeater) throw RemoteNodeError.SessionNotFound
         auditLogger.logNeighborsRequest(session.publicKey, page.count, page.offset)
         return loadNeighborPage {
@@ -167,7 +167,7 @@ internal class RepeaterAdminQueries(
         pubkeyPrefixLength: Int,
         priority: MeshRequestPriority,
     ): AllNeighboursResponse {
-        val session = store.fetchSessionById(sessionID)
+        val session = store.fetchTargetById(sessionID)
         if (session == null || !session.isRepeater) throw RemoteNodeError.SessionNotFound
         auditLogger.logNeighborsRequest(session.publicKey, NEIGHBOR_PAGE_SIZE, 0)
         val response = loadNeighborPage {

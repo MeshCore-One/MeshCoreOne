@@ -243,7 +243,8 @@ class RemoteRoomWorkspaceLifetimeTest {
                 awaitCondition { rig.link.requestStatusCalls.size == 1 }
                 assertEquals(1, rig.link.requestStatusCalls.size)
                 harness.currentRoom = RoomAdminService(
-                    replacementRuntime.roomStore { checkNotNull(rig.services.activeRadioId) },
+                    replacementRuntime.roomMembershipStore,
+                    replacementRuntime.remoteAdminTargetStore,
                     engine = replacementRuntime.host,
                 )
                 rig.manager.disconnect()
@@ -264,7 +265,8 @@ class RemoteRoomWorkspaceLifetimeTest {
         ).use { freshRig ->
             withIdleRustRuntime { originalRuntime ->
                 val originalRoomService = RoomAdminService(
-                    originalRuntime.roomStore { testUuid(99) },
+                    originalRuntime.roomMembershipStore,
+                    originalRuntime.remoteAdminTargetStore,
                     engine = originalRuntime.host,
                 )
                 val harness = RoomWorkspaceHarness(backgroundScope, originalRoomService, testUuid(99))
@@ -347,9 +349,21 @@ class RemoteRoomWorkspaceLifetimeTest {
                 now = { 0L },
                 engine = runtime.host,
             )
+            val room = roomSession()
             val vm = RoomStatusViewModel(
                 backgroundScope,
-                roomSession(),
+                one.meshcore.backup.RemoteAdminTargetDto(
+                    id = room.id,
+                    radioID = room.radioID,
+                    publicKey = room.publicKey,
+                    name = room.name,
+                    role = one.meshcore.model.RemoteNodeRole.ROOM_SERVER,
+                    latitude = room.latitude,
+                    longitude = room.longitude,
+                    isConnected = room.isConnected,
+                    permissionLevel = room.permissionLevel,
+                    lastConnectedDate = room.lastConnectedDate,
+                ),
                 RoomStatusViewModel.Dependencies(
                     roomAdminService = { null },
                     contactService = { service },

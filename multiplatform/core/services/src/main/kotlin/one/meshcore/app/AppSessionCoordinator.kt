@@ -101,7 +101,7 @@ import one.meshcore.onboarding.suggestedStartingPath
 import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.stopAllKeepAlives
-import one.meshcore.room.RoomReadStore
+import one.meshcore.room.RoomMembershipStore
 import one.meshcore.runExceptionFallback
 import one.meshcore.runLoggedException
 import one.meshcore.rust.RustHostServices
@@ -156,7 +156,7 @@ class AppSessionCoordinator(
     private val onContactsChanged: () -> Unit = {},
     internal val deviceStore: RustDeviceStore? = null,
     internal val contactStore: ContactStore? = null,
-    internal val roomReadStore: RoomReadStore? = null,
+    internal val roomMembershipStore: RoomMembershipStore? = null,
     private val companionDevices: CompanionDeviceRegistry? = null,
     private val activePartition: Lazy<ActivePartitionTracker>? = null,
     private val serviceBridge: ConnectionServiceBridge = ConnectionServiceBridge.NoOp,
@@ -177,7 +177,7 @@ class AppSessionCoordinator(
         prefs: PreferencesStore,
         deviceStore: RustDeviceStore,
         contactStore: ContactStore,
-        roomReadStore: RoomReadStore,
+        roomMembershipStore: RoomMembershipStore,
         unreadCountsStore: RustUnreadCountsStore,
         @AppCoroutineScope scope: CoroutineScope,
         connectionUi: ConnectionUiState,
@@ -218,7 +218,7 @@ class AppSessionCoordinator(
         onContactsChanged = { listInvalidationBus.notifyChanged() },
         deviceStore = deviceStore,
         contactStore = contactStore,
-        roomReadStore = roomReadStore,
+        roomMembershipStore = roomMembershipStore,
         companionDevices = companionDevices,
         activePartition = activePartition,
         serviceBridge = serviceBridge,

@@ -210,7 +210,7 @@ struct TelemetryHistoryOverviewViewModelTests {
       timestamp: Date().addingTimeInterval(60),
       nodePublicKey: testPublicKey,
       batteryMillivolts: 3800,
-      telemetryEntries: [TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8)]
+      telemetryEntries: [TelemetrySnapshotEntry(channel: 0, sensorType: .voltage, value: 3.8)]
     ))
 
     await viewModel.loadData(
@@ -302,10 +302,11 @@ struct TelemetryHistoryOverviewViewModelTests {
       nodePublicKey: testPublicKey,
       batteryMillivolts: 3800,
       telemetryEntries: [
-        TelemetrySnapshotEntry(channel: 0, type: "Voltage", value: 3.8),
-        TelemetrySnapshotEntry(channel: 0, type: "Temperature", value: 22.5),
-        TelemetrySnapshotEntry(channel: 2, type: "Humidity", value: 55.0),
-        TelemetrySnapshotEntry(channel: 2, type: "Voltage", value: 4.1),
+        TelemetrySnapshotEntry(channel: 0, sensorType: .voltage, value: 3.8),
+        TelemetrySnapshotEntry(channel: 0, sensorType: .temperature, value: 22.5),
+        TelemetrySnapshotEntry(channel: 0, sensorType: .temperature, value: 41.0, isMcuTemperature: true),
+        TelemetrySnapshotEntry(channel: 2, sensorType: .humidity, value: 55.0),
+        TelemetrySnapshotEntry(channel: 2, sensorType: .voltage, value: 4.1),
       ]
     ))
 
@@ -316,19 +317,83 @@ struct TelemetryHistoryOverviewViewModelTests {
 
     let groups = viewModel.channelGroups
 
-    // Two channel groups, sorted by channel number
-    #expect(groups.count == 2, "Should have 2 channel groups")
-    #expect(groups[0].channel == 0, "First group should be channel 0")
-    #expect(groups[1].channel == 2, "Second group should be channel 2")
+    #expect(groups.count == 2)
+    #expect(groups[0].channel == 0)
+    #expect(groups[1].channel == 2)
 
-    // Channel 0: Voltage (priority 0) before Temperature (priority 1)
-    #expect(groups[0].charts.count == 2, "Channel 0 should have 2 charts")
-    #expect(groups[0].charts[0].title == "Voltage", "Voltage should sort first (priority 0)")
-    #expect(groups[0].charts[1].title == "Temperature", "Temperature should sort second (priority 1)")
+    #expect(groups[0].charts.count == 3)
+    #expect(groups[0].charts[0].sensorType == .voltage)
+    #expect(groups[0].charts[0].title == L10n.RemoteNodes.RemoteNodes.Status.Sensor.voltage)
+    #expect(groups[0].charts[1].sensorType == .temperature)
+    #expect(groups[0].charts[1].isMcuTemperature)
+    #expect(groups[0].charts[1].title == L10n.RemoteNodes.RemoteNodes.Status.Sensor.mcuTemperature)
+    #expect(groups[0].charts[2].sensorType == .temperature)
+    #expect(!groups[0].charts[2].isMcuTemperature)
+    #expect(groups[0].charts[2].title == L10n.RemoteNodes.RemoteNodes.Status.Sensor.temperature)
 
-    // Channel 2: Voltage (priority 0) before Humidity (priority 1)
-    #expect(groups[1].charts.count == 2, "Channel 2 should have 2 charts")
-    #expect(groups[1].charts[0].title == "Voltage", "Voltage should sort first (priority 0)")
-    #expect(groups[1].charts[1].title == "Humidity", "Humidity should sort second (priority 1)")
+    #expect(groups[1].charts.count == 2)
+    #expect(groups[1].charts[0].sensorType == .voltage)
+    #expect(groups[1].charts[1].sensorType == .humidity)
+  }
+
+  @Test
+  func `timeRange pushes since to SQLite, distinguishes hasAnyHistory, and reloads only when widening`() async throws {
+    let store = try await createStore()
+    let sixtyDaysAgo = try #require(Calendar.current.date(byAdding: .day, value: -60, to: .now))
+    let oldSnapshot = NodeStatusSnapshotDTO(
+      timestamp: sixtyDaysAgo,
+      nodePublicKey: testPublicKey,
+      batteryMillivolts: 3500
+    )
+    try await store.saveNodeStatusSnapshot(oldSnapshot)
+
+    var requestedCutoffs: [Date?] = []
+    let viewModel = TelemetryHistoryOverviewViewModel()
+    await viewModel.loadData(dependencies: .init(
+      snapshotHistory: { since in
+        requestedCutoffs.append(since)
+        return try await store.fetchNodeStatusSnapshotHistory(nodePublicKey: testPublicKey, since: since)
+      },
+      contact: { nil },
+      contacts: { [] },
+      discoveredNodes: { [] }
+    ))
+
+    #expect(requestedCutoffs.count == 1)
+    #expect(requestedCutoffs[0] != nil)
+    #expect(viewModel.hasAnyHistory)
+    #expect(!viewModel.hasSnapshots)
+    #expect(viewModel.loadedRange == .month)
+
+    viewModel.timeRange = .week
+    await viewModel.reloadForTimeRangeIfNeeded()
+    #expect(requestedCutoffs.count == 1)
+
+    viewModel.timeRange = .threeMonths
+    await viewModel.reloadForTimeRangeIfNeeded()
+    #expect(requestedCutoffs.count == 2)
+    #expect(requestedCutoffs[1] != nil)
+    #expect(viewModel.snapshots.count == 1)
+    #expect(viewModel.snapshots.first?.batteryMillivolts == 3500)
+    #expect(viewModel.loadedRange == .threeMonths)
+
+    viewModel.timeRange = .month
+    await viewModel.reloadForTimeRangeIfNeeded()
+    #expect(requestedCutoffs.count == 2)
+
+    viewModel.timeRange = .all
+    await viewModel.reloadForTimeRangeIfNeeded()
+    #expect(requestedCutoffs.count == 3)
+    #expect(requestedCutoffs[2] == nil)
+    #expect(viewModel.loadedRange == .all)
+  }
+
+  @Test
+  func `loadData reports hasAnyHistory false when store has no snapshots for node`() async throws {
+    let store = try await createStore()
+    let viewModel = TelemetryHistoryOverviewViewModel()
+    await viewModel.loadData(dataStore: store, publicKey: testPublicKey, radioID: testDeviceID)
+    #expect(!viewModel.hasAnyHistory)
+    #expect(!viewModel.hasSnapshots)
   }
 }

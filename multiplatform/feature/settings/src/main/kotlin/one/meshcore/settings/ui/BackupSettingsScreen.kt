@@ -238,9 +238,9 @@ private val backupManifest = listOf(
     ),
     BackupManifestKind(
         R.string.settings_backup_import_preview_remote_node_sessions,
-        preview = { it.remoteNodeSessionCount },
-        inserted = { it.sessionsInserted },
-        skipped = { it.sessionsSkipped },
+        preview = { it.roomMembershipCount + it.remoteAdminTargetCount },
+        inserted = { it.roomMembershipsInserted + it.remoteAdminTargetsInserted },
+        skipped = { it.roomMembershipsSkipped + it.remoteAdminTargetsSkipped },
         dropped = { _ -> 0 },
     ),
     BackupManifestKind(

@@ -2,7 +2,7 @@ package one.meshcore.remotenode
 
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.OCVPreset
 import one.meshcore.chat.NodeNameMatchKind
 import one.meshcore.contact.DiscoveredNodeRecord
@@ -199,7 +199,7 @@ object NeighborSnrMapBuilder {
     )
 
     fun build(
-        session: RemoteNodeSessionDto,
+        target: RemoteAdminTargetDto,
         neighbors: List<Neighbour>,
         contacts: List<ContactDto>,
         options: Options = Options(),
@@ -212,16 +212,16 @@ object NeighborSnrMapBuilder {
         }
         val effectiveDiscovered = if (sanitized.effectiveShowDiscovered) options.discovered else emptyList()
         val draft = PlotDraft(
-            center = session.coordinate?.let { LatLng(it.latitude, it.longitude) },
+            center = target.coordinate?.let { LatLng(it.latitude, it.longitude) },
             userLocation = options.userLocation,
         )
         val center = draft.center
         if (center != null) {
             draft.points += MapPoint(
-                id = "neighbor-center-${session.id.value}",
+                id = "neighbor-center-${target.id.value}",
                 coordinate = center,
                 pinStyle = PinStyle.REPEATER_RING_WHITE,
-                label = session.name,
+                label = target.name,
                 isClusterable = true,
             )
         }

@@ -28,8 +28,8 @@ use mc1_store::{log_redaction, mc1_log};
 use meshcore::lpp::{LppDataPoint, decode_lpp};
 use meshcore::{
     AutoAddConfig, BatteryInfo, ChannelInfo, Command, DeviceCapabilities, ErrorCode, InboundPacket,
-    MeshContact, MessageSentInfo, OtherParamsConfig, RadioStats, Secret, SelfInfo, StatsType,
-    TelemetryResponse, protocol_limits, utf8_prefix,
+    MeshContact, MessageSentInfo, OtherParamsConfig, RadioStats, RoutingHashWidth, Secret,
+    SelfInfo, StatsType, TelemetryResponse, TraceHashWidth, protocol_limits, utf8_prefix,
 };
 use std::collections::{BTreeMap, VecDeque};
 use tracing::Level;
@@ -133,7 +133,7 @@ pub enum SettingsCommand {
         config: AutoAddConfig,
     },
     SetPathHashMode {
-        mode: u8,
+        width: RoutingHashWidth,
     },
     GetDefaultFloodScope,
     SetDefaultFloodScope {
@@ -159,7 +159,7 @@ pub enum SettingsOutput {
     SelfInfo(SelfInfo),
     DeviceGpsState(DeviceGpsState),
     AutoAddConfig(AutoAddConfig),
-    PathHashMode(u8),
+    PathHashMode(RoutingHashWidth),
     DefaultFloodScope(Option<String>),
     WiFiStatus(RadioWiFiStatus),
     WiFiCredentials(RadioWiFiCredentials),
@@ -172,7 +172,7 @@ pub enum SimpleRadioOp {
     SendTrace {
         tag: u32,
         auth_code: u32,
-        flags: u8,
+        hash_width: TraceHashWidth,
         path: Vec<u8>,
     },
     SendNodeDiscoverRequest {
@@ -337,7 +337,7 @@ pub(crate) struct RadioWritePlan {
     pub(crate) coding_rate: u8,
     pub(crate) client_repeat: Option<bool>,
     pub(crate) applied_preset_id: Option<String>,
-    pub(crate) preset_path_hash_mode: Option<u8>,
+    pub(crate) preset_path_hash_width: Option<RoutingHashWidth>,
 }
 
 pub(crate) enum LaneTask {
@@ -370,7 +370,7 @@ pub(crate) enum LaneState {
     RadioWriting(RadioWritePlan),
     RadioWritingPathHash {
         plan: RadioWritePlan,
-        mode: u8,
+        width: RoutingHashWidth,
     },
     OtherParams(OtherParamsIntent),
     Wifi(WifiOp),
@@ -528,7 +528,7 @@ fn apply_radio_plan_to_dto(
     d: &mut DeviceDto,
     plan: &RadioWritePlan,
     update_repeat: bool,
-    path_hash_mode: Option<u8>,
+    path_hash_width: Option<RoutingHashWidth>,
 ) {
     if update_repeat && let Some(rep) = plan.client_repeat {
         let pre = (rep && !d.client_repeat).then_some((
@@ -545,12 +545,12 @@ fn apply_radio_plan_to_dto(
         }
         d.client_repeat = rep;
     }
-    if let Some(m) = path_hash_mode {
-        d.path_hash_mode = m;
+    if let Some(w) = path_hash_width {
+        d.path_hash_mode = w.wire_mode();
     }
     d.applied_radio_preset_id = match &plan.applied_preset_id {
         Some(id) => Some(id.clone()),
-        None if plan.preset_path_hash_mode.is_some() => None,
+        None if plan.preset_path_hash_width.is_some() => None,
         None => reconcile_catalog_preset_id_with_path_hash_mode(
             d.applied_radio_preset_id.as_deref(),
             d.client_repeat,
@@ -688,7 +688,7 @@ impl AppEngine {
     pub(crate) fn commit_radio_plan(
         &mut self,
         plan: RadioWritePlan,
-        path_hash_mode: Option<u8>,
+        path_hash_width: Option<RoutingHashWidth>,
         update_repeat: bool,
         fx: &mut Fx,
     ) -> AppRes {
@@ -704,7 +704,7 @@ impl AppEngine {
             });
         }
         self.commit_active_device(fx, |d| {
-            apply_radio_plan_to_dto(d, &plan, update_repeat, path_hash_mode)
+            apply_radio_plan_to_dto(d, &plan, update_repeat, path_hash_width)
         })
     }
 
@@ -803,13 +803,13 @@ impl AppEngine {
             S::SendTrace {
                 tag,
                 auth_code,
-                flags,
+                hash_width,
                 path,
             } => (
                 C::SendTrace {
                     tag,
                     auth_code,
-                    flags,
+                    hash_width,
                     path,
                 },
                 L::Direct(|o| match o {
@@ -901,7 +901,7 @@ impl AppEngine {
         radio_id: RadioId,
         tag: u32,
         auth_code: u32,
-        flags: u8,
+        hash_width: TraceHashWidth,
         path: Vec<u8>,
         mode: TraceExecutionMode,
         clock: EngineClock,
@@ -935,7 +935,7 @@ impl AppEngine {
             Command::SendTrace {
                 tag,
                 auth_code,
-                flags,
+                hash_width,
                 path,
             },
             LocalRadioOp::TraceExecute,
@@ -1558,9 +1558,9 @@ impl AppEngine {
                         })?;
                         SettingsOutput::AutoAddConfig(out_cfg)
                     }
-                    Command::SetPathHashMode { mode } => {
-                        self.commit_active_device(fx, |d| d.path_hash_mode = mode)?;
-                        SettingsOutput::PathHashMode(mode)
+                    Command::SetPathHashMode { width } => {
+                        self.commit_active_device(fx, |d| d.path_hash_mode = width.wire_mode())?;
+                        SettingsOutput::PathHashMode(width)
                     }
                     Command::SetDefaultFloodScope { name, scope_key } => {
                         let saved = scope_key.is_some().then_some(name);
@@ -1761,7 +1761,7 @@ impl AppEngine {
                         coding_rate,
                         client_repeat: resolved_repeat,
                         applied_preset_id: applied_radio_preset_id,
-                        preset_path_hash_mode: None,
+                        preset_path_hash_width: None,
                     };
                     let cmd = set_radio_cmd(&plan);
                     Some((LaneState::RadioWriting(plan), cmd))
@@ -1773,10 +1773,10 @@ impl AppEngine {
                 .find(|p| p.id == preset_id)
                 .ok_or(OpError::InvalidInput)
                 .and_then(|preset| {
-                    let preset_path_hash_mode =
-                        match (preset.path_hash_size, preset.path_hash_mode()) {
+                    let preset_path_hash_width =
+                        match (preset.path_hash_size, preset.routing_hash_width()) {
                             (None, _) => None,
-                            (Some(_), Some(mode)) => Some(mode),
+                            (Some(_), Some(width)) => Some(width),
                             (Some(_), None) => return Err(OpError::InvalidInput),
                         };
                     let client_repeat = self
@@ -1789,7 +1789,7 @@ impl AppEngine {
                         coding_rate: preset.coding_rate,
                         client_repeat,
                         applied_preset_id: Some(preset.id.to_owned()),
-                        preset_path_hash_mode,
+                        preset_path_hash_width,
                     };
                     let cmd = set_radio_cmd(&plan);
                     Ok(Some((LaneState::RadioWriting(plan), cmd)))
@@ -1852,7 +1852,7 @@ impl AppEngine {
                     C::SetTxPower { power } => single(Command::SetTxPower { power }),
                     C::GetAutoAddConfig => single(Command::GetAutoAddConfig),
                     C::SetAutoAddConfig { config } => single(Command::SetAutoAddConfig(config)),
-                    C::SetPathHashMode { mode } => single(Command::SetPathHashMode { mode }),
+                    C::SetPathHashMode { width } => single(Command::SetPathHashMode { width }),
                     C::GetDefaultFloodScope => single(Command::GetDefaultFloodScope),
                     C::SetDefaultFloodScope { name } => {
                         match truncate_default_flood_scope_name(name.as_deref()) {
@@ -2074,7 +2074,7 @@ impl AppEngine {
             },
             LaneState::RadioWriting(mut plan) => match expect_unit(out) {
                 Ok(()) => {
-                    if let Some(mode) = plan.preset_path_hash_mode {
+                    if let Some(width) = plan.preset_path_hash_width {
                         if self
                             .active
                             .as_ref()
@@ -2083,8 +2083,8 @@ impl AppEngine {
                             let mut fallback = plan.clone();
                             if self.enqueue_lane_step(
                                 op_id,
-                                LaneState::RadioWritingPathHash { plan, mode },
-                                Command::SetPathHashMode { mode },
+                                LaneState::RadioWritingPathHash { plan, width },
+                                Command::SetPathHashMode { width },
                                 cx,
                             ) {
                                 return Ok(());
@@ -2095,7 +2095,7 @@ impl AppEngine {
                         } else {
                             let effective_mode =
                                 self.current_active_device().map_or(0, |d| d.path_hash_mode);
-                            if effective_mode != mode {
+                            if effective_mode != width.wire_mode() {
                                 plan.applied_preset_id = None;
                             }
                             self.commit_radio_plan(plan, None, true, cx.fx)?;
@@ -2108,9 +2108,9 @@ impl AppEngine {
                 }
                 Err(err) => Err(err),
             },
-            LaneState::RadioWritingPathHash { mut plan, mode } => match expect_unit(out) {
+            LaneState::RadioWritingPathHash { mut plan, width } => match expect_unit(out) {
                 Ok(()) => {
-                    self.commit_radio_plan(plan, Some(mode), true, cx.fx)?;
+                    self.commit_radio_plan(plan, Some(width), true, cx.fx)?;
                     Ok(Some(SettingsOutput::Unit))
                 }
                 Err(err) => {

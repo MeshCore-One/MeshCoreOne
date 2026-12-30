@@ -8,7 +8,7 @@ struct RoomInfoSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appTheme) private var theme
 
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
 
   @State private var notificationLevel: NotificationLevel
   @State private var isPinned: Bool
@@ -21,7 +21,7 @@ struct RoomInfoSheet: View {
   @State private var showSettings = false
   @State private var headerHeight: CGFloat = 150
 
-  init(session: RemoteNodeSessionDTO) {
+  init(session: RoomMembershipDTO) {
     self.session = session
     _notificationLevel = State(initialValue: session.notificationLevel)
     _isPinned = State(initialValue: session.isPinned)

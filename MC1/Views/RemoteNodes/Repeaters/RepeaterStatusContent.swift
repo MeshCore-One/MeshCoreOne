@@ -12,7 +12,7 @@ struct RepeaterStatusContent: View {
   @Environment(\.appTheme) private var theme
 
   let viewModel: RepeaterStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   let connectionState: DeviceConnectionState
   let contacts: [ContactDTO]
   let discoveredNodes: [DiscoveredNodeDTO]
@@ -39,7 +39,7 @@ struct RepeaterStatusContent: View {
       OwnerInfoSection(viewModel: viewModel, session: session, connectionState: connectionState)
       NodeBatteryCurveDisclosureSection(
         helper: viewModel.helper,
-        session: session,
+        publicKey: session.publicKey,
         connectionState: connectionState,
         connectedDeviceID: connectedDeviceID
       )
@@ -79,7 +79,7 @@ private struct NeighborMapRoute: Hashable {}
 private struct OwnerInfoSection: View {
   @Environment(\.appTheme) private var theme
   @Bindable var viewModel: RepeaterStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   let connectionState: DeviceConnectionState
 
   var body: some View {
@@ -139,7 +139,7 @@ private struct OwnerInfoSection: View {
 
 private struct StatusSection: View {
   let viewModel: RepeaterStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   let connectionState: DeviceConnectionState
 
   var body: some View {
@@ -170,7 +170,7 @@ private struct StatusRows: View {
 private struct NeighborsSection: View {
   @Environment(\.appTheme) private var theme
   @Bindable var viewModel: RepeaterStatusViewModel
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   let contacts: [ContactDTO]
   let discoveredNodes: [DiscoveredNodeDTO]
   let userLocation: CLLocation?

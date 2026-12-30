@@ -58,16 +58,13 @@ fun interface ContactDiscoveryNotifier {
 }
 
 data class ContactLocalFieldsPatch(
-    val updateNickname: Boolean = false,
-    val nickname: String? = null,
+    val nickname: FieldPatch<String> = FieldPatch.Unchanged,
     val isBlocked: Boolean? = null,
     val isFavorite: Boolean? = null,
     val clearRemoteCli: Boolean = false,
     val isPinned: Boolean? = null,
     val isMuted: Boolean? = null,
-    val updateOcv: Boolean = false,
-    val ocvPreset: String? = null,
-    val customOCVArrayString: String? = null,
+    val ocv: FieldPatch<ContactOcvPatchValue> = FieldPatch.Unchanged,
 )
 
 interface ContactFieldUpdates {
@@ -99,8 +96,7 @@ internal class ContactPreferences(
             val updated = store.updateContactLocalFields(
                 contactID,
                 ContactLocalFieldsPatch(
-                    updateNickname = nickname != null,
-                    nickname = nickname?.trim()?.ifEmpty { null },
+                    nickname = nickname?.let { FieldPatch.ofNullable(it) } ?: FieldPatch.Unchanged,
                     isFavorite = isFavorite,
                 ),
             )
@@ -141,9 +137,7 @@ internal class ContactPreferences(
         val updated = store.updateContactLocalFields(
             contactID,
             ContactLocalFieldsPatch(
-                updateOcv = true,
-                ocvPreset = preset,
-                customOCVArrayString = customArray,
+                ocv = FieldPatch.Set(ContactOcvPatchValue(preset = preset, customArray = customArray)),
             ),
         )
         if (!updated) {

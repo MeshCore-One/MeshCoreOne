@@ -8,7 +8,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.cli.toCliRemoteTarget
 import one.meshcore.contact.ContactService
 import one.meshcore.model.RemoteNodeRole
@@ -24,7 +25,7 @@ import kotlin.reflect.KClass
 import kotlin.time.Duration
 
 interface RemoteAdminFamilyExtension {
-    fun adoptSession(session: RemoteNodeSessionDto) {}
+    fun adoptTarget(target: RemoteAdminTargetDto)
 
     fun close()
 }
@@ -44,13 +45,15 @@ class RemoteAdminWorkspaces(private val scope: CoroutineScope, internal val depe
     private data class Key(val radioId: Uuid, val publicKey: List<Byte>, val role: RemoteNodeRole)
     private val families = mutableMapOf<Key, RemoteAdminFamily>()
 
-    fun family(session: RemoteNodeSessionDto): RemoteAdminFamily {
-        val key = Key(session.radioID, session.publicKey.toList(), session.role)
-        return families.getOrPut(key) { RemoteAdminFamily(scope, session, dependencies) }
-            .also { it.adoptSession(session) }
+    fun family(target: RemoteAdminTargetDto): RemoteAdminFamily {
+        val key = Key(target.radioID, target.publicKey.toList(), target.role)
+        return families.getOrPut(key) { RemoteAdminFamily(scope, target, dependencies) }
+            .also { it.adoptTarget(target) }
     }
 
-    fun cli(session: RemoteNodeSessionDto, messages: NodeCliMessages): NodeCliViewModel = family(session).cli(messages)
+    fun family(membership: RoomMembershipDto): RemoteAdminFamily = family(membership.asAdminTargetProjection())
+
+    fun cli(target: RemoteAdminTargetDto, messages: NodeCliMessages): NodeCliViewModel = family(target).cli(messages)
 
     fun reset() = reset { true }
 
@@ -92,24 +95,24 @@ suspend fun <T> currentRemoteRequest(isCurrent: () -> Boolean, send: suspend () 
 
 class RemoteAdminFamily(
     parent: CoroutineScope,
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     private val ownership: RemoteAdminWorkspaces.Dependencies,
 ) {
     private val job = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + job)
-    private var session = session.copy(publicKey = session.publicKey.copyOf())
-    private val isCurrent = { scope.isActive && ownership.radioId() == this.session.radioID }
+    private var target = target.copy(publicKey = target.publicKey.copyOf())
+    private val isCurrent = { scope.isActive && ownership.radioId() == this.target.radioID }
     private val dependencies = RemoteAdminWorkspaces.Dependencies(
         repeaterAdminService = { if (isCurrent()) ownership.repeaterAdminService() else null },
         roomAdminService = { if (isCurrent()) ownership.roomAdminService() else null },
         contactService = { if (isCurrent()) ownership.contactService() else null },
         nodeSnapshotService = { if (isCurrent()) ownership.nodeSnapshotService() else null },
-        radioId = { if (isCurrent()) this.session.radioID else null },
+        radioId = { if (isCurrent()) this.target.radioID else null },
         isRadioConnected = { isCurrent() && ownership.isRadioConnected() },
         deviceHashSize = ownership.deviceHashSize,
     )
     val familyScope: CoroutineScope get() = scope
-    val currentSession: RemoteNodeSessionDto get() = session
+    val currentTarget: RemoteAdminTargetDto get() = target
     val scopedDependencies: RemoteAdminWorkspaces.Dependencies get() = dependencies
 
     private var cliMessages: NodeCliMessages? = null
@@ -123,27 +126,27 @@ class RemoteAdminFamily(
         return extensions.getOrPut(key, factory) as T
     }
 
-    fun adoptSession(value: RemoteNodeSessionDto) {
-        val previous = session
-        session = value.copy(publicKey = value.publicKey.copyOf())
+    fun adoptTarget(value: RemoteAdminTargetDto) {
+        val previous = target
+        target = value.copy(publicKey = value.publicKey.copyOf())
         val isNewSession = value.id != previous.id || value.lastConnectedDate != previous.lastConnectedDate
         val reconnected = !previous.isConnected
         if (value.isConnected && (isNewSession || reconnected)) {
             nodeSettings?.cleanup()
             nodeSettings = null
         }
-        nodeStatus?.updateSession(session)
-        cli?.updateSessionName(session.name)
-        extensions.values.forEach { it.adoptSession(session) }
+        nodeStatus?.updateTarget(target)
+        cli?.updateSessionName(target.name)
+        extensions.values.forEach { it.adoptTarget(target) }
     }
 
     fun repeaterSettings(): NodeSettingsViewModel = nodeSettings ?: NodeSettingsViewModel(
         scope,
-        session.id,
+        target.id,
         NodeSettingsViewModel.Dependencies(
             repeaterAdminService = dependencies.repeaterAdminService,
-            sessionId = { session.id },
-            sessionPublicKey = { session.publicKey },
+            sessionId = { target.id },
+            sessionPublicKey = { target.publicKey },
             ownsCLIHandler = false,
             isCurrent = isCurrent,
         ),
@@ -151,7 +154,7 @@ class RemoteAdminFamily(
 
     fun repeaterStatus(): NodeStatusViewModel = nodeStatus ?: NodeStatusViewModel(
         scope,
-        session,
+        target,
         NodeStatusViewModel.Dependencies(
             repeaterAdminService = dependencies.repeaterAdminService,
             nodeSnapshotService = dependencies.nodeSnapshotService,
@@ -165,19 +168,19 @@ class RemoteAdminFamily(
         cliMessages = messages
         return cli ?: NodeCliViewModel(
             scope,
-            session.name,
+            target.name,
             messages = { requireNotNull(cliMessages) },
             dependencies = NodeCliViewModel.Dependencies(
                 repeaterAdminService = dependencies.repeaterAdminService,
-                sessionId = { session.id },
-                remoteTarget = session.role.toCliRemoteTarget(),
+                sessionId = { target.id },
+                remoteTarget = target.role.toCliRemoteTarget(),
                 sendRawCommand = { command, timeout ->
-                    if (session.role == one.meshcore.model.RemoteNodeRole.ROOM_SERVER) {
+                    if (target.role == one.meshcore.model.RemoteNodeRole.ROOM_SERVER) {
                         sendRoom(command, timeout, true)
                     } else {
                         val service = dependencies.repeaterAdminService() ?: throw RemoteNodeError.NotConnected
                         currentRemoteRequest({ isCurrent() && dependencies.repeaterAdminService() === service }) {
-                            service.sendRawCommand(session.id, command, timeout)
+                            service.sendRawCommand(target.id, command, timeout)
                         }
                     }
                 },
@@ -204,13 +207,26 @@ class RemoteAdminFamily(
         return currentRemoteRequest({ isCurrent() && dependencies.roomAdminService() === service }) {
             if (raw) {
                 service.sendRawCommand(
-                    session.id,
+                    target.id,
                     command,
                     timeout,
                 )
             } else {
-                service.sendCommand(session.id, command, timeout)
+                service.sendCommand(target.id, command, timeout)
             }
         }
     }
 }
+
+private fun RoomMembershipDto.asAdminTargetProjection(): RemoteAdminTargetDto = RemoteAdminTargetDto(
+    id = id,
+    radioID = radioID,
+    publicKey = publicKey,
+    name = name,
+    role = RemoteNodeRole.ROOM_SERVER,
+    latitude = latitude,
+    longitude = longitude,
+    isConnected = isConnected,
+    permissionLevel = permissionLevel,
+    lastConnectedDate = lastConnectedDate,
+)

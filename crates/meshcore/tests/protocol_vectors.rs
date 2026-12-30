@@ -3,16 +3,18 @@ use std::collections::BTreeMap;
 use meshcore::lpp::{LppDataPoint, LppSensorType, LppValue, decode_lpp};
 use meshcore::{
     AutoAddConfig, BatteryInfo, BatteryStorage, ChannelDatagram, ChannelInfo, ChannelMessage,
-    Command, ContactFlags, ContactMessage, ContactType, ControlDataPacket, CoreStats,
+    Command, CommandCode, ContactFlags, ContactMessage, ContactType, ControlDataPacket, CoreStats,
     DefaultFloodScope, DeviceCapabilities, DiscoverResponse, ErrorCode, ExpectedReply,
-    FloodScopeKey, InboundPacket, LocalReplyMatch, LoginInfo, MAX_DM_TEXT_BYTES,
-    MAX_FRAME_PAYLOAD_LEN, MAX_HOP_COUNT, MeshContact, MeshPath, MessageSentInfo, Neighbour,
-    NeighboursResponse, OtherParamsConfig, PERM_ACL_ADMIN, PacketStats, ParsedRxLogData, PathInfo,
-    PayloadType, RadioStats, RawDataPacket, ResponseCode, RouteType, RxLogPacketSummary, RxLogPath,
-    Secret, SelfInfo, StatsType, StatusTail, StreamFramer, TelemetryResponse, TextType, TraceInfo,
-    TraceNode, WireError, decode_hex, decode_path_len, encode_command, encode_hex_lower,
-    encode_outbound_frame, match_local_reply, parse_neighbours, parse_owner_info, parse_packet,
-    parse_regions, parse_rx_log, parse_rx_log_packet_summary, parse_status_body, response_code,
+    FLOOD_PATH_LEN_SENTINEL, FloodScopeKey, INBOUND_DIRECT_PATH_LEN_SENTINEL, InboundPacket,
+    LocalReplyMatch, LoginInfo, MAX_DM_TEXT_BYTES, MAX_FRAME_PAYLOAD_LEN, MAX_HOP_COUNT,
+    MeshContact, MeshPath, MessageSentInfo, Neighbour, NeighboursResponse, OtherParamsConfig,
+    OutboundRoute, PERM_ACL_ADMIN, PacketPath, PacketStats, ParsedRxLogData, PathInfo, PayloadType,
+    RadioStats, RawDataPacket, ResponseCode, RouteType, RoutingHashWidth, RxLogPacketSummary,
+    RxLogPath, Secret, SelfInfo, StatsType, StatusTail, StreamFramer, TelemetryResponse, TextType,
+    TraceHashWidth, TraceHopEntry, TraceInfo, WireError, decode_hex, decode_path_len,
+    encode_command, encode_hex_lower, encode_outbound_frame, match_local_reply, parse_neighbours,
+    parse_owner_info, parse_packet, parse_regions, parse_rx_log, parse_rx_log_packet_summary,
+    parse_rx_log_packet_summary_for_entry, parse_status_body, response_code,
 };
 use proptest::prelude::*;
 use serde_json::Value;
@@ -148,7 +150,7 @@ fn command_builder_vectors_and_reply_expectations() {
         "sendNodeDiscoverRequest" => SendNodeDiscoverRequest { filter: 0x0F, prefix_only: true, tag: 0x0102_0304, since_secs: Some(ts) } => E::Ok,
         "sendPathDiscovery" => DiscoverPath { destination: key } => E::Response(R::MessageSent),
         "sendStatusRequest" => RequestStatus { public_key: key } => E::Response(R::MessageSent),
-        "sendTrace" => SendTrace { tag: 0x1122_3344, auth_code: 0x5566_7788, flags: 1, path: vec![0xAA, 0xBB] } => E::Response(R::MessageSent),
+        "sendTrace" => SendTrace { tag: 0x1122_3344, auth_code: 0x5566_7788, hash_width: TraceHashWidth::TwoByte, path: vec![0xAA, 0xBB] } => E::Response(R::MessageSent),
         "setAutoAddConfig" => SetAutoAddConfig(AutoAddConfig { bitmask: 5, max_hops: 3 }) => E::Ok,
         "setChannel" => SetChannel { index: 2, name: "#ops".into(), secret: Secret::new(ch_sec) } => E::Ok,
         "setCoordinates" => SetCoordinates { latitude_e6: 37_774_900, longitude_e6: -122_419_400 } => E::Ok,
@@ -159,7 +161,7 @@ fn command_builder_vectors_and_reply_expectations() {
         "setFloodScopeUnscoped" => SetFloodScope { scope: Some(Secret::new(FloodScopeKey::Unscoped)) } => E::Ok,
         "setName" => SetName { name: "Alpha-1".into() } => E::Ok,
         "setOtherParams" => SetOtherParams { config: OtherParamsConfig { manual_add_contacts: true, telemetry_mode_environment: 0, telemetry_mode_location: 1, telemetry_mode_base: 2, advertisement_location_policy: 1, multi_acks: 2 } } => E::Ok,
-        "setPathHashMode" => SetPathHashMode { mode: 2 } => E::Ok,
+        "setPathHashMode" => SetPathHashMode { width: RoutingHashWidth::ThreeByte } => E::Ok,
         "setRadio" => SetRadio { frequency_khz: 910_525, bandwidth_hz: 62_500, spreading_factor: 7, coding_rate: 5, client_repeat: Some(true) } => E::Ok,
         "setTime" => SetTime { timestamp_secs: ts } => E::Ok,
         "setTxPower" => SetTxPower { power: 22 } => E::Ok,
@@ -341,7 +343,26 @@ fn inbound_packet_vectors_and_parsed_getters() {
                 assert_eq!(parsed, P::TelemetryResponse(TelemetryResponse { public_key_prefix: ha(f, "publicKeyPrefixHex"), tag: None, raw_data: raw_data.clone() }), "{name}");
                 assert_eq!(decode_lpp(&raw_data), vec![LppDataPoint { channel: 1, sensor_type: LppSensorType::Temperature, value: LppValue::Float(25.5) }], "{name}");
             },
-            "traceData" => assert_eq!(parsed, P::TraceData(TraceInfo { tag: u32f(f, "tag"), auth_code: u32f(f, "authCode"), flags: u8f(f, "flags"), path_length: u8f(f, "pathLength"), path: f["path"].as_array().unwrap().iter().map(|n| TraceNode { hash_bytes: n["hashHex"].as_str().map(|h| decode_hex(h).unwrap()), snr_quarter_db: snrq(n, "snr") }).collect() }), "{name}"),
+            "traceData" => {
+                let raw_path = f["path"].as_array().unwrap();
+                let last_idx = raw_path.len().saturating_sub(1);
+                let expected_path = raw_path
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, n)| {
+                        let snr_quarter_db = snrq(n, "snr");
+                        if idx == last_idx && n["hashHex"].is_null() {
+                            TraceHopEntry::LocalReceiverSnr { snr_quarter_db }
+                        } else {
+                            TraceHopEntry::Intermediate {
+                                hop_hash: n["hashHex"].as_str().map(|h| decode_hex(h).unwrap()),
+                                snr_quarter_db,
+                            }
+                        }
+                    })
+                    .collect();
+                assert_eq!(parsed, P::TraceData(TraceInfo { tag: u32f(f, "tag"), auth_code: u32f(f, "authCode"), flags: u8f(f, "flags"), path_length: u8f(f, "pathLength"), path: expected_path }), "{name}");
+            },
         );
     }
     let rx = &root["rxLog"];
@@ -841,16 +862,15 @@ fn framer_path_len_lpp_and_wire_validation_invariants() {
         Command::SendTrace {
             tag: 1,
             auth_code: 2,
-            flags: 1,
+            hash_width: TraceHashWidth::TwoByte,
             path: vec![1, 2, 3]
         },
         Command::SendTrace {
             tag: 1,
             auth_code: 2,
-            flags: 0,
+            hash_width: TraceHashWidth::OneByte,
             path: vec![0xAA; 64]
         },
-        Command::SetPathHashMode { mode: 9 },
     );
     assert!(
         encode_command(&Command::SendText {
@@ -884,7 +904,7 @@ fn framer_path_len_lpp_and_wire_validation_invariants() {
         encode_command(&Command::SendTrace {
             tag: 1,
             auth_code: 2,
-            flags: 0,
+            hash_width: TraceHashWidth::OneByte,
             path: vec![0xAA; 63],
         })
         .is_ok()
@@ -1018,7 +1038,12 @@ fn ed25519_and_advert_signature_verification() {
 #[test]
 fn parse_rx_log_packet_summary_trace_and_control() {
     let trace_pt = PayloadType::Trace.as_byte();
-    for (flags, expected_hash_size) in [(0x00u8, 1u8), (0x41, 2), (0x82, 4), (0xFF, 8)] {
+    for (flags, expected_hash_size, expected_trace_width) in [
+        (0x00u8, 1u8, Some(TraceHashWidth::OneByte)),
+        (0x41, 2, Some(TraceHashWidth::TwoByte)),
+        (0x82, 4, Some(TraceHashWidth::FourByte)),
+        (0xFF, 8, None),
+    ] {
         let hs = usize::from(expected_hash_size);
         let h0: Vec<u8> = (0..hs).map(|i| 0x10 + i as u8).collect();
         let h1: Vec<u8> = (0..hs).map(|i| 0x80 + i as u8).collect();
@@ -1035,6 +1060,8 @@ fn parse_rx_log_packet_summary_trace_and_control() {
                 recipient_prefix: None,
                 advert_public_key: None,
                 trace_target_hashes: Some(vec![h0, h1]),
+                trace_hash_width: expected_trace_width,
+                packet_path: None,
             }
         );
     }
@@ -1054,6 +1081,7 @@ fn parse_rx_log_packet_summary_trace_and_control() {
         RxLogPacketSummary {
             path_hash_size: 4,
             hop_count: 1,
+            trace_hash_width: Some(TraceHashWidth::FourByte),
             ..Default::default()
         }
     );
@@ -1062,6 +1090,7 @@ fn parse_rx_log_packet_summary_trace_and_control() {
         RxLogPacketSummary {
             path_hash_size: 4,
             hop_count: 1,
+            trace_hash_width: Some(TraceHashWidth::FourByte),
             ..Default::default()
         }
     );
@@ -1102,6 +1131,317 @@ fn parse_rx_log_packet_summary_trace_and_control() {
             hop_count: 0,
             ..Default::default()
         }
+    );
+}
+
+#[test]
+fn routing_hash_width_and_trace_hash_width_stay_disjoint() {
+    assert_eq!(
+        RoutingHashWidth::from_byte_len(1),
+        Some(RoutingHashWidth::OneByte)
+    );
+    assert_eq!(
+        RoutingHashWidth::from_byte_len(2),
+        Some(RoutingHashWidth::TwoByte)
+    );
+    assert_eq!(
+        RoutingHashWidth::from_byte_len(3),
+        Some(RoutingHashWidth::ThreeByte)
+    );
+    assert_eq!(RoutingHashWidth::from_byte_len(0), None);
+    assert_eq!(RoutingHashWidth::from_byte_len(4), None);
+    assert_eq!(RoutingHashWidth::from_wire_mode(3), None);
+    assert_eq!(
+        (
+            RoutingHashWidth::OneByte.wire_mode(),
+            RoutingHashWidth::TwoByte.wire_mode(),
+            RoutingHashWidth::ThreeByte.wire_mode(),
+        ),
+        (0, 1, 2)
+    );
+    assert_eq!(
+        (
+            RoutingHashWidth::OneByte.max_hops(),
+            RoutingHashWidth::TwoByte.max_hops(),
+            RoutingHashWidth::ThreeByte.max_hops(),
+        ),
+        (63, 32, 21)
+    );
+
+    assert_eq!(
+        TraceHashWidth::from_byte_len(1),
+        Some(TraceHashWidth::OneByte)
+    );
+    assert_eq!(
+        TraceHashWidth::from_byte_len(2),
+        Some(TraceHashWidth::TwoByte)
+    );
+    assert_eq!(TraceHashWidth::from_byte_len(3), None);
+    assert_eq!(
+        TraceHashWidth::from_byte_len(4),
+        Some(TraceHashWidth::FourByte)
+    );
+    assert_eq!(TraceHashWidth::from_wire_flags(3), None);
+    assert_eq!(
+        TraceHashWidth::from_flags_byte(0x82),
+        Some(TraceHashWidth::FourByte)
+    );
+    assert_eq!(TraceHashWidth::from_flags_byte(0x03), None);
+
+    let (cmd_3b, _) = encode_command(&Command::SetPathHashMode {
+        width: RoutingHashWidth::ThreeByte,
+    })
+    .unwrap();
+    assert_eq!(cmd_3b, vec![CommandCode::SetPathHashMode.as_byte(), 0, 2]);
+
+    let (trace_4b, _) = encode_command(&Command::SendTrace {
+        tag: 0x0102_0304,
+        auth_code: 0x0506_0708,
+        hash_width: TraceHashWidth::FourByte,
+        path: vec![0xAA, 0xBB, 0xCC, 0xDD],
+    })
+    .unwrap();
+    assert_eq!(trace_4b[0], CommandCode::SendTrace.as_byte());
+    assert_eq!(trace_4b[9], 2);
+}
+
+#[test]
+fn trace_hop_entry_distinguishes_intermediate_zero_unknown_and_local_receiver() {
+    let build_trace = |flags: u8, hashes: &[u8], snrs: &[i8], final_snr: i8| -> Vec<u8> {
+        let mut frame = vec![
+            ResponseCode::TraceData.as_byte(),
+            0,
+            hashes.len() as u8,
+            flags,
+        ];
+        frame.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+        frame.extend_from_slice(&0x5566_7788u32.to_le_bytes());
+        frame.extend_from_slice(hashes);
+        frame.extend(snrs.iter().map(|&s| s as u8));
+        frame.push(final_snr as u8);
+        frame
+    };
+
+    let raw_1b = build_trace(0, &[0x00, 0xFF, 0x42], &[12, -8, 4], 20);
+    let InboundPacket::TraceData(info_1b) = parse_packet(&raw_1b).unwrap() else {
+        panic!("expected TraceData");
+    };
+    assert_eq!(info_1b.hash_width(), Some(TraceHashWidth::OneByte));
+    assert_eq!(
+        info_1b.path,
+        vec![
+            TraceHopEntry::Intermediate {
+                hop_hash: Some(vec![0x00]),
+                snr_quarter_db: 12,
+            },
+            TraceHopEntry::Intermediate {
+                hop_hash: None,
+                snr_quarter_db: -8,
+            },
+            TraceHopEntry::Intermediate {
+                hop_hash: Some(vec![0x42]),
+                snr_quarter_db: 4,
+            },
+            TraceHopEntry::LocalReceiverSnr { snr_quarter_db: 20 },
+        ]
+    );
+    assert!(!info_1b.path[1].is_local_receiver());
+    assert!(info_1b.path[3].is_local_receiver());
+    assert_eq!(info_1b.local_receiver_snr_quarter_db(), Some(20));
+    assert_eq!(info_1b.local_receiver_snr(), Some(5.0));
+    assert_eq!(
+        info_1b.intermediate_hops().collect::<Vec<_>>(),
+        vec![
+            (Some(&[0x00u8][..]), 12),
+            (None, -8),
+            (Some(&[0x42u8][..]), 4)
+        ]
+    );
+
+    let raw_2b = build_trace(1, &[0x00, 0x00, 0xFF, 0xFF], &[8, -4], -12);
+    let InboundPacket::TraceData(info_2b) = parse_packet(&raw_2b).unwrap() else {
+        panic!("expected TraceData");
+    };
+    assert_eq!(info_2b.hash_width(), Some(TraceHashWidth::TwoByte));
+    assert_eq!(
+        info_2b.path,
+        vec![
+            TraceHopEntry::Intermediate {
+                hop_hash: Some(vec![0x00, 0x00]),
+                snr_quarter_db: 8,
+            },
+            TraceHopEntry::Intermediate {
+                hop_hash: None,
+                snr_quarter_db: -4,
+            },
+            TraceHopEntry::LocalReceiverSnr {
+                snr_quarter_db: -12,
+            },
+        ]
+    );
+
+    let raw_4b = build_trace(
+        2,
+        &[0x01, 0x02, 0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF],
+        &[16, 0],
+        6,
+    );
+    let InboundPacket::TraceData(info_4b) = parse_packet(&raw_4b).unwrap() else {
+        panic!("expected TraceData");
+    };
+    assert_eq!(info_4b.hash_width(), Some(TraceHashWidth::FourByte));
+    assert_eq!(
+        info_4b.path,
+        vec![
+            TraceHopEntry::Intermediate {
+                hop_hash: Some(vec![0x01, 0x02, 0x03, 0x04]),
+                snr_quarter_db: 16,
+            },
+            TraceHopEntry::Intermediate {
+                hop_hash: None,
+                snr_quarter_db: 0,
+            },
+            TraceHopEntry::LocalReceiverSnr { snr_quarter_db: 6 },
+        ]
+    );
+
+    let raw_zero_hop = build_trace(0, &[], &[], 10);
+    let InboundPacket::TraceData(info_zero) = parse_packet(&raw_zero_hop).unwrap() else {
+        panic!("expected TraceData");
+    };
+    assert_eq!(
+        info_zero.path,
+        vec![TraceHopEntry::LocalReceiverSnr { snr_quarter_db: 10 }]
+    );
+    assert_eq!(info_zero.intermediate_hops().count(), 0);
+    assert_eq!(info_zero.local_receiver_snr_quarter_db(), Some(10));
+}
+
+#[test]
+fn packet_path_resolves_0xff_polarity_between_inbound_messages_and_outbound_contacts() {
+    let inbound_direct =
+        PacketPath::from_inbound_message_wire(INBOUND_DIRECT_PATH_LEN_SENTINEL, &[]).unwrap();
+    assert_eq!(
+        inbound_direct,
+        PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        }
+    );
+    assert!(inbound_direct.is_direct_arrival());
+    assert!(!inbound_direct.is_flood_outbound());
+
+    assert_eq!(
+        PacketPath::from_inbound_message_wire(0x00, &[]),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
+    );
+    assert_eq!(
+        PacketPath::from_inbound_message_wire(0x42, &[0x11, 0x22, 0x33, 0x44]),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::TwoByte,
+            hop_count: 2,
+            hops: vec![vec![0x11, 0x22], vec![0x33, 0x44]],
+        })
+    );
+    assert_eq!(
+        PacketPath::from_inbound_message_wire(0x42, &[]),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::TwoByte,
+            hop_count: 2,
+            hops: Vec::new(),
+        })
+    );
+    assert_eq!(PacketPath::from_inbound_message_wire(0xFE, &[]), None);
+
+    let outbound_flood = PacketPath::from_outbound_wire(FLOOD_PATH_LEN_SENTINEL, &[]);
+    assert_eq!(
+        outbound_flood,
+        PacketPath::OutboundRoute {
+            route: OutboundRoute::Flood,
+        }
+    );
+    assert!(outbound_flood.is_flood_outbound());
+    assert_eq!(outbound_flood.hop_count(), None);
+
+    let outbound_zero_hop_direct = PacketPath::from_outbound_wire(0x00, &[]);
+    assert_eq!(
+        outbound_zero_hop_direct,
+        PacketPath::OutboundRoute {
+            route: OutboundRoute::Direct {
+                hash_width: RoutingHashWidth::OneByte,
+                hops: Vec::new(),
+            },
+        }
+    );
+    assert!(!outbound_zero_hop_direct.is_flood_outbound());
+    assert_eq!(outbound_zero_hop_direct.hop_count(), Some(0));
+
+    let route_3b = OutboundRoute::from_wire_lossy(0x82, &[1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        route_3b,
+        OutboundRoute::Direct {
+            hash_width: RoutingHashWidth::ThreeByte,
+            hops: vec![vec![1, 2, 3], vec![4, 5, 6]],
+        }
+    );
+    assert_eq!(route_3b.encoded_len(), 0x82);
+    assert_eq!(route_3b.raw_path_bytes(), vec![1, 2, 3, 4, 5, 6]);
+    let mp = route_3b.to_mesh_path().unwrap();
+    assert_eq!(mp.outbound_route(), route_3b);
+
+    assert_eq!(
+        PacketPath::from_rx_log_wire(
+            RouteType::Flood,
+            PayloadType::GroupText,
+            0x41,
+            &[0xAA, 0xBB]
+        ),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::TwoByte,
+            hop_count: 1,
+            hops: vec![vec![0xAA, 0xBB]],
+        })
+    );
+    assert_eq!(
+        PacketPath::from_rx_log_wire(RouteType::Direct, PayloadType::Advert, 0x00, &[]),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
+    );
+    assert_eq!(
+        PacketPath::from_rx_log_wire(RouteType::Direct, PayloadType::TextMessage, 0x01, &[0xCC]),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 1,
+            hops: vec![vec![0xCC]],
+        })
+    );
+    assert_eq!(
+        PacketPath::from_rx_log_wire(RouteType::Direct, PayloadType::Trace, 0x02, &[10, 20]),
+        None
+    );
+
+    let summary = parse_rx_log_packet_summary_for_entry(
+        Some(RouteType::Direct),
+        PayloadType::TextMessage.as_byte(),
+        0x01,
+        &[0xCC],
+        &[0x11, 0x22],
+    );
+    assert_eq!(
+        summary.packet_path,
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 1,
+            hops: vec![vec![0xCC]],
+        })
     );
 }
 

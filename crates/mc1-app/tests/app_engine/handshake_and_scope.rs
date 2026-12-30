@@ -125,10 +125,7 @@ fn non_channel_rf_sends_reset_flood_scope_and_cancelled_then_send_skips_second_f
         open_ready_engine(14, "v1.19.0", pk(0x11), "Me", std::slice::from_ref(&peer));
     let ch = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap();
     store
-        .set_channel_flood_scope(
-            ch.id,
-            mc1_store::store::ChannelFloodScope::Region("us-west".into()),
-        )
+        .set_channel_flood_scope(ch.id, mc1_store::FloodScope::Named("us-west".into()))
         .unwrap();
 
     let fx_ch = engine
@@ -534,10 +531,7 @@ fn unsupported_set_flood_scope_rejects_region_channel_send_and_device_lock_drops
         open_ready_engine(14, "v1.19.0", pk(0x62), "Me", std::slice::from_ref(&peer));
     let ch = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap();
     store
-        .set_channel_flood_scope(
-            ch.id,
-            mc1_store::store::ChannelFloodScope::Region("us-east".into()),
-        )
+        .set_channel_flood_scope(ch.id, mc1_store::FloodScope::Named("us-east".into()))
         .unwrap();
 
     let msg_id = uuid(0xE1);

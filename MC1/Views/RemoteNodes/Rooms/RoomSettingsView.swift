@@ -7,7 +7,7 @@ struct RoomSettingsView: View {
   @Environment(\.appTheme) private var theme
   @FocusState private var focusedField: NodeSettingsField?
 
-  let session: RemoteNodeSessionDTO
+  let session: RoomMembershipDTO
   @State private var viewModel = RoomSettingsViewModel()
   @State private var statusViewModel = RoomStatusViewModel()
   @State private var managementTab: NodeManagementTab = .settings
@@ -102,7 +102,7 @@ struct RoomSettingsView: View {
 
   private var settingsForm: some View {
     Form {
-      NodeSettingsHeaderSection(publicKey: session.publicKey, name: session.name, role: session.role)
+      NodeSettingsHeaderSection(publicKey: session.publicKey, name: session.name, role: .roomServer)
       RoomAccessSection(viewModel: viewModel, focusedField: $focusedField)
       NodeRadioSettingsSection(
         settings: viewModel.helper,
@@ -321,12 +321,11 @@ private struct RoomBehaviorSection: View {
 #Preview {
   NavigationStack {
     RoomSettingsView(
-      session: RemoteNodeSessionDTO(
+      session: RoomMembershipDTO(
         id: UUID(),
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Community Room",
-        role: .roomServer,
         latitude: 37.7749,
         longitude: -122.4194,
         isConnected: true,

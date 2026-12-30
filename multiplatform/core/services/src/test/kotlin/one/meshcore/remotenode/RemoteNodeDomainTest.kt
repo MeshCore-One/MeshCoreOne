@@ -13,6 +13,7 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.rust.roundTripBackupJsonObjectViaRust
 import one.meshcore.testing.backup.buildBackupFixtureJson
 import one.meshcore.testing.testDeviceDto
+import one.meshcore.testing.testRoomMembershipDto
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -72,10 +73,8 @@ class RemoteNodeDomainTest {
         assertTrue(repeater.isRepeater)
         assertFalse(repeater.isRoom)
         assertTrue(repeater.isAdmin)
-        assertFalse(repeater.canPost)
 
-        val room = testSession(role = RemoteNodeRole.ROOM_SERVER, permissionLevel = RoomPermissionLevel.READ_WRITE)
-        assertTrue(room.isRoom)
+        val room = testRoomMembershipDto(permissionLevel = RoomPermissionLevel.READ_WRITE)
         assertTrue(room.canPost)
     }
 
@@ -95,15 +94,21 @@ class RemoteNodeDomainTest {
 
     @OptIn(ExperimentalEncodingApi::class)
     @Test
-    fun remoteNodeSessionDtoBackupRoundTrip() {
-        val dto = testSession(permissionLevel = RoomPermissionLevel.ADMIN, lastSyncTimestamp = 42)
-            .copy(lastMessageDate = 1_700_000_000.0, notificationLevel = NotificationLevel.MENTIONS_ONLY)
+    fun roomMembershipDtoBackupRoundTrip() {
+        val dto = testRoomMembershipDto(
+            radioID = testUuid(99),
+            publicKey = testPublicKey(),
+            permissionLevel = RoomPermissionLevel.ADMIN,
+            lastSyncTimestamp = 42,
+            lastMessageDate = 1_700_000_000.0,
+            notificationLevel = NotificationLevel.MENTIONS_ONLY,
+        )
         val exported = roundTripBackupJsonObjectViaRust(
             buildBackupFixtureJson(
                 devices = listOf(testDeviceDto(radioID = dto.radioID)),
-                remoteNodeSessions = listOf(dto),
+                roomMemberships = listOf(dto),
             ),
-        ).getValue("remoteNodeSessions").jsonArray.single().jsonObject
+        ).getValue("roomMemberships").jsonArray.single().jsonObject
         assertContentEquals(dto.publicKey, Base64.decode(exported.getValue("publicKey").jsonPrimitive.content))
         assertEquals(dto.permissionLevel.raw, exported.getValue("permissionLevel").jsonPrimitive.int)
         assertEquals(dto.notificationLevel.raw, exported.getValue("notificationLevel").jsonPrimitive.int)

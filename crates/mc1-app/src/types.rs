@@ -21,7 +21,7 @@ use meshcore::OtherParamsConfig;
 use meshcore::lpp::LppDataPoint;
 use meshcore::{
     BatteryInfo, DiscoverResponse, MeshContact, Neighbour, NeighboursResponse, OwnerInfoResponse,
-    PathInfo, StatusResponse, TelemetryResponse, TraceInfo,
+    PathInfo, StatusResponse, TelemetryResponse, TraceHashWidth, TraceInfo,
 };
 use zeroize::Zeroizing;
 
@@ -676,7 +676,7 @@ pub enum EngineInput {
         radio_id: RadioId,
         tag: u32,
         auth_code: u32,
-        flags: u8,
+        hash_width: TraceHashWidth,
         path: Vec<u8>,
         mode: TraceExecutionMode,
     },

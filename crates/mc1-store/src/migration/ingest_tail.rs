@@ -1,4 +1,4 @@
-use crate::backup::dto::RoomMessageStatus;
+use crate::backup::dto::{RoomMessageStatus, TraceHashWidth};
 use crate::backup::wire_v1_v2::{
     WireNodeStatusSnapshotV1V2, WireTelemetrySnapshotEntryV1V2, upcast_legacy_room_post_author,
 };
@@ -67,16 +67,19 @@ impl LocalMigrationWriter {
         cancel: &AtomicBool,
     ) -> Result<usize, StorageError> {
         check_cancel(cancel)?;
-        let sql = "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_size, created_date) VALUES (?1,?2,?3,?4,?5,?6) \
-            ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, name=excluded.name, path_bytes=excluded.path_bytes, hash_size=excluded.hash_size, created_date=excluded.created_date;";
+        let sql = "INSERT INTO saved_trace_paths (id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date) VALUES (?1,?2,?3,?4,?5,?6,?7) \
+            ON CONFLICT(id) DO UPDATE SET radio_id=excluded.radio_id, name=excluded.name, path_bytes=excluded.path_bytes, hash_width=excluded.hash_width, is_auto_return=excluded.is_auto_return, created_date=excluded.created_date;";
         self.ingest_each(rows, cancel, sql, |stmt, row| {
             check_finite(row.created_date, "created_date")?;
+            let hash_width = TraceHashWidth::from_i64(row.hash_size)
+                .ok_or(StorageError::InvalidData("invalid trace hash width"))?;
             Ok(stmt.execute(params![
                 &row.id[..],
                 &row.radio_id[..],
                 &row.name,
                 &row.path_bytes,
-                row.hash_size,
+                hash_width.as_i64(),
+                false,
                 row.created_date
             ])?)
         })

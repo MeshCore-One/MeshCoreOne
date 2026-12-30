@@ -12,7 +12,7 @@ private let logger = Logger(subsystem: "com.mc1", category: "NodeSettingsViewMod
 final class NodeSettingsViewModel {
   // MARK: - Session
 
-  var session: RemoteNodeSessionDTO?
+  var session: AuthenticatedRemoteNode?
 
   // MARK: - Device Info
 
@@ -151,7 +151,7 @@ final class NodeSettingsViewModel {
   // MARK: - Configuration
 
   func configure(
-    session: RemoteNodeSessionDTO,
+    session: AuthenticatedRemoteNode,
     sendCommand: @escaping (UUID, String, Duration) async throws -> String,
     sendRawCommand: @escaping (UUID, String, Duration) async throws -> String
   ) {

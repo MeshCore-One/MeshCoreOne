@@ -1,6 +1,9 @@
 package one.meshcore.backup
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -10,6 +13,7 @@ import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.roundTripBackupJsonObjectViaRust
+import one.meshcore.testing.backup.backupJson
 import one.meshcore.testing.backup.buildBackupFixtureJson
 import one.meshcore.testing.backup.loadBackupFixture
 import one.meshcore.testing.chat.ChatFixtures
@@ -20,13 +24,65 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MessageReactionBackupTest {
     @Test
     fun reactionFieldsRoundTripAndALegacyRowOmitsThem() {
-        val targetId = Uuid.normalized("D0000000-0000-0000-0000-000000000001")
+        val targetId = Uuid.normalized("30000000-0000-0000-0000-000000000001")
         val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
-        val contactId = Uuid.normalized("B0000000-0000-0000-0000-000000000001")
+        val contactId = Uuid.normalized("C0000000-0000-0000-0000-000000000001")
+        val carrierId = Uuid.normalized("30000000-0000-0000-0000-000000000099")
+        val root = backupJson.parseToJsonElement(loadBackupFixture("full-envelope.json")).jsonObject
+        val existingMessages = root.getValue("messages").jsonArray
+        val carrierText = ReactionParser.buildDmReactionText("👍", "Hello", 1_700_000_100L)
+        val legacyCarrierRow = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive(carrierId.value),
+                "radioID" to JsonPrimitive(radioId.value),
+                "contactID" to JsonPrimitive(contactId.value),
+                "text" to JsonPrimitive(carrierText),
+                "timestamp" to JsonPrimitive(1_700_000_101L),
+                "createdAt" to JsonPrimitive(1_700_000_101.0),
+                "sortDate" to JsonPrimitive(1_700_000_101.0),
+                "direction" to JsonPrimitive(1),
+                "status" to JsonPrimitive(1),
+                "textType" to JsonPrimitive(0),
+                "pathLength" to JsonPrimitive(0),
+                "heardRepeats" to JsonPrimitive(0),
+                "sendCount" to JsonPrimitive(1),
+                "retryAttempt" to JsonPrimitive(0),
+                "maxRetryAttempts" to JsonPrimitive(0),
+                "linkPreviewFetched" to JsonPrimitive(false),
+                "containsSelfMention" to JsonPrimitive(false),
+                "mentionSeen" to JsonPrimitive(false),
+                "failureSeen" to JsonPrimitive(false),
+                "timestampCorrected" to JsonPrimitive(false),
+                "regionScopeMatches" to JsonArray(emptyList()),
+                "reactionTargetMessageID" to JsonPrimitive(targetId.value),
+                "reactionSenderName" to JsonPrimitive("Ada"),
+            ),
+        )
+        val updatedManifest = JsonObject(
+            root.getValue("manifest").jsonObject + ("messageCount" to JsonPrimitive(existingMessages.size + 1)),
+        )
+        val exported = roundTripBackupJsonObjectViaRust(
+            JsonObject(
+                root + mapOf(
+                    "manifest" to updatedManifest,
+                    "messages" to JsonArray(existingMessages + legacyCarrierRow),
+                ),
+            ).toString(),
+        )
+        val exportedMessages = exported.getValue("messages").jsonArray.map { it.jsonObject }
+        assertTrue(exportedMessages.none { it["id"]?.jsonPrimitive?.content == carrierId.value })
+        val liftedReaction = exported.getValue("reactions").jsonArray
+            .map { it.jsonObject }
+            .firstOrNull { it["messageID"]?.jsonPrimitive?.content == targetId.value }
+        assertNotNull(liftedReaction)
+        assertEquals("👍", liftedReaction["emoji"]?.jsonPrimitive?.content)
+        assertEquals("Ada", liftedReaction["senderName"]?.jsonPrimitive?.content)
+
         val device = testDeviceDto(radioID = radioId)
         val contact = testContactDto(id = contactId, radioID = radioId, name = "Bob")
         val targetMessage = ChatFixtures.message(
@@ -36,42 +92,17 @@ class MessageReactionBackupTest {
             status = MessageStatus.Received,
             contactID = contactId,
         ).copy(radioID = radioId)
-        val legacyCarrier = ChatFixtures.message(
-            text = ReactionParser.buildDmReactionText("👍", targetMessage.text, targetMessage.timestamp),
-            direction = MessageDirection.OUTGOING,
-            status = MessageStatus.DM_SENT,
-            contactID = contactId,
-        ).copy(
-            radioID = radioId,
-            reactionTargetMessageID = targetId,
-            reactionSenderName = "Ada",
-        )
-        val exported = roundTripBackupJsonObjectViaRust(
+        val cleanExported = roundTripBackupJsonObjectViaRust(
             buildBackupFixtureJson(
                 devices = listOf(device),
                 contacts = listOf(contact),
-                messages = listOf(targetMessage, legacyCarrier),
+                messages = listOf(targetMessage),
             ),
         )
-        val survivingMessage = exported.getValue("messages").jsonArray.single().jsonObject
-        assertEquals(targetId.value, survivingMessage["id"]?.jsonPrimitive?.content)
-        val liftedReaction = exported.getValue("reactions").jsonArray.single().jsonObject
-        assertEquals(targetId.value, liftedReaction["messageID"]?.jsonPrimitive?.content)
-        assertEquals("👍", liftedReaction["emoji"]?.jsonPrimitive?.content)
-        assertEquals("Ada", liftedReaction["senderName"]?.jsonPrimitive?.content)
-
-        val legacyMessage = targetMessage.copy(reactionTargetMessageID = null, reactionSenderName = null)
-        val legacyExported = roundTripBackupJsonObjectViaRust(
-            buildBackupFixtureJson(
-                devices = listOf(device),
-                contacts = listOf(contact),
-                messages = listOf(legacyMessage),
-            ),
-        )
-        val legacyRow = legacyExported.getValue("messages").jsonArray.single().jsonObject
-        assertNull(legacyRow["reactionTargetMessageID"])
-        assertNull(legacyRow["reactionSenderName"])
-        assertFalse(legacyRow.getValue("text").jsonPrimitive.content.isEmpty())
+        val cleanRow = cleanExported.getValue("messages").jsonArray.single().jsonObject
+        assertNull(cleanRow["reactionTargetMessageID"])
+        assertNull(cleanRow["reactionSenderName"])
+        assertFalse(cleanRow.getValue("text").jsonPrimitive.content.isEmpty())
     }
 }
 

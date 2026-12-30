@@ -1,6 +1,6 @@
 package one.meshcore.room
 
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.connection.mapNodeError
@@ -12,6 +12,7 @@ import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.NodeCliCoordinator
+import one.meshcore.remotenode.RemoteAdminTargetStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RemoteOperationTimeoutPolicy
 import one.meshcore.remotenode.isAdmin
@@ -28,7 +29,8 @@ import one.meshcore.textrules.RoomTextRulesFilter
 import kotlin.time.Duration
 
 class RoomAdminService(
-    private val store: RoomStore,
+    private val memberships: RoomMembershipStore,
+    private val adminTargets: RemoteAdminTargetStore? = null,
     private val cliCoordinator: NodeCliCoordinator? = null,
     private val engine: RustRuntimeHost,
     @Suppress("UNUSED_PARAMETER") auditLogger: CommandAuditLogger = CommandAuditLogger(),
@@ -40,16 +42,20 @@ class RoomAdminService(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
     ): StatusResponse {
-        val roomSession = store.fetchSession(sessionID) ?: throw RoomServerError.SessionNotFound
-        return mapNodeError { host.requestRemoteStatus(roomSession.publicKey, ContactType.ROOM, priority) }
+        val publicKey = memberships.fetchMembershipById(sessionID)?.publicKey
+            ?: adminTargets?.fetchTargetById(sessionID)?.publicKey
+            ?: throw RoomServerError.SessionNotFound
+        return mapNodeError { host.requestRemoteStatus(publicKey, ContactType.ROOM, priority) }
     }
 
     suspend fun requestTelemetry(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
     ): TelemetryResponse {
-        val roomSession = store.fetchSession(sessionID) ?: throw RoomServerError.SessionNotFound
-        return mapNodeError { host.requestRemoteTelemetry(roomSession.publicKey, priority) }
+        val publicKey = memberships.fetchMembershipById(sessionID)?.publicKey
+            ?: adminTargets?.fetchTargetById(sessionID)?.publicKey
+            ?: throw RoomServerError.SessionNotFound
+        return mapNodeError { host.requestRemoteTelemetry(publicKey, priority) }
     }
 
     suspend fun sendCommand(
@@ -57,8 +63,8 @@ class RoomAdminService(
         command: String,
         timeout: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI,
     ): String {
-        val roomSession = requireAdminSession(sessionID)
-        return requireCliCoordinator().sendCLICommand(roomSession.id, command, timeout)
+        val targetId = requireAdminSession(sessionID)
+        return requireCliCoordinator().sendCLICommand(targetId, command, timeout)
     }
 
     suspend fun sendRawCommand(
@@ -66,14 +72,19 @@ class RoomAdminService(
         command: String,
         timeout: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI,
     ): String {
-        val roomSession = requireAdminSession(sessionID)
-        return requireCliCoordinator().sendRawCLICommand(roomSession.id, command, timeout)
+        val targetId = requireAdminSession(sessionID)
+        return requireCliCoordinator().sendRawCLICommand(targetId, command, timeout)
     }
 
-    private suspend fun requireAdminSession(sessionID: Uuid): RemoteNodeSessionDto {
-        val roomSession = store.fetchSession(sessionID) ?: throw RoomServerError.SessionNotFound
-        if (!roomSession.isRoom || !roomSession.isAdmin) throw RemoteNodeError.PermissionDenied
-        return roomSession
+    private suspend fun requireAdminSession(sessionID: Uuid): Uuid {
+        val membership = memberships.fetchMembershipById(sessionID)
+        if (membership != null) {
+            if (!membership.isAdmin) throw RemoteNodeError.PermissionDenied
+            return membership.id
+        }
+        val target = adminTargets?.fetchTargetById(sessionID) ?: throw RoomServerError.SessionNotFound
+        if (!target.isRoom || !target.isAdmin) throw RemoteNodeError.PermissionDenied
+        return target.id
     }
 
     private fun requireCliCoordinator(): NodeCliCoordinator = cliCoordinator ?: throw MeshError.NotConnected
@@ -86,9 +97,9 @@ class RoomLeavingConversationListStore(
     private val removeContact: suspend (radioID: Uuid, publicKey: ByteArray) -> Unit,
     private val refreshBadge: suspend () -> Unit,
 ) : ConversationListStore by base {
-    override suspend fun leaveRoom(session: RemoteNodeSessionDto) {
-        roomServerService.leaveRoom(session.id, session.publicKey)
-        removeContact(session.radioID, session.publicKey)
+    override suspend fun leaveRoom(room: RoomMembershipDto) {
+        roomServerService.leaveRoom(room.id, room.publicKey)
+        removeContact(room.radioID, room.publicKey)
         refreshBadge()
     }
 }
@@ -139,37 +150,41 @@ data class RoomMessageRetry(val maxAttempts: Int, val floodAfter: Int, val maxFl
     }
 }
 
-suspend fun RoomServerService.refreshMessages(sessionID: Uuid) {
-    val room = fetchSession(sessionID) ?: throw RoomServerError.SessionNotFound
+suspend fun RoomServerService.refreshMessages(roomMembershipID: Uuid) {
+    val room = fetchSession(roomMembershipID) ?: throw RoomServerError.SessionNotFound
     remoteNodeService.sendKeepAlive(room.id)
 }
 
-suspend fun RoomServerService.fetchMessages(sessionID: Uuid): List<RoomMessageDto> = store.fetchRoomMessages(sessionID)
+suspend fun RoomServerService.fetchMessages(radioID: Uuid, roomMembershipID: Uuid): List<RoomMessageDto> =
+    store.fetchRoomMessages(radioID, roomMembershipID)
 
-suspend fun RoomServerService.fetchLatestMessages(sessionID: Uuid, limit: Int): List<RoomMessageDto> =
-    store.fetchLatestRoomMessages(sessionID, limit)
+suspend fun RoomServerService.fetchLatestMessages(
+    radioID: Uuid,
+    roomMembershipID: Uuid,
+    limit: Int,
+): List<RoomMessageDto> = store.fetchLatestRoomMessages(radioID, roomMembershipID, limit)
 
 suspend fun RoomServerService.fetchMessagesOlderThan(
-    sessionID: Uuid,
+    radioID: Uuid,
+    roomMembershipID: Uuid,
     before: RoomMessageDto,
     limit: Int,
 ): List<RoomMessageDto> = store.fetchRoomMessagesOlderThan(
-    sessionID = sessionID,
-    timestamp = before.timestamp,
-    createdAt = before.createdAt,
-    id = before.id,
+    radioID = radioID,
+    roomMembershipID = roomMembershipID,
+    before = before,
     limit = limit,
 )
 
-suspend fun RoomServerService.markAsRead(sessionID: Uuid) = store.resetRoomUnreadCount(sessionID)
+suspend fun RoomServerService.markAsRead(roomMembershipID: Uuid) = store.resetRoomUnreadCount(roomMembershipID)
 
-suspend fun RoomServerService.markFailedSendsSeen(sessionID: Uuid) = store.markFailedSendsSeen(sessionID)
+suspend fun RoomServerService.markFailedSendsSeen(roomMembershipID: Uuid) = store.markFailedSendsSeen(roomMembershipID)
 
-suspend fun RoomServerService.fetchSession(sessionID: Uuid): RemoteNodeSessionDto? =
-    store.fetchSession(sessionID)?.takeIf { it.isRoom }
+suspend fun RoomServerService.fetchSession(roomMembershipID: Uuid): RoomMembershipDto? =
+    store.fetchMembershipById(roomMembershipID)
 
-suspend fun RoomServerService.getConnectedSession(publicKeyPrefix: ByteArray): RemoteNodeSessionDto? =
-    store.fetchSessionByPrefix(publicKeyPrefix)?.takeIf { it.isRoom && it.isConnected }
+suspend fun RoomServerService.getConnectedSession(radioID: Uuid, publicKeyPrefix: ByteArray): RoomMembershipDto? =
+    store.fetchMembershipByPrefix(radioID, publicKeyPrefix)?.takeIf { it.isConnected }
 
 object RoomSettingCommand {
     const val GET_GUEST_PASSWORD: String = "get guest.password"

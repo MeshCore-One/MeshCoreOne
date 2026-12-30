@@ -126,7 +126,7 @@ pub enum CliLocalCommand {
         value: u8,
     },
     SetPathHashMode {
-        mode: u8,
+        width: meshcore::RoutingHashWidth,
     },
     GetCustomVars,
     GetCustomVar {
@@ -561,7 +561,9 @@ fn parse_set(rest: &str) -> CliLocalParseResult {
         }),
         CliLocalKey::PathHashMode => {
             parse_u8_arg(value, PATH_HASH_MODE_MIN, PATH_HASH_MODE_MAX, |mode| {
-                CliLocalCommand::SetPathHashMode { mode }
+                let width = meshcore::RoutingHashWidth::from_wire_mode(mode)
+                    .unwrap_or(meshcore::RoutingHashWidth::OneByte);
+                CliLocalCommand::SetPathHashMode { width }
             })
         }
         CliLocalKey::PublicKey | CliLocalKey::Bat => CliLocalParseResult::Invalid {
@@ -1306,7 +1308,9 @@ mod tests {
             ),
             (
                 "set path.hash.mode 2",
-                CliLocalCommand::SetPathHashMode { mode: 2 },
+                CliLocalCommand::SetPathHashMode {
+                    width: meshcore::RoutingHashWidth::ThreeByte,
+                },
             ),
             (
                 "set radio 869.525,250,11,5",

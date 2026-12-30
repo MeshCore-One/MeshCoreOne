@@ -751,6 +751,9 @@ class AndroidRadioTransport(
                     suspendRunCatching {
                         host.dispatch(FfiSessionAction.SetActiveConversation(snapshot.contactID?.toFfiBytes(), chId))
                     }
+                    suspendRunCatching {
+                        host.dispatch(FfiSessionAction.SetActiveRoomMembership(snapshot.roomMembershipID?.toFfiBytes()))
+                    }
                 }
             }
         }
@@ -1472,7 +1475,9 @@ class AndroidRadioTransport(
     private suspend fun syncRustActiveConversation(host: RustRuntimeHost, radioId: Uuid) {
         val contactId = activeConversation.activeContactID()?.toFfiBytes()
         val chId = activeConversation.activeChannel()?.takeIf { it.radioID == radioId }?.channelID?.toFfiChannelId()
+        val roomId = activeConversation.activeRoomMembershipID()?.toFfiBytes()
         suspendRunCatching { host.dispatch(FfiSessionAction.SetActiveConversation(contactId, chId)) }
+        suspendRunCatching { host.dispatch(FfiSessionAction.SetActiveRoomMembership(roomId)) }
     }
 }
 

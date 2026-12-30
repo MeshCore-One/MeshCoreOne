@@ -2,11 +2,12 @@ use crate::backup::serde_codecs::{
     base64_bytes, finite_ts, mac_str, opt_base64_bytes, opt_base64_bytes_4, opt_finite_ts,
     opt_uuid_str, serialize_finite_number, uuid_str,
 };
-pub use crate::channel_slots::ChannelKind;
+pub use crate::channel_slots::{ChannelKind, FloodScope};
 use crate::codec::uuid_v4::{BleMacBytes, RoomAuthorPrefixBytes, UuidBytes};
 use crate::error::StorageError;
 use mc1_codecs::media::{MessageTransport, has_inline_media_text};
 pub use meshcore::lpp::LppSensorType;
+pub use meshcore::{OutboundRoute, PacketPath, RoutingHashWidth, TraceHashWidth};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 const DEFAULT_DEVICE_FREQUENCY_KHZ: u32 = 915_000;
@@ -97,6 +98,82 @@ pub struct BackupManifest {
     pub room_membership_count: u64,
     pub room_message_count: u64,
     pub saved_trace_path_count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ContactNodeType {
+    Chat,
+    Repeater,
+    Room,
+    Sensor,
+    Unknown(u8),
+}
+
+impl ContactNodeType {
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            1 => Self::Chat,
+            2 => Self::Repeater,
+            3 => Self::Room,
+            4 => Self::Sensor,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub const fn as_byte(self) -> u8 {
+        match self {
+            Self::Chat => 1,
+            Self::Repeater => 2,
+            Self::Room => 3,
+            Self::Sensor => 4,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub const fn from_wire(contact_type: meshcore::ContactType) -> Self {
+        Self::from_byte(contact_type.as_byte())
+    }
+
+    pub const fn to_wire(self) -> meshcore::ContactType {
+        meshcore::ContactType::from_byte(self.as_byte())
+    }
+
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+pub(crate) mod contact_node_type_u8 {
+    use super::ContactNodeType;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(val: &ContactNodeType, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u8(val.as_byte())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ContactNodeType, D::Error> {
+        u8::deserialize(d).map(ContactNodeType::from_byte)
+    }
+}
+
+pub(crate) mod trace_hash_width_serde {
+    use meshcore::TraceHashWidth;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(val: &TraceHashWidth, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(val.as_wire_str())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<TraceHashWidth, D::Error> {
+        let raw = String::deserialize(d)?;
+        match raw.as_str() {
+            "oneByte" => Ok(TraceHashWidth::OneByte),
+            "twoByte" => Ok(TraceHashWidth::TwoByte),
+            "fourByte" => Ok(TraceHashWidth::FourByte),
+            other => Err(D::Error::custom(format!("unknown TraceHashWidth: {other}"))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -301,6 +378,14 @@ pub struct DeviceDto {
 }
 
 impl DeviceDto {
+    pub fn default_flood_scope(&self) -> FloodScope {
+        FloodScope::from_default_scope_name(self.default_flood_scope_name.as_deref())
+    }
+
+    pub const fn routing_hash_width(&self) -> Option<RoutingHashWidth> {
+        RoutingHashWidth::from_wire_mode(self.path_hash_mode)
+    }
+
     pub fn bluetooth_address(&self) -> Option<BluetoothAddress> {
         self.endpoints.iter().find_map(|ep| match ep {
             RadioEndpoint::Bluetooth { address, .. } => Some(*address),
@@ -368,14 +453,24 @@ pub struct ContactDto {
     pub my_node_firmware_version: Option<String>,
     pub name: String,
     pub nickname: Option<String>,
+    pub node_type: ContactNodeType,
     pub ocv_preset: Option<String>,
     pub out_path: Vec<u8>,
     pub out_path_length: u8,
     pub public_key: Vec<u8>,
     pub radio_id: UuidBytes,
-    pub type_raw_value: u8,
     pub unread_count: i64,
     pub unread_mention_count: i64,
+}
+
+impl ContactDto {
+    pub fn outbound_route(&self) -> OutboundRoute {
+        OutboundRoute::from_wire_lossy(self.out_path_length, &self.out_path)
+    }
+
+    pub fn packet_path(&self) -> PacketPath {
+        PacketPath::from_outbound_wire(self.out_path_length, &self.out_path)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -441,7 +536,8 @@ struct ContactDtoSerde {
     public_key: Vec<u8>,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
-    type_raw_value: u8,
+    #[serde(rename = "typeRawValue", with = "contact_node_type_u8")]
+    node_type: ContactNodeType,
     unread_count: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     unread_mention_count: i64,
@@ -476,7 +572,7 @@ fn default_channel_kind() -> ChannelKind {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelDto {
-    pub flood_scope_mode_raw_value: String,
+    pub flood_scope: FloodScope,
     pub has_unread_reminder: bool,
     pub id: UuidBytes,
     pub is_enabled: bool,
@@ -487,7 +583,6 @@ pub struct ChannelDto {
     pub name: String,
     pub notification_level: u8,
     pub radio_id: UuidBytes,
-    pub region_scope: Option<String>,
     pub secret: Vec<u8>,
     pub slot_index: Option<u8>,
     pub unread_count: i64,
@@ -498,7 +593,7 @@ pub struct ChannelDto {
 #[serde(remote = "ChannelDto", rename_all = "camelCase")]
 struct ChannelDtoSerde {
     #[serde(default)]
-    flood_scope_mode_raw_value: String,
+    flood_scope: FloodScope,
     #[serde(skip)]
     has_unread_reminder: bool,
     #[serde(with = "uuid_str")]
@@ -521,8 +616,6 @@ struct ChannelDtoSerde {
     notification_level: u8,
     #[serde(rename = "radioID", with = "uuid_str")]
     radio_id: UuidBytes,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    region_scope: Option<String>,
     #[serde(with = "base64_bytes")]
     secret: Vec<u8>,
     #[serde(skip)]
@@ -544,8 +637,6 @@ impl<'de> Deserialize<'de> for ChannelDto {
         #[serde(rename_all = "camelCase")]
         struct Wire {
             #[serde(default)]
-            flood_scope_mode_raw_value: Option<String>,
-            #[serde(default)]
             is_pinned: Option<bool>,
             #[serde(default)]
             is_favorite: Option<bool>,
@@ -562,14 +653,7 @@ impl<'de> Deserialize<'de> for ChannelDto {
             return Err(D::Error::custom("invalid NotificationLevel value"));
         }
         w.dto.notification_level = notification_level;
-        w.dto.flood_scope_mode_raw_value = w.flood_scope_mode_raw_value.unwrap_or_else(|| {
-            if w.dto.region_scope.is_some() {
-                "specific"
-            } else {
-                "inherit"
-            }
-            .to_owned()
-        });
+        w.dto.flood_scope = w.dto.flood_scope.normalize();
         w.dto.is_pinned = w
             .is_pinned
             .unwrap_or_else(|| w.is_favorite.unwrap_or(false));
@@ -1095,6 +1179,17 @@ struct MessageDtoSerde {
     transport_raw_value: Option<u8>,
 }
 
+impl MessageDto {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        let route_type = self.route_type.and_then(meshcore::RouteType::from_byte);
+        PacketPath::from_message_wire(
+            self.path_length,
+            self.path_nodes.as_deref().unwrap_or(&[]),
+            route_type,
+        )
+    }
+}
+
 impl Serialize for MessageDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         MessageDtoSerde::serialize(self, serializer)
@@ -1341,6 +1436,12 @@ pub struct MessageRepeatDto {
     pub snr: Option<f64>,
 }
 
+impl MessageRepeatDto {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        PacketPath::from_inbound_message_wire(self.path_length, &self.path_nodes)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
@@ -1397,9 +1498,12 @@ pub struct TracePathRunDto {
 pub struct SavedTracePathDto {
     #[serde(with = "finite_ts")]
     pub created_date: f64,
-    pub hash_size: i64,
+    #[serde(with = "trace_hash_width_serde")]
+    pub hash_width: TraceHashWidth,
     #[serde(with = "uuid_str")]
     pub id: UuidBytes,
+    #[serde(default)]
+    pub is_auto_return: bool,
     pub name: String,
     #[serde(with = "base64_bytes")]
     pub path_bytes: Vec<u8>,
@@ -1668,7 +1772,18 @@ pub struct DiscoveredNodeDto {
     pub public_key: Vec<u8>,
     #[serde(rename = "radioID", with = "uuid_str")]
     pub radio_id: UuidBytes,
-    pub type_raw_value: u8,
+    #[serde(rename = "typeRawValue", with = "contact_node_type_u8")]
+    pub node_type: ContactNodeType,
+}
+
+impl DiscoveredNodeDto {
+    pub fn outbound_route(&self) -> OutboundRoute {
+        OutboundRoute::from_wire_lossy(self.out_path_length, &self.out_path)
+    }
+
+    pub fn packet_path(&self) -> PacketPath {
+        PacketPath::from_outbound_wire(self.out_path_length, &self.out_path)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

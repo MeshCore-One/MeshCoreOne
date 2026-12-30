@@ -182,6 +182,70 @@ struct NodeAuthenticationViewModelTests {
       throw error
     }
   }
+
+  @Test
+  @MainActor
+  func `loadSavedCredentials scopes roomMember separately from remoteAdmin`() async throws {
+    let container = try TestRustContainer()
+    defer { container.shutdown() }
+    let store = PersistenceStore(modelContainer: container)
+    let radioID = UUID()
+    let services = ServiceContainer(host: container.host, dataStore: store, radioID: radioID)
+    let key = Data(repeating: 0x7B, count: 32)
+    let contact = ContactDTO(
+      id: UUID(),
+      radioID: radioID,
+      publicKey: key,
+      name: "Dual Role",
+      typeRawValue: ContactType.room.rawValue,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+
+    try await services.remoteNodeService.storePassword("room-secret", forNodeKey: key, scope: .roomMember)
+    try await services.remoteNodeService.storePassword("admin-secret", forNodeKey: key, scope: .remoteAdmin)
+
+    let generation = UUID()
+    let roomVM = NodeAuthenticationViewModel(contact: contact, role: .roomServer, requireAdmin: false)
+    roomVM.configure(.init(
+      roomServerService: { services.roomServerService },
+      remoteNodeService: { services.remoteNodeService },
+      repeaterAdminService: { services.repeaterAdminService },
+      contactService: { services.contactService },
+      dataStore: { services.dataStore },
+      connectionGeneration: { generation },
+      bestAvailableLocation: { nil }
+    ))
+    await roomVM.loadSavedCredentials()
+    #expect(roomVM.secretScope == .roomMember)
+    #expect(roomVM.password == "room-secret")
+
+    let adminVM = NodeAuthenticationViewModel(contact: contact, role: .repeater, requireAdmin: true)
+    adminVM.configure(.init(
+      roomServerService: { services.roomServerService },
+      remoteNodeService: { services.remoteNodeService },
+      repeaterAdminService: { services.repeaterAdminService },
+      contactService: { services.contactService },
+      dataStore: { services.dataStore },
+      connectionGeneration: { generation },
+      bestAvailableLocation: { nil }
+    ))
+    await adminVM.loadSavedCredentials()
+    #expect(adminVM.secretScope == .remoteAdmin)
+    #expect(adminVM.password == "admin-secret")
+  }
 }
 
 private func makeMessageSentPacket(expectedAck: Data, suggestedTimeoutMs: UInt32) -> Data {

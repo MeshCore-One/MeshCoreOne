@@ -17,8 +17,8 @@ struct RoomConversationViewModelOrderingTests {
   private func message(id: UUID = UUID(), ts: UInt32, text: String = "msg") -> RoomMessageDTO {
     RoomMessageDTO(
       id: id,
-      sessionID: sessionID,
-      authorKeyPrefix: Data([0xAB, 0xCD, 0xEF, 0x01]),
+      roomMembershipID: sessionID,
+      author: .remote(prefix: Data([0xAB, 0xCD, 0xEF, 0x01])),
       authorName: "Author",
       text: text,
       timestamp: ts
@@ -199,12 +199,11 @@ struct RoomConversationViewModelOrderingTests {
     isFromSelf: Bool = false
   ) -> RoomMessageDTO {
     RoomMessageDTO(
-      sessionID: sessionID,
-      authorKeyPrefix: prefix,
+      roomMembershipID: sessionID,
+      author: isFromSelf ? .selfLocal : .remote(prefix: prefix),
       authorName: name,
       text: "msg",
-      timestamp: ts,
-      isFromSelf: isFromSelf
+      timestamp: ts
     )
   }
 }

@@ -26,21 +26,23 @@ class BackupKotlinExportFixtureTest {
         val exported = roundTripBackupJsonObjectViaRust(fixture)
         assertEquals(BACKUP_FORMAT_CURRENT_VERSION, exported.getValue("version").jsonPrimitive.int)
         val snapshots = exported.getValue("nodeStatusSnapshots").jsonArray.map { it.jsonObject }
-        assertEquals(2, snapshots.size)
+        assertEquals(4, snapshots.size)
 
-        val selfSnapshot = assertNotNull(
-            snapshots.firstOrNull { "selfRadioID" in it },
+        val selfTelemetrySnapshot = assertNotNull(
+            snapshots.firstOrNull {
+                "selfRadioID" in it && it["sampleKind"]?.jsonPrimitive?.content == "telemetry"
+            },
             "expected self-radio telemetry snapshot",
         )
         assertEquals(
             "A0000000-0000-0000-0000-000000000001",
-            selfSnapshot.getValue("selfRadioID").jsonPrimitive.content,
+            selfTelemetrySnapshot.getValue("selfRadioID").jsonPrimitive.content,
         )
-        val entries = selfSnapshot.getValue("telemetryEntries").jsonArray
+        val entries = selfTelemetrySnapshot.getValue("telemetryEntries").jsonArray
         assertEquals(1, entries.size)
         val entry = entries.single().jsonObject
         assertEquals(1, entry.getValue("channel").jsonPrimitive.int)
-        assertEquals("voltage", entry.getValue("type").jsonPrimitive.content)
+        assertEquals("voltage", entry.getValue("sensorType").jsonPrimitive.content)
         assertEquals(4.2, entry.getValue("value").jsonPrimitive.double)
     }
 }

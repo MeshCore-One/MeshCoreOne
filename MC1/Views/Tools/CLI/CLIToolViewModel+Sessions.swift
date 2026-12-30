@@ -117,13 +117,11 @@ extension CLIToolViewModel {
       return
     }
 
-    // Clear saved password if --forget flag was used
     if forgetPassword {
-      try? await remoteNodeService.deletePassword(forContact: contact)
+      try? await remoteNodeService.deletePassword(forContact: contact, scope: .remoteAdmin)
     }
 
-    // Check for stored password (will be nil if --forget was used)
-    if let storedPassword = await remoteNodeService.retrievePassword(forContact: contact) {
+    if let storedPassword = await remoteNodeService.retrievePassword(forContact: contact, scope: .remoteAdmin) {
       await completeLogin(contact: contact, password: storedPassword)
     } else {
       // Prompt for password
@@ -159,7 +157,7 @@ extension CLIToolViewModel {
       }
 
       if !loginResult.mayAnswerEarlierLogin {
-        try? await remoteNodeService.storePassword(password, forNodeKey: contact.publicKey)
+        try? await remoteNodeService.storePassword(password, forNodeKey: contact.publicKey, scope: .remoteAdmin)
       }
 
       // Success - create CLI session

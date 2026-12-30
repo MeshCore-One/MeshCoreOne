@@ -73,10 +73,6 @@ pub(crate) fn check_opt_finite(
     val.map(|v| check_finite(v, field)).transpose()
 }
 
-pub(crate) fn default_override(raw: &str) -> &str {
-    if raw.is_empty() { "inherit" } else { raw }
-}
-
 pub struct LocalMigrationWriter {
     _lock: MigrationLockGuard,
     paths: StoragePaths,

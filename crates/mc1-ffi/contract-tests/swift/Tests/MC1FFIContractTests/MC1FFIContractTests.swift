@@ -1798,4 +1798,260 @@ struct MC1FFIContractTests {
       #expect(secrets.string(scope: .remoteAdmin, publicKey: roomPublicKey) == nil)
     }
   }
+
+  @Test
+  func `Node directory, typed packet paths, trace hash width, flood scope, preferences, and room admin CLI`() async throws {
+    initLogging()
+    try await withTempDirs { tmp, dbDir, stagingDir in
+      let observer = RecordingObserver()
+      let secrets = ScopedSecretStore()
+      let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: secrets)
+      defer { runtime.shutdown() }
+
+      // Outbound 0xFF means flood; inbound 0xFF means direct arrival.
+      #expect(decodeOutboundRoute(outPathLength: 0xFF, outPath: Data()) == .flood)
+      #expect(
+        decodeOutboundRoute(outPathLength: 0x42, outPath: Data([0xAA, 0xBB, 0xCC, 0xDD])) ==
+          .direct(hashWidth: .twoByte, hops: [Data([0xAA, 0xBB]), Data([0xCC, 0xDD])])
+      )
+      #expect(
+        decodeMessagePacketPath(pathLength: 0xFF, pathNodes: Data(), routeType: nil) ==
+          .remainingDirectHops(hashWidth: .oneByte, hopCount: 0, hops: [])
+      )
+      #expect(
+        decodeMessagePacketPath(pathLength: 0x02, pathNodes: Data([0x11, 0x22]), routeType: 1) ==
+          .traversedFloodHops(hashWidth: .oneByte, hopCount: 2, hops: [Data([0x11]), Data([0x22])])
+      )
+
+      let (gen, radioId) = try connectHandshake(
+        runtime: runtime, observer: observer, transportId: Data(repeating: 0x61, count: 16),
+        publicKey: Data(repeating: 0x62, count: 32), nodeName: "TypedRadio"
+      )
+      observer.drainAll()
+
+      let pkSaved = Data(repeating: 0x71, count: 32)
+      let pkMerged = Data(repeating: 0x72, count: 32)
+      var pkUnknown = Data(repeating: 0x72, count: 32)
+      pkUnknown[1] = 0x99
+
+      for (pk, ctype, name, mono) in [
+        (pkSaved, ContactType.repeater, "SavedRep", UInt64(2000)),
+        (pkMerged, ContactType.room, "AdminRoom", UInt64(2050)),
+      ] {
+        let task = Task {
+          try await runtime.applyRadioWrite(
+            write: .addContact(contact: MeshContact(
+              publicKey: pk, contactType: ctype, flags: ContactFlags(0),
+              outPath: MeshPath(hashSize: 0, bytes: Data()), advertisedName: name,
+              lastAdvertisementSecs: 1_700_000_010, latitudeE6: 37_770_000, longitudeE6: -122_410_000,
+              lastModifiedSecs: 1_700_000_010
+            )),
+            clock: EngineClock(monotonic: mono, unix: 1_700_000_010)
+          )
+        }
+        guard case let .sendFrame(_, w, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+          Issue.record("expected AddContact"); return
+        }
+        try runtime.writeCompleted(generation: gen, writeId: w, outcome: .acked, clock: EngineClock(monotonic: mono + 5, unix: 1_700_000_010))
+        try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: mono + 10, unix: 1_700_000_010))
+        try await task.value
+      }
+
+      func newAdvertFrame(pk: Data, typeByte: UInt8, name: String, advertSecs: UInt32) -> Data {
+        var frame = Data([0x8A])
+        frame.append(pk)
+        frame.append(Data([typeByte, 0x00, 0xFF]))
+        frame.append(Data(repeating: 0, count: 64))
+        frame.append(padded(name, 32))
+        frame.append(leBytes(advertSecs))
+        frame.append(leBytes(Int32(37_780_000)))
+        frame.append(leBytes(Int32(-122_420_000)))
+        frame.append(leBytes(advertSecs))
+        return frame
+      }
+      try runtime.inboundFrame(
+        generation: gen, bytes: newAdvertFrame(pk: pkMerged, typeByte: 3, name: "AdminRoom", advertSecs: 1_700_000_012),
+        clock: EngineClock(monotonic: 2100, unix: 1_700_000_012)
+      )
+      try runtime.inboundFrame(
+        generation: gen, bytes: newAdvertFrame(pk: pkUnknown, typeByte: 0x7F, name: "MysteryNode", advertSecs: 1_700_000_013),
+        clock: EngineClock(monotonic: 2110, unix: 1_700_000_013)
+      )
+      _ = try runtime.prepareForBackground(timeoutMs: 500, monotonicMs: 2120, unixSecs: 1_700_000_013)
+
+      let dir = try runtime.fetchMeshNodeDirectory(radioId: radioId)
+      #expect(dir.entries.count == 3)
+      let merged = try #require(try runtime.fetchMeshNodeByPublicKey(radioId: radioId, publicKey: pkMerged))
+      #expect(merged.source == .merged && merged.nodeType == .room)
+      let mergedContactId = try #require(merged.contactId)
+      let unknownNode = try #require(try runtime.fetchMeshNodeByPublicKey(radioId: radioId, publicKey: pkUnknown))
+      #expect(unknownNode.source == .discoveredOnly && unknownNode.nodeType == .unknown(0x7F))
+      if case let .ambiguous(entries) = try runtime.fetchMeshNodeByPrefix(radioId: radioId, publicKeyPrefix: Data([0x72])) {
+        #expect(entries.count == 2)
+      } else {
+        Issue.record("expected Ambiguous MeshNodePrefixMatch")
+      }
+      if case let .unique(entry) = try runtime.fetchMeshNodeByPrefix(radioId: radioId, publicKeyPrefix: Data([0x71])) {
+        #expect(entry.source == .savedContact && entry.nodeType == .repeater)
+      } else {
+        Issue.record("expected Unique MeshNodePrefixMatch")
+      }
+
+      // RoutingHashWidth on setPathHashMode & TraceHashWidth + isAutoReturn on SavedTracePathDto + executeTrace
+      let hashTask = Task {
+        try await runtime.setPathHashMode(width: .threeByte, clock: EngineClock(monotonic: 2200, unix: 1_700_000_020))
+      }
+      guard case let .sendFrame(_, wHash, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SetPathHashMode"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wHash, outcome: .acked, clock: EngineClock(monotonic: 2205, unix: 1_700_000_020))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 2210, unix: 1_700_000_020))
+      #expect(try await hashTask.value == .threeByte)
+
+      let tracePathId = Data(repeating: 0x78, count: 16)
+      try runtime.applyPureStoreMutation(mutation: .createSavedTracePath(
+        id: tracePathId, radioId: radioId, name: "FourByteLoop",
+        pathBytes: Data([0x11, 0x22, 0x33, 0x44]), hashWidth: .fourByte, isAutoReturn: true,
+        createdDate: 1_700_000_021, initialRun: nil
+      ))
+      let savedTraces = try runtime.fetchSavedTracePaths(query: .byId(id: tracePathId))
+      #expect(savedTraces.count == 1 && savedTraces[0].hashWidth == .fourByte && savedTraces[0].isAutoReturn)
+
+      let traceTask = Task {
+        try await runtime.executeTrace(
+          radioId: radioId, tag: 0x5566_7788, hashWidth: .fourByte,
+          path: Data([0x11, 0x22, 0x33, 0x44]), mode: .pathTrace,
+          clock: EngineClock(monotonic: 2300, unix: 1_700_000_025)
+        )
+      }
+      guard case let .sendFrame(_, wTrace, traceCmd) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendTrace"); return
+      }
+      #expect(traceCmd[9] == 2)
+      try runtime.writeCompleted(generation: gen, writeId: wTrace, outcome: .acked, clock: EngineClock(monotonic: 2305, unix: 1_700_000_025))
+      var sentFrame = Data([0x06, 0x00, 0x00, 0x00, 0x00, 0x00])
+      sentFrame.append(leBytes(UInt32(1500)))
+      try runtime.inboundFrame(generation: gen, bytes: sentFrame, clock: EngineClock(monotonic: 2308, unix: 1_700_000_025))
+      var traceReply = Data([0x89, 0x00, 0x04, 0x02])
+      traceReply.append(leBytes(UInt32(0x5566_7788)))
+      traceReply.append(leBytes(UInt32(0)))
+      traceReply.append(Data([0x11, 0x22, 0x33, 0x44, 24, 12]))
+      try runtime.inboundFrame(generation: gen, bytes: traceReply, clock: EngineClock(monotonic: 2350, unix: 1_700_000_025))
+      if case let .traceData(trace, _) = try await traceTask.value {
+        #expect(trace.path == [
+          .intermediate(hopHash: Data([0x11, 0x22, 0x33, 0x44]), snrQuarterDb: 24),
+          .localReceiverSnr(snrQuarterDb: 12),
+        ])
+      } else {
+        Issue.record("expected TraceExecutionOutput.traceData")
+      }
+
+      // FloodScope on ChannelDto + SetChannelFloodScope
+      let publicCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
+      #expect(publicCh.floodScope == .inherit)
+      try runtime.applyPureStoreMutation(mutation: .setChannelFloodScope(
+        channelId: ChannelId(data: publicCh.id), scope: .named("bay-area")
+      ))
+      let scopedCh = try #require(try runtime.fetchChannel(query: .byId(channelId: ChannelId(data: publicCh.id))))
+      #expect(scopedCh.floodScope == .named("bay-area"))
+
+      // Admin RoomMembership supports remote CLI and non-deleting disconnect
+      let joinTask = Task {
+        try await runtime.loginRemote(
+          target: .joinRoom(
+            contactId: mergedContactId,
+            password: .explicit(Data("room-adm".utf8)),
+            passwordPersistence: .storeOrDelete(remember: true),
+            useFloodOverride: false
+          ),
+          onFloodRetry: nil,
+          clock: EngineClock(monotonic: 2400, unix: 1_700_000_030),
+          cancel: nil
+        )
+      }
+      guard case let .sendFrame(_, wJoin, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected JoinRoom SendLogin"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wJoin, outcome: .acked, clock: EngineClock(monotonic: 2405, unix: 1_700_000_030))
+      try runtime.inboundFrame(generation: gen, bytes: sentFrame, clock: EngineClock(monotonic: 2408, unix: 1_700_000_030))
+      try runtime.inboundFrame(
+        generation: gen, bytes: Data([0x85, 0x01]) + pkMerged.prefix(6) + Data([0x02, 0x01]),
+        clock: EngineClock(monotonic: 2410, unix: 1_700_000_030)
+      )
+      let roomLogin = try await joinTask.value
+      #expect(roomLogin.isAdmin)
+
+      let cliTask = Task {
+        try await runtime.sendRemoteCli(
+          target: .remoteAdminTarget(targetId: roomLogin.id, acceptsAnyResponse: false),
+          command: "get name", timeoutMs: 1000,
+          clock: EngineClock(monotonic: 2500, unix: 1_700_000_035), cancel: nil
+        )
+      }
+      guard case let .sendFrame(_, wCli, cliBytes) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected SendMessage CLI"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wCli, outcome: .acked, clock: EngineClock(monotonic: 2505, unix: 1_700_000_035))
+      try runtime.inboundFrame(generation: gen, bytes: sentFrame, clock: EngineClock(monotonic: 2508, unix: 1_700_000_035))
+      let sentText = String(data: cliBytes.dropFirst(13), encoding: .utf8) ?? ""
+      let prefix = sentText.count >= 3 && sentText.dropFirst(2).first == " " ? String(sentText.prefix(3)) : ""
+      let cliReply = Data([0x10, 12, 0, 0]) + pkMerged.prefix(6) + Data([0x01, 0x01]) +
+        leBytes(UInt32(1_700_000_036)) + Data("\(prefix)> AdminRoom".utf8)
+      try runtime.inboundFrame(generation: gen, bytes: cliReply, clock: EngineClock(monotonic: 2510, unix: 1_700_000_035))
+      #expect(try await cliTask.value == "> AdminRoom")
+
+      try runtime.dispatchSessionAction(
+        action: .logoutRemoteNode(targetId: roomLogin.id),
+        clock: EngineClock(monotonic: 2600, unix: 1_700_000_040)
+      )
+      #expect(observer.waitTransport { if case let .sendFrame(_, _, b) = $0 { b.first == 0x1D } else { false } } != nil)
+      #expect(observer.waitFor {
+        if case let .roomMembershipUpdated(roomMembershipId, isConnected, _) = $0 {
+          return roomMembershipId == roomLogin.id && !isConnected
+        }
+        return false
+      } != nil)
+      let roomsAfterDisc = try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: roomLogin.id))
+      #expect(roomsAfterDisc.count == 1 && !roomsAfterDisc[0].isConnected)
+
+      // PresetLocation & TranslationTargetPreference round-trip on BackupUserDefaultsDto
+      let prefs = BackupUserDefaultsDto(
+        appColorSchemePreference: "dark",
+        autoDeleteStaleNodesDays: nil, autoPlayGifs: nil, discoverySortOrder: nil,
+        dmDirectAttempts: nil, dmFloodAttempts: nil, frequentEmojis: nil,
+        hasCompletedOnboarding: nil, hasSeenRepeaterDragHint: nil,
+        linkPreviewsAutoResolveChannels: nil, linkPreviewsAutoResolveDm: nil,
+        linkPreviewsEnabled: nil, liveActivityEnabled: nil, lowBatteryThreshold: nil,
+        mapClusteringEnabled: nil, mapColorSchemePreference: nil, mapFilterMainMap: nil,
+        mapFilterNeighborSnr: nil, mapFilterTracePath: nil, mapNorthLocked: nil,
+        mapShowGrid: nil, mapShowLabels: nil, mapStyleSelection: nil, nodesSortOrder: nil,
+        notificationBadgeEnabled: nil, notificationSoundEnabled: nil,
+        notifyChannelMessages: nil, notifyContactMessages: nil, notifyLowBattery: nil,
+        notifyNewContacts: nil, notifyNewContactsContact: nil, notifyNewContactsRepeater: nil,
+        notifyNewContactsRoom: nil, notifyReactions: nil, notifyRoomMessages: nil,
+        presetLocation: PresetLocation(
+          administrativeAreaCode: "CA", countryCode: "US", countyKey: "us-ca-sf", source: .manual
+        ),
+        quickRepliesPreferences: nil, recentEmojis: nil, remoteFloodFallback: nil,
+        replyWithQuote: nil, rxLogFilter: nil, selectedThemeId: nil,
+        showDiscoveredNodesOnMap: nil, showIncomingHeardCount: nil, showIncomingHopCount: nil,
+        showIncomingPath: nil, showIncomingRegion: nil, showIncomingSendTime: nil,
+        showInlineImages: nil, showMapPreviewThumbnails: nil, tracePathViewMode: nil,
+        translationOffersEnabled: true,
+        translationTargetPreference: .language("es")
+      )
+      let backupURL = tmp.appendingPathComponent("prefs4b.mc1backup")
+      let cancel = FfiCancelToken()
+      let exported = try runtime.exportBackupToPath(
+        outputPath: backupURL.path, exportDate: 1_700_000_050,
+        appVersion: "2.0.0", appBuild: "200", userDefaults: prefs, cancel: cancel
+      )
+      #expect(exported.userDefaults?.presetLocation == prefs.presetLocation)
+      #expect(exported.userDefaults?.translationTargetPreference == .language("es"))
+      let staged = try runtime.stageBackupFromPath(path: backupURL.path, cancel: cancel)
+      defer { staged.cancel() }
+      #expect(staged.manifest().userDefaults?.presetLocation == prefs.presetLocation)
+      #expect(staged.manifest().userDefaults?.translationTargetPreference == .language("es"))
+    }
+  }
 }

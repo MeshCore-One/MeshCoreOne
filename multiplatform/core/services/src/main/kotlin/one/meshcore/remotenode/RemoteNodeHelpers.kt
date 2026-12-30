@@ -86,22 +86,85 @@ suspend fun <T> checkedSettingsCommand(send: suspend () -> T): T {
 
 class InMemoryNodePasswordStore : NodePasswordStore {
     private val mutex = Mutex()
-    private val passwords = mutableMapOf<String, String>()
+    private val legacyPasswords = mutableMapOf<String, String>()
+    private val scopedPasswords = mutableMapOf<Pair<NodePasswordScope, String>, String>()
 
     override suspend fun storePassword(publicKey: ByteArray, password: String) = mutex.withLock {
-        passwords[key(publicKey)] = password
+        val k = key(publicKey)
+        legacyPasswords[k] = password
+        scopedPasswords.remove(NodePasswordScope.ROOM_MEMBER to k)
+        scopedPasswords.remove(NodePasswordScope.REMOTE_ADMIN to k)
         Unit
     }
 
-    override suspend fun retrievePassword(publicKey: ByteArray): String? = mutex.withLock { passwords[key(publicKey)] }
+    override suspend fun retrievePassword(publicKey: ByteArray): String? = mutex.withLock {
+        val k = key(publicKey)
+        legacyPasswords[k]
+            ?: scopedPasswords[NodePasswordScope.REMOTE_ADMIN to k]
+            ?: scopedPasswords[NodePasswordScope.ROOM_MEMBER to k]
+    }
 
     override suspend fun deletePassword(publicKey: ByteArray) = mutex.withLock {
-        passwords.remove(key(publicKey))
+        val k = key(publicKey)
+        legacyPasswords.remove(k)
+        scopedPasswords.remove(NodePasswordScope.ROOM_MEMBER to k)
+        scopedPasswords.remove(NodePasswordScope.REMOTE_ADMIN to k)
         Unit
     }
 
-    override suspend fun hasPassword(publicKey: ByteArray): Boolean =
-        mutex.withLock { passwords.containsKey(key(publicKey)) }
+    override suspend fun hasPassword(publicKey: ByteArray): Boolean = mutex.withLock {
+        val k = key(publicKey)
+        legacyPasswords.containsKey(k) ||
+            scopedPasswords.containsKey(NodePasswordScope.REMOTE_ADMIN to k) ||
+            scopedPasswords.containsKey(NodePasswordScope.ROOM_MEMBER to k)
+    }
+
+    override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) =
+        mutex.withLock {
+            val k = key(publicKey)
+            ScopedNodePasswordMigration.saveScoped(
+                scope = scope,
+                password = password,
+                hasSlot = { s -> scopedPasswords.containsKey(s to k) },
+                loadLegacy = { legacyOutcomeLocked(k) },
+                saveSlot = { s, pw -> scopedPasswords[s to k] = pw },
+                deleteLegacy = { legacyPasswords.remove(k) },
+            )
+        }
+
+    override suspend fun retrievePasswordOutcome(
+        scope: NodePasswordScope,
+        publicKey: ByteArray,
+    ): NodePasswordLoadOutcome = mutex.withLock {
+        val k = key(publicKey)
+        ScopedNodePasswordMigration.loadScoped(
+            scope = scope,
+            loadSlot = { s ->
+                scopedPasswords[s to k]?.let(NodePasswordLoadOutcome::Found) ?: NodePasswordLoadOutcome.NotFound
+            },
+            loadLegacy = { legacyOutcomeLocked(k) },
+        )
+    }
+
+    override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) = mutex.withLock {
+        val k = key(publicKey)
+        ScopedNodePasswordMigration.deleteScoped(
+            scope = scope,
+            hasSlot = { s -> scopedPasswords.containsKey(s to k) },
+            loadLegacy = { legacyOutcomeLocked(k) },
+            saveSlot = { s, pw -> scopedPasswords[s to k] = pw },
+            deleteSlot = { s -> scopedPasswords.remove(s to k) },
+            deleteLegacy = { legacyPasswords.remove(k) },
+        )
+    }
+
+    override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = mutex.withLock {
+        val k = key(publicKey)
+        scopedPasswords.containsKey(scope to k) || legacyPasswords.containsKey(k)
+    }
+
+    private fun legacyOutcomeLocked(key: String): NodePasswordLoadOutcome =
+        legacyPasswords[key]?.let(NodePasswordLoadOutcome::Found) ?: NodePasswordLoadOutcome.NotFound
 
     private fun key(publicKey: ByteArray): String = publicKey.joinToString(",")
 }
@@ -112,6 +175,7 @@ data class LoginResult(
     val permissionLevel: RoomPermissionLevel,
     val publicKeyPrefix: ByteArray,
     val firmwareLevel: Int? = null,
+    val scope: NodePasswordScope? = null,
 ) {
     fun permissionLevel(role: RemoteNodeRole): RoomPermissionLevel = when {
         role != RemoteNodeRole.SENSOR -> permissionLevel
@@ -126,7 +190,8 @@ data class LoginResult(
             isAdmin == other.isAdmin &&
             permissionLevel == other.permissionLevel &&
             publicKeyPrefix.contentEquals(other.publicKeyPrefix) &&
-            firmwareLevel == other.firmwareLevel
+            firmwareLevel == other.firmwareLevel &&
+            scope == other.scope
     }
 
     override fun hashCode(): Int {
@@ -135,6 +200,7 @@ data class LoginResult(
         result = 31 * result + permissionLevel.hashCode()
         result = 31 * result + publicKeyPrefix.contentHashCode()
         result = 31 * result + (firmwareLevel ?: -1)
+        result = 31 * result + (scope?.hashCode() ?: 0)
         return result
     }
 }

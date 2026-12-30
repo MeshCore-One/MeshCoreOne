@@ -10,7 +10,8 @@ use crate::backup::{
     wire_v1_v2::{
         StagedChannelWire, StagedDeviceWire, StagedManifestWire, StagedMessageWire,
         StagedNodeStatusSnapshotWire, StagedReactionWire, StagedRoomMessageWire,
-        StagedV1V2SessionWire, upcast_legacy_media_fields,
+        StagedSavedTracePathWire, StagedUserDefaultsWire, StagedV1V2SessionWire,
+        upcast_legacy_media_fields,
     },
 };
 use crate::channel_slots::canonical_channel_secret;
@@ -143,7 +144,8 @@ pub(crate) fn insert_sql(table: &str, cols: &str) -> String {
 
 const STAGING_DEVICE_COLS: &str = "radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, ble_pin, client_repeat, path_hash_mode, default_flood_scope_name, pre_repeat_frequency, pre_repeat_bandwidth, pre_repeat_spreading_factor, pre_repeat_coding_rate, manual_add_contacts, auto_add_config, auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync, pairing_state, ocv_preset, applied_radio_preset_id, custom_ocv_array_string, endpoints_json, known_regions_json";
 const STAGING_CONTACT_COLS: &str = "id, radio_id, public_key, name, type_raw_value, flags, out_path_length, out_path, last_advert_timestamp, latitude, longitude, last_modified, last_heard_timestamp, nickname, is_blocked, is_muted, is_favorite, is_pinned, last_message_date, unread_count, unread_mention_count, ocv_preset, custom_ocv_array_string, is_my_node, my_node_firmware_version, avatar_image_data";
-const STAGING_TRACE_PATH_COLS: &str = "id, radio_id, name, path_bytes, hash_size, created_date";
+const STAGING_TRACE_PATH_COLS: &str =
+    "id, radio_id, name, path_bytes, hash_width, is_auto_return, created_date";
 const STAGING_TRACE_RUN_COLS: &str =
     "id, saved_path_id, date, success, round_trip_ms, hops_data, end_snr";
 
@@ -164,7 +166,7 @@ pub(crate) fn insert_contact(stmt: &mut Statement<'_>, c: &ContactDto) -> Result
         &c.radio_id[..],
         &c.public_key[..],
         &c.name,
-        c.type_raw_value,
+        c.node_type.as_byte(),
         c.flags,
         c.out_path_length,
         &c.out_path[..],
@@ -196,6 +198,7 @@ pub(crate) fn insert_staged_channel(
     legacy_channel_index: Option<u8>,
 ) -> Result<(), BackupError> {
     let canonical_secret = canonical_channel_secret(&c.secret);
+    let flood_scope_sql = c.flood_scope.to_sql_string();
     match stmt.execute(params![
         &c.id[..],
         &c.radio_id[..],
@@ -209,8 +212,7 @@ pub(crate) fn insert_staged_channel(
         c.unread_mention_count,
         c.notification_level,
         c.is_pinned,
-        c.region_scope.as_deref(),
-        &c.flood_scope_mode_raw_value,
+        &flood_scope_sql,
         legacy_channel_index
     ]) {
         Ok(_) => Ok(()),
@@ -385,7 +387,8 @@ pub(crate) fn insert_trace_path(
         &p.radio_id[..],
         &p.name,
         &p.path_bytes[..],
-        p.hash_size,
+        p.hash_width.as_i64(),
+        p.is_auto_return,
         p.created_date
     ])?;
     for run in &p.runs {
@@ -562,6 +565,10 @@ pub(crate) struct SeedContext<'a, 'c> {
     pub saw_v3_room_message: bool,
     pub saw_v1_v2_snapshot: bool,
     pub saw_v3_snapshot: bool,
+    pub saw_v1_v2_trace_path: bool,
+    pub saw_v3_trace_path: bool,
+    pub saw_v1_v2_user_defaults: bool,
+    pub saw_v3_user_defaults: bool,
     pub export_date: Option<f64>,
     pub app_version: Option<String>,
     pub app_build: Option<String>,
@@ -822,14 +829,19 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                         self.set_abort(e.into());
                         A::Error::custom("staging prepare failed")
                     })?;
+                    let (mut saw_v1_v2, mut saw_v3) = (false, false);
                     map.next_value_seed(SeqSeed {
                         ctx: self,
                         count_field: Some(|m| &mut m.saved_trace_path_count),
-                        insert: |item: &SavedTracePathDto| {
-                            insert_trace_path(&mut path_stmt, &mut run_stmt, item)
+                        insert: |item: &StagedSavedTracePathWire| {
+                            saw_v1_v2 |= item.saw_v1_v2;
+                            saw_v3 |= item.saw_v3;
+                            insert_trace_path(&mut path_stmt, &mut run_stmt, &item.dto)
                         },
                         _marker: PhantomData,
                     })?;
+                    self.saw_v1_v2_trace_path |= saw_v1_v2;
+                    self.saw_v3_trace_path |= saw_v3;
                 }
                 "blockedChannelSenders" => seq_arm!(
                     "blocked_channel_senders",
@@ -866,7 +878,15 @@ impl<'de> Visitor<'de> for &mut SeedContext<'_, '_> {
                     discovered_node_count,
                     insert_discovered_node
                 ),
-                "userDefaults" => self.user_defaults = map.next_value()?,
+                "userDefaults" => {
+                    if let Some(wire) = map.next_value::<Option<StagedUserDefaultsWire>>()? {
+                        self.saw_v1_v2_user_defaults |= wire.saw_v1_v2;
+                        self.saw_v3_user_defaults |= wire.saw_v3;
+                        self.user_defaults = Some(wire.dto);
+                    } else {
+                        self.user_defaults = None;
+                    }
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -994,6 +1014,10 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
         saw_v3_room_message: false,
         saw_v1_v2_snapshot: false,
         saw_v3_snapshot: false,
+        saw_v1_v2_trace_path: false,
+        saw_v3_trace_path: false,
+        saw_v1_v2_user_defaults: false,
+        saw_v3_user_defaults: false,
         export_date: None,
         app_version: None,
         app_build: None,
@@ -1086,7 +1110,9 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
             || ctx.saw_v3_channel
             || ctx.saw_v3_message
             || ctx.saw_v3_room_message
-            || ctx.saw_v3_snapshot))
+            || ctx.saw_v3_snapshot
+            || ctx.saw_v3_trace_path
+            || ctx.saw_v3_user_defaults))
         || (version >= 3
             && (!saw_all_v3_session_keys
                 || saw_v1_v2_session_key
@@ -1095,7 +1121,9 @@ pub fn stage_backup_reader_with_limits_and_vfs<R: Read>(
                 || ctx.saw_v1_v2_message
                 || ctx.saw_v1_v2_reaction
                 || ctx.saw_v1_v2_room_message
-                || ctx.saw_v1_v2_snapshot))
+                || ctx.saw_v1_v2_snapshot
+                || ctx.saw_v1_v2_trace_path
+                || ctx.saw_v1_v2_user_defaults))
     {
         return Err(BackupError::InvalidFile);
     }

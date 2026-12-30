@@ -257,28 +257,14 @@ struct NavigationCoordinatorNotificationTests {
     id: UUID = UUID(),
     radioID: UUID = UUID(),
     isConnected: Bool
-  ) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  ) -> RoomMembershipDTO {
+    RoomMembershipDTO(
       id: id,
       radioID: radioID,
       publicKey: Data(repeating: 0xBB, count: 32),
       name: "TestRoom",
-      role: .roomServer,
-      latitude: 0,
-      longitude: 0,
       isConnected: isConnected,
-      permissionLevel: .readWrite,
-      lastConnectedDate: nil,
-      lastBatteryMillivolts: nil,
-      lastUptimeSeconds: nil,
-      lastNoiseFloor: nil,
-      unreadCount: 0,
-      notificationLevel: .all,
-      isPinned: false,
-      lastRxAirtimeSeconds: nil,
-      neighborCount: 0,
-      lastSyncTimestamp: 0,
-      lastMessageDate: nil
+      permissionLevel: .readWrite
     )
   }
 
@@ -374,7 +360,7 @@ struct NavigationCoordinatorNotificationTests {
     let dataStore = PersistenceStore(modelContainer: container)
     try await dataStore.saveContact(Self.makeContact(radioID: radioID))
     try await dataStore.saveChannel(Self.makeChannel(radioID: radioID))
-    try await dataStore.saveRemoteNodeSessionDTO(session)
+    try await dataStore.saveRoomMembershipDTO(session)
     let coordinator = NavigationCoordinator()
 
     await coordinator.handleNotificationTap(

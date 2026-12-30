@@ -57,7 +57,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import one.meshcore.avatar.AvatarCategory
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.battery.OCVPreset
 import one.meshcore.chat.ChatShareLogic
@@ -475,7 +475,7 @@ internal val ROOM_STATUS_VIEW_ONLY_ICON get() = AppIcons.Visibility
 @Composable
 fun RoomMessageActionsSheet(
     message: RoomMessageDto,
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     onAction: (RoomMessageAction) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -746,7 +746,7 @@ internal fun RoomMessageRow(
                         ),
                         verticalArrangement = Arrangement.spacedBy(ROOM_BUBBLE_TRANSLATION_GAP),
                     ) {
-                        val resolvedScope = playbackScope ?: MeshSeqPlaybackScope.Room(message.sessionID)
+                        val resolvedScope = playbackScope ?: MeshSeqPlaybackScope.Room(message.roomMembershipID)
                         val bodyRaw = proseText.takeIf { mcoImage == null && !nonTextReplacement && it.isNotBlank() }
                         MessageBubblePrimaryContent(
                             messageId = message.id,

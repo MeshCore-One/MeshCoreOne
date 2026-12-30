@@ -10,10 +10,17 @@ struct RoomMessageActionAvailability {
 
   init(
     message: RoomMessageDTO,
-    session: RemoteNodeSessionDTO
+    canPost: Bool
   ) {
-    canReply = !message.isFromSelf && session.canPost
-    canSendDM = !message.isFromSelf && message.authorName != nil
-    canSendAgain = message.isFromSelf
+    switch message.author {
+    case .selfLocal:
+      canReply = false
+      canSendDM = false
+      canSendAgain = true
+    case let .remote(prefix):
+      canReply = canPost
+      canSendDM = prefix.map { !$0.isEmpty } ?? false
+      canSendAgain = false
+    }
   }
 }

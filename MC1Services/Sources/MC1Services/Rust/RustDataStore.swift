@@ -269,11 +269,12 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  public func fetchContact(radioID: UUID, publicKeyPrefix: Data) async throws -> ContactDTO? {
+  public func fetchContactByPrefix(radioID: UUID, publicKeyPrefix: Data) async throws -> PrefixMatch {
     let ffiRadioID = RadioId(radioID)
     return try await runRead { runtime in
-      try runtime.fetchContact(query: .byPublicKeyPrefix(radioId: ffiRadioID, publicKeyPrefix: publicKeyPrefix))
-        .map(ContactDTO.init(ffi:))
+      try PrefixMatch(
+        ffi: runtime.fetchContactByPrefix(radioId: ffiRadioID, publicKeyPrefix: publicKeyPrefix)
+      )
     }
   }
 
@@ -333,6 +334,31 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     return updated
   }
 
+  public func updateContactLocalFields(
+    contactID: UUID,
+    nickname: FieldPatch<String> = .unchanged,
+    isBlocked: Bool? = nil,
+    isFavorite: Bool? = nil,
+    clearRemoteCLI: Bool = false,
+    isPinned: Bool? = nil,
+    isMuted: Bool? = nil,
+    ocv: FieldPatch<OCVPatchValue> = .unchanged
+  ) async throws {
+    try await applyEngineMutation(
+      .updateContactLocalFields(
+        contactId: contactID.ffiBytes,
+        nickname: nickname.ffiStringPatch,
+        isBlocked: isBlocked,
+        isFavorite: isFavorite,
+        clearRemoteCli: clearRemoteCLI,
+        isPinned: isPinned,
+        isMuted: isMuted,
+        ocv: ocv.ffiOcvPatch
+      ),
+      notFoundError: PersistenceStoreError.contactNotFound
+    )
+  }
+
   public func updateContactLocalPreferences(
     contactID: UUID,
     nickname: ContactNicknameUpdate,
@@ -340,27 +366,18 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     isFavorite: Bool?,
     clearRemoteCLI: Bool
   ) async throws {
-    let (updateNickname, nicknameValue): (Bool, String?) = switch nickname {
-    case .unchanged: (false, nil)
-    case .clear: (true, nil)
-    case let .set(value): (true, value)
+    let nicknamePatch: FieldPatch<String> = switch nickname {
+    case .unchanged: .unchanged
+    case .clear: .clear
+    case let .set(value): .set(value)
     }
 
-    try await applyEngineMutation(
-      .updateContactLocalFields(
-        contactId: contactID.ffiBytes,
-        updateNickname: updateNickname,
-        nickname: nicknameValue,
-        isBlocked: isBlocked,
-        isFavorite: isFavorite,
-        clearRemoteCli: clearRemoteCLI,
-        isPinned: nil,
-        isMuted: nil,
-        updateOcv: false,
-        ocvPreset: nil,
-        ocvCustomArray: nil
-      ),
-      notFoundError: PersistenceStoreError.contactNotFound
+    try await updateContactLocalFields(
+      contactID: contactID,
+      nickname: nicknamePatch,
+      isBlocked: isBlocked,
+      isFavorite: isFavorite,
+      clearRemoteCLI: clearRemoteCLI
     )
   }
 
@@ -370,21 +387,9 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     preset: String,
     customArray: String?
   ) async throws -> ContactDTO {
-    try await applyEngineMutation(
-      .updateContactLocalFields(
-        contactId: contactID.ffiBytes,
-        updateNickname: false,
-        nickname: nil,
-        isBlocked: nil,
-        isFavorite: nil,
-        clearRemoteCli: false,
-        isPinned: nil,
-        isMuted: nil,
-        updateOcv: true,
-        ocvPreset: preset,
-        ocvCustomArray: customArray
-      ),
-      notFoundError: PersistenceStoreError.contactNotFound
+    try await updateContactLocalFields(
+      contactID: contactID,
+      ocv: .set(OCVPatchValue(preset: preset, customArray: customArray))
     )
     guard let updated = try await fetchContact(id: contactID) else {
       throw PersistenceStoreError.contactNotFound
@@ -400,22 +405,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func setContactMuted(_ contactID: UUID, isMuted: Bool) async throws {
-    try await applyEngineMutation(
-      .updateContactLocalFields(
-        contactId: contactID.ffiBytes,
-        updateNickname: false,
-        nickname: nil,
-        isBlocked: nil,
-        isFavorite: nil,
-        clearRemoteCli: false,
-        isPinned: nil,
-        isMuted: isMuted,
-        updateOcv: false,
-        ocvPreset: nil,
-        ocvCustomArray: nil
-      ),
-      notFoundError: PersistenceStoreError.contactNotFound
-    )
+    try await updateContactLocalFields(contactID: contactID, isMuted: isMuted)
   }
 
   public func setContactReadState(_ contactID: UUID, isRead: Bool) async throws {
@@ -1020,44 +1010,89 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  // MARK: - Rooms & Remote Node Sessions
+  // MARK: - Rooms & Remote Admin Targets
 
-  public func fetchRemoteNodeSession(id: UUID) async throws -> RemoteNodeSessionDTO? {
+  public func fetchRoomMembership(id: UUID) async throws -> RoomMembershipDTO? {
     let rawID = id.ffiBytes
     return try await runRead { runtime in
-      try runtime.fetchRemoteNodeSessions(query: .byId(sessionId: rawID))
+      try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: rawID))
         .first
-        .map(RemoteNodeSessionDTO.init(ffi:))
+        .map(RoomMembershipDTO.init(ffi:))
     }
   }
 
-  public func fetchRemoteNodeSession(radioID: UUID, publicKey: Data) async throws -> RemoteNodeSessionDTO? {
+  public func fetchRoomMembership(radioID: UUID, publicKey: Data) async throws -> RoomMembershipDTO? {
     let ffiRadioID = RadioId(radioID)
     return try await runRead { runtime in
-      try runtime.fetchRemoteNodeSessions(
+      try runtime.fetchRoomMemberships(
         query: .byPublicKey(radioId: ffiRadioID, publicKey: publicKey)
-      ).first.map(RemoteNodeSessionDTO.init(ffi:))
+      ).first.map(RoomMembershipDTO.init(ffi:))
     }
   }
 
-  public func fetchRemoteNodeSession(
+  public func fetchRoomMembership(
     radioID: UUID,
     publicKeyPrefix prefix: Data
-  ) async throws -> RemoteNodeSessionDTO? {
+  ) async throws -> RoomMembershipDTO? {
     let ffiRadioID = RadioId(radioID)
     return try await runRead { runtime in
-      try runtime.fetchRemoteNodeSessions(
+      try runtime.fetchRoomMemberships(
         query: .byPublicKeyPrefix(radioId: ffiRadioID, publicKeyPrefix: prefix)
-      ).first.map(RemoteNodeSessionDTO.init(ffi:))
+      ).first.map(RoomMembershipDTO.init(ffi:))
     }
   }
 
-  public func fetchRemoteNodeSessions(radioID: UUID) async throws -> [RemoteNodeSessionDTO] {
+  public func fetchRoomMemberships(
+    radioID: UUID,
+    connectedOnly: Bool = false
+  ) async throws -> [RoomMembershipDTO] {
     let ffiRadioID = RadioId(radioID)
     return try await runRead { runtime in
-      try runtime.fetchRemoteNodeSessions(
-        query: .byRadio(radioId: ffiRadioID, connectedOnly: false)
-      ).map(RemoteNodeSessionDTO.init(ffi:))
+      try runtime.fetchRoomMemberships(
+        query: .byRadio(radioId: ffiRadioID, connectedOnly: connectedOnly)
+      ).map(RoomMembershipDTO.init(ffi:))
+    }
+  }
+
+  public func fetchRemoteAdminTarget(id: UUID) async throws -> RemoteAdminTargetDTO? {
+    let rawID = id.ffiBytes
+    return try await runRead { runtime in
+      try runtime.fetchRemoteAdminTargets(query: .byId(targetId: rawID))
+        .first
+        .map(RemoteAdminTargetDTO.init(ffi:))
+    }
+  }
+
+  public func fetchRemoteAdminTarget(radioID: UUID, publicKey: Data) async throws -> RemoteAdminTargetDTO? {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try runtime.fetchRemoteAdminTargets(
+        query: .byPublicKey(radioId: ffiRadioID, publicKey: publicKey)
+      ).first.map(RemoteAdminTargetDTO.init(ffi:))
+    }
+  }
+
+  public func fetchRemoteAdminTarget(
+    radioID: UUID,
+    publicKeyPrefix prefix: Data
+  ) async throws -> RemoteAdminTargetDTO? {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try runtime.fetchRemoteAdminTargets(
+        query: .byPublicKeyPrefix(radioId: ffiRadioID, publicKeyPrefix: prefix)
+      ).first.map(RemoteAdminTargetDTO.init(ffi:))
+    }
+  }
+
+  public func fetchRemoteAdminTargets(
+    radioID: UUID,
+    connectedOnly: Bool = false
+  ) async throws -> [RemoteAdminTargetDTO] {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try runtime.fetchRemoteAdminTargets(
+        query: .byRadio(radioId: ffiRadioID, connectedOnly: connectedOnly)
+      ).map(RemoteAdminTargetDTO.init(ffi:))
     }
   }
 
@@ -1070,7 +1105,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
 
   public func setSessionNotificationLevel(_ sessionID: UUID, level: NotificationLevel) async throws {
     try await applyPureMutation(
-      .setRoomNotificationLevel(sessionId: sessionID.ffiBytes, level: UInt8(clamping: level.rawValue)),
+      .setRoomNotificationLevel(roomMembershipId: sessionID.ffiBytes, level: UInt8(clamping: level.rawValue)),
       notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
     )
   }
@@ -1089,7 +1124,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func clearRoomConversation(sessionID: UUID) async throws {
-    try await applyEngineMutation(.clearRoomConversation(sessionId: sessionID.ffiBytes))
+    try await applyEngineMutation(.clearRoomConversation(roomMembershipId: sessionID.ffiBytes))
   }
 
   public func fetchRoomMessage(id: UUID) async throws -> RoomMessageDTO? {
@@ -1101,19 +1136,19 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
 
   public func fetchRoomMessages(
     radioID: UUID,
-    sessionID: UUID,
+    roomMembershipID: UUID,
     limit: Int? = nil,
     offset: Int? = nil
   ) async throws -> [RoomMessageDTO] {
     if let limit, limit <= 0 { return [] }
     let ffiRadioID = RadioId(radioID)
-    let rawSessionID = sessionID.ffiBytes
+    let rawRoomMembershipID = roomMembershipID.ffiBytes
     let clampedLimit = limit.map { UInt32(clamping: $0) }
     let clampedOffset = offset.map { UInt32(clamping: max(0, $0)) }
     return try await runRead { runtime in
       try runtime.fetchRoomMessages(
         radioId: ffiRadioID,
-        sessionId: rawSessionID,
+        roomMembershipId: rawRoomMembershipID,
         limit: clampedLimit,
         offset: clampedOffset
       ).map(RoomMessageDTO.init(ffi:))
@@ -1155,7 +1190,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     limit: Int = 200
   ) async throws -> [ConversationSearchHit] {
     try await searchConversation(
-      target: .room(radioId: RadioId(radioID), sessionId: sessionID.ffiBytes),
+      target: .room(radioId: RadioId(radioID), roomMembershipId: sessionID.ffiBytes),
       query: query,
       limit: limit
     )
@@ -1312,16 +1347,39 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
+  public func fetchLatestNodeStatusSnapshotByKind(
+    nodePublicKey: Data,
+    sampleKind: SnapshotSampleKind
+  ) async throws -> NodeStatusSnapshotDTO? {
+    let ffiKind = sampleKind.ffiValue
+    return try await runRead { runtime in
+      try runtime.fetchLatestNodeStatusSnapshotByKind(
+        nodePublicKey: nodePublicKey,
+        sampleKind: ffiKind
+      ).map(NodeStatusSnapshotDTO.init(ffi:))
+    }
+  }
+
+  public func fetchNodeStatusSnapshotHistory(
+    nodePublicKey: Data,
+    since: Date? = nil
+  ) async throws -> NodeStatusSnapshotHistory {
+    let sinceEpoch = since?.timeIntervalSince1970
+    return try await runRead { runtime in
+      try NodeStatusSnapshotHistory(
+        ffi: runtime.fetchNodeStatusSnapshotHistory(
+          nodePublicKey: nodePublicKey,
+          sinceSecs: sinceEpoch
+        )
+      )
+    }
+  }
+
   public func fetchNodeStatusSnapshots(
     nodePublicKey: Data,
     since: Date? = nil
   ) async throws -> [NodeStatusSnapshotDTO] {
-    let sinceEpoch = since?.timeIntervalSince1970
-    return try await runRead { runtime in
-      try runtime.fetchNodeStatusSnapshots(
-        query: .history(publicKey: nodePublicKey, sinceSecs: sinceEpoch)
-      ).map(NodeStatusSnapshotDTO.init(ffi:))
-    }
+    try await fetchNodeStatusSnapshotHistory(nodePublicKey: nodePublicKey, since: since).snapshots
   }
 
   public func fetchSelfTelemetrySnapshots(
@@ -1555,9 +1613,9 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     )
   }
 
-  public func markFailedSendsSeen(roomSessionID: UUID) async throws {
+  public func markFailedSendsSeen(roomMembershipID: UUID) async throws {
     try await applyPureMutation(
-      .markFailedSendsSeen(target: .room(sessionId: roomSessionID.ffiBytes))
+      .markFailedSendsSeen(target: .room(roomMembershipId: roomMembershipID.ffiBytes))
     )
   }
 

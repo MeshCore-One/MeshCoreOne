@@ -5,7 +5,7 @@ import Foundation
 public struct FailedSendConversationKeys: Sendable, Equatable {
   public let contactIDs: Set<UUID>
   public let channelIDs: Set<UUID>
-  public let roomSessionIDs: Set<UUID>
+  public let roomMembershipIDs: Set<UUID>
   public let unseenFailedDMCount: Int
   public let newestFailedDMRepeatsHeard: Int
   public let newestFailedDMContactID: UUID?
@@ -13,14 +13,14 @@ public struct FailedSendConversationKeys: Sendable, Equatable {
   public init(
     contactIDs: Set<UUID> = [],
     channelIDs: Set<UUID> = [],
-    roomSessionIDs: Set<UUID> = [],
+    roomMembershipIDs: Set<UUID> = [],
     unseenFailedDMCount: Int = 0,
     newestFailedDMRepeatsHeard: Int = 0,
     newestFailedDMContactID: UUID? = nil
   ) {
     self.contactIDs = contactIDs
     self.channelIDs = channelIDs
-    self.roomSessionIDs = roomSessionIDs
+    self.roomMembershipIDs = roomMembershipIDs
     self.unseenFailedDMCount = unseenFailedDMCount
     self.newestFailedDMRepeatsHeard = newestFailedDMRepeatsHeard
     self.newestFailedDMContactID = newestFailedDMContactID

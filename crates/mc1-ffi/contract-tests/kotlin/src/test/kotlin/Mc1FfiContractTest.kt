@@ -1720,4 +1720,274 @@ class Mc1FfiContractTest {
             }
         }
     }
+
+    @Test
+    fun nodeDirectoryTypedPacketPathsTraceHashWidthFloodScopePreferencesAndRoomAdminCli() {
+        initLogging()
+        withTempDirs("mc1-ffi-kotlin-4b-") { tmp, dbDir, stagingDir ->
+            val observer = RecordingObserver()
+            val secrets = ScopedSecretStore()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, secrets)
+            try {
+                // Outbound 0xFF means flood; inbound 0xFF means direct arrival.
+                assertEquals(OutboundRoute.Flood, decodeOutboundRoute(0xFFu, ByteArray(0)))
+                val direct = decodeOutboundRoute(
+                    0x42u,
+                    byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte()),
+                ) as OutboundRoute.Direct
+                assertEquals(RoutingHashWidth.TWO_BYTE, direct.hashWidth)
+                assertEquals(2, direct.hops.size)
+                assertArrayEquals(byteArrayOf(0xAA.toByte(), 0xBB.toByte()), direct.hops[0])
+                assertArrayEquals(byteArrayOf(0xCC.toByte(), 0xDD.toByte()), direct.hops[1])
+
+                val inboundDirect = decodeMessagePacketPath(0xFFu, ByteArray(0), null) as PacketPath.RemainingDirectHops
+                assertEquals(RoutingHashWidth.ONE_BYTE, inboundDirect.hashWidth)
+                assertEquals(0u.toUByte(), inboundDirect.hopCount)
+                assertTrue(inboundDirect.hops.isEmpty())
+
+                val inboundFlood = decodeMessagePacketPath(0x02u, byteArrayOf(0x11, 0x22), 1u) as PacketPath.TraversedFloodHops
+                assertEquals(RoutingHashWidth.ONE_BYTE, inboundFlood.hashWidth)
+                assertEquals(2u.toUByte(), inboundFlood.hopCount)
+                assertEquals(2, inboundFlood.hops.size)
+
+                val (gen, radioId) = connectHandshake(
+                    runtime, observer, ByteArray(16) { 0x61 }, ByteArray(32) { 0x62 }, "TypedKotlinRadio",
+                )
+                observer.drainAll()
+
+                val pkSaved = ByteArray(32) { 0x71 }
+                val pkMerged = ByteArray(32) { 0x72 }
+                val pkUnknown = ByteArray(32) { 0x72 }.also { it[1] = 0x99.toByte() }
+
+                listOf(
+                    Triple(pkSaved, ContactType.Repeater, "SavedRep" to 2_000UL),
+                    Triple(pkMerged, ContactType.Room, "AdminRoom" to 2_050UL),
+                ).forEach { (pk, ctype, meta) ->
+                    val (name, mono) = meta
+                    runBlocking {
+                        val job = async(Dispatchers.IO) {
+                            runtime.applyRadioWrite(
+                                FfiRadioWrite.AddContact(
+                                    MeshContact(
+                                        publicKey = pk,
+                                        contactType = ctype,
+                                        flags = ContactFlags(0),
+                                        outPath = MeshPath(0u, ByteArray(0)),
+                                        advertisedName = name,
+                                        lastAdvertisementSecs = 1_700_000_010u,
+                                        latitudeE6 = 37_770_000,
+                                        longitudeE6 = -122_410_000,
+                                        lastModifiedSecs = 1_700_000_010u,
+                                    ),
+                                ),
+                                EngineClock(mono, 1_700_000_010u),
+                            )
+                        }
+                        val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                        runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(mono + 5UL, 1_700_000_010u))
+                        runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(mono + 10UL, 1_700_000_010u))
+                        job.await()
+                    }
+                }
+
+                fun newAdvertFrame(pk: ByteArray, typeByte: Byte, name: String, advertSecs: UInt): ByteArray =
+                    byteArrayOf(0x8A.toByte()) + pk + byteArrayOf(typeByte, 0x00, 0xFF.toByte()) +
+                        ByteArray(64) + padBytes(name, 32) + putU32Le(advertSecs) +
+                        putU32Le(37_780_000u) + putU32Le((-122_420_000).toUInt()) + putU32Le(advertSecs)
+
+                runtime.inboundFrame(gen, newAdvertFrame(pkMerged, 3, "AdminRoom", 1_700_000_012u), EngineClock(2_100UL, 1_700_000_012u))
+                runtime.inboundFrame(gen, newAdvertFrame(pkUnknown, 0x7F, "MysteryNode", 1_700_000_013u), EngineClock(2_110UL, 1_700_000_013u))
+                runtime.prepareForBackground(500u, 2_120UL, 1_700_000_013u)
+
+                val dir = runtime.fetchMeshNodeDirectory(radioId)
+                assertEquals(3, dir.entries.size)
+                val merged = runtime.fetchMeshNodeByPublicKey(radioId, pkMerged)!!
+                assertEquals(MeshNodeSource.MERGED, merged.source)
+                assertEquals(ContactNodeType.Room, merged.nodeType)
+                val mergedContactId = merged.contactId!!
+                val unknownNode = runtime.fetchMeshNodeByPublicKey(radioId, pkUnknown)!!
+                assertEquals(MeshNodeSource.DISCOVERED_ONLY, unknownNode.source)
+                assertEquals(ContactNodeType.Unknown(0x7Fu), unknownNode.nodeType)
+
+                val amb = runtime.fetchMeshNodeByPrefix(radioId, byteArrayOf(0x72)) as MeshNodePrefixMatch.Ambiguous
+                assertEquals(2, amb.v1.size)
+                val uniq = runtime.fetchMeshNodeByPrefix(radioId, byteArrayOf(0x71)) as MeshNodePrefixMatch.Unique
+                assertEquals(MeshNodeSource.SAVED_CONTACT, uniq.v1.source)
+                assertEquals(ContactNodeType.Repeater, uniq.v1.nodeType)
+
+                // RoutingHashWidth on setPathHashMode & TraceHashWidth + isAutoReturn on SavedTracePathDto + executeTrace
+                val hashMode = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.setPathHashMode(RoutingHashWidth.THREE_BYTE, EngineClock(2_200UL, 1_700_000_020u), null)
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_205UL, 1_700_000_020u))
+                    runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(2_210UL, 1_700_000_020u))
+                    job.await()
+                }
+                assertEquals(RoutingHashWidth.THREE_BYTE, hashMode)
+
+                val tracePathId = ByteArray(16) { 0x78 }
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.CreateSavedTracePath(
+                        id = tracePathId,
+                        radioId = radioId,
+                        name = "FourByteLoop",
+                        pathBytes = byteArrayOf(0x11, 0x22, 0x33, 0x44),
+                        hashWidth = TraceHashWidth.FOUR_BYTE,
+                        isAutoReturn = true,
+                        createdDate = 1_700_000_021.0,
+                        initialRun = null,
+                    ),
+                )
+                val savedTraces = runtime.fetchSavedTracePaths(FfiSavedTracePathQuery.ById(tracePathId))
+                assertEquals(1, savedTraces.size)
+                assertEquals(TraceHashWidth.FOUR_BYTE, savedTraces[0].hashWidth)
+                assertTrue(savedTraces[0].isAutoReturn)
+
+                val sentFrame = byteArrayOf(0x06, 0x00, 0x00, 0x00, 0x00, 0x00) + putU32Le(1_500u)
+                val traceOut = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.executeTrace(
+                            radioId, 0x5566_7788u, TraceHashWidth.FOUR_BYTE,
+                            byteArrayOf(0x11, 0x22, 0x33, 0x44), TraceExecutionMode.PATH_TRACE,
+                            EngineClock(2_300UL, 1_700_000_025u), 0u, null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    assertEquals(2.toByte(), sf.bytes[9])
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_305UL, 1_700_000_025u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(2_308UL, 1_700_000_025u))
+                    val traceReply = byteArrayOf(0x89.toByte(), 0x00, 0x04, 0x02) +
+                        putU32Le(0x5566_7788u) + putU32Le(0u) +
+                        byteArrayOf(0x11, 0x22, 0x33, 0x44, 24, 12)
+                    runtime.inboundFrame(gen, traceReply, EngineClock(2_350UL, 1_700_000_025u))
+                    job.await()
+                } as TraceExecutionOutput.TraceData
+                assertEquals(2, traceOut.trace.path.size)
+                val hop0 = traceOut.trace.path[0] as TraceHopEntry.Intermediate
+                assertArrayEquals(byteArrayOf(0x11, 0x22, 0x33, 0x44), hop0.hopHash)
+                assertEquals(24.toByte(), hop0.snrQuarterDb)
+                assertEquals(TraceHopEntry.LocalReceiverSnr(12), traceOut.trace.path[1])
+
+                // FloodScope on ChannelDto + SetChannelFloodScope
+                val publicCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 0u))!!
+                assertEquals(FloodScope.Inherit, publicCh.floodScope)
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.SetChannelFloodScope(
+                        ChannelId.fromBytes(publicCh.id),
+                        FloodScope.Named("bay-area"),
+                    ),
+                )
+                val scopedCh = runtime.fetchChannel(FfiChannelQuery.ById(ChannelId.fromBytes(publicCh.id)))!!
+                assertEquals(FloodScope.Named("bay-area"), scopedCh.floodScope)
+
+                // Admin RoomMembership supports remote CLI and non-deleting disconnect
+                val roomLogin = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.loginRemote(
+                            FfiRemoteLoginTarget.JoinRoom(
+                                mergedContactId,
+                                LoginPasswordSource.Explicit("room-adm".toByteArray()),
+                                LoginPasswordPersistence.StoreOrDelete(true),
+                                false,
+                            ),
+                            null,
+                            EngineClock(2_400UL, 1_700_000_030u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_405UL, 1_700_000_030u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(2_408UL, 1_700_000_030u))
+                    runtime.inboundFrame(
+                        gen,
+                        byteArrayOf(0x85.toByte(), 0x01) + pkMerged.copyOfRange(0, 6) + byteArrayOf(0x02, 0x01),
+                        EngineClock(2_410UL, 1_700_000_030u),
+                    )
+                    job.await()
+                }
+                assertTrue(roomLogin.isAdmin)
+
+                val cliReply = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.sendRemoteCli(
+                            FfiCliTarget.RemoteAdminTarget(roomLogin.id, false),
+                            "get name",
+                            1_000UL,
+                            EngineClock(2_500UL, 1_700_000_035u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_505UL, 1_700_000_035u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(2_508UL, 1_700_000_035u))
+                    val sentText = sf.bytes.copyOfRange(13, sf.bytes.size).toString(Charsets.UTF_8)
+                    val prefix = if (sentText.length >= 3 && sentText[2] == ' ') sentText.substring(0, 3) else ""
+                    val replyFrame = byteArrayOf(0x10, 12, 0, 0) + pkMerged.copyOfRange(0, 6) +
+                        byteArrayOf(0x01, 0x01) + putU32Le(1_700_000_036u) +
+                        "$prefix> AdminRoom".toByteArray(Charsets.UTF_8)
+                    runtime.inboundFrame(gen, replyFrame, EngineClock(2_510UL, 1_700_000_035u))
+                    job.await()
+                }
+                assertEquals("> AdminRoom", cliReply)
+
+                runtime.dispatchSessionAction(
+                    FfiSessionAction.LogoutRemoteNode(roomLogin.id),
+                    EngineClock(2_600UL, 1_700_000_040u),
+                )
+                assertNotNull(observer.waitTransport { it is TransportDirective.SendFrame && it.bytes.firstOrNull() == 0x1D.toByte() })
+                assertNotNull(observer.waitFor {
+                    it is PushEvent.RoomMembershipUpdated &&
+                        it.roomMembershipId.contentEquals(roomLogin.id) &&
+                        !it.isConnected
+                })
+                val roomsAfterDisc = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomLogin.id))
+                assertEquals(1, roomsAfterDisc.size)
+                assertFalse(roomsAfterDisc[0].isConnected)
+
+                // PresetLocation & TranslationTargetPreference round-trip on BackupUserDefaultsDto
+                val prefs = BackupUserDefaultsDto(
+                    appColorSchemePreference = "dark",
+                    autoDeleteStaleNodesDays = null, autoPlayGifs = null, discoverySortOrder = null,
+                    dmDirectAttempts = null, dmFloodAttempts = null, frequentEmojis = null,
+                    hasCompletedOnboarding = null, hasSeenRepeaterDragHint = null,
+                    linkPreviewsAutoResolveChannels = null, linkPreviewsAutoResolveDm = null,
+                    linkPreviewsEnabled = null, liveActivityEnabled = null, lowBatteryThreshold = null,
+                    mapClusteringEnabled = null, mapColorSchemePreference = null, mapFilterMainMap = null,
+                    mapFilterNeighborSnr = null, mapFilterTracePath = null, mapNorthLocked = null,
+                    mapShowGrid = null, mapShowLabels = null, mapStyleSelection = null, nodesSortOrder = null,
+                    notificationBadgeEnabled = null, notificationSoundEnabled = null,
+                    notifyChannelMessages = null, notifyContactMessages = null, notifyLowBattery = null,
+                    notifyNewContacts = null, notifyNewContactsContact = null, notifyNewContactsRepeater = null,
+                    notifyNewContactsRoom = null, notifyReactions = null, notifyRoomMessages = null,
+                    presetLocation = PresetLocation("CA", "US", "us-ca-sf", PresetLocationSource.MANUAL),
+                    quickRepliesPreferences = null, recentEmojis = null, remoteFloodFallback = null,
+                    replyWithQuote = null, rxLogFilter = null, selectedThemeId = null,
+                    showDiscoveredNodesOnMap = null, showIncomingHeardCount = null, showIncomingHopCount = null,
+                    showIncomingPath = null, showIncomingRegion = null, showIncomingSendTime = null,
+                    showInlineImages = null, showMapPreviewThumbnails = null, tracePathViewMode = null,
+                    translationOffersEnabled = true,
+                    translationTargetPreference = TranslationTargetPreference.Language("es"),
+                )
+                val backupFile = File(tmp, "prefs4b.mc1backup")
+                val cancel = FfiCancelToken()
+                val exported = runtime.exportBackupToPath(
+                    backupFile.absolutePath, 1_700_000_050.0, "2.0.0", "200", prefs, cancel,
+                )
+                assertEquals(prefs.presetLocation, exported.userDefaults?.presetLocation)
+                assertEquals(TranslationTargetPreference.Language("es"), exported.userDefaults?.translationTargetPreference)
+                val staged = runtime.stageBackupFromPath(backupFile.absolutePath, cancel)
+                try {
+                    assertEquals(prefs.presetLocation, staged.manifest().userDefaults?.presetLocation)
+                    assertEquals(TranslationTargetPreference.Language("es"), staged.manifest().userDefaults?.translationTargetPreference)
+                } finally {
+                    staged.cancel()
+                }
+            } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
+    }
 }

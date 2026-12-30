@@ -1,6 +1,6 @@
 package one.meshcore.room.ui
 
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.remotenode.NodeSettingsController
 import one.meshcore.remotenode.ui.RemoteAdminFamily
 import one.meshcore.remotenode.ui.RemoteAdminFamilyExtension
@@ -9,7 +9,7 @@ import kotlin.time.Duration
 
 fun RemoteAdminFamily.roomSettings(onRebootDisconnect: (suspend () -> Unit)? = null): RoomSettingsViewModel {
     val ext = getOrPutExtension(RoomSettingsExtension::class) {
-        RoomSettingsExtension(currentSession) {
+        RoomSettingsExtension(currentTarget) {
             val send: suspend (String, Duration) -> String = { command, timeout ->
                 sendRoomCommand(command, timeout, false)
             }
@@ -35,7 +35,7 @@ fun RemoteAdminFamily.roomStatus(): RoomStatusViewModel {
         RoomStatusExtension(
             RoomStatusViewModel(
                 familyScope,
-                currentSession,
+                currentTarget,
                 RoomStatusViewModel.Dependencies(
                     roomAdminService = scopedDependencies.roomAdminService,
                     nodeSnapshotService = scopedDependencies.nodeSnapshotService,
@@ -50,19 +50,19 @@ fun RemoteAdminFamily.roomStatus(): RoomStatusViewModel {
 }
 
 private class RoomSettingsExtension(
-    private var session: RemoteNodeSessionDto,
+    private var target: RemoteAdminTargetDto,
     private val create: () -> RoomSettingsViewModel,
 ) : RemoteAdminFamilyExtension {
     private var viewModel: RoomSettingsViewModel? = null
 
     fun getOrCreate(): RoomSettingsViewModel = viewModel ?: create().also { viewModel = it }
 
-    override fun adoptSession(session: RemoteNodeSessionDto) {
-        val previous = this.session
-        this.session = session.copy(publicKey = session.publicKey.copyOf())
-        val isNewSession = session.id != previous.id || session.lastConnectedDate != previous.lastConnectedDate
+    override fun adoptTarget(target: RemoteAdminTargetDto) {
+        val previous = this.target
+        this.target = target.copy(publicKey = target.publicKey.copyOf())
+        val isNewSession = target.id != previous.id || target.lastConnectedDate != previous.lastConnectedDate
         val reconnected = !previous.isConnected
-        if (session.isConnected && (isNewSession || reconnected)) {
+        if (target.isConnected && (isNewSession || reconnected)) {
             viewModel?.cleanup()
             viewModel = null
         }
@@ -75,8 +75,8 @@ private class RoomSettingsExtension(
 }
 
 private class RoomStatusExtension(val viewModel: RoomStatusViewModel) : RemoteAdminFamilyExtension {
-    override fun adoptSession(session: RemoteNodeSessionDto) {
-        viewModel.updateSession(session)
+    override fun adoptTarget(target: RemoteAdminTargetDto) {
+        viewModel.updateTarget(target)
     }
 
     override fun close() {

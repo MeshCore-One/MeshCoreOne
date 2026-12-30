@@ -57,12 +57,12 @@ class ChatTimelinePrimer(private val hooks: Hooks) {
         val lastReadWatermark = when (conversation) {
             is Conversation.Direct -> conversation.contact.lastReadWatermark
             is Conversation.Channel -> conversation.channel.lastReadWatermark
-            is Conversation.Room -> conversation.session.lastReadWatermark
+            is Conversation.Room -> conversation.room.lastReadWatermark
         }
         val hasUnreadReminder = when (conversation) {
             is Conversation.Direct -> conversation.contact.hasUnreadReminder
             is Conversation.Channel -> conversation.channel.hasUnreadReminder
-            is Conversation.Room -> conversation.session.hasUnreadReminder
+            is Conversation.Room -> conversation.room.hasUnreadReminder
         }
         val dividerMessageID = computeNewMessagesDivider(
             messages = unfiltered,

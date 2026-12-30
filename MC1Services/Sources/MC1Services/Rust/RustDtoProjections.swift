@@ -672,8 +672,8 @@ extension MessageDTO {
       senderTimestamp: m.senderTimestamp,
       reactionSummary: m.reactionSummary,
       reactionSummaryItems: reactionSummaryItems,
-      reactionTargetMessageID: m.reactionTargetMessageId.flatMap(UUID.init(ffiBytes:)),
-      reactionSenderName: m.reactionSenderName,
+      reactionTargetMessageID: nil,
+      reactionSenderName: nil,
       routeType: m.routeType.flatMap(RouteType.init(rawValue:)),
       regionScope: m.regionScope,
       regionScopeMatches: m.regionScopeMatches,
@@ -762,37 +762,109 @@ extension ReactionDTO {
   }
 }
 
-extension RemoteNodeSessionDTO {
-  init(ffi view: MC1FFIBindings.RemoteSessionView) throws {
-    let s = view.session
-    let id = try decodeRequiredUUID(s.id)
-    let fallbackLastMessageDate: Date? = s.lastSyncTimestamp > 0
-      ? Date(timeIntervalSince1970: TimeInterval(s.lastSyncTimestamp))
+extension RemoteSecretScope {
+  init(ffi: MC1FFIBindings.SecretScope) {
+    switch ffi {
+    case .roomMember: self = .roomMember
+    case .remoteAdmin: self = .remoteAdmin
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.SecretScope {
+    switch self {
+    case .roomMember: .roomMember
+    case .remoteAdmin: .remoteAdmin
+    }
+  }
+}
+
+extension PrefixMatch {
+  init(ffi: MC1FFIBindings.PrefixMatch) throws {
+    switch ffi {
+    case .none:
+      self = .none
+    case let .unique(contact):
+      self = try .unique(ContactDTO(ffi: contact))
+    case .ambiguous:
+      self = .ambiguous
+    }
+  }
+}
+
+extension FieldPatch where Value == String {
+  var ffiStringPatch: FfiStringPatch {
+    switch self {
+    case .unchanged: .unchanged
+    case .clear: .clear
+    case let .set(value): .set(value: value)
+    }
+  }
+}
+
+extension FieldPatch where Value == OCVPatchValue {
+  var ffiOcvPatch: FfiOcvPatch {
+    switch self {
+    case .unchanged: .unchanged
+    case .clear: .clear
+    case let .set(value): .set(preset: value.preset, customArray: value.customArray)
+    }
+  }
+}
+
+extension RoomMembershipDTO {
+  init(ffi view: MC1FFIBindings.RoomMembershipView) throws {
+    let m = view.membership
+    let id = try decodeRequiredUUID(m.id)
+    let fallbackLastMessageDate: Date? = m.lastSyncTimestamp > 0
+      ? Date(timeIntervalSince1970: TimeInterval(m.lastSyncTimestamp))
       : nil
-    self = try RemoteNodeSessionDTO(
+    self = try RoomMembershipDTO(
       id: id,
-      radioID: decodeRequiredUUID(s.radioId),
-      publicKey: s.publicKey,
-      name: s.name,
-      role: RemoteNodeRole(rawValue: s.role) ?? .repeater,
-      latitude: s.latitude,
-      longitude: s.longitude,
+      radioID: decodeRequiredUUID(m.radioId),
+      publicKey: m.publicKey,
+      name: m.name,
+      latitude: m.latitude,
+      longitude: m.longitude,
       isConnected: view.isConnected,
-      permissionLevel: RoomPermissionLevel(rawValue: s.permissionLevel) ?? .guest,
-      lastConnectedDate: s.lastConnectedDate.map(Date.init(timeIntervalSince1970:)),
-      lastBatteryMillivolts: s.lastBatteryMillivolts,
-      lastUptimeSeconds: s.lastUptimeSeconds,
-      lastNoiseFloor: s.lastNoiseFloor,
-      unreadCount: Int(s.unreadCount),
-      lastReadWatermark: s.lastReadWatermark,
-      hasUnreadReminder: s.hasUnreadReminder,
-      notificationLevel: NotificationLevel(rawValue: Int(s.notificationLevel)) ?? .all,
-      isPinned: s.isPinned,
-      lastRxAirtimeSeconds: s.lastRxAirtimeSeconds,
-      neighborCount: Int(s.neighborCount),
-      lastSyncTimestamp: s.lastSyncTimestamp,
-      lastMessageDate: s.lastMessageDate.map(Date.init(timeIntervalSince1970:)) ?? fallbackLastMessageDate
+      permissionLevel: RoomPermissionLevel(rawValue: m.permissionLevel) ?? .guest,
+      lastConnectedDate: m.lastConnectedDate.map(Date.init(timeIntervalSince1970:)),
+      unreadCount: Int(m.unreadCount),
+      lastReadWatermark: m.lastReadWatermark,
+      hasUnreadReminder: m.hasUnreadReminder,
+      notificationLevel: NotificationLevel(rawValue: Int(m.notificationLevel)) ?? .all,
+      isPinned: m.isPinned,
+      lastSyncTimestamp: m.lastSyncTimestamp,
+      lastMessageDate: m.lastMessageDate.map(Date.init(timeIntervalSince1970:)) ?? fallbackLastMessageDate
     )
+  }
+}
+
+extension RemoteAdminTargetDTO {
+  init(ffi view: MC1FFIBindings.RemoteAdminTargetView) throws {
+    let t = view.target
+    self = try RemoteAdminTargetDTO(
+      id: decodeRequiredUUID(t.id),
+      radioID: decodeRequiredUUID(t.radioId),
+      publicKey: t.publicKey,
+      name: t.name,
+      role: RemoteNodeRole(rawValue: t.role) ?? .repeater,
+      latitude: t.latitude,
+      longitude: t.longitude,
+      isConnected: view.isConnected,
+      permissionLevel: RoomPermissionLevel(rawValue: t.permissionLevel) ?? .guest,
+      lastConnectedDate: t.lastConnectedDate.map(Date.init(timeIntervalSince1970:))
+    )
+  }
+}
+
+extension RoomPostAuthor {
+  init(ffi: MC1FFIBindings.RoomPostAuthor) {
+    switch ffi {
+    case .selfLocal:
+      self = .selfLocal
+    case let .remote(prefix):
+      self = .remote(prefix: prefix)
+    }
   }
 }
 
@@ -801,13 +873,12 @@ extension RoomMessageDTO {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
       admittedSeq: ffi.admittedSeq,
-      sessionID: decodeRequiredUUID(ffi.sessionId),
-      authorKeyPrefix: ffi.authorKeyPrefix,
+      roomMembershipID: decodeRequiredUUID(ffi.roomMembershipId),
+      author: RoomPostAuthor(ffi: ffi.author),
       authorName: ffi.authorName,
       text: ffi.text,
       timestamp: ffi.timestamp,
       createdAt: Date(timeIntervalSince1970: ffi.createdAt),
-      isFromSelf: ffi.isFromSelf,
       deduplicationKey: ffi.deduplicationKey,
       status: RoomMessageStatus(ffi: ffi.status),
       ackCode: ffi.ackCode,
@@ -863,20 +934,52 @@ extension NeighborSnapshotEntry {
   }
 }
 
+extension SnapshotSampleKind {
+  init(ffi: MC1FFIBindings.SnapshotSampleKind) {
+    switch ffi {
+    case .status: self = .status
+    case .telemetry: self = .telemetry
+    case .neighbors: self = .neighbors
+    case .locationFix: self = .locationFix
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.SnapshotSampleKind {
+    switch self {
+    case .status: .status
+    case .telemetry: .telemetry
+    case .neighbors: .neighbors
+    case .locationFix: .locationFix
+    }
+  }
+}
+
 extension TelemetrySnapshotEntry {
-  init(ffi: MC1FFIBindings.TelemetrySnapshotEntryDto) {
+  init?(ffi: MC1FFIBindings.TelemetrySnapshotEntryDto) {
+    guard let sensorType = LPPSensorType(ffi: ffi.sensorType) else { return nil }
     self.init(
       channel: Int(ffi.channel),
-      type: ffi.entryType,
-      value: ffi.value
+      sensorType: sensorType,
+      value: ffi.value,
+      isMcuTemperature: ffi.isMcuTemperature
     )
   }
 
   var ffiValue: MC1FFIBindings.TelemetrySnapshotEntryDto {
     MC1FFIBindings.TelemetrySnapshotEntryDto(
       channel: Int64(channel),
-      entryType: type,
+      isMcuTemperature: isMcuTemperature,
+      sensorType: sensorType.ffiValue,
       value: value
+    )
+  }
+}
+
+extension NodeStatusSnapshotHistory {
+  init(ffi: MC1FFIBindings.NodeStatusSnapshotHistory) throws {
+    try self.init(
+      snapshots: ffi.snapshots.map(NodeStatusSnapshotDTO.init(ffi:)),
+      hasAnyHistory: ffi.hasAnyHistory
     )
   }
 }
@@ -888,6 +991,7 @@ extension NodeStatusSnapshotDTO {
       timestamp: Date(timeIntervalSince1970: ffi.timestamp),
       nodePublicKey: ffi.nodePublicKey,
       selfRadioID: ffi.selfRadioId.flatMap(UUID.init(ffiBytes:)),
+      sampleKind: SnapshotSampleKind(ffi: ffi.sampleKind),
       batteryMillivolts: ffi.batteryMillivolts,
       lastSNR: ffi.lastSnr,
       lastRSSI: ffi.lastRssi,
@@ -906,7 +1010,7 @@ extension NodeStatusSnapshotDTO {
       postedCount: ffi.postedCount,
       postPushCount: ffi.postPushCount,
       neighborSnapshots: ffi.neighborSnapshots?.map(NeighborSnapshotEntry.init(ffi:)),
-      telemetryEntries: ffi.telemetryEntries?.map(TelemetrySnapshotEntry.init(ffi:)),
+      telemetryEntries: ffi.telemetryEntries?.compactMap(TelemetrySnapshotEntry.init(ffi:)),
       latitude: ffi.latitude,
       longitude: ffi.longitude,
       altitude: ffi.altitude
@@ -1057,7 +1161,7 @@ extension FailedSendConversationKeys {
     self.init(
       contactIDs: Set(ffi.contactIds.compactMap(UUID.init(ffiBytes:))),
       channelIDs: Set(ffi.channelIds.map(\.uuid)),
-      roomSessionIDs: Set(ffi.roomSessionIds.compactMap(UUID.init(ffiBytes:))),
+      roomMembershipIDs: Set(ffi.roomMembershipIds.compactMap(UUID.init(ffiBytes:))),
       unseenFailedDMCount: Int(clamping: ffi.unseenFailedDmCount),
       newestFailedDMRepeatsHeard: Int(clamping: ffi.newestFailedDmRepeatsHeard),
       newestFailedDMContactID: ffi.newestFailedDmContactId.flatMap(UUID.init(ffiBytes:))

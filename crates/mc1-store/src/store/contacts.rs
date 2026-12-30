@@ -1,13 +1,16 @@
-use crate::backup::dto::ContactDto;
+use crate::backup::dto::{ContactDto, ContactNodeType, DiscoveredNodeDto};
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
 use crate::db::{SqliteStore, blob_prefix_upper_bound, query_all, query_opt, sql_placeholders};
 use crate::error::StorageError;
 use crate::store::{
     BlockTransition, CHUNK_BIND_LIMIT, ContactNicknameUpdate, ContactPreferenceCommit, blob_uuid,
     check_finite, check_opt_finite,
-    discovered_nodes::{enforce_discovered_node_cap_tx, insert_discovered_node_tx},
+    discovered_nodes::{
+        DISCOVERED_NODE_SELECT_COLS, enforce_discovered_node_cap_tx, insert_discovered_node_tx,
+        map_discovered_node_row,
+    },
 };
-use meshcore::{ContactFlags, ContactType, MeshContact};
+use meshcore::{ContactFlags, MeshContact};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -39,10 +42,12 @@ fn map_contact_with_meta_row(row: &Row<'_>) -> Result<ContactDto, StorageError> 
 }
 
 pub(crate) fn map_contact_row(row: &Row<'_>) -> Result<ContactDto, StorageError> {
+    let type_raw: u8 = row.get(4)?;
     let flags: u8 = row.get(5)?;
     let out_len: i64 = row.get(6)?;
     crate::db::row_dto!(row => ContactDto {
-        id: u 0, radio_id: u 1, public_key: g 2, name: g 3, type_raw_value: g 4, flags = flags,
+        id: u 0, radio_id: u 1, public_key: g 2, name: g 3,
+        node_type = ContactNodeType::from_byte(type_raw), flags = flags,
         out_path_length = (out_len as i8) as u8, out_path: g 7, last_advert_timestamp: g 8,
         latitude: g 9, longitude: g 10, last_modified: g 11,
         last_heard_timestamp = Some(row.get(12)?), nickname: g 13, is_blocked: g 14,
@@ -312,7 +317,7 @@ impl SqliteStore {
         query_contacts_list(
             self,
             "c.radio_id = ?1 AND c.type_raw_value = ?2",
-            params![&radio_id[..], ContactType::Repeater.as_byte()],
+            params![&radio_id[..], ContactNodeType::Repeater.as_byte()],
         )
     }
 }
@@ -631,7 +636,7 @@ impl SqliteStore {
             pk_arr.copy_from_slice(public_key);
             let frame = MeshContact {
                 public_key: pk_arr,
-                contact_type: ContactType::from_byte(c.type_raw),
+                contact_type: ContactNodeType::from_byte(c.type_raw).to_wire(),
                 flags: ContactFlags(0),
                 out_path: meshcore::MeshPath::from_wire_lossy(c.opl, &c.op),
                 advertised_name: c.name,
@@ -994,6 +999,495 @@ impl SqliteStore {
                 contact.avatar_updated_at = None;
             }
             Ok(contact)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MeshNodeSource {
+    SavedContact,
+    DiscoveredOnly,
+    Merged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MeshNodeCoordinate {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl MeshNodeCoordinate {
+    pub fn from_lat_lon(latitude: f64, longitude: f64) -> Option<Self> {
+        if latitude.is_finite()
+            && longitude.is_finite()
+            && (-90.0..=90.0).contains(&latitude)
+            && (-180.0..=180.0).contains(&longitude)
+            && !(latitude == 0.0 && longitude == 0.0)
+        {
+            Some(Self {
+                latitude,
+                longitude,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MeshNodeEntry {
+    pub radio_id: UuidBytes,
+    pub public_key: Vec<u8>,
+    pub source: MeshNodeSource,
+    pub contact_id: Option<UuidBytes>,
+    pub discovered_node_id: Option<UuidBytes>,
+    pub name: String,
+    pub nickname: Option<String>,
+    pub display_name: String,
+    pub node_type: ContactNodeType,
+    pub coordinate: Option<MeshNodeCoordinate>,
+    pub last_advert_timestamp: u32,
+    pub last_heard: Option<f64>,
+    pub out_path_length: u8,
+    pub out_path: Vec<u8>,
+    pub inbound_hop_count: Option<i64>,
+    pub inbound_hop_advert_timestamp: Option<u32>,
+    pub is_favorite: bool,
+    pub is_blocked: bool,
+    pub is_my_node: bool,
+}
+
+impl MeshNodeEntry {
+    pub const fn in_radio_contacts(&self) -> bool {
+        matches!(
+            self.source,
+            MeshNodeSource::SavedContact | MeshNodeSource::Merged
+        )
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum MeshNodePrefixMatch {
+    None,
+    Unique(MeshNodeEntry),
+    Ambiguous(Vec<MeshNodeEntry>),
+}
+
+impl MeshNodePrefixMatch {
+    pub fn into_unique(self) -> Option<MeshNodeEntry> {
+        match self {
+            Self::Unique(entry) => Some(entry),
+            Self::None | Self::Ambiguous(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MeshNodeDirectory {
+    pub radio_id: UuidBytes,
+    pub entries: Vec<MeshNodeEntry>,
+}
+
+fn display_name_for(name: &str, nickname: Option<&str>) -> String {
+    match nickname.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(nick) => nick.to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+fn contact_last_heard(contact: &ContactDto) -> Option<f64> {
+    let ts = contact
+        .last_heard_timestamp
+        .unwrap_or(0)
+        .max(contact.last_advert_timestamp)
+        .max(contact.last_modified);
+    (ts > 0).then(|| f64::from(ts))
+}
+
+fn discovered_last_heard(node: &DiscoveredNodeDto) -> Option<f64> {
+    let heard = node.last_heard.max(f64::from(node.last_advert_timestamp));
+    (heard > 0.0 && heard.is_finite()).then_some(heard)
+}
+
+fn freshest_coordinate(
+    contact: &ContactDto,
+    discovered: &DiscoveredNodeDto,
+) -> Option<MeshNodeCoordinate> {
+    let contact_coord = MeshNodeCoordinate::from_lat_lon(contact.latitude, contact.longitude);
+    let discovered_coord =
+        MeshNodeCoordinate::from_lat_lon(discovered.latitude, discovered.longitude);
+    match (contact_coord, discovered_coord) {
+        (Some(c), Some(d)) => {
+            if discovered.last_advert_timestamp > contact.last_advert_timestamp {
+                Some(d)
+            } else if contact.last_advert_timestamp > discovered.last_advert_timestamp {
+                Some(c)
+            } else {
+                let contact_heard = f64::from(
+                    contact
+                        .last_heard_timestamp
+                        .unwrap_or(0)
+                        .max(contact.last_modified),
+                );
+                if discovered.last_heard > contact_heard {
+                    Some(d)
+                } else {
+                    Some(c)
+                }
+            }
+        }
+        (Some(c), None) => Some(c),
+        (None, Some(d)) => Some(d),
+        (None, None) => None,
+    }
+}
+
+fn mesh_node_from_contact(contact: ContactDto) -> MeshNodeEntry {
+    let display_name = display_name_for(&contact.name, contact.nickname.as_deref());
+    let coordinate = MeshNodeCoordinate::from_lat_lon(contact.latitude, contact.longitude);
+    let last_heard = contact_last_heard(&contact);
+    MeshNodeEntry {
+        radio_id: contact.radio_id,
+        public_key: contact.public_key,
+        source: MeshNodeSource::SavedContact,
+        contact_id: Some(contact.id),
+        discovered_node_id: None,
+        name: contact.name,
+        nickname: contact.nickname,
+        display_name,
+        node_type: contact.node_type,
+        coordinate,
+        last_advert_timestamp: contact.last_advert_timestamp,
+        last_heard,
+        out_path_length: contact.out_path_length,
+        out_path: contact.out_path,
+        inbound_hop_count: None,
+        inbound_hop_advert_timestamp: None,
+        is_favorite: contact.is_favorite,
+        is_blocked: contact.is_blocked,
+        is_my_node: contact.is_my_node,
+    }
+}
+
+fn mesh_node_from_discovered(node: DiscoveredNodeDto) -> MeshNodeEntry {
+    let coordinate = MeshNodeCoordinate::from_lat_lon(node.latitude, node.longitude);
+    let last_heard = discovered_last_heard(&node);
+    let display_name = node.name.clone();
+    MeshNodeEntry {
+        radio_id: node.radio_id,
+        public_key: node.public_key,
+        source: MeshNodeSource::DiscoveredOnly,
+        contact_id: None,
+        discovered_node_id: Some(node.id),
+        name: node.name,
+        nickname: None,
+        display_name,
+        node_type: node.node_type,
+        coordinate,
+        last_advert_timestamp: node.last_advert_timestamp,
+        last_heard,
+        out_path_length: node.out_path_length,
+        out_path: node.out_path,
+        inbound_hop_count: node.inbound_hop_count,
+        inbound_hop_advert_timestamp: node.inbound_hop_advert_timestamp,
+        is_favorite: false,
+        is_blocked: false,
+        is_my_node: false,
+    }
+}
+
+fn merge_mesh_node(contact: ContactDto, discovered: DiscoveredNodeDto) -> MeshNodeEntry {
+    let coordinate = freshest_coordinate(&contact, &discovered);
+    let last_heard = match (
+        contact_last_heard(&contact),
+        discovered_last_heard(&discovered),
+    ) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    let name = if contact.name.is_empty() {
+        discovered.name
+    } else {
+        contact.name
+    };
+    let display_name = display_name_for(&name, contact.nickname.as_deref());
+    let node_type = if contact.node_type.is_known() || !discovered.node_type.is_known() {
+        contact.node_type
+    } else {
+        discovered.node_type
+    };
+    MeshNodeEntry {
+        radio_id: contact.radio_id,
+        public_key: contact.public_key,
+        source: MeshNodeSource::Merged,
+        contact_id: Some(contact.id),
+        discovered_node_id: Some(discovered.id),
+        name,
+        nickname: contact.nickname,
+        display_name,
+        node_type,
+        coordinate,
+        last_advert_timestamp: contact
+            .last_advert_timestamp
+            .max(discovered.last_advert_timestamp),
+        last_heard,
+        out_path_length: contact.out_path_length,
+        out_path: contact.out_path,
+        inbound_hop_count: discovered.inbound_hop_count,
+        inbound_hop_advert_timestamp: discovered.inbound_hop_advert_timestamp,
+        is_favorite: contact.is_favorite,
+        is_blocked: contact.is_blocked,
+        is_my_node: contact.is_my_node,
+    }
+}
+
+fn match_entries(mut matches: Vec<MeshNodeEntry>) -> MeshNodePrefixMatch {
+    match matches.len() {
+        0 => MeshNodePrefixMatch::None,
+        1 => match matches.pop() {
+            Some(entry) => MeshNodePrefixMatch::Unique(entry),
+            None => MeshNodePrefixMatch::None,
+        },
+        _ => MeshNodePrefixMatch::Ambiguous(matches),
+    }
+}
+
+impl MeshNodeDirectory {
+    pub fn from_parts(
+        radio_id: UuidBytes,
+        contacts: Vec<ContactDto>,
+        discovered_nodes: Vec<DiscoveredNodeDto>,
+        radio_public_key: Option<&[u8]>,
+    ) -> Self {
+        let mut discovered_by_pk: HashMap<Vec<u8>, DiscoveredNodeDto> = HashMap::new();
+        for node in discovered_nodes {
+            if is_virtual_local_cli_pk(&node.public_key, radio_public_key) {
+                continue;
+            }
+            discovered_by_pk.insert(node.public_key.clone(), node);
+        }
+
+        let mut entries = Vec::with_capacity(contacts.len() + discovered_by_pk.len());
+        for contact in contacts {
+            if contact.is_virtual_local_cli
+                || is_virtual_local_cli_pk(&contact.public_key, radio_public_key)
+            {
+                continue;
+            }
+            if let Some(discovered) = discovered_by_pk.remove(&contact.public_key) {
+                entries.push(merge_mesh_node(contact, discovered));
+            } else {
+                entries.push(mesh_node_from_contact(contact));
+            }
+        }
+
+        for discovered in discovered_by_pk.into_values() {
+            entries.push(mesh_node_from_discovered(discovered));
+        }
+
+        entries.sort_by(|a, b| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.public_key.cmp(&b.public_key))
+        });
+
+        Self { radio_id, entries }
+    }
+
+    pub fn get_by_public_key(&self, public_key: &[u8]) -> Option<&MeshNodeEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.public_key.as_slice() == public_key)
+    }
+
+    pub fn match_prefix(&self, prefix: &[u8]) -> MeshNodePrefixMatch {
+        if prefix.is_empty() {
+            return MeshNodePrefixMatch::None;
+        }
+        let matches: Vec<MeshNodeEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.public_key.starts_with(prefix))
+            .cloned()
+            .collect();
+        match_entries(matches)
+    }
+
+    pub fn match_prefix_of_type(
+        &self,
+        prefix: &[u8],
+        node_type: ContactNodeType,
+    ) -> MeshNodePrefixMatch {
+        if prefix.is_empty() {
+            return MeshNodePrefixMatch::None;
+        }
+        let matches: Vec<MeshNodeEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.node_type == node_type && e.public_key.starts_with(prefix))
+            .cloned()
+            .collect();
+        match_entries(matches)
+    }
+}
+
+impl SqliteStore {
+    pub fn fetch_mesh_node_directory(
+        &self,
+        radio_id: UuidBytes,
+    ) -> Result<MeshNodeDirectory, StorageError> {
+        self.with_read_tx(|tx| {
+            let radio_pk: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT public_key FROM radios WHERE radio_id = ?1 LIMIT 1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let contacts_sql = format!(
+                "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM} WHERE c.radio_id = ?1;"
+            );
+            let contacts = query_all(
+                tx,
+                &contacts_sql,
+                [&radio_id[..]],
+                map_contact_with_radio_pk_row,
+            )?;
+            let discovered_sql = format!(
+                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1;"
+            );
+            let discovered = query_all(
+                tx,
+                &discovered_sql,
+                [&radio_id[..]],
+                map_discovered_node_row,
+            )?;
+            Ok(MeshNodeDirectory::from_parts(
+                radio_id,
+                contacts,
+                discovered,
+                radio_pk.as_deref(),
+            ))
+        })
+    }
+
+    pub fn fetch_mesh_node_by_public_key(
+        &self,
+        radio_id: UuidBytes,
+        public_key: &[u8],
+    ) -> Result<Option<MeshNodeEntry>, StorageError> {
+        self.with_read_tx(|tx| {
+            let radio_pk: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT public_key FROM radios WHERE radio_id = ?1 LIMIT 1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if is_virtual_local_cli_pk(public_key, radio_pk.as_deref()) {
+                return Ok(None);
+            }
+            let contact_sql = format!(
+                "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM} WHERE c.radio_id = ?1 AND c.public_key = ?2 LIMIT 1;"
+            );
+            let contact = query_opt(
+                tx,
+                &contact_sql,
+                params![&radio_id[..], public_key],
+                map_contact_with_radio_pk_row,
+            )?;
+            let discovered_sql = format!(
+                "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes WHERE radio_id = ?1 AND public_key = ?2 LIMIT 1;"
+            );
+            let discovered = query_opt(
+                tx,
+                &discovered_sql,
+                params![&radio_id[..], public_key],
+                map_discovered_node_row,
+            )?;
+            Ok(match (contact, discovered) {
+                (Some(c), Some(d)) => Some(merge_mesh_node(c, d)),
+                (Some(c), None) => Some(mesh_node_from_contact(c)),
+                (None, Some(d)) => Some(mesh_node_from_discovered(d)),
+                (None, None) => None,
+            })
+        })
+    }
+
+    pub fn fetch_mesh_node_by_prefix(
+        &self,
+        radio_id: UuidBytes,
+        prefix: &[u8],
+    ) -> Result<MeshNodePrefixMatch, StorageError> {
+        if prefix.is_empty() {
+            return Ok(MeshNodePrefixMatch::None);
+        }
+        self.with_read_tx(|tx| {
+            let radio_pk: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT public_key FROM radios WHERE radio_id = ?1 LIMIT 1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let (contacts, discovered) = if let Some(hi) = blob_prefix_upper_bound(prefix) {
+                let c_sql = format!(
+                    "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM}
+                     WHERE c.radio_id = ?1 AND c.public_key >= ?2 AND c.public_key < ?3;"
+                );
+                let d_sql = format!(
+                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes
+                     WHERE radio_id = ?1 AND public_key >= ?2 AND public_key < ?3;"
+                );
+                (
+                    query_all(
+                        tx,
+                        &c_sql,
+                        params![&radio_id[..], prefix, hi.as_slice()],
+                        map_contact_with_radio_pk_row,
+                    )?,
+                    query_all(
+                        tx,
+                        &d_sql,
+                        params![&radio_id[..], prefix, hi.as_slice()],
+                        map_discovered_node_row,
+                    )?,
+                )
+            } else {
+                let c_sql = format!(
+                    "SELECT {CONTACT_SELECT_COLS_WITH_RADIO} FROM {CONTACT_RADIO_JOIN_FROM}
+                     WHERE c.radio_id = ?1 AND c.public_key >= ?2;"
+                );
+                let d_sql = format!(
+                    "SELECT {DISCOVERED_NODE_SELECT_COLS} FROM discovered_nodes
+                     WHERE radio_id = ?1 AND public_key >= ?2;"
+                );
+                (
+                    query_all(
+                        tx,
+                        &c_sql,
+                        params![&radio_id[..], prefix],
+                        map_contact_with_radio_pk_row,
+                    )?,
+                    query_all(
+                        tx,
+                        &d_sql,
+                        params![&radio_id[..], prefix],
+                        map_discovered_node_row,
+                    )?,
+                )
+            };
+            let dir =
+                MeshNodeDirectory::from_parts(radio_id, contacts, discovered, radio_pk.as_deref());
+            Ok(match_entries(dir.entries))
         })
     }
 }

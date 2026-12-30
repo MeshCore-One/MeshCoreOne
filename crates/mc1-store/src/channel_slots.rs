@@ -67,32 +67,108 @@ pub struct RadioChannelSlotBinding {
     pub channel_id: UuidBytes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ChannelFloodScope {
+#[serde(tag = "mode", content = "name")]
+pub enum FloodScope {
     #[default]
+    #[serde(rename = "inherit")]
     Inherit,
-    AllRegions,
-    Region(String),
+    #[serde(rename = "unscoped")]
+    Unscoped,
+    #[serde(rename = "named")]
+    Named(String),
 }
 
-impl ChannelFloodScope {
-    pub fn decompose(&self) -> (&'static str, Option<&str>) {
-        match self {
-            Self::Inherit => ("inherit", None),
-            Self::AllRegions => ("allRegions", None),
-            Self::Region(name) => ("specific", Some(name.as_str())),
+impl FloodScope {
+    pub fn named(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            Self::Unscoped
+        } else if trimmed.is_empty() || trimmed == "<null>" {
+            Self::Inherit
+        } else {
+            Self::Named(trimmed.to_owned())
         }
     }
 
-    pub fn recompose(mode: &str, region: Option<&str>) -> Self {
-        match mode {
-            "allRegions" => Self::AllRegions,
-            "specific" => match region {
-                Some(name) if !name.is_empty() => Self::Region(name.to_owned()),
-                _ => Self::Inherit,
+    pub fn normalize(self) -> Self {
+        match self {
+            Self::Inherit => Self::Inherit,
+            Self::Unscoped => Self::Unscoped,
+            Self::Named(name) => Self::named(&name),
+        }
+    }
+
+    pub fn normalize_default_scope_name(raw: Option<&str>) -> Option<String> {
+        let trimmed = raw?.trim();
+        if trimmed.is_empty() || trimmed == "*" || trimmed == "<null>" {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+
+    pub fn from_default_scope_name(raw: Option<&str>) -> Self {
+        match Self::normalize_default_scope_name(raw) {
+            Some(name) => Self::Named(name),
+            None => Self::Unscoped,
+        }
+    }
+
+    pub fn from_legacy(mode: Option<&str>, region: Option<&str>) -> Self {
+        let normalized_region = region
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "<null>");
+        match mode.map(str::trim) {
+            Some("allRegions" | "unscoped") => Self::Unscoped,
+            Some("specific" | "named") => match normalized_region {
+                Some("*") => Self::Unscoped,
+                Some(name) => Self::Named(name.to_owned()),
+                None => Self::Inherit,
+            },
+            Some("inherit") | None | Some("") => match normalized_region {
+                Some("*") => Self::Unscoped,
+                Some(name) => Self::Named(name.to_owned()),
+                None => Self::Inherit,
             },
             _ => Self::Inherit,
+        }
+    }
+
+    pub fn to_sql_string(&self) -> String {
+        match self.clone().normalize() {
+            Self::Inherit => "inherit".to_owned(),
+            Self::Unscoped => "unscoped".to_owned(),
+            Self::Named(name) => format!("named:{name}"),
+        }
+    }
+
+    pub fn from_sql_str(raw: &str) -> Result<Self, StorageError> {
+        match raw {
+            "inherit" => Ok(Self::Inherit),
+            "unscoped" => Ok(Self::Unscoped),
+            _ => {
+                let Some(name) = raw.strip_prefix("named:") else {
+                    return Err(StorageError::InvalidData("unknown flood_scope"));
+                };
+                match Self::named(name) {
+                    Self::Named(valid) => Ok(Self::Named(valid)),
+                    Self::Unscoped => Ok(Self::Unscoped),
+                    Self::Inherit => Err(StorageError::InvalidData("empty named flood_scope")),
+                }
+            }
         }
     }
 }

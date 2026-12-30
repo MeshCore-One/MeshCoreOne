@@ -38,7 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.battery.BatteryOcv
 import one.meshcore.chat.NodeNameMatchKind
 import one.meshcore.chat.ui.LocalTimestampFormatter
@@ -82,14 +82,14 @@ internal fun showsStatusGuestMode(permissionLevel: RoomPermissionLevel): Boolean
     permissionLevel == RoomPermissionLevel.GUEST
 
 @Composable
-fun NodeStatusHeader(session: RemoteNodeSessionDto, modifier: Modifier = Modifier) {
+fun NodeStatusHeader(target: RemoteAdminTargetDto, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(LABEL_SPACING),
     ) {
-        Text(session.name, style = MaterialTheme.typography.titleMedium)
-        if (showsStatusGuestMode(session.permissionLevel)) {
+        Text(target.name, style = MaterialTheme.typography.titleMedium)
+        if (showsStatusGuestMode(target.permissionLevel)) {
             Text(
                 text = stringResource(R.string.remotenodes_remote_nodes_status_guest_mode),
                 style = MaterialTheme.typography.bodySmall,
@@ -378,16 +378,16 @@ suspend fun refreshRoutePathContact(
 @Composable
 fun rememberLiveRoutePathContact(
     seed: ContactDto,
-    session: RemoteNodeSessionDto,
+    target: RemoteAdminTargetDto,
     contactService: () -> ContactService?,
     invalidations: Flow<Unit> = emptyFlow(),
     enabled: Boolean = true,
 ): ContactDto {
-    val publicKeyHash = session.publicKey.contentHashCode()
+    val publicKeyHash = target.publicKey.contentHashCode()
     val currentContactService = contactService()
     var live by remember(
-        session.id,
-        session.radioID,
+        target.id,
+        target.radioID,
         publicKeyHash,
         seed.id,
         seed.lastModified,
@@ -397,8 +397,8 @@ fun rememberLiveRoutePathContact(
     }
     LaunchedEffect(
         enabled,
-        session.id,
-        session.radioID,
+        target.id,
+        target.radioID,
         publicKeyHash,
         seed.id,
         seed.lastModified,
@@ -409,8 +409,8 @@ fun rememberLiveRoutePathContact(
         suspend fun reload() {
             live = refreshRoutePathContact(
                 current = live,
-                radioID = session.radioID,
-                publicKey = session.publicKey,
+                radioID = target.radioID,
+                publicKey = target.publicKey,
             ) { radio, key -> currentContactService?.getContact(radio, key) }
         }
         reload()
@@ -463,6 +463,9 @@ internal fun NodeHistoryDialog(
     mapChrome: one.meshcore.map.ui.MapDisplayChrome?,
     onDismiss: () -> Unit,
     kind: NodeHistoryKind,
+    hasAnyHistory: Boolean = snapshots.isNotEmpty(),
+    selectedRange: one.meshcore.remotenode.HistoryTimeRange? = null,
+    onRangeChange: ((one.meshcore.remotenode.HistoryTimeRange) -> Unit)? = null,
 ) {
     val title = when (kind) {
         NodeHistoryKind.TELEMETRY -> stringResource(R.string.remotenodes_remote_nodes_status_telemetry)
@@ -482,6 +485,9 @@ internal fun NodeHistoryDialog(
             userLocation = userLocation,
             mapChrome = mapChrome,
             kind = kind,
+            hasAnyHistory = hasAnyHistory,
+            selectedRange = selectedRange,
+            onRangeChange = onRangeChange,
             modifier = Modifier.padding(innerPadding),
         )
     }
@@ -503,6 +509,9 @@ fun NodeHistoryDialogs(
     locationService: LocationService?,
     userLocation: UserLocation?,
     mapChrome: one.meshcore.map.ui.MapDisplayChrome?,
+    hasAnyHistory: Boolean = snapshots.isNotEmpty(),
+    selectedRange: one.meshcore.remotenode.HistoryTimeRange? = null,
+    onRangeChange: ((one.meshcore.remotenode.HistoryTimeRange) -> Unit)? = null,
 ) {
     @Composable
     fun Shown(show: Boolean, kind: NodeHistoryKind, onDismiss: () -> Unit) {
@@ -518,6 +527,9 @@ fun NodeHistoryDialogs(
             locationService = locationService,
             userLocation = userLocation,
             mapChrome = mapChrome,
+            hasAnyHistory = hasAnyHistory,
+            selectedRange = selectedRange,
+            onRangeChange = onRangeChange,
             onDismiss = onDismiss,
             kind = kind,
         )

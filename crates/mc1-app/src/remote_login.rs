@@ -718,11 +718,26 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (_, target) = match self.require_active_remote_admin_target(target_id) {
-            Ok(p) => p,
-            Err(e) => return e.handle(|_| {}),
-        };
-        let Ok(destination) = <[u8; 32]>::try_from(target.public_key.as_slice()) else {
+        let (scope, public_key, permission_level) =
+            match self.require_active_remote_admin_target(target_id) {
+                Ok((_, target)) => (
+                    SecretScope::RemoteAdmin,
+                    target.public_key,
+                    target.permission_level,
+                ),
+                Err(LookupFailure::Op(OpError::SessionNotFound)) => {
+                    match self.require_active_room_membership(target_id) {
+                        Ok((_, membership)) => (
+                            SecretScope::RoomMember,
+                            membership.public_key,
+                            membership.permission_level,
+                        ),
+                        Err(e) => return e.handle(|_| {}),
+                    }
+                }
+                Err(e) => return e.handle(|_| {}),
+            };
+        let Ok(destination) = <[u8; 32]>::try_from(public_key.as_slice()) else {
             return Ok(());
         };
         if let Some(active) = self.active.as_mut() {
@@ -731,21 +746,27 @@ impl AppEngine {
                 .clear_peer_cli_state(destination[..6].try_into().unwrap_or([0u8; 6]));
         }
         self.with_sq(clock, fx, |this, cx| {
-            this.purge_matching_logins(
-                SecretScope::RemoteAdmin,
-                target_id,
-                OpError::Cancelled,
-                false,
-                cx,
-            )?;
-            this.mark_remote_admin_target_disconnected(target_id);
-            cx.fx.push(EngineEffect::Push(
-                crate::types::PushEvent::RemoteAdminTargetUpdated {
-                    target_id,
-                    is_connected: false,
-                    permission_level: target.permission_level,
-                },
-            ));
+            this.purge_matching_logins(scope, target_id, OpError::Cancelled, false, cx)?;
+            let push = match scope {
+                SecretScope::RemoteAdmin => {
+                    this.mark_remote_admin_target_disconnected(target_id);
+                    crate::types::PushEvent::RemoteAdminTargetUpdated {
+                        target_id,
+                        is_connected: false,
+                        permission_level,
+                    }
+                }
+                SecretScope::RoomMember => {
+                    this.on_room_membership_disconnected(target_id, cx);
+                    this.mark_room_membership_disconnected(target_id);
+                    crate::types::PushEvent::RoomMembershipUpdated {
+                        room_membership_id: target_id,
+                        is_connected: false,
+                        permission_level,
+                    }
+                }
+            };
+            cx.fx.push(EngineEffect::Push(push));
             if let Err(err) = this.enqueue_command_into(
                 CommandTag::FireAndForget(None),
                 Command::SendLogout { destination },

@@ -9,8 +9,8 @@ import Testing
 struct NeighborSNRMapBuilderTests {
   // MARK: - Fixtures
 
-  private func makeSession(latitude: Double, longitude: Double, name: String = "Center") -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  private func makeSession(latitude: Double, longitude: Double, name: String = "Center") -> RemoteAdminTargetDTO {
+    RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data([0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5] + Array(repeating: UInt8(0), count: 26)),
       name: name,
@@ -73,7 +73,7 @@ struct NeighborSNRMapBuilderTests {
   }
 
   private func build(
-    session: RemoteNodeSessionDTO,
+    session: RemoteAdminTargetDTO,
     neighbors: [NeighbourInfo],
     contacts: [ContactDTO],
     discoveredNodes: [DiscoveredNodeDTO],

@@ -44,8 +44,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import one.meshcore.avatar.AvatarCategory
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.channel.ui.NotificationLevelRow
 import one.meshcore.channel.ui.notificationLevelPickerHintRes
 import one.meshcore.chat.ChatScrollRequest
@@ -65,6 +66,7 @@ import one.meshcore.chat.ui.SendDMSheet
 import one.meshcore.chat.ui.TranslationOfferConfig
 import one.meshcore.chat.ui.forConversation
 import one.meshcore.contact.ContactService
+import one.meshcore.contact.ContactStore
 import one.meshcore.contact.DiscoveredNodeStore
 import one.meshcore.contact.UserLocation
 import one.meshcore.contact.ui.NodeAvatar
@@ -338,9 +340,19 @@ fun RoomDetailPane(
             message = message,
             session = roomConversationViewModel.currentSession,
             viewModel = roomConversationViewModel,
-            onSendDm = { name ->
+            onSendDm = { targetMessage ->
                 viewModel.selectMessage(null)
-                scope.launchAfterMessageActionsDismiss { viewModel.setSendDmAuthor(name) }
+                scope.launchAfterMessageActionsDismiss {
+                    val directContactId = resolveRoomSendDmContactOrOpenSheet(
+                        targetMessage = targetMessage,
+                        radioId = currentRadioId,
+                        contactStore = viewModel.contactStore(),
+                        onShowSheet = viewModel::setSendDmRequest,
+                    )
+                    if (directContactId != null) {
+                        onOpenContactChat(directContactId)
+                    }
+                }
             },
             replyWithQuote = viewModel::replyWithQuote,
             displayedText = message.text,
@@ -366,13 +378,13 @@ fun RoomDetailPane(
         )
     }
 
-    LaunchedEffect(uiState.sendDmAuthor, currentRadioId) {
-        if (uiState.sendDmAuthor != null && currentRadioId == null) viewModel.setSendDmAuthor(null)
+    LaunchedEffect(uiState.sendDmRequest, currentRadioId) {
+        if (uiState.sendDmRequest != null && currentRadioId == null) viewModel.setSendDmRequest(null)
     }
-    uiState.sendDmAuthor?.let { name ->
+    uiState.sendDmRequest?.let { request ->
         val radio = currentRadioId
         if (radio != null) {
-            val sendDmVm = remember(name) {
+            val sendDmVm = remember(request) {
                 SendDMViewModel(
                     SendDMViewModel.Dependencies(
                         contactService = { viewModel.contactService() },
@@ -383,14 +395,15 @@ fun RoomDetailPane(
             SendDMSheet(
                 viewModel = sendDmVm,
                 serviceOwner = currentContactService,
-                senderName = name,
+                senderName = request.senderName,
                 radioID = radio,
                 unverifiedNickname = null,
+                publicKeyPrefix = request.publicKeyPrefix,
                 onSelect = { contact ->
-                    viewModel.setSendDmAuthor(null)
+                    viewModel.setSendDmRequest(null)
                     onOpenContactChat(contact.id.value)
                 },
-                onDismiss = { viewModel.setSendDmAuthor(null) },
+                onDismiss = { viewModel.setSendDmRequest(null) },
             )
         }
     }
@@ -412,6 +425,27 @@ fun RoomDetailPane(
             onDismiss = { viewModel.setShowAuth(false) },
         )
     }
+}
+
+private suspend fun resolveRoomSendDmContactOrOpenSheet(
+    targetMessage: RoomMessageDto,
+    radioId: Uuid?,
+    contactStore: ContactStore?,
+    onShowSheet: (RoomSendDmRequest) -> Unit,
+): String? {
+    val prefix = (targetMessage.author as? RoomPostAuthor.Remote)?.prefix?.takeIf { it.isNotEmpty() }
+    if (prefix == null || radioId == null || contactStore == null) {
+        targetMessage.authorName?.let { name ->
+            onShowSheet(RoomSendDmRequest(senderName = name))
+        }
+        return null
+    }
+    val match = contactStore.fetchContactByPrefix(radioId, prefix)
+    if (match is one.meshcore.contact.PrefixMatch.Unique && !match.contact.isBlocked) {
+        return match.contact.id.value
+    }
+    onShowSheet(RoomSendDmRequest(senderName = targetMessage.authorDisplayName, publicKeyPrefix = prefix))
+    return null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -462,9 +496,9 @@ private fun RoomRefreshButton(isRefreshing: Boolean, radioReady: Boolean, isConn
 @Composable
 internal fun RoomMessageActionOverlay(
     message: RoomMessageDto,
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     viewModel: RoomConversationViewModel,
-    onSendDm: (String) -> Unit,
+    onSendDm: (RoomMessageDto) -> Unit,
     replyWithQuote: () -> Boolean,
     displayedText: String,
     copyText: (String) -> Unit,
@@ -582,7 +616,7 @@ private fun dispatchRoomMessageAction(action: RoomMessageAction, context: RoomMe
             }
         }
         RoomMessageAction.SEND_AGAIN -> viewModel.sendText(message.text)
-        RoomMessageAction.SEND_DM -> message.authorName?.let(context.onSendDm)
+        RoomMessageAction.SEND_DM -> context.onSendDm(message)
     }
 }
 
@@ -597,7 +631,7 @@ internal fun RoomAuthOverlay(
     nodePasswordStore: () -> NodePasswordStore?,
     discoveredNodeStore: () -> DiscoveredNodeStore?,
     userLocation: () -> UserLocation?,
-    onAuthenticated: (RemoteNodeSessionDto) -> Unit,
+    onAuthenticated: (RoomMembershipDto) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (roomConversationAuthShowsNotFound(contact)) {
@@ -650,7 +684,11 @@ internal fun RoomAuthOverlay(
             contact = authContact,
             role = RemoteNodeRole.ROOM_SERVER,
             hideNodeDetails = true,
-            onSuccess = onAuthenticated,
+            onSuccess = { authenticated ->
+                if (authenticated is one.meshcore.remotenode.ui.AuthenticatedRemoteNode.Room) {
+                    onAuthenticated(authenticated.membership)
+                }
+            },
             onDismiss = onDismiss,
         )
     }
@@ -687,7 +725,7 @@ val ROOM_NOTIFICATION_LEVELS: List<NotificationLevel> =
 
 @Composable
 fun RoomInfoSheet(
-    session: RemoteNodeSessionDto,
+    session: RoomMembershipDto,
     onPinnedChange: suspend (Boolean) -> Unit,
     onNotificationLevelChange: suspend (NotificationLevel) -> Unit,
     isRadioReady: () -> Boolean = { true },
@@ -958,14 +996,14 @@ fun resolveRoomServerErrorText(context: Context, error: Throwable): String? = re
 )
 
 suspend fun loadRoomAuthContact(
-    fetchSession: suspend () -> RemoteNodeSessionDto?,
-    fetchContact: suspend (RemoteNodeSessionDto) -> ContactDto?,
+    fetchSession: suspend () -> RoomMembershipDto?,
+    fetchContact: suspend (RoomMembershipDto) -> ContactDto?,
 ): ContactDto? = runExceptionFallback({ null }) {
     val session = fetchSession() ?: return@runExceptionFallback null
     fetchContact(session)
 }
 
-suspend fun loadConnectedSession(fetch: suspend () -> RemoteNodeSessionDto?): RemoteNodeSessionDto? =
+suspend fun loadConnectedSession(fetch: suspend () -> RoomMembershipDto?): RoomMembershipDto? =
     runExceptionFallback({ null }, fetch)
 
 private const val SAME_CLUSTER_PADDING_TOP_DP = 2
@@ -982,7 +1020,7 @@ suspend fun persistRoomInfoChange(isRadioReady: Boolean = true, persist: suspend
 }
 
 @Composable
-internal fun RoomInfoPinPreference(session: RemoteNodeSessionDto, onPinnedChange: suspend (Boolean) -> Unit) {
+internal fun RoomInfoPinPreference(session: RoomMembershipDto, onPinnedChange: suspend (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     var isPinned by remember(session.id, session.radioID, session.isPinned) { mutableStateOf(session.isPinned) }
     var isSavingPin by remember(session.id, session.radioID) { mutableStateOf(false) }
@@ -1017,7 +1055,7 @@ internal data class RoomMessageActionContext(
     val message: RoomMessageDto,
     val viewModel: RoomConversationViewModel,
     val copyText: (String) -> Unit,
-    val onSendDm: (String) -> Unit,
+    val onSendDm: (RoomMessageDto) -> Unit,
     val replyWithQuote: Boolean,
     val displayedText: String,
     val onTranslate: () -> Unit,

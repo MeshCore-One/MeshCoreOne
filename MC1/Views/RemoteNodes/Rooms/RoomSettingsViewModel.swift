@@ -77,13 +77,13 @@ final class RoomSettingsViewModel {
   // MARK: - Configuration
 
   /// Nil service mirrors a disconnected state; commands then no-op.
-  func configure(roomAdminService: @escaping @MainActor () -> RoomAdminService?, session: RemoteNodeSessionDTO) async {
+  func configure(roomAdminService: @escaping @MainActor () -> RoomAdminService?, session: RoomMembershipDTO) async {
     roomAdminServiceProvider = roomAdminService
 
     guard let roomAdminService = roomAdminService() else { return }
 
     helper.configure(
-      session: session,
+      session: .room(session),
       sendCommand: { [roomAdminService] id, cmd, timeout in
         try await roomAdminService.sendCommand(sessionID: id, command: cmd, timeout: timeout)
       },
@@ -112,7 +112,7 @@ final class RoomSettingsViewModel {
   /// capturing the private admin service (a thin pass-through to
   /// `RemoteNodeService.sendRawCLICommand`). Returns nil if not configured.
   func makeNodeCLISendClosure(
-    session: RemoteNodeSessionDTO
+    session: RoomMembershipDTO
   ) -> (@MainActor (_ command: String, _ timeout: Duration) async throws -> String)? {
     guard let roomAdminService else { return nil }
     return { [roomAdminService, sessionID = session.id] command, timeout in

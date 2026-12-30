@@ -6,6 +6,7 @@ use zeroize::Zeroize;
 use crate::{crypto::Secret, wire::decode_path_len};
 
 pub const FLOOD_PATH_LEN_SENTINEL: u8 = 0xFF;
+pub const INBOUND_DIRECT_PATH_LEN_SENTINEL: u8 = 0xFF;
 pub const MAX_HOP_COUNT: u8 = 63;
 pub const MAX_PATH_BYTES: usize = 64;
 pub const MAX_PATH_HASH_MODE: u8 = 2;
@@ -194,7 +195,6 @@ scale_getters! {
     ParsedRxLogData { ? snr => snr_quarter_db; }
     StatusResponse { last_snr => last_snr_quarter_db / 4.0; }
     Neighbour { snr => snr_quarter_db / 4.0; }
-    TraceNode { snr => snr_quarter_db / 4.0; }
     DiscoverResponse { snr_in => snr_in_quarter_db / 4.0; snr => snr_quarter_db / 4.0; }
     ControlDataPacket { snr => snr_quarter_db / 4.0; }
     RawDataPacket { snr => snr_quarter_db / 4.0; }
@@ -212,6 +212,423 @@ impl fmt::Debug for FloodScopeKey {
             Self::Unscoped => f.write_str("FloodScopeKey::Unscoped"),
             Self::Key(_) => f.write_str("FloodScopeKey::Key([REDACTED])"),
         }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RoutingHashWidth {
+    #[default]
+    OneByte = 1,
+    TwoByte = 2,
+    ThreeByte = 3,
+}
+
+impl RoutingHashWidth {
+    pub const fn byte_len(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_byte_len(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::OneByte),
+            2 => Some(Self::TwoByte),
+            3 => Some(Self::ThreeByte),
+            _ => None,
+        }
+    }
+
+    pub const fn wire_mode(self) -> u8 {
+        match self {
+            Self::OneByte => 0,
+            Self::TwoByte => 1,
+            Self::ThreeByte => 2,
+        }
+    }
+
+    pub const fn from_wire_mode(mode: u8) -> Option<Self> {
+        match mode {
+            0 => Some(Self::OneByte),
+            1 => Some(Self::TwoByte),
+            2 => Some(Self::ThreeByte),
+            _ => None,
+        }
+    }
+
+    pub const fn max_hops(self) -> u8 {
+        match self {
+            Self::OneByte => MAX_HOP_COUNT,
+            Self::TwoByte => (MAX_PATH_BYTES / 2) as u8,
+            Self::ThreeByte => (MAX_PATH_BYTES / 3) as u8,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum TraceHashWidth {
+    #[default]
+    OneByte = 1,
+    TwoByte = 2,
+    FourByte = 4,
+}
+
+impl TraceHashWidth {
+    pub const fn byte_len(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn as_i64(self) -> i64 {
+        self as i64
+    }
+
+    pub const fn from_byte_len(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self::OneByte),
+            2 => Some(Self::TwoByte),
+            4 => Some(Self::FourByte),
+            _ => None,
+        }
+    }
+
+    pub const fn from_i64(raw: i64) -> Option<Self> {
+        match raw {
+            1 => Some(Self::OneByte),
+            2 => Some(Self::TwoByte),
+            4 => Some(Self::FourByte),
+            _ => None,
+        }
+    }
+
+    pub const fn wire_flags(self) -> u8 {
+        match self {
+            Self::OneByte => 0,
+            Self::TwoByte => 1,
+            Self::FourByte => 2,
+        }
+    }
+
+    pub const fn from_wire_flags(flags: u8) -> Option<Self> {
+        match flags {
+            0 => Some(Self::OneByte),
+            1 => Some(Self::TwoByte),
+            2 => Some(Self::FourByte),
+            _ => None,
+        }
+    }
+
+    pub const fn from_flags_byte(flags: u8) -> Option<Self> {
+        Self::from_wire_flags(flags & 0x03)
+    }
+
+    pub const fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::OneByte => "oneByte",
+            Self::TwoByte => "twoByte",
+            Self::FourByte => "fourByte",
+        }
+    }
+}
+
+fn split_hops_lossy(width: RoutingHashWidth, max_byte_len: usize, bytes: &[u8]) -> Vec<Vec<u8>> {
+    let hs = usize::from(width.byte_len());
+    let n = max_byte_len.min(bytes.len());
+    let aligned = n - (n % hs);
+    bytes[..aligned]
+        .chunks_exact(hs)
+        .map(|chunk| chunk.to_vec())
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum OutboundRoute {
+    Flood,
+    Direct {
+        hash_width: RoutingHashWidth,
+        hops: Vec<Vec<u8>>,
+    },
+}
+
+impl OutboundRoute {
+    pub fn from_wire_lossy(out_path_length: u8, out_path: &[u8]) -> Self {
+        if out_path_length == FLOOD_PATH_LEN_SENTINEL {
+            return Self::Flood;
+        }
+        let Some(d) = decode_path_len(out_path_length) else {
+            return Self::Flood;
+        };
+        let Some(hash_width) = RoutingHashWidth::from_byte_len(d.hash_size) else {
+            return Self::Flood;
+        };
+        Self::Direct {
+            hash_width,
+            hops: split_hops_lossy(hash_width, d.byte_length, out_path),
+        }
+    }
+
+    pub fn from_mesh_path(path: &MeshPath) -> Self {
+        match path.hash_width() {
+            Some(hash_width) => Self::Direct {
+                hash_width,
+                hops: path.hops().map(|h| h.to_vec()).collect(),
+            },
+            None => Self::Flood,
+        }
+    }
+
+    pub fn to_mesh_path(&self) -> Result<MeshPath, WireError> {
+        match self {
+            Self::Flood => Ok(MeshPath::flood()),
+            Self::Direct { hash_width, hops } => {
+                let hs = usize::from(hash_width.byte_len());
+                let mut flat = Vec::with_capacity(hops.len().saturating_mul(hs));
+                for hop in hops {
+                    if hop.len() != hs {
+                        return Err(bad_len("path hop", hs, hop.len()));
+                    }
+                    flat.extend_from_slice(hop);
+                }
+                MeshPath::direct_with_width(*hash_width, flat)
+            }
+        }
+    }
+
+    pub const fn is_flood(&self) -> bool {
+        matches!(self, Self::Flood)
+    }
+
+    pub const fn hash_width(&self) -> Option<RoutingHashWidth> {
+        match self {
+            Self::Flood => None,
+            Self::Direct { hash_width, .. } => Some(*hash_width),
+        }
+    }
+
+    pub fn hop_count(&self) -> Option<u8> {
+        match self {
+            Self::Flood => None,
+            Self::Direct { hops, .. } => u8::try_from(hops.len()).ok(),
+        }
+    }
+
+    pub fn hops(&self) -> &[Vec<u8>] {
+        match self {
+            Self::Flood => &[],
+            Self::Direct { hops, .. } => hops,
+        }
+    }
+
+    pub fn encoded_len(&self) -> u8 {
+        match self {
+            Self::Flood => FLOOD_PATH_LEN_SENTINEL,
+            Self::Direct { hash_width, hops } => {
+                let count = (hops.len().min(usize::from(MAX_HOP_COUNT))) as u8;
+                (hash_width.wire_mode() << 6) | count
+            }
+        }
+    }
+
+    pub fn raw_path_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Flood => Vec::new(),
+            Self::Direct { hops, .. } => {
+                let total: usize = hops.iter().map(Vec::len).sum();
+                let mut out = Vec::with_capacity(total);
+                for hop in hops {
+                    out.extend_from_slice(hop);
+                }
+                out
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PacketPath {
+    TraversedFloodHops {
+        hash_width: RoutingHashWidth,
+        hop_count: u8,
+        hops: Vec<Vec<u8>>,
+    },
+    RemainingDirectHops {
+        hash_width: RoutingHashWidth,
+        hop_count: u8,
+        hops: Vec<Vec<u8>>,
+    },
+    OutboundRoute {
+        route: OutboundRoute,
+    },
+}
+
+impl PacketPath {
+    pub fn from_outbound_wire(out_path_length: u8, out_path: &[u8]) -> Self {
+        Self::OutboundRoute {
+            route: OutboundRoute::from_wire_lossy(out_path_length, out_path),
+        }
+    }
+
+    pub fn from_mesh_path(path: &MeshPath) -> Self {
+        Self::OutboundRoute {
+            route: OutboundRoute::from_mesh_path(path),
+        }
+    }
+
+    // Inbound message wire byte 0xFF means direct arrival (hops stripped), opposite of outbound contacts.
+    pub fn from_inbound_message_wire(path_length: u8, path_nodes: &[u8]) -> Option<Self> {
+        if path_length == INBOUND_DIRECT_PATH_LEN_SENTINEL {
+            return Some(Self::RemainingDirectHops {
+                hash_width: RoutingHashWidth::OneByte,
+                hop_count: 0,
+                hops: Vec::new(),
+            });
+        }
+        let d = decode_path_len(path_length)?;
+        let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
+        Some(Self::TraversedFloodHops {
+            hash_width,
+            hop_count: d.hop_count,
+            hops: split_hops_lossy(hash_width, d.byte_length, path_nodes),
+        })
+    }
+
+    pub fn from_message_wire(
+        path_length: u8,
+        path_nodes: &[u8],
+        route_type: Option<RouteType>,
+    ) -> Option<Self> {
+        if let Some(rt) = route_type
+            && !rt.is_flood()
+        {
+            if path_length == INBOUND_DIRECT_PATH_LEN_SENTINEL {
+                return Some(Self::RemainingDirectHops {
+                    hash_width: RoutingHashWidth::OneByte,
+                    hop_count: 0,
+                    hops: Vec::new(),
+                });
+            }
+            let d = decode_path_len(path_length)?;
+            let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
+            return Some(Self::RemainingDirectHops {
+                hash_width,
+                hop_count: d.hop_count,
+                hops: split_hops_lossy(hash_width, d.byte_length, path_nodes),
+            });
+        }
+        Self::from_inbound_message_wire(path_length, path_nodes)
+    }
+
+    pub fn from_rx_log_wire(
+        route_type: RouteType,
+        payload_type: PayloadType,
+        path_length: u8,
+        path_nodes: &[u8],
+    ) -> Option<Self> {
+        if payload_type == PayloadType::Trace {
+            return None;
+        }
+        if route_type.is_flood() || payload_type == PayloadType::Advert {
+            let d = decode_path_len(path_length)?;
+            let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
+            return Some(Self::TraversedFloodHops {
+                hash_width,
+                hop_count: d.hop_count,
+                hops: split_hops_lossy(hash_width, d.byte_length, path_nodes),
+            });
+        }
+        if path_length == INBOUND_DIRECT_PATH_LEN_SENTINEL {
+            return Some(Self::RemainingDirectHops {
+                hash_width: RoutingHashWidth::OneByte,
+                hop_count: 0,
+                hops: Vec::new(),
+            });
+        }
+        let d = decode_path_len(path_length)?;
+        let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
+        Some(Self::RemainingDirectHops {
+            hash_width,
+            hop_count: d.hop_count,
+            hops: split_hops_lossy(hash_width, d.byte_length, path_nodes),
+        })
+    }
+
+    pub const fn hash_width(&self) -> Option<RoutingHashWidth> {
+        match self {
+            Self::TraversedFloodHops { hash_width, .. }
+            | Self::RemainingDirectHops { hash_width, .. } => Some(*hash_width),
+            Self::OutboundRoute { route } => route.hash_width(),
+        }
+    }
+
+    pub fn hop_count(&self) -> Option<u8> {
+        match self {
+            Self::TraversedFloodHops { hop_count, .. }
+            | Self::RemainingDirectHops { hop_count, .. } => Some(*hop_count),
+            Self::OutboundRoute { route } => route.hop_count(),
+        }
+    }
+
+    pub fn hops(&self) -> &[Vec<u8>] {
+        match self {
+            Self::TraversedFloodHops { hops, .. } | Self::RemainingDirectHops { hops, .. } => hops,
+            Self::OutboundRoute { route } => route.hops(),
+        }
+    }
+
+    pub const fn is_flood_outbound(&self) -> bool {
+        matches!(
+            self,
+            Self::OutboundRoute {
+                route: OutboundRoute::Flood
+            }
+        )
+    }
+
+    pub const fn is_direct_arrival(&self) -> bool {
+        matches!(self, Self::RemainingDirectHops { .. })
+    }
+
+    pub const fn is_flood_arrival(&self) -> bool {
+        matches!(self, Self::TraversedFloodHops { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum TraceHopEntry {
+    Intermediate {
+        hop_hash: Option<Vec<u8>>,
+        snr_quarter_db: i8,
+    },
+    LocalReceiverSnr {
+        snr_quarter_db: i8,
+    },
+}
+
+impl TraceHopEntry {
+    pub const fn snr_quarter_db(&self) -> i8 {
+        match self {
+            Self::Intermediate { snr_quarter_db, .. }
+            | Self::LocalReceiverSnr { snr_quarter_db } => *snr_quarter_db,
+        }
+    }
+
+    pub fn snr(&self) -> f64 {
+        f64::from(self.snr_quarter_db()) / 4.0
+    }
+
+    pub fn hop_hash(&self) -> Option<&[u8]> {
+        match self {
+            Self::Intermediate { hop_hash, .. } => hop_hash.as_deref(),
+            Self::LocalReceiverSnr { .. } => None,
+        }
+    }
+
+    pub const fn is_local_receiver(&self) -> bool {
+        matches!(self, Self::LocalReceiverSnr { .. })
     }
 }
 
@@ -248,6 +665,9 @@ impl MeshPath {
         validate_direct_path(hash_size, &bytes)?;
         Ok(Self { hash_size, bytes })
     }
+    pub fn direct_with_width(width: RoutingHashWidth, bytes: Vec<u8>) -> Result<Self, WireError> {
+        Self::direct(width.byte_len(), bytes)
+    }
     pub fn from_wire_lossy(path_length: u8, bytes: &[u8]) -> Self {
         match decode_path_len(path_length) {
             Some(d) => {
@@ -277,6 +697,15 @@ impl MeshPath {
         } else {
             None
         }
+    }
+    pub const fn hash_width(&self) -> Option<RoutingHashWidth> {
+        RoutingHashWidth::from_byte_len(self.hash_size)
+    }
+    pub fn outbound_route(&self) -> OutboundRoute {
+        OutboundRoute::from_mesh_path(self)
+    }
+    pub fn packet_path(&self) -> PacketPath {
+        PacketPath::from_mesh_path(self)
     }
     pub fn hop_count(&self) -> Option<u8> {
         (self.hash_size != 0).then(|| (self.bytes.len() / usize::from(self.hash_size)) as u8)
@@ -436,10 +865,7 @@ wire_structs! {
     }
 
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    TraceNode { hash_bytes: Option<Vec<u8>>, snr_quarter_db: i8 }
-
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    TraceInfo { tag: u32, auth_code: u32, flags: u8, path_length: u8, path: Vec<TraceNode> }
+    TraceInfo { tag: u32, auth_code: u32, flags: u8, path_length: u8, path: Vec<TraceHopEntry> }
 
     #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     PathInfo { public_key_prefix: [u8; 6], out_path: MeshPath, in_path: MeshPath }
@@ -481,6 +907,70 @@ wire_structs! {
         recipient_prefix: Option<Vec<u8>>,
         advert_public_key: Option<Vec<u8>>,
         trace_target_hashes: Option<Vec<Vec<u8>>>,
+        trace_hash_width: Option<TraceHashWidth>,
+        packet_path: Option<PacketPath>,
+    }
+}
+
+impl DeviceCapabilities {
+    pub const fn routing_hash_width(&self) -> Option<RoutingHashWidth> {
+        RoutingHashWidth::from_wire_mode(self.path_hash_mode)
+    }
+}
+
+impl MeshContact {
+    pub fn outbound_route(&self) -> OutboundRoute {
+        self.out_path.outbound_route()
+    }
+
+    pub fn packet_path(&self) -> PacketPath {
+        self.out_path.packet_path()
+    }
+}
+
+impl ContactMessage {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        PacketPath::from_inbound_message_wire(self.path_length, &[])
+    }
+}
+
+impl ChannelMessage {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        PacketPath::from_inbound_message_wire(self.path_length, &[])
+    }
+}
+
+impl ChannelDatagram {
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        PacketPath::from_inbound_message_wire(self.path_length, &[])
+    }
+}
+
+impl TraceInfo {
+    pub const fn hash_width(&self) -> Option<TraceHashWidth> {
+        TraceHashWidth::from_flags_byte(self.flags)
+    }
+
+    pub fn intermediate_hops(&self) -> impl Iterator<Item = (Option<&[u8]>, i8)> {
+        self.path.iter().filter_map(|entry| match entry {
+            TraceHopEntry::Intermediate {
+                hop_hash,
+                snr_quarter_db,
+            } => Some((hop_hash.as_deref(), *snr_quarter_db)),
+            TraceHopEntry::LocalReceiverSnr { .. } => None,
+        })
+    }
+
+    pub fn local_receiver_snr_quarter_db(&self) -> Option<i8> {
+        self.path.iter().rev().find_map(|entry| match entry {
+            TraceHopEntry::LocalReceiverSnr { snr_quarter_db } => Some(*snr_quarter_db),
+            TraceHopEntry::Intermediate { .. } => None,
+        })
+    }
+
+    pub fn local_receiver_snr(&self) -> Option<f64> {
+        self.local_receiver_snr_quarter_db()
+            .map(|v| f64::from(v) / 4.0)
     }
 }
 
@@ -489,7 +979,24 @@ pub fn parse_rx_log_packet_summary(
     path_length: u8,
     packet_payload: &[u8],
 ) -> RxLogPacketSummary {
+    parse_rx_log_packet_summary_for_entry(None, payload_type, path_length, &[], packet_payload)
+}
+
+pub fn parse_rx_log_packet_summary_for_entry(
+    route_type: Option<RouteType>,
+    payload_type: u8,
+    path_length: u8,
+    path_nodes: &[u8],
+    packet_payload: &[u8],
+) -> RxLogPacketSummary {
     let pt = PayloadType::from_byte(payload_type);
+    let trace_hash_width = if pt == PayloadType::Trace {
+        packet_payload
+            .get(8)
+            .and_then(|&flags| TraceHashWidth::from_flags_byte(flags))
+    } else {
+        None
+    };
     let (path_hash_size, hop_count) = if pt == PayloadType::Trace {
         (
             packet_payload
@@ -538,6 +1045,8 @@ pub fn parse_rx_log_packet_summary(
     } else {
         None
     };
+    let packet_path =
+        route_type.and_then(|rt| PacketPath::from_rx_log_wire(rt, pt, path_length, path_nodes));
     RxLogPacketSummary {
         path_hash_size,
         hop_count,
@@ -545,6 +1054,8 @@ pub fn parse_rx_log_packet_summary(
         recipient_prefix,
         advert_public_key,
         trace_target_hashes,
+        trace_hash_width,
+        packet_path,
     }
 }
 
@@ -585,6 +1096,37 @@ impl ParsedRxLogData {
             self.path_length_byte(),
             &self.packet_payload,
         )
+    }
+    pub fn packet_path(&self) -> Option<PacketPath> {
+        match &self.path {
+            RxLogPath::Hops(mesh_path) => {
+                let hash_width = mesh_path.hash_width()?;
+                let hop_count = mesh_path.hop_count()?;
+                let hops = mesh_path.hops().map(|h| h.to_vec()).collect();
+                if self.route_type.is_flood() || self.payload_type == PayloadType::Advert {
+                    Some(PacketPath::TraversedFloodHops {
+                        hash_width,
+                        hop_count,
+                        hops,
+                    })
+                } else {
+                    Some(PacketPath::RemainingDirectHops {
+                        hash_width,
+                        hop_count,
+                        hops,
+                    })
+                }
+            }
+            RxLogPath::TraceSnrs(_) => None,
+        }
+    }
+    pub fn trace_hash_width(&self) -> Option<TraceHashWidth> {
+        if self.payload_type != PayloadType::Trace {
+            return None;
+        }
+        self.packet_payload
+            .get(8)
+            .and_then(|&flags| TraceHashWidth::from_flags_byte(flags))
     }
 }
 

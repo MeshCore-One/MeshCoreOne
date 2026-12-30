@@ -211,23 +211,21 @@ struct MessageDetailsSummaryTests {
   @Test
   func `room incoming and outgoing summaries format status with time or RTT`() {
     let incoming = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x11, 0x22, 0x33, 0x44]),
+      roomMembershipID: UUID(),
+      author: .remote(prefix: Data([0x11, 0x22, 0x33, 0x44])),
       authorName: "Alice",
       text: "Hello room",
       timestamp: 1_700_000_000,
       createdAt: baseDate,
-      isFromSelf: false,
       status: .received
     )
     let outgoing = RoomMessageDTO(
-      sessionID: UUID(),
-      authorKeyPrefix: Data([0x55, 0x66, 0x77, 0x88]),
+      roomMembershipID: UUID(),
+      author: .selfLocal,
       authorName: "Me",
       text: "Echo",
       timestamp: 1_700_000_000,
       createdAt: baseDate,
-      isFromSelf: true,
       status: .outgoing(.sent),
       roundTripTime: 185
     )

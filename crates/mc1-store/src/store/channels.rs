@@ -1,6 +1,6 @@
 use crate::backup::dto::{ChannelDto, NOTIFICATION_LEVEL_ALL};
 use crate::channel_slots::{
-    ChannelBatchSyncPlan, ChannelFloodScope, ChannelKind, ChannelSlotUpsert, PersistedChannelSlot,
+    ChannelBatchSyncPlan, ChannelKind, ChannelSlotUpsert, FloodScope, PersistedChannelSlot,
     RadioChannelSlotBinding, canonical_channel_secret,
 };
 use crate::codec::uuid_v4::{UuidBytes, new_uuid_v4};
@@ -12,21 +12,23 @@ use mc1_codecs::{ChannelId, ChannelSlotIndex};
 use meshcore::ChannelSecret;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-pub(crate) const CHANNEL_STAGE_COLS: &str = "id, radio_id, name, secret, canonical_secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value";
+pub(crate) const CHANNEL_STAGE_COLS: &str = "id, radio_id, name, secret, canonical_secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope";
 
-pub(crate) const CHANNEL_EXPORT_SELECT_COLS: &str = "id, radio_id, name, secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, region_scope, flood_scope_mode_raw_value, last_read_watermark, has_unread_reminder, NULL";
+pub(crate) const CHANNEL_EXPORT_SELECT_COLS: &str = "id, radio_id, name, secret, kind, is_enabled, last_message_date, unread_count, unread_mention_count, notification_level, is_pinned, flood_scope, last_read_watermark, has_unread_reminder, NULL";
 
-const CHANNEL_JOIN_SELECT_COLS: &str = "c.id, c.radio_id, c.name, c.secret, c.kind, c.is_enabled, c.last_message_date, c.unread_count, c.unread_mention_count, c.notification_level, c.is_pinned, c.region_scope, c.flood_scope_mode_raw_value, c.last_read_watermark, c.has_unread_reminder, MIN(rcs.slot_index)";
+const CHANNEL_JOIN_SELECT_COLS: &str = "c.id, c.radio_id, c.name, c.secret, c.kind, c.is_enabled, c.last_message_date, c.unread_count, c.unread_mention_count, c.notification_level, c.is_pinned, c.flood_scope, c.last_read_watermark, c.has_unread_reminder, MIN(rcs.slot_index)";
 
 pub(crate) fn map_channel_row(row: &Row<'_>) -> Result<ChannelDto, StorageError> {
     let kind_raw: String = row.get(4)?;
     let kind = ChannelKind::from_sql_str(&kind_raw)?;
-    let slot_index: Option<u8> = row.get(15)?;
+    let scope_raw: String = row.get(11)?;
+    let flood_scope = FloodScope::from_sql_str(&scope_raw)?;
+    let slot_index: Option<u8> = row.get(14)?;
     crate::db::row_dto!(row => ChannelDto {
         id: u 0, radio_id: u 1, name: g 2, secret: g 3, kind = kind,
         is_enabled: g 5, last_message_date: g 6, unread_count: g 7, unread_mention_count: g 8,
-        notification_level: g 9, is_pinned: g 10, region_scope: g 11,
-        flood_scope_mode_raw_value: g 12, last_read_watermark: g 13, has_unread_reminder: g 14,
+        notification_level: g 9, is_pinned: g 10, flood_scope = flood_scope,
+        last_read_watermark: g 12, has_unread_reminder: g 13,
         slot_index = slot_index,
     })
 }
@@ -220,8 +222,8 @@ fn upsert_channel_by_secret_tx(
         "INSERT INTO channels (
             id, radio_id, name, secret, canonical_secret, kind,
             is_enabled, last_message_date, unread_count, unread_mention_count,
-            notification_level, is_pinned, region_scope, flood_scope_mode_raw_value
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, NULL, 0, 0, ?7, 0, NULL, 'inherit')
+            notification_level, is_pinned, flood_scope
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, NULL, 0, 0, ?7, 0, 'inherit')
         ON CONFLICT(radio_id, canonical_secret) DO UPDATE SET
             name = excluded.name,
             secret = excluded.secret,
@@ -663,12 +665,12 @@ impl SqliteStore {
     pub fn set_channel_flood_scope(
         &self,
         channel_id: UuidBytes,
-        scope: ChannelFloodScope,
+        scope: FloodScope,
     ) -> Result<(), StorageError> {
-        let (mode, region) = scope.decompose();
+        let encoded = scope.to_sql_string();
         self.exec_write_checked(
-            "UPDATE channels SET flood_scope_mode_raw_value = ?2, region_scope = ?3 WHERE id = ?1;",
-            params![&channel_id[..], mode, region],
+            "UPDATE channels SET flood_scope = ?2 WHERE id = ?1;",
+            params![&channel_id[..], encoded],
             StorageError::ChannelNotFound,
         )
     }

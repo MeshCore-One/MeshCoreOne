@@ -16,6 +16,8 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
+import one.meshcore.remotenode.LPPSensorType
+import one.meshcore.remotenode.SnapshotSampleKind
 
 const val CHANNEL_DATA_MIN_FIRMWARE_VERSION = 11
 
@@ -459,8 +461,6 @@ data class MessageDto(
     val routeType: RouteType? = null,
     val regionScope: String? = null,
     val regionScopeMatches: List<String> = emptyList(),
-    val reactionTargetMessageID: Uuid? = null,
-    val reactionSenderName: String? = null,
     val rssi: Int? = null,
     val payloadKind: MessagePayloadKind = MessagePayloadKind.TEXT,
     val mediaBlob: ByteArray? = null,
@@ -509,8 +509,7 @@ data class MessageDto(
         if (senderTimestamp != other.senderTimestamp || reactionSummary != other.reactionSummary) return false
         if (routeType != other.routeType || regionScope != other.regionScope) return false
         if (regionScopeMatches != other.regionScopeMatches) return false
-        if (reactionTargetMessageID != other.reactionTargetMessageID) return false
-        if (reactionSenderName != other.reactionSenderName || rssi != other.rssi) return false
+        if (rssi != other.rssi) return false
         if (payloadKind != other.payloadKind || !mediaBlob.contentEquals(other.mediaBlob)) return false
         if (hasWireSendTime != other.hasWireSendTime || hasInlineMedia != other.hasInlineMedia) return false
         return content == other.content && reactionSummaries == other.reactionSummaries
@@ -556,8 +555,6 @@ data class MessageDto(
         r = 31 * r + routeType.hashCode()
         r = 31 * r + regionScope.hashCode()
         r = 31 * r + regionScopeMatches.hashCode()
-        r = 31 * r + reactionTargetMessageID.hashCode()
-        r = 31 * r + reactionSenderName.hashCode()
         r = 31 * r + rssi.hashCode()
         r = 31 * r + payloadKind.hashCode()
         r = 31 * r + mediaBlob.contentHashCode()
@@ -615,14 +612,31 @@ data class ReactionDto(
 )
 
 @Immutable
+sealed interface RoomPostAuthor {
+    @Immutable
+    data object SelfLocal : RoomPostAuthor
+
+    @Immutable
+    data class Remote(val prefix: ByteArray? = null) : RoomPostAuthor {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is Remote && prefix.contentEquals(other.prefix))
+
+        override fun hashCode(): Int = prefix?.contentHashCode() ?: 0
+    }
+
+    val isFromSelf: Boolean get() = this is SelfLocal
+
+    val remotePrefix: ByteArray? get() = (this as? Remote)?.prefix
+}
+
+@Immutable
 data class RoomMessageDto(
     val id: Uuid,
-    val sessionID: Uuid,
-    val authorKeyPrefix: ByteArray,
+    val roomMembershipID: Uuid,
+    val author: RoomPostAuthor,
     val text: String,
     val timestamp: Long,
     val createdAt: Double,
-    val isFromSelf: Boolean,
     val deduplicationKey: String,
     val status: RoomMessageStatus = RoomMessageStatus.Received,
     val admittedSeq: Long = 0L,
@@ -634,68 +648,30 @@ data class RoomMessageDto(
     val roundTripTime: Long? = null,
     val hasInlineMedia: Boolean = true,
 ) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is RoomMessageDto) return false
-        if (id != other.id || sessionID != other.sessionID) return false
-        if (!authorKeyPrefix.contentEquals(other.authorKeyPrefix) || text != other.text) return false
-        if (timestamp != other.timestamp || createdAt != other.createdAt) return false
-        if (isFromSelf != other.isFromSelf || deduplicationKey != other.deduplicationKey) return false
-        if (status != other.status || admittedSeq != other.admittedSeq) return false
-        if (retryAttempt != other.retryAttempt) return false
-        if (maxRetryAttempts != other.maxRetryAttempts || failureSeen != other.failureSeen) return false
-        if (authorName != other.authorName || ackCode != other.ackCode) return false
-        return roundTripTime == other.roundTripTime && hasInlineMedia == other.hasInlineMedia
-    }
-
-    override fun hashCode(): Int {
-        var r = id.hashCode()
-        r = 31 * r + sessionID.hashCode()
-        r = 31 * r + authorKeyPrefix.contentHashCode()
-        r = 31 * r + text.hashCode()
-        r = 31 * r + timestamp.hashCode()
-        r = 31 * r + createdAt.hashCode()
-        r = 31 * r + isFromSelf.hashCode()
-        r = 31 * r + deduplicationKey.hashCode()
-        r = 31 * r + status.hashCode()
-        r = 31 * r + admittedSeq.hashCode()
-        r = 31 * r + retryAttempt
-        r = 31 * r + maxRetryAttempts
-        r = 31 * r + failureSeen.hashCode()
-        r = 31 * r + (authorName?.hashCode() ?: 0)
-        r = 31 * r + (ackCode?.hashCode() ?: 0)
-        r = 31 * r + (roundTripTime?.hashCode() ?: 0)
-        return 31 * r + hasInlineMedia.hashCode()
-    }
+    val isFromSelf: Boolean get() = author.isFromSelf
 }
 
 @Immutable
-data class RemoteNodeSessionDto(
+data class RoomMembershipDto(
     val id: Uuid,
     val radioID: Uuid,
     val publicKey: ByteArray,
     val name: String,
-    val role: RemoteNodeRole,
-    val latitude: Double,
-    val longitude: Double,
-    val isConnected: Boolean,
-    val permissionLevel: RoomPermissionLevel,
-    val unreadCount: Int,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val isConnected: Boolean = false,
+    val permissionLevel: RoomPermissionLevel = RoomPermissionLevel.GUEST,
+    val unreadCount: Int = 0,
     val lastReadWatermark: Long? = null,
     val hasUnreadReminder: Boolean = false,
     val notificationLevel: NotificationLevel = NotificationLevel.ALL,
     val isPinned: Boolean = false,
-    val neighborCount: Int = 0,
-    val lastSyncTimestamp: Long = 0,
+    val lastSyncTimestamp: Long = 0L,
     val lastConnectedDate: Double? = null,
-    val lastBatteryMillivolts: Int? = null,
-    val lastUptimeSeconds: Long? = null,
-    val lastNoiseFloor: Int? = null,
-    val lastRxAirtimeSeconds: Long? = null,
     val lastMessageDate: Double? = null,
-    val textRulesId: Uuid? = null,
+    val textRulesId: Uuid? = id,
 ) {
-    fun withResolvedLastMessageDate(): RemoteNodeSessionDto = if (lastMessageDate != null || lastSyncTimestamp <= 0L) {
+    fun withResolvedLastMessageDate(): RoomMembershipDto = if (lastMessageDate != null || lastSyncTimestamp <= 0L) {
         this
     } else {
         copy(lastMessageDate = lastSyncTimestamp.toDouble())
@@ -704,21 +680,58 @@ data class RemoteNodeSessionDto(
     @Suppress("CyclomaticComplexMethod")
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is RemoteNodeSessionDto) return false
+        if (other !is RoomMembershipDto) return false
+        if (id != other.id || radioID != other.radioID || !publicKey.contentEquals(other.publicKey)) return false
+        if (name != other.name || latitude != other.latitude || longitude != other.longitude) return false
+        if (isConnected != other.isConnected || permissionLevel != other.permissionLevel) return false
+        if (unreadCount != other.unreadCount || lastReadWatermark != other.lastReadWatermark) return false
+        if (hasUnreadReminder != other.hasUnreadReminder || notificationLevel != other.notificationLevel) return false
+        if (isPinned != other.isPinned || lastSyncTimestamp != other.lastSyncTimestamp) return false
+        if (lastConnectedDate != other.lastConnectedDate || lastMessageDate != other.lastMessageDate) return false
+        return textRulesId == other.textRulesId
+    }
+
+    override fun hashCode(): Int {
+        var r = id.hashCode()
+        r = 31 * r + radioID.hashCode()
+        r = 31 * r + publicKey.contentHashCode()
+        r = 31 * r + name.hashCode()
+        r = 31 * r + latitude.hashCode()
+        r = 31 * r + longitude.hashCode()
+        r = 31 * r + isConnected.hashCode()
+        r = 31 * r + permissionLevel.hashCode()
+        r = 31 * r + unreadCount
+        r = 31 * r + (lastReadWatermark?.hashCode() ?: 0)
+        r = 31 * r + hasUnreadReminder.hashCode()
+        r = 31 * r + notificationLevel.hashCode()
+        r = 31 * r + isPinned.hashCode()
+        r = 31 * r + lastSyncTimestamp.hashCode()
+        r = 31 * r + (lastConnectedDate?.hashCode() ?: 0)
+        r = 31 * r + (lastMessageDate?.hashCode() ?: 0)
+        return 31 * r + (textRulesId?.hashCode() ?: 0)
+    }
+}
+
+@Immutable
+data class RemoteAdminTargetDto(
+    val id: Uuid,
+    val radioID: Uuid,
+    val publicKey: ByteArray,
+    val name: String,
+    val role: RemoteNodeRole,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val isConnected: Boolean = false,
+    val permissionLevel: RoomPermissionLevel = RoomPermissionLevel.GUEST,
+    val lastConnectedDate: Double? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is RemoteAdminTargetDto) return false
         if (id != other.id || radioID != other.radioID || !publicKey.contentEquals(other.publicKey)) return false
         if (name != other.name || role != other.role) return false
         if (latitude != other.latitude || longitude != other.longitude || isConnected != other.isConnected) return false
-        if (permissionLevel != other.permissionLevel || unreadCount != other.unreadCount) return false
-        if (lastReadWatermark != other.lastReadWatermark || hasUnreadReminder != other.hasUnreadReminder) return false
-        if (notificationLevel != other.notificationLevel || isPinned != other.isPinned) return false
-        if (neighborCount != other.neighborCount || lastSyncTimestamp != other.lastSyncTimestamp) return false
-        if (lastConnectedDate != other.lastConnectedDate) return false
-        if (lastBatteryMillivolts != other.lastBatteryMillivolts) return false
-        if (lastUptimeSeconds != other.lastUptimeSeconds || lastNoiseFloor != other.lastNoiseFloor) return false
-        if (lastRxAirtimeSeconds != other.lastRxAirtimeSeconds || lastMessageDate != other.lastMessageDate) {
-            return false
-        }
-        return textRulesId == other.textRulesId
+        return permissionLevel == other.permissionLevel && lastConnectedDate == other.lastConnectedDate
     }
 
     override fun hashCode(): Int {
@@ -731,20 +744,7 @@ data class RemoteNodeSessionDto(
         r = 31 * r + longitude.hashCode()
         r = 31 * r + isConnected.hashCode()
         r = 31 * r + permissionLevel.hashCode()
-        r = 31 * r + unreadCount
-        r = 31 * r + (lastReadWatermark?.hashCode() ?: 0)
-        r = 31 * r + hasUnreadReminder.hashCode()
-        r = 31 * r + notificationLevel.hashCode()
-        r = 31 * r + isPinned.hashCode()
-        r = 31 * r + neighborCount
-        r = 31 * r + lastSyncTimestamp.hashCode()
-        r = 31 * r + (lastConnectedDate?.hashCode() ?: 0)
-        r = 31 * r + (lastBatteryMillivolts ?: 0)
-        r = 31 * r + (lastUptimeSeconds?.hashCode() ?: 0)
-        r = 31 * r + (lastNoiseFloor ?: 0)
-        r = 31 * r + (lastRxAirtimeSeconds?.hashCode() ?: 0)
-        r = 31 * r + (lastMessageDate?.hashCode() ?: 0)
-        return 31 * r + (textRulesId?.hashCode() ?: 0)
+        return 31 * r + (lastConnectedDate?.hashCode() ?: 0)
     }
 }
 
@@ -818,6 +818,7 @@ data class NodeStatusSnapshotDto(
     val longitude: Double? = null,
     val altitude: Double? = null,
     val selfRadioID: Uuid? = null,
+    val sampleKind: SnapshotSampleKind = SnapshotSampleKind.STATUS,
 ) {
     @Suppress("CyclomaticComplexMethod")
     override fun equals(other: Any?): Boolean {
@@ -835,7 +836,10 @@ data class NodeStatusSnapshotDto(
         if (floodDuplicates != other.floodDuplicates || postedCount != other.postedCount) return false
         if (postPushCount != other.postPushCount || neighborSnapshots != other.neighborSnapshots) return false
         if (telemetryEntries != other.telemetryEntries || latitude != other.latitude) return false
-        return longitude == other.longitude && altitude == other.altitude && selfRadioID == other.selfRadioID
+        return longitude == other.longitude &&
+            altitude == other.altitude &&
+            selfRadioID == other.selfRadioID &&
+            sampleKind == other.sampleKind
     }
 
     override fun hashCode(): Int {
@@ -864,7 +868,8 @@ data class NodeStatusSnapshotDto(
         r = 31 * r + latitude.hashCode()
         r = 31 * r + longitude.hashCode()
         r = 31 * r + altitude.hashCode()
-        return 31 * r + selfRadioID.hashCode()
+        r = 31 * r + selfRadioID.hashCode()
+        return 31 * r + sampleKind.hashCode()
     }
 }
 
@@ -886,4 +891,11 @@ data class NeighborSnapshotEntry(val publicKeyPrefix: ByteArray, val snr: Double
 }
 
 @Immutable
-data class TelemetrySnapshotEntry(val channel: Int, val type: String, val value: Double)
+data class TelemetrySnapshotEntry(
+    val channel: Int,
+    val sensorType: LPPSensorType,
+    val value: Double,
+    val isMcuTemperature: Boolean = false,
+) {
+    val type: String get() = sensorType.wireName
+}

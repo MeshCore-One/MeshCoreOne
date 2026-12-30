@@ -16,10 +16,10 @@ import one.meshcore.prefs.InMemoryPreferencesStore
 import one.meshcore.remotenode.testContact
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustConversationListStore
-import one.meshcore.rust.stores.RustRoomReadStore
+import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.testing.fixtures.cancelAndJoinBlocking
 import one.meshcore.testing.testDeviceDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 import one.meshcore.ui.shouldAnnounceCachedData
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -194,13 +194,13 @@ class ActivePartitionTrackerTest {
 
     @Test
     fun statelessStoresReadPartitionEvenAfterLastRadioIsForgotten() = runBlocking<Unit> {
-        val roomSession = testRoomSessionDto(
+        val roomSession = testRoomMembershipDto(
             radioID = radio,
             publicKey = ByteArray(PUBLIC_KEY_BYTES) { 0x0D },
             name = "Ops Room",
         )
         seedStoredRows(radio)
-        runtime.seedBackup(remoteNodeSessions = listOf(roomSession))
+        runtime.seedBackup(roomMemberships = listOf(roomSession))
         persistLastConnection(radio)
 
         val partition = tracker()
@@ -210,9 +210,9 @@ class ActivePartitionTrackerTest {
 
         val contacts = runtime.contactStore.fetchContacts(radio)
         assertEquals(3, contacts.size)
-        val roomStore = RustRoomReadStore(runtime.hostProvider)
-        assertEquals(roomSession.id, roomStore.fetchSessionById(roomSession.id)?.id)
-        assertEquals(roomSession.id, roomStore.fetchSessions(radio).single().id)
+        val roomStore = RustRoomMembershipStore(runtime.hostProvider)
+        assertEquals(roomSession.id, roomStore.fetchMembershipById(roomSession.id)?.id)
+        assertEquals(roomSession.id, roomStore.fetchMemberships(radio).single().id)
     }
 
     @Test

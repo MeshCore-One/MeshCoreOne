@@ -83,7 +83,8 @@ class BackupFixtureDecodeTest {
         assertEquals(1, preview.messageRepeatCount)
         assertEquals(1, preview.reactionCount)
         assertEquals(1, preview.roomMessageCount)
-        assertEquals(1, preview.remoteNodeSessionCount)
+        assertEquals(1, preview.roomMembershipCount)
+        assertEquals(0, preview.remoteAdminTargetCount)
         assertEquals(1, preview.savedTracePathCount)
         assertEquals(1, preview.blockedChannelSenderCount)
         assertEquals(1, preview.nodeStatusSnapshotCount)
@@ -123,9 +124,9 @@ class BackupFixtureDecodeTest {
         assertFalse("avatarUpdatedAt" in contact)
         assertFalse("textRulesOverride" in contact)
 
-        val session = root.getValue("remoteNodeSessions").jsonArray.single().jsonObject
-        assertFalse("textRulesOverride" in session)
-        assertFalse("isConnected" in session)
+        val membership = root.getValue("roomMemberships").jsonArray.single().jsonObject
+        assertFalse("textRulesOverride" in membership)
+        assertFalse("isConnected" in membership)
 
         val reaction = root.getValue("reactions").jsonArray.single().jsonObject
         assertEquals("👍", reaction.getValue("emoji").jsonPrimitive.content)
@@ -258,9 +259,7 @@ class BackupFixtureEncodeTest {
             pathLength = 0u,
             pathNodes = null,
             radioId = radioId.toFfiBytes(),
-            reactionSenderName = null,
             reactionSummary = null,
-            reactionTargetMessageId = null,
             regionScope = null,
             regionScopeMatches = emptyList(),
             replyToId = null,
@@ -396,7 +395,8 @@ class BackupImportGateTest {
             "messageRepeats",
             "reactions",
             "roomMessages",
-            "remoteNodeSessions",
+            "roomMemberships",
+            "remoteAdminTargets",
             "savedTracePaths",
             "blockedChannelSenders",
             "nodeStatusSnapshots",
@@ -410,7 +410,8 @@ class BackupImportGateTest {
             "messageRepeatCount",
             "reactionCount",
             "roomMessageCount",
-            "remoteNodeSessionCount",
+            "roomMembershipCount",
+            "remoteAdminTargetCount",
             "savedTracePathCount",
             "blockedChannelSenderCount",
             "nodeStatusSnapshotCount",
@@ -457,7 +458,8 @@ class BackupImportResultTest {
                 BackupModelKind.DEVICES to PerTypeCounts(2uL, 3uL, 5uL, 0uL),
                 BackupModelKind.CONTACTS to PerTypeCounts(7uL, 11uL, 13uL, 0uL),
                 BackupModelKind.CHANNELS to PerTypeCounts(17uL, 19uL, 23uL, 29uL),
-                BackupModelKind.REMOTE_NODE_SESSIONS to PerTypeCounts(31uL, 37uL, 41uL, 0uL),
+                BackupModelKind.ROOM_MEMBERSHIPS to PerTypeCounts(31uL, 37uL, 41uL, 0uL),
+                BackupModelKind.REMOTE_ADMIN_TARGETS to PerTypeCounts(149uL, 151uL, 157uL, 0uL),
                 BackupModelKind.MESSAGES to PerTypeCounts(43uL, 47uL, 53uL, 59uL),
                 BackupModelKind.REACTIONS to PerTypeCounts(61uL, 0uL, 67uL, 71uL),
                 BackupModelKind.MESSAGE_REPEATS to PerTypeCounts(73uL, 0uL, 79uL, 0uL),
@@ -485,9 +487,12 @@ class BackupImportResultTest {
         assertEquals(19, mapped.channelsMerged)
         assertEquals(23, mapped.channelsSkipped)
         assertEquals(29, mapped.channelsDropped)
-        assertEquals(31, mapped.sessionsInserted)
-        assertEquals(37, mapped.sessionsMerged)
-        assertEquals(41, mapped.sessionsSkipped)
+        assertEquals(31, mapped.roomMembershipsInserted)
+        assertEquals(37, mapped.roomMembershipsMerged)
+        assertEquals(41, mapped.roomMembershipsSkipped)
+        assertEquals(149, mapped.remoteAdminTargetsInserted)
+        assertEquals(151, mapped.remoteAdminTargetsMerged)
+        assertEquals(157, mapped.remoteAdminTargetsSkipped)
         assertEquals(43, mapped.messagesInserted)
         assertEquals(47, mapped.messagesMerged)
         assertEquals(53, mapped.messagesSkipped)

@@ -26,7 +26,9 @@ import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.navigation.dismissOverlays
 import one.meshcore.navigation.navigateToRoom
 import one.meshcore.navigation.presentOverlay
+import one.meshcore.remotenode.HistoryTimeRange
 import one.meshcore.remotenode.NodeAuthPurpose
+import one.meshcore.remotenode.NodeStatusSnapshotHistory
 import one.meshcore.remotenode.PostLoginDestination
 import one.meshcore.remotenode.fromContactType
 import one.meshcore.remotenode.isAdmin
@@ -41,6 +43,8 @@ import one.meshcore.remotenode.ui.SensorSettingsScreen
 import one.meshcore.remotenode.ui.rememberLiveRoutePathContact
 import one.meshcore.remotenode.ui.rememberNodeCliMessages
 import one.meshcore.remotenode.ui.withDeviceHashSize
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
 internal fun contactAuthRoute(contact: ContactDto, purpose: NodeAuthPurpose): ShellOverlayRoute.NodeAuth? {
     val role = RemoteNodeRole.fromContactType(contact.contactType) ?: return null
@@ -209,6 +213,7 @@ internal fun NodeAuthOverlay(
     )
 }
 
+@OptIn(ExperimentalTime::class)
 @Composable
 internal fun NodeStatusSheetHost(
     contact: ContactDto,
@@ -233,7 +238,7 @@ internal fun NodeStatusSheetHost(
                 ?: remember(ready.id, ready.radioID, publicKeyHash) {
                     NodeStatusViewModel(
                         scope = scope,
-                        session = ready,
+                        target = ready,
                         dependencies = NodeStatusViewModel.Dependencies(
                             repeaterAdminService = { surfaceViewModel.repeaterAdminService() },
                             nodeSnapshotService = { surfaceViewModel.nodeSnapshotService() },
@@ -247,31 +252,48 @@ internal fun NodeStatusSheetHost(
             onDispose { if (surfaceViewModel.workspaces == null) statusViewModel.close() }
         }
         val statusState by statusViewModel.state.collectAsStateWithLifecycle()
-        var liveSnapshots by remember(ready.id, ready.radioID, publicKeyHash, currentSnapshotService) {
-            mutableStateOf<List<one.meshcore.backup.NodeStatusSnapshotDto>>(emptyList())
+        var historyRange by remember(ready.id, ready.radioID, publicKeyHash) {
+            mutableStateOf(HistoryTimeRange.DEFAULT)
+        }
+        var loadedHistoryRange by remember(ready.id, ready.radioID, publicKeyHash) {
+            mutableStateOf(HistoryTimeRange.DEFAULT)
+        }
+        var liveHistory by remember(ready.id, ready.radioID, publicKeyHash, currentSnapshotService) {
+            mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
         }
         LaunchedEffect(
             ready.id,
             publicKeyHash,
             currentSnapshotService,
+            loadedHistoryRange,
             statusState.statusLoaded,
             statusState.neighborsLoaded,
         ) {
-            liveSnapshots = currentSnapshotService?.fetchSnapshots(ready.publicKey).orEmpty()
+            val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
+            liveHistory = currentSnapshotService?.fetchSnapshotHistory(ready.publicKey, since = since)
+                ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
         }
         NodeStatusScreen(
             viewModel = statusViewModel,
-            session = ready,
-            telemetrySnapshots = liveSnapshots,
+            target = ready,
+            telemetrySnapshots = liveHistory.snapshots,
             contactId = contact.id.value,
             modifier = Modifier.padding(innerPadding),
             routePathContact = rememberLiveRoutePathContact(
                 seed = contact,
-                session = ready,
+                target = ready,
                 contactService = surfaceViewModel.contactService,
                 invalidations = invalidations,
             ),
             surfaceViewModel = surfaceViewModel,
+            hasAnyHistory = liveHistory.hasAnyHistory,
+            selectedHistoryRange = historyRange,
+            onHistoryRangeChange = { next ->
+                historyRange = next
+                if (next.ordinal > loadedHistoryRange.ordinal) {
+                    loadedHistoryRange = next
+                }
+            },
         )
     }
 }
@@ -291,7 +313,7 @@ internal fun NodeSettingsSheetHost(
         onConnect = onConnect,
     ) { ready, innerPadding ->
         NodeManagementSurface(
-            session = ready,
+            target = ready,
             routePathContact = contact,
             modifier = Modifier.padding(innerPadding),
         )

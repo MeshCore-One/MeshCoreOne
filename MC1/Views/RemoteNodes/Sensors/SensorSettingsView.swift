@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SensorSettingsView: View {
   @Environment(\.appState) private var appState
-  let session: RemoteNodeSessionDTO
+  let session: RemoteAdminTargetDTO
   @State private var models: RemoteAdminWorkspaces.SensorModels?
 
   var body: some View {

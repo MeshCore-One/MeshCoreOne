@@ -1,18 +1,18 @@
 package one.meshcore.room
 
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
+import one.meshcore.backup.RoomPostAuthor
 import one.meshcore.meshcore.StatusResponse
 import one.meshcore.model.ContactType
-import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.testPublicKey
 import one.meshcore.remotenode.testStatusResponse
 import one.meshcore.remotenode.testUuid
 import one.meshcore.testing.testContactDto
-import one.meshcore.testing.testRoomSessionDto
+import one.meshcore.testing.testRoomMembershipDto
 
 @Suppress("LongParameterList")
 fun roomSession(
@@ -23,12 +23,11 @@ fun roomSession(
     permissionLevel: RoomPermissionLevel = RoomPermissionLevel.READ_WRITE,
     unreadCount: Int = 0,
     lastSyncTimestamp: Long = 0,
-): RemoteNodeSessionDto = testRoomSessionDto(
+): RoomMembershipDto = testRoomMembershipDto(
     id = id,
     radioID = radioID,
     publicKey = publicKey,
     name = "Test Room",
-    role = RemoteNodeRole.ROOM_SERVER,
     isConnected = isConnected,
     permissionLevel = permissionLevel,
     unreadCount = unreadCount,
@@ -61,12 +60,15 @@ fun roomMessage(
     authorKeyPrefix: ByteArray = byteArrayOf(1, 2, 3, 4),
 ): RoomMessageDto = RoomMessageDto(
     id = id,
-    sessionID = sessionID,
-    authorKeyPrefix = authorKeyPrefix,
+    roomMembershipID = sessionID,
+    author = if (isFromSelf) {
+        RoomPostAuthor.SelfLocal
+    } else {
+        RoomPostAuthor.Remote(authorKeyPrefix.takeIf { it.isNotEmpty() })
+    },
     text = text,
     timestamp = timestamp,
     createdAt = timestamp.toDouble(),
-    isFromSelf = isFromSelf,
     deduplicationKey = "$timestamp-$text",
     status = status,
     admittedSeq = admittedSeq,

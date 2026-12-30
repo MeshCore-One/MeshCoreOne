@@ -33,14 +33,14 @@ struct RepeaterSettingsRegionTests {
   ) -> RepeaterSettingsViewModel {
     let viewModel = RepeaterSettingsViewModel()
     viewModel.helper.configure(
-      session: RemoteNodeSessionDTO(
+      session: .adminTarget(RemoteAdminTargetDTO(
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Test Repeater",
         role: .repeater,
         isConnected: true,
         permissionLevel: .admin
-      ),
+      )),
       sendCommand: recorder.send,
       sendRawCommand: recorder.send
     )

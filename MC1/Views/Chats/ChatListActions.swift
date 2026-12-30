@@ -9,11 +9,11 @@ private let chatListActionsLogger = Logger(subsystem: "com.mc1", category: "Chat
 struct ChatListActions {
   let viewModel: ConversationListViewModel
   let appState: AppState
-  let roomToDelete: Binding<RemoteNodeSessionDTO?>
+  let roomToDelete: Binding<RoomMembershipDTO?>
   let showRoomDeleteAlert: Binding<Bool>
   let channelDeleteFailure: Binding<ChatConversationActions.Failure?>
   let showChannelDeleteFailed: Binding<Bool>
-  let roomToAuthenticate: Binding<RemoteNodeSessionDTO?>
+  let roomToAuthenticate: Binding<RoomMembershipDTO?>
   let clearNavigationIfActive: (ChatRoute) -> Void
 
   func handleDeleteConversation(_ conversation: Conversation) {
@@ -78,7 +78,7 @@ struct ChatListActions {
   /// Room leave sends radio commands (logout, remove contact). The row keeps its spinner until
   /// they ack, then is hidden once; a failure leaves it in place and the trailing reload
   /// reconciles a partial failure rather than blindly re-inserting.
-  func deleteRoom(_ session: RemoteNodeSessionDTO) async {
+  func deleteRoom(_ session: RoomMembershipDTO) async {
     guard !viewModel.isDeletePending(session.id) else { return }
     viewModel.deletingIDs.insert(session.id)
     defer { viewModel.deletingIDs.remove(session.id) }

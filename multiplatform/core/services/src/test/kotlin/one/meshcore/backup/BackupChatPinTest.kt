@@ -73,8 +73,10 @@ class BackupChatPinTest {
     private fun roundTripRow(family: String, pin: JsonElement?, favorite: JsonElement?): JsonObject =
         roundTripBackupJsonObjectViaRust(modifiedRowJson(family, pin, favorite))
 
-    private fun JsonObject.pin(family: String): Boolean =
-        getValue(family).jsonArray.single().jsonObject.getValue("isPinned").jsonPrimitive.boolean
+    private fun JsonObject.pin(family: String): Boolean {
+        val exportedFamily = if (family == "remoteNodeSessions") "roomMemberships" else family
+        return getValue(exportedFamily).jsonArray.single().jsonObject.getValue("isPinned").jsonPrimitive.boolean
+    }
 
     private val invalidFlags = listOf(
         JsonPrimitive("true"),

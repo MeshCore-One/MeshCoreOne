@@ -249,7 +249,7 @@ class AndroidRustRuntimeControllerTest {
             assertTrue(passwordStore.loadCalls.get() >= 1)
 
             withTimeout(TIMEOUT_MS) {
-                host.dispatch(FfiSessionAction.RemoveRemoteNodeSession(loginSave.sessionId))
+                host.dispatch(FfiSessionAction.RemoveRemoteAdminTarget(loginSave.id))
             }
             assertTrue(passwordStore.deleteCalls.get() >= 1)
         } finally {

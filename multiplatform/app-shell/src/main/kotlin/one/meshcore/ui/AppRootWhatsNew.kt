@@ -21,7 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.RemoteNodeSessionDto
+import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.billing.SideloadDistribution
 import one.meshcore.chat.ui.ThreadErrorDialog
 import one.meshcore.connection.CompanionAssociation
@@ -39,7 +40,7 @@ import one.meshcore.remotenode.SensorAdminService
 import one.meshcore.remotenode.addressingPrefix
 import one.meshcore.room.RoomServerService
 import one.meshcore.room.getConnectedSession
-import one.meshcore.room.ui.loadConnectedSession
+import one.meshcore.runExceptionFallback
 import one.meshcore.ui.ActivityUiHost
 import one.meshcore.whatsnew.shouldPresentWhatsNew
 import one.meshcore.whatsnew.ui.WhatsNewSheet
@@ -114,28 +115,28 @@ internal class ConnectSheetCall(
         get() = host()
 }
 
-internal sealed interface ConnectedSessionLoad {
-    data object Loading : ConnectedSessionLoad
-    data object Missing : ConnectedSessionLoad
-    data class Ready(val session: RemoteNodeSessionDto) : ConnectedSessionLoad
+internal sealed interface ConnectedSessionLoad<out T> {
+    data object Loading : ConnectedSessionLoad<Nothing>
+    data object Missing : ConnectedSessionLoad<Nothing>
+    data class Ready<T>(val session: T) : ConnectedSessionLoad<T>
 }
 
 @Composable
-private fun <S : Any> rememberConnectedSession(
+private fun <S : Any, T : Any> rememberConnectedSession(
     contact: ContactDto,
     service: S?,
-    fetch: suspend (S, ByteArray) -> RemoteNodeSessionDto?,
-): ConnectedSessionLoad {
+    fetch: suspend (S, Uuid, ByteArray) -> T?,
+): ConnectedSessionLoad<T> {
     val publicKeyHash = contact.publicKey.contentHashCode()
-    var load by remember(contact.id, publicKeyHash, service) {
-        mutableStateOf<ConnectedSessionLoad>(ConnectedSessionLoad.Loading)
+    var load by remember(contact.id, contact.radioID, publicKeyHash, service) {
+        mutableStateOf<ConnectedSessionLoad<T>>(ConnectedSessionLoad.Loading)
     }
-    LaunchedEffect(contact.id, publicKeyHash, service) {
+    LaunchedEffect(contact.id, contact.radioID, publicKeyHash, service) {
         load = ConnectedSessionLoad.Loading
         val session = if (service == null) {
             null
         } else {
-            loadConnectedSession { fetch(service, contact.publicKey.addressingPrefix()) }
+            runExceptionFallback({ null }) { fetch(service, contact.radioID, contact.publicKey.addressingPrefix()) }
         }
         load = if (session != null) ConnectedSessionLoad.Ready(session) else ConnectedSessionLoad.Missing
     }
@@ -143,26 +144,35 @@ private fun <S : Any> rememberConnectedSession(
 }
 
 @Composable
-internal fun rememberRepeaterSession(contact: ContactDto, service: () -> RepeaterAdminService?): ConnectedSessionLoad {
+internal fun rememberRepeaterSession(
+    contact: ContactDto,
+    service: () -> RepeaterAdminService?,
+): ConnectedSessionLoad<RemoteAdminTargetDto> {
     val currentService = service()
-    return rememberConnectedSession(contact, currentService) { owner, prefix ->
-        owner.getConnectedSession(prefix)
+    return rememberConnectedSession(contact, currentService) { owner, radioId, prefix ->
+        owner.getConnectedSession(radioId, prefix)
     }
 }
 
 @Composable
-internal fun rememberSensorSession(contact: ContactDto, service: () -> SensorAdminService?): ConnectedSessionLoad {
+internal fun rememberSensorSession(
+    contact: ContactDto,
+    service: () -> SensorAdminService?,
+): ConnectedSessionLoad<RemoteAdminTargetDto> {
     val currentService = service()
-    return rememberConnectedSession(contact, currentService) { owner, prefix ->
-        owner.getConnectedSession(prefix)
+    return rememberConnectedSession(contact, currentService) { owner, radioId, prefix ->
+        owner.getConnectedSession(radioId, prefix)
     }
 }
 
 @Composable
-internal fun rememberRoomSession(contact: ContactDto, service: () -> RoomServerService?): ConnectedSessionLoad {
+internal fun rememberRoomSession(
+    contact: ContactDto,
+    service: () -> RoomServerService?,
+): ConnectedSessionLoad<RoomMembershipDto> {
     val currentService = service()
-    return rememberConnectedSession(contact, currentService) { owner, prefix ->
-        owner.getConnectedSession(prefix)
+    return rememberConnectedSession(contact, currentService) { owner, radioId, prefix ->
+        owner.getConnectedSession(radioId, prefix)
     }
 }
 

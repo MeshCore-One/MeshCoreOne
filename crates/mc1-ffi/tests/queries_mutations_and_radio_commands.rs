@@ -14,11 +14,17 @@ use mc1_ffi::mutations::{
 use mc1_ffi::ops::*;
 use mc1_ffi::queries::*;
 use mc1_ffi::runtime::{FfiCancelToken, Mc1Runtime};
-use mc1_ffi::validate_radio_params;
-use mc1_store::ChannelKind;
-use mc1_store::backup::dto::{BluetoothAddress, PairingState, RadioEndpoint, WifiEndpoint};
+use mc1_ffi::{decode_message_packet_path, decode_outbound_route, validate_radio_params};
+use mc1_store::backup::dto::{
+    BluetoothAddress, ContactNodeType, PairingState, RadioEndpoint, WifiEndpoint,
+};
 use mc1_store::db::{SqliteStore, StoragePaths};
-use meshcore::{CommandCode, ContactFlags, ContactType, MeshContact, MeshPath};
+use mc1_store::store::{MeshNodePrefixMatch, MeshNodeSource};
+use mc1_store::{ChannelKind, FloodScope};
+use meshcore::{
+    CommandCode, ContactFlags, ContactType, MeshContact, MeshPath, OutboundRoute, PacketPath,
+    RoutingHashWidth, TraceHashWidth, TraceHopEntry,
+};
 use std::sync::Arc;
 
 #[test]
@@ -527,7 +533,7 @@ fn execute_trace_scopes_to_radio_id_and_correlates_trace_data() {
         block_on(env.rt.execute_trace(
             rid(0xFF),
             0x1122_3344,
-            0,
+            TraceHashWidth::OneByte,
             vec![0xAB],
             TraceExecutionMode::PathTrace,
             clk(3_000, UNIX + 30),
@@ -542,7 +548,7 @@ fn execute_trace_scopes_to_radio_id_and_correlates_trace_data() {
         rt.execute_trace(
             radio_id,
             0xAABB_CCDD,
-            0,
+            TraceHashWidth::OneByte,
             vec![0x77],
             TraceExecutionMode::PathTrace,
             clk(4_000, UNIX + 40),
@@ -1819,5 +1825,350 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     assert_eq!(env.secrets.get(SecretScope::RoomMember, pk_c), None);
     assert_eq!(env.secrets.get(SecretScope::RemoteAdmin, pk_c), None);
     assert!(env.rt.fetch_devices().unwrap().is_empty());
+    env.rt.shutdown();
+}
+
+#[test]
+fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contract() {
+    let env = TestEnv::open();
+    let r = env.connect(id(0x71), pk(0x71), "Wave4BRadio", 4);
+    env.clear();
+
+    // 1. Typed PacketPath and OutboundRoute helpers distinguish 0xFF outbound flood vs inbound direct.
+    assert_eq!(decode_outbound_route(0xFF, vec![]), OutboundRoute::Flood);
+    assert_eq!(
+        decode_outbound_route(0x42, vec![0xAA, 0xBB, 0xCC, 0xDD]),
+        OutboundRoute::Direct {
+            hash_width: RoutingHashWidth::TwoByte,
+            hops: vec![vec![0xAA, 0xBB], vec![0xCC, 0xDD]],
+        }
+    );
+    assert_eq!(
+        decode_message_packet_path(0xFF, vec![], None),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: vec![],
+        })
+    );
+    assert_eq!(
+        decode_message_packet_path(0x02, vec![0x11, 0x22], Some(1)),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 2,
+            hops: vec![vec![0x11], vec![0x22]],
+        })
+    );
+
+    // 2. MeshNodeDirectory merges saved contacts + discovered nodes and preserves ContactNodeType::Unknown.
+    let pk_saved = pk(0x81);
+    let pk_merged = pk(0x82);
+    let mut pk_disc_unknown = pk(0x82);
+    pk_disc_unknown[1] = 0x99;
+
+    let add_contact = |public_key: [u8; 32], contact_type: ContactType, name: &str, mono: u64| {
+        let c = MeshContact {
+            public_key,
+            contact_type,
+            flags: ContactFlags(0),
+            out_path: MeshPath::flood(),
+            advertised_name: name.into(),
+            last_advertisement_secs: UNIX,
+            latitude_e6: 37_770_000,
+            longitude_e6: -122_410_000,
+            last_modified_secs: UNIX,
+        };
+        env.run_async(
+            move |rt| async move {
+                rt.apply_radio_write(
+                    FfiRadioWrite::AddContact { contact: c },
+                    clk(mono, UNIX + 5),
+                )
+                .await
+            },
+            vec![ok_frame()],
+            mono + 5,
+            UNIX + 5,
+        )
+        .unwrap();
+    };
+    add_contact(pk_saved, ContactType::Repeater, "SavedOnly", 1_500);
+    add_contact(pk_merged, ContactType::Room, "MergedNode", 1_550);
+
+    let new_advert_frame = |public_key: [u8; 32], type_byte: u8, name: &str, advert_secs: u32| {
+        let mut f = vec![meshcore::ResponseCode::NewAdvertisement.as_byte()];
+        f.extend_from_slice(&public_key);
+        f.push(type_byte);
+        f.push(0);
+        f.push(0xFF);
+        f.extend_from_slice(&[0u8; 64]);
+        let mut name_buf = [0u8; 32];
+        let nb = name.as_bytes();
+        name_buf[..nb.len()].copy_from_slice(nb);
+        f.extend_from_slice(&name_buf);
+        f.extend_from_slice(&advert_secs.to_le_bytes());
+        f.extend_from_slice(&37_780_000i32.to_le_bytes());
+        f.extend_from_slice(&(-122_420_000i32).to_le_bytes());
+        f.extend_from_slice(&advert_secs.to_le_bytes());
+        f
+    };
+    env.rt
+        .inbound_frame(
+            r.generation,
+            new_advert_frame(
+                pk_merged,
+                ContactType::Room.as_byte(),
+                "MergedNode",
+                UNIX + 10,
+            ),
+            clk(1_600, UNIX + 10),
+        )
+        .unwrap();
+    env.rt
+        .inbound_frame(
+            r.generation,
+            new_advert_frame(pk_disc_unknown, 0x7F, "MysteryNode", UNIX + 12),
+            clk(1_610, UNIX + 12),
+        )
+        .unwrap();
+    env.rt
+        .prepare_for_background(500, 1_620, UNIX + 12)
+        .unwrap();
+
+    let dir = env.rt.fetch_mesh_node_directory(r.radio_id).unwrap();
+    assert_eq!(dir.entries.len(), 3);
+    let merged_entry = env
+        .rt
+        .fetch_mesh_node_by_public_key(r.radio_id, pk_merged.to_vec())
+        .unwrap()
+        .expect("merged node");
+    assert_eq!(merged_entry.source, MeshNodeSource::Merged);
+    assert_eq!(merged_entry.node_type, ContactNodeType::Room);
+    let merged_contact_id = merged_entry.contact_id.expect("merged contact id");
+    let unknown_entry = env
+        .rt
+        .fetch_mesh_node_by_public_key(r.radio_id, pk_disc_unknown.to_vec())
+        .unwrap()
+        .expect("discovered unknown node");
+    assert_eq!(unknown_entry.source, MeshNodeSource::DiscoveredOnly);
+    assert_eq!(unknown_entry.node_type, ContactNodeType::Unknown(0x7F));
+    assert!(matches!(
+        env.rt
+            .fetch_mesh_node_by_prefix(r.radio_id, vec![0x82])
+            .unwrap(),
+        MeshNodePrefixMatch::Ambiguous(entries) if entries.len() == 2
+    ));
+    assert!(matches!(
+        env.rt
+            .fetch_mesh_node_by_prefix(r.radio_id, vec![0x81])
+            .unwrap(),
+        MeshNodePrefixMatch::Unique(entry) if entry.source == MeshNodeSource::SavedContact
+    ));
+
+    // 3. RoutingHashWidth on set_path_hash_mode & TraceHashWidth / is_auto_return on SavedTracePathDto + execute_trace.
+    let hash_mode = env
+        .run_async(
+            |rt| async move {
+                rt.set_path_hash_mode(RoutingHashWidth::ThreeByte, clk(2_000, UNIX + 20), None)
+                    .await
+            },
+            vec![ok_frame()],
+            2_005,
+            UNIX + 20,
+        )
+        .unwrap();
+    assert_eq!(hash_mode, RoutingHashWidth::ThreeByte);
+
+    let saved_trace_id = id(0x88);
+    env.rt
+        .apply_pure_store_mutation(PureStoreMutation::CreateSavedTracePath {
+            id: Some(saved_trace_id),
+            radio_id: r.radio_id,
+            name: "FourByteLoop".into(),
+            path_bytes: vec![0x11, 0x22, 0x33, 0x44],
+            hash_width: TraceHashWidth::FourByte,
+            is_auto_return: true,
+            created_date: f64::from(UNIX + 21),
+            initial_run: None,
+        })
+        .unwrap();
+    let traces = env
+        .rt
+        .fetch_saved_trace_paths(FfiSavedTracePathQuery::ById { id: saved_trace_id })
+        .unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].hash_width, TraceHashWidth::FourByte);
+    assert!(traces[0].is_auto_return);
+
+    let radio_id = r.radio_id;
+    let trace_h = env.spawn_op(move |rt| async move {
+        rt.execute_trace(
+            radio_id,
+            0x5566_7788,
+            TraceHashWidth::FourByte,
+            vec![0x11, 0x22, 0x33, 0x44],
+            TraceExecutionMode::PathTrace,
+            clk(2_500, UNIX + 25),
+            0,
+            None,
+        )
+        .await
+    });
+    let (g, w, frame) = env.wait_send(Some(CommandCode::SendTrace));
+    assert_eq!(frame[9], TraceHashWidth::FourByte.wire_flags());
+    ack_and_reply(
+        &env.rt,
+        g,
+        w,
+        vec![msg_sent([0, 0, 0, 0], 1_500)],
+        2_510,
+        UNIX + 25,
+    );
+    let mut trace_frame = vec![0x89u8, 0, 4, TraceHashWidth::FourByte.wire_flags()];
+    trace_frame.extend_from_slice(&0x5566_7788u32.to_le_bytes());
+    trace_frame.extend_from_slice(&0u32.to_le_bytes());
+    trace_frame.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    trace_frame.push(24u8);
+    trace_frame.push(12u8);
+    env.rt
+        .inbound_frame(g, trace_frame, clk(2_600, UNIX + 25))
+        .unwrap();
+    let trace_out = trace_h.join().unwrap().unwrap();
+    assert!(matches!(
+        trace_out,
+        TraceExecutionOutput::TraceData { ref trace, .. }
+            if trace.path == vec![
+                TraceHopEntry::Intermediate {
+                    hop_hash: Some(vec![0x11, 0x22, 0x33, 0x44]),
+                    snr_quarter_db: 24,
+                },
+                TraceHopEntry::LocalReceiverSnr { snr_quarter_db: 12 },
+            ]
+    ));
+
+    // 4. Typed FloodScope on ChannelDto + SetChannelFloodScope mutation.
+    let public_ch = env
+        .rt
+        .fetch_channel(FfiChannelQuery::ByIndex {
+            radio_id: r.radio_id,
+            index: 0,
+        })
+        .unwrap()
+        .expect("public channel");
+    assert_eq!(public_ch.flood_scope, FloodScope::Inherit);
+    env.rt
+        .apply_pure_store_mutation(PureStoreMutation::SetChannelFloodScope {
+            channel_id: ChannelId(public_ch.id),
+            scope: FloodScope::Named("bay-area".into()),
+        })
+        .unwrap();
+    let updated_ch = env
+        .rt
+        .fetch_channel(FfiChannelQuery::ById {
+            channel_id: ChannelId(public_ch.id),
+        })
+        .unwrap()
+        .expect("updated channel");
+    assert_eq!(updated_ch.flood_scope, FloodScope::Named("bay-area".into()));
+
+    // 5. Admin RoomMembership supports remote CLI and non-deleting disconnect via FFI.
+    let join_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::JoinRoom {
+                contact_id: merged_contact_id,
+                password: mc1_app::LoginPasswordSource::Explicit(mc1_app::SecretString::new(
+                    "room-adm",
+                )),
+                password_persistence: mc1_app::LoginPasswordPersistence::StoreOrDelete {
+                    remember: true,
+                },
+                use_flood_override: false,
+            },
+            None,
+            clk(3_000, UNIX + 30),
+            None,
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([1, 2, 3, 4], 1_000)],
+        3_005,
+        UNIX + 30,
+    );
+    let mut login_ok = vec![0x85, 0x01];
+    login_ok.extend_from_slice(&pk_merged[..6]);
+    login_ok.extend_from_slice(&[0x02, 0x01]);
+    env.rt
+        .inbound_frame(r.generation, login_ok, clk(3_010, UNIX + 30))
+        .unwrap();
+    let room_login = join_h.join().unwrap().unwrap();
+    assert!(room_login.is_admin);
+    let room_mid = room_login.id;
+
+    let cli_h = env.spawn_op(move |rt| async move {
+        rt.send_remote_cli(
+            FfiCliTarget::RemoteAdminTarget {
+                target_id: room_mid,
+                accepts_any_response: false,
+            },
+            "get name".into(),
+            Some(1_000),
+            clk(3_100, UNIX + 31),
+            None,
+        )
+        .await
+    });
+    let (_, _, cli_frame) = env.reply(
+        Some(CommandCode::SendMessage),
+        vec![msg_sent([5, 6, 7, 8], 1_000)],
+        3_105,
+        UNIX + 31,
+    );
+    let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+        .ok()
+        .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+        .unwrap_or_default();
+    let mut reply_frame = vec![
+        meshcore::ResponseCode::ContactMessageReceivedV3.as_byte(),
+        12,
+        0,
+        0,
+    ];
+    reply_frame.extend_from_slice(&pk_merged[..6]);
+    reply_frame.push(0x01);
+    reply_frame.push(meshcore::TextType::CliData.as_byte());
+    reply_frame.extend_from_slice(&(UNIX + 32).to_le_bytes());
+    reply_frame.extend_from_slice(format!("{wire_prefix}> MergedNode").as_bytes());
+    env.rt
+        .inbound_frame(r.generation, reply_frame, clk(3_110, UNIX + 31))
+        .unwrap();
+    assert_eq!(cli_h.join().unwrap().unwrap(), "> MergedNode");
+
+    env.rt
+        .dispatch_session_action(
+            FfiSessionAction::LogoutRemoteNode {
+                target_id: room_mid,
+            },
+            clk(3_200, UNIX + 32),
+        )
+        .unwrap();
+    let _ = env.wait_send(Some(CommandCode::SendLogout));
+    assert!(env.has_ev(|e| matches!(
+        e,
+        PushEvent::RoomMembershipUpdated {
+            room_membership_id,
+            is_connected: false,
+            ..
+        } if *room_membership_id == room_mid
+    )));
+    let rooms = env
+        .rt
+        .fetch_room_memberships(FfiRoomMembershipQuery::ById {
+            room_membership_id: room_mid,
+        })
+        .unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert!(!rooms[0].is_connected);
     env.rt.shutdown();
 }

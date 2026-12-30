@@ -27,7 +27,6 @@ use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::messages::{INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOING};
 use mc1_store::store::reactions::{OutgoingReactionInput, channel_reaction_target};
 use mc1_store::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
-use meshcore::ContactType;
 use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -417,10 +416,11 @@ fn validate_outgoing_datagram_blob(
     }
 }
 
-fn reject_repeater_or_sensor(type_raw_value: u8) -> Result<(), AppEngineError> {
-    if type_raw_value == ContactType::Repeater.as_byte()
-        || type_raw_value == ContactType::Sensor.as_byte()
-    {
+fn reject_repeater_or_sensor(node_type: mc1_store::ContactNodeType) -> Result<(), AppEngineError> {
+    if matches!(
+        node_type,
+        mc1_store::ContactNodeType::Repeater | mc1_store::ContactNodeType::Sensor
+    ) {
         return Err(AppEngineError::InvalidState(
             "direct message recipient cannot be repeater or sensor",
         ));
@@ -567,7 +567,7 @@ impl AppEngine {
                     if c.radio_id != radio_id.0 {
                         return Ok(());
                     }
-                    reject_repeater_or_sensor(c.type_raw_value)?;
+                    reject_repeater_or_sensor(c.node_type)?;
                 }
                 let existed = self.store.fetch_message(req.message_id)?.is_some();
                 if !existed {
@@ -591,7 +591,7 @@ impl AppEngine {
                     .store
                     .fetch_contact_without_avatar_by_id(req.contact_id)?
                     .ok_or(AppEngineError::InvalidState("contact not found"))?;
-                reject_repeater_or_sensor(contact.type_raw_value)?;
+                reject_repeater_or_sensor(contact.node_type)?;
                 let existing = self
                     .store
                     .fetch_message(req.message_id)?
@@ -1091,7 +1091,7 @@ impl AppEngine {
                 .fetch_contact_without_avatar_by_id(contact_id)?
                 .filter(|c| c.radio_id == reaction.radio_id)
                 .ok_or(AppEngineError::InvalidState("contact not found"))?;
-            reject_repeater_or_sensor(contact.type_raw_value)?;
+            reject_repeater_or_sensor(contact.node_type)?;
             PendingSendDestination::Direct(contact_id)
         } else {
             let channel_id = target

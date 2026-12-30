@@ -136,10 +136,10 @@ struct ContactDetailManagementTests {
     )
   }
 
-  private func makeSession(contact: ContactDTO) -> RemoteNodeSessionDTO {
-    RemoteNodeSessionDTO(
+  private func makeSession(contact: ContactDTO) -> AuthenticatedRemoteNode {
+    .adminTarget(RemoteAdminTargetDTO(
       radioID: contact.radioID, publicKey: contact.publicKey, name: contact.name,
       role: .repeater, permissionLevel: .admin
-    )
+    ))
   }
 }
