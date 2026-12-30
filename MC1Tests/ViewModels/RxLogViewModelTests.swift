@@ -152,7 +152,7 @@ struct RxLogViewModelTests {
   }
 
   @Test
-  func `cancelling the subscribe task while idle immediately terminates the subscription`() async throws {
+  func `cancelling the subscribe task during initial load immediately terminates the subscription`() async throws {
     let hang = HangingEntryLoad()
     try await withListeningHarness(entryLoader: { _ in await hang.load() }) { harness in
       let viewModel = harness.viewModel
@@ -167,8 +167,14 @@ struct RxLogViewModelTests {
 
       let dropped = Data([0x45])
       await harness.inject(payload: dropped)
+      try await waitUntil(timeout: .seconds(2), "dropped packet should persist while cancelled load is suspended") {
+        let persisted = await harness.service.loadExistingEntries()
+        return persisted.contains { $0.packetPayload == dropped }
+      }
       hang.complete()
-      try await Task.sleep(for: .milliseconds(100))
+      try await waitUntil(timeout: .seconds(2), "suspended load should resume and finish") { hang.finished }
+      await Task.yield()
+      #expect(!viewModel.isSubscribed)
       #expect(viewModel.entries.contains { $0.packetPayload == dropped } == false)
     }
   }
@@ -649,11 +655,14 @@ struct RxLogViewModelTests {
   @MainActor
   private final class HangingEntryLoad {
     private(set) var started = false
+    private(set) var finished = false
     private var continuation: CheckedContinuation<[RxLogEntryDTO], Never>?
 
     func load() async -> [RxLogEntryDTO] {
       started = true
-      return await withCheckedContinuation { continuation = $0 }
+      let entries = await withCheckedContinuation { continuation = $0 }
+      finished = true
+      return entries
     }
 
     func complete(with entries: [RxLogEntryDTO] = []) {

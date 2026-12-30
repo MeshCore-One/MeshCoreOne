@@ -240,18 +240,37 @@ struct RemoteAdminLifetimeTests {
     #expect(replacement.settings.helper.name == nil)
   }
 
+  private func makeCLIReply(prefix: Data, text: String, timestamp: UInt32 = 1_700_000_050) -> Data {
+    var frame = Data([ResponseCode.contactMessageReceivedV3.rawValue, 12, 0, 0])
+    frame.append(prefix.prefix(ProtocolLimits.publicKeyPrefixSize))
+    frame.append(0x01)
+    frame.append(TextType.cliData.rawValue)
+    frame.append(TestMeshLink.littleEndianBytes(timestamp))
+    frame.append(Data(text.utf8))
+    return frame
+  }
+
+  private func enqueueBehaviorReplies(
+    on transport: TestRadioTransport,
+    prefix: Data,
+    replies: [(tag: [UInt8], text: String)]
+  ) async {
+    for (index, reply) in replies.enumerated() {
+      await transport.enqueueResponsePackets(for: .sendMessage, packets: [
+        TestMeshLink.sentFrame(tag: Data(reply.tag), suggestedTimeoutMs: 5000),
+        Data([ResponseCode.messagesWaiting.rawValue])
+      ])
+      await transport.enqueueResponsePackets(for: .getMessage, packets: [
+        makeCLIReply(prefix: prefix, text: reply.text, timestamp: UInt32(1_700_000_100 + index))
+      ])
+      await transport.enqueueResponsePackets(for: .getMessage, packets: [
+        Data([ResponseCode.noMoreMessages.rawValue])
+      ])
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func `dismissed neighbor discovery keeps its countdown and does not poll`() async throws {
-    func makeCLIReply(prefix: Data, text: String) -> Data {
-      var frame = Data([ResponseCode.contactMessageReceivedV3.rawValue, 12, 0, 0])
-      frame.append(prefix.prefix(ProtocolLimits.publicKeyPrefixSize))
-      frame.append(0x01)
-      frame.append(TextType.cliData.rawValue)
-      frame.append(TestMeshLink.littleEndianBytes(UInt32(1_700_000_050)))
-      frame.append(Data(text.utf8))
-      return frame
-    }
-
     func withDiscoveryHarness(
       _ body: (ServiceContainer, TestRadioTransport, RemoteAdminTargetDTO, Data) async throws -> Void
     ) async throws {
@@ -538,6 +557,21 @@ struct RemoteAdminLifetimeTests {
         status.helper.session = .adminTarget(replacementNode)
         #expect(settings.repeaterAdminService === replacement.repeaterAdminService)
         #expect(status.repeaterAdminService === replacement.repeaterAdminService)
+
+        await enqueueBehaviorReplies(on: replacementTransport, prefix: key, replies: [
+          ([10, 10, 10, 10], "on"),
+          ([11, 11, 11, 11], "120"),
+          ([12, 12, 12, 12], "24"),
+          ([13, 13, 13, 13], "8")
+        ])
+        await settings.fetchBehaviorSettings()
+        #expect(settings.repeaterEnabled == true)
+        #expect(settings.advertIntervalMinutes == 120)
+        #expect(settings.floodAdvertIntervalHours == 24)
+        #expect(settings.floodMaxHops == 8)
+        #expect(!settings.isLoadingBehavior)
+        #expect(settings.behaviorError == false)
+        #expect(settings.helper.errorMessage == nil)
 
         var statusFrame = Data([ResponseCode.statusResponse.rawValue, 0x00])
         statusFrame.append(key.prefix(ProtocolLimits.publicKeyPrefixSize))
