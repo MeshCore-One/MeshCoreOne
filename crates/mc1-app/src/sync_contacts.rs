@@ -96,11 +96,9 @@ pub const fn incremental_since(stored: u32) -> u32 {
 
 impl AppEngine {
     pub(crate) fn start_contact_sync_stage(&mut self, cx: &mut Cx) -> AppRes {
-        if self
-            .active
-            .as_ref()
-            .and_then(|a| Some((a.radio_id?, a.sync.active_run()?)))
-            .is_none()
+        if !self
+            .session()
+            .is_some_and(|s| s.sync.active_run().is_some())
         {
             return Ok(());
         }
@@ -142,12 +140,16 @@ impl AppEngine {
     }
 
     fn begin_connect_contact_fetch(&mut self, cx: &mut Cx) -> AppRes {
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.stage = SyncRunStage::SyncingContacts;
         }
         if let Err(err) = self.enqueue_contact_fetch(false, None, cx.clock, cx.sq) {
             mc1_log!(Level::WARN, "failed to enqueue contact sync", pub error = %err);
-            if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+            if let Some(s) = self.session_mut()
+                && let Some(run) = s.sync.active_run_mut()
+            {
                 run.contacts_status = SyncPhaseStatus::Failed;
             }
             return self.complete_active_sync(cx);
@@ -156,11 +158,11 @@ impl AppEngine {
     }
 
     pub(crate) fn on_sync_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, self_pk)) = self.active.as_ref().and_then(|a| {
-            let SyncRunStage::SyncingContacts = a.sync.active_run()?.stage else {
+        let Some((radio_id, self_pk)) = self.session().and_then(|s| {
+            let SyncRunStage::SyncingContacts = s.sync.active_run()?.stage else {
                 return None;
             };
-            Some((a.radio_id?, a.public_key?))
+            Some((s.radio_id, s.public_key))
         }) else {
             return Ok(());
         };
@@ -168,36 +170,42 @@ impl AppEngine {
             Ok(CommandOutput::Contacts(r)) => r,
             Err(err) => {
                 mc1_log!(Level::WARN, "contact sync failed", pub error = %err);
-                if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+                if let Some(s) = self.session_for_mut(radio_id)
+                    && let Some(run) = s.sync.active_run_mut()
+                {
                     run.contacts_status = SyncPhaseStatus::Failed;
                 }
                 return self.complete_active_sync(cx);
             }
             Ok(_) => {
                 mc1_log!(Level::WARN, "contact sync failed");
-                if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+                if let Some(s) = self.session_for_mut(radio_id)
+                    && let Some(run) = s.sync.active_run_mut()
+                {
                     run.contacts_status = SyncPhaseStatus::Failed;
                 }
                 return self.complete_active_sync(cx);
             }
         };
         self.apply_fetched_contacts(radio_id, self_pk, None, fetch_result, cx)?;
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_for_mut(radio_id)
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.contacts_status = SyncPhaseStatus::Clean;
         }
         self.start_channel_sync_stage(cx)
     }
 
     pub(crate) fn on_advert_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, self_pk, run)) = self.active.as_mut().and_then(|a| {
-            let run = match std::mem::take(&mut a.sync.work) {
+        let Some((radio_id, self_pk, run)) = self.session_mut().and_then(|s| {
+            let run = match std::mem::take(&mut s.sync.work) {
                 ActiveSyncWork::Advert(run) => run,
                 other => {
-                    a.sync.work = other;
+                    s.sync.work = other;
                     return None;
                 }
             };
-            Some((a.radio_id?, a.public_key?, run))
+            Some((s.radio_id, s.public_key, run))
         }) else {
             return Ok(());
         };
@@ -256,9 +264,8 @@ impl AppEngine {
                 .store
                 .adopt_orphaned_direct_messages(radio_id.0, &pairs)?;
             let suppress = self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.sync.suppress_notifications);
+                .session_for(radio_id)
+                .is_some_and(|s| s.sync.suppress_notifications);
             if !adopted.is_empty() && !suppress {
                 let mut entries = Vec::with_capacity(adopted.len());
                 for contact_id in adopted.into_keys() {

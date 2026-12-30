@@ -1,4 +1,4 @@
-use crate::engine::{ActiveConnection, AppEngine};
+use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx};
 use crate::link_dispatch::CommandTag;
 use crate::radio_link::CommandOutput;
@@ -40,13 +40,16 @@ pub fn extract_trace_snr(parsed: &ParsedRxLogData) -> Option<(u32, f64, Option<f
 impl AppEngine {
     pub(crate) fn start_message_polling_stage(&mut self, cx: &mut Cx) -> AppRes {
         self.end_sync_activity_once(cx.fx);
-        let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) else {
+        let Some(s) = self.session_mut() else {
+            return Ok(());
+        };
+        let Some(run) = s.sync.active_run_mut() else {
             return Ok(());
         };
         run.stage = SyncRunStage::PollingMessages {
             anchor: cx.clock.unix,
         };
-        if self.is_active_erase_in_progress() {
+        if s.erase_in_progress {
             return self.finish_message_polling(false, cx);
         }
         if let Err(err) = self.enqueue_command_into(
@@ -66,16 +69,14 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.sync.is_polling_messages())
-        {
+        if !self.session().is_some_and(|s| s.sync.is_polling_messages()) {
             return Ok(());
         }
         match out {
             Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {
-                if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+                if let Some(s) = self.session_mut()
+                    && let Some(run) = s.sync.active_run_mut()
+                {
                     run.messages_status = SyncPhaseStatus::Clean;
                 }
                 return self.finish_message_polling(true, cx);
@@ -110,17 +111,19 @@ impl AppEngine {
     }
 
     fn fail_message_polling(&mut self, cx: &mut Cx) -> AppRes {
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.messages_status = SyncPhaseStatus::Failed;
         }
         self.finish_message_polling(true, cx)
     }
 
     fn finish_message_polling(&mut self, enable_auto_fetch: bool, cx: &mut Cx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            a.sync.suppress_notifications = false;
+        if let Some(s) = self.session_mut() {
+            s.sync.suppress_notifications = false;
             if enable_auto_fetch {
-                let eff = a.link.set_auto_fetch(true, cx.clock.monotonic);
+                let eff = s.link.set_auto_fetch(true, cx.clock.monotonic);
                 cx.sq.extend(eff);
             }
         }
@@ -128,10 +131,8 @@ impl AppEngine {
     }
 
     fn message_delivery_context(&self) -> DeliveryContext {
-        self.active
-            .as_ref()
-            .and_then(|a| a.sync.active_run())
-            .and_then(|r| match r.stage {
+        self.session()
+            .and_then(|s| match s.sync.active_run()?.stage {
                 SyncRunStage::PollingMessages { anchor } => {
                     Some(DeliveryContext::InitialSync { anchor })
                 }
@@ -145,11 +146,7 @@ impl AppEngine {
         packet: &InboundPacket,
         cx: &mut Cx,
     ) -> AppRes {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(ActiveConnection::is_retiring)
-        {
+        if self.session().is_some_and(|s| s.is_retiring()) {
             return Ok(());
         }
         match packet {
@@ -178,9 +175,8 @@ impl AppEngine {
                 self.handle_inbound_rx_log_data(parsed, cx.clock, cx.fx)?;
                 if let Some((tag, local_snr, remote_snr)) = extract_trace_snr(parsed)
                     && let Some(radio_id) = self
-                        .active
-                        .as_ref()
-                        .and_then(|a| a.active_trace_tags.contains(&tag).then_some(a.radio_id)?)
+                        .session()
+                        .and_then(|s| s.active_trace_tags.contains(&tag).then_some(s.radio_id))
                 {
                     cx.fx.push(EngineEffect::Push(
                         crate::types::PushEvent::TraceSnrObserved {
@@ -197,8 +193,8 @@ impl AppEngine {
             }
             InboundPacket::TraceData(t) => {
                 self.complete_pending_trace_data(t, cx.clock, cx.fx);
-                if let Some(a) = self.active.as_mut() {
-                    a.active_trace_tags.retain(|&tag| tag != t.tag);
+                if let Some(s) = self.session_mut() {
+                    s.active_trace_tags.retain(|&tag| tag != t.tag);
                 }
             }
             InboundPacket::DiscoverResponse(r) => self.on_discover_response_for_region_discovery(r),
@@ -211,6 +207,6 @@ impl AppEngine {
     }
 
     fn is_active_erase_in_progress(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.erase_in_progress)
+        self.session().is_some_and(|s| s.erase_in_progress)
     }
 }

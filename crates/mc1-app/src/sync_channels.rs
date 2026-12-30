@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
@@ -28,28 +28,15 @@ pub(crate) struct ChannelSyncProgress {
     had_error: bool,
 }
 
-fn progress_mut(active: &mut crate::engine::ActiveConnection) -> Option<&mut ChannelSyncProgress> {
-    match &mut active.sync.work {
-        ActiveSyncWork::Ordinary(run) => match &mut run.stage {
-            SyncRunStage::SyncingChannels(p) => Some(p),
-            _ => None,
-        },
-        ActiveSyncWork::ChannelRetry(p) => Some(p),
-        _ => None,
-    }
-}
-
 impl AppEngine {
     pub(crate) fn start_channel_sync_stage(&mut self, cx: &mut Cx) -> AppRes {
-        let Some(max_channels) = self
-            .active
-            .as_ref()
-            .and_then(|a| a.radio_id.map(|_| a.max_channels))
-        else {
+        let Some(max_channels) = self.session().map(|s| s.max_channels) else {
             return Ok(());
         };
         if max_channels == 0 {
-            if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+            if let Some(s) = self.session_mut()
+                && let Some(run) = s.sync.active_run_mut()
+            {
                 run.channels_status = SyncPhaseStatus::Skipped;
             }
             return self.start_message_polling_stage(cx);
@@ -59,27 +46,29 @@ impl AppEngine {
             queue: (0..max_channels).collect(),
             ..Default::default()
         };
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.stage = SyncRunStage::SyncingChannels(Box::new(progress));
         }
         self.dispatch_next_serial_channel(cx)
     }
 
     pub(crate) fn start_channel_sync_retry(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((max_channels, queue)) = self.active.as_ref().and_then(|a| {
-            matches!(a.lifecycle, ConnectionLifecycle::Ready)
-                .then_some(a.radio_id)
-                .flatten()?;
-            let queue: VecDeque<u8> = (0..a.max_channels)
-                .filter(|idx| !a.verified_slots.contains(idx))
+        let Some((max_channels, queue)) = self.session().and_then(|s| {
+            if !s.is_ready() {
+                return None;
+            }
+            let queue: VecDeque<u8> = (0..s.max_channels)
+                .filter(|idx| !s.verified_slots.contains(idx))
                 .collect();
-            Some((a.max_channels, queue))
+            Some((s.max_channels, queue))
         }) else {
             return Ok(());
         };
         if queue.is_empty() {
-            if let Some(a) = self.active.as_mut() {
-                a.sync.channel_sync_retry = None;
+            if let Some(s) = self.session_mut() {
+                s.sync.channel_sync_retry = None;
             }
             return Ok(());
         }
@@ -88,10 +77,10 @@ impl AppEngine {
             queue,
             ..Default::default()
         };
-        if let Some(a) = self.active.as_mut() {
-            a.sync.suppress_notifications = true;
-            a.sync.sync_activity_active = true;
-            a.sync.work = ActiveSyncWork::ChannelRetry(Box::new(progress));
+        if let Some(s) = self.session_mut() {
+            s.sync.suppress_notifications = true;
+            s.sync.sync_activity_active = true;
+            s.sync.work = ActiveSyncWork::ChannelRetry(Box::new(progress));
         }
         cx.fx.push(EngineEffect::Push(
             crate::types::PushEvent::SyncActivityStarted,
@@ -101,16 +90,17 @@ impl AppEngine {
 
     pub(crate) fn on_get_channel_single_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
         if self
-            .active
-            .as_mut()
-            .and_then(|a| progress_mut(a)?.active_slot.take())
+            .session_mut()
+            .and_then(|s| s.sync.channel_progress_mut()?.active_slot.take())
             .is_none()
         {
             return Ok(());
         }
         match out {
             Ok(CommandOutput::Packet(InboundPacket::ChannelInfo(info))) => {
-                if let Some(p) = self.active.as_mut().and_then(progress_mut) {
+                if let Some(s) = self.session_mut()
+                    && let Some(p) = s.sync.channel_progress_mut()
+                {
                     if is_channel_configured(&info) {
                         p.configured.push(info);
                     } else {
@@ -127,7 +117,9 @@ impl AppEngine {
                 | SessionError::Cancelled,
             ) => self.fail_channel_progress(cx),
             Ok(_) | Err(_) => {
-                if let Some(p) = self.active.as_mut().and_then(progress_mut) {
+                if let Some(s) = self.session_mut()
+                    && let Some(p) = s.sync.channel_progress_mut()
+                {
                     p.had_error = true;
                 }
                 self.dispatch_next_serial_channel(cx)
@@ -136,7 +128,9 @@ impl AppEngine {
     }
 
     fn fail_channel_progress(&mut self, cx: &mut Cx) -> AppRes {
-        if let Some(p) = self.active.as_mut().and_then(progress_mut) {
+        if let Some(s) = self.session_mut()
+            && let Some(p) = s.sync.channel_progress_mut()
+        {
             p.active_slot = None;
             p.had_error = true;
             p.queue.clear();
@@ -145,8 +139,8 @@ impl AppEngine {
     }
 
     fn dispatch_next_serial_channel(&mut self, cx: &mut Cx) -> AppRes {
-        let Some(index) = self.active.as_mut().and_then(|a| {
-            let p = progress_mut(a)?;
+        let Some(index) = self.session_mut().and_then(|s| {
+            let p = s.sync.channel_progress_mut()?;
             let idx = p.queue.pop_front()?;
             p.active_slot = Some(idx);
             Some(idx)
@@ -166,9 +160,9 @@ impl AppEngine {
     }
 
     fn finish_channel_progress(&mut self, cx: &mut Cx) -> AppRes {
-        let taken = self.active.as_mut().and_then(|a| {
-            let rid = a.radio_id?;
-            match &mut a.sync.work {
+        let taken = self.session_mut().and_then(|s| {
+            let rid = s.radio_id;
+            match &mut s.sync.work {
                 ActiveSyncWork::Ordinary(run) => {
                     let prog = match std::mem::replace(
                         &mut run.stage,
@@ -186,7 +180,7 @@ impl AppEngine {
                 }
                 ActiveSyncWork::ChannelRetry(_) => {
                     let ActiveSyncWork::ChannelRetry(p) =
-                        std::mem::replace(&mut a.sync.work, ActiveSyncWork::Idle)
+                        std::mem::replace(&mut s.sync.work, ActiveSyncWork::Idle)
                     else {
                         return None;
                     };
@@ -207,13 +201,13 @@ impl AppEngine {
         let clean = commit_ok && !progress.had_error;
         if is_retry {
             self.end_sync_activity_once(cx.fx);
-            if let Some(a) = self.active.as_mut() {
-                a.sync.suppress_notifications = false;
+            if let Some(s) = self.session_for_mut(radio_id) {
+                s.sync.suppress_notifications = false;
                 if clean {
-                    a.sync.channel_sync_retry = None;
-                } else if let Some(budget) = a.sync.channel_sync_retry.as_mut() {
+                    s.sync.channel_sync_retry = None;
+                } else if let Some(budget) = s.sync.channel_sync_retry.as_mut() {
                     if budget.retries_used >= RESYNC_MAX_RETRY_ATTEMPTS {
-                        a.sync.channel_sync_retry = None;
+                        s.sync.channel_sync_retry = None;
                     } else {
                         budget.next_retry_at = Some(MonotonicMillis(
                             cx.clock
@@ -230,13 +224,15 @@ impl AppEngine {
         let failed_indices: Vec<u8> = if clean {
             Vec::new()
         } else {
-            self.active.as_ref().map_or_else(Vec::new, |a| {
+            self.session_for(radio_id).map_or_else(Vec::new, |s| {
                 (0..progress.max_channels)
-                    .filter(|idx| !a.verified_slots.contains(idx))
+                    .filter(|idx| !s.verified_slots.contains(idx))
                     .collect()
             })
         };
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_for_mut(radio_id)
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.channels_status = if clean {
                 SyncPhaseStatus::Clean
             } else {
@@ -253,9 +249,9 @@ impl AppEngine {
         progress: &ChannelSyncProgress,
         fx: &mut Fx,
     ) -> AppRes {
-        let all_slots_verified = self.active.as_ref().is_some_and(|a| {
+        let all_slots_verified = self.session_for(radio_id).is_some_and(|s| {
             (0..progress.max_channels).all(|idx| {
-                a.verified_slots.contains(&idx)
+                s.verified_slots.contains(&idx)
                     || progress.configured.iter().any(|c| c.index == idx)
                     || progress.unconfigured.contains(&ChannelSlotIndex(idx))
             })
@@ -286,12 +282,12 @@ impl AppEngine {
             .store
             .apply_channel_batch_sync_plan(radio_id.0, &plan)?;
         self.refresh_rx_log_channels_and_reprocess(radio_id, &updated_slots, fx)?;
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_for_mut(radio_id) {
             for info in &progress.configured {
-                a.verified_slots.insert(info.index);
+                s.verified_slots.insert(info.index);
             }
             for slot in &progress.unconfigured {
-                a.verified_slots.insert(slot.0);
+                s.verified_slots.insert(slot.0);
             }
         }
         if !plan.occupant_changed_slots.is_empty() {

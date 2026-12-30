@@ -50,15 +50,51 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
   private let condition = NSCondition()
   private var transport: [TransportDirective] = []
   private var events: [PushEvent] = []
+  private var rxPulses: [FfiRxPacketPulse] = []
+  private var rxLogEntries: [RxLogEntryDto] = []
   private var dirtyScopes: [UInt8] = []
 
   func onEvents(batch: FfiEventBatch) {
     condition.lock()
     transport.append(contentsOf: batch.transportControl)
     events.append(contentsOf: batch.events)
+    rxPulses.append(contentsOf: batch.rxPulses)
+    rxLogEntries.append(contentsOf: batch.rxLogEntries)
     if batch.dirtyScopesBits != 0 { dirtyScopes.append(batch.dirtyScopesBits) }
     condition.broadcast()
     condition.unlock()
+  }
+
+  func waitRxPulse(timeout: TimeInterval = 5.0) -> FfiRxPacketPulse? {
+    let deadline = Date().addingTimeInterval(timeout)
+    condition.lock()
+    defer { condition.unlock() }
+    while true {
+      if !rxPulses.isEmpty { return rxPulses.removeFirst() }
+      if !condition.wait(until: deadline) { return rxPulses.isEmpty ? nil : rxPulses.removeFirst() }
+    }
+  }
+
+  func waitRxLogEntry(timeout: TimeInterval = 5.0) -> RxLogEntryDto? {
+    let deadline = Date().addingTimeInterval(timeout)
+    condition.lock()
+    defer { condition.unlock() }
+    while true {
+      if !rxLogEntries.isEmpty { return rxLogEntries.removeFirst() }
+      if !condition.wait(until: deadline) { return rxLogEntries.isEmpty ? nil : rxLogEntries.removeFirst() }
+    }
+  }
+
+  func snapshotRxLogEntriesCount() -> Int {
+    condition.lock()
+    defer { condition.unlock() }
+    return rxLogEntries.count
+  }
+
+  func snapshotDirtyScopes() -> [UInt8] {
+    condition.lock()
+    defer { condition.unlock() }
+    return dirtyScopes
   }
 
   func waitTransport(timeout: TimeInterval = 5.0, matching predicate: (TransportDirective) -> Bool) -> TransportDirective? {
@@ -95,6 +131,8 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
     condition.lock()
     transport.removeAll()
     events.removeAll()
+    rxPulses.removeAll()
+    rxLogEntries.removeAll()
     dirtyScopes.removeAll()
     condition.unlock()
   }
@@ -423,8 +461,8 @@ struct MC1FFIContractTests {
       #expect(cleanedMeshSeq == ChannelSenderDisplayName(display: "Ada", matchKey: "ada"))
       #expect(normalizeChannelSenderDisplayName(raw: "\u{FEFF}\u{202E}\u{00A0}", isMeshSeqDatagram: true) == nil)
       #expect(try runtime.countRecentlyBlockedMessages() == 0)
-      #expect(parseRegionTree(response: "* F\n on^ F\n").count == 2)
-      #expect(parseDefaultScopeReply(response: "default scope is <null>") == .cleared)
+      #expect(displayOwnerInfo(wire: "a|b") == "a\nb")
+      #expect(wireOwnerInfo(display: "a\nb") == "a|b")
       #expect(remoteNodeSettingsLimits().ownerInfoMaxLength == 119)
       #expect(validateRemoteBehaviorFields(advertIntervalMinutes: 59, floodIntervalHours: nil, floodMaxHops: nil).advertIntervalInvalid)
       #expect(validateRemoteIdentityFields(name: String(repeating: "a", count: 32), latitude: nil, longitude: nil).nameTooLong)
@@ -520,6 +558,11 @@ struct MC1FFIContractTests {
       #expect(try encodeOutboundFrame(payload: Data([0x01])).count == 4)
       expectFfiError("InvalidArgument", { if case .InvalidArgument = $0 { true } else { false } }) {
         _ = try encodeOutboundFrame(payload: Data())
+      }
+      expectFfiError("FrameTooLarge", {
+        if case let .FrameTooLarge(max, actual) = $0 { max == 176 && actual == 177 } else { false }
+      }) {
+        _ = try encodeOutboundFrame(payload: Data(repeating: 0x01, count: 177))
       }
       #expect(throws: FfiError.self) {
         try runtime.dispatchSessionAction(
@@ -2052,6 +2095,155 @@ struct MC1FFIContractTests {
       defer { staged.cancel() }
       #expect(staged.manifest().userDefaults?.presetLocation == prefs.presetLocation)
       #expect(staged.manifest().userDefaults?.translationTargetPreference == .language("es"))
+    }
+  }
+
+  @Test
+  func `Typed remote CLI ops, RX pulse streaming gate, and lock-gated secret rotation`() async throws {
+    initLogging()
+    try await withTempDirs { _, dbDir, stagingDir in
+      let observer = RecordingObserver()
+      let secrets = ScopedSecretStore()
+      let runtime = try Mc1Runtime.open(
+        dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: secrets
+      )
+      defer { runtime.shutdown() }
+
+      let (gen, radioId) = try connectHandshake(
+        runtime: runtime, observer: observer,
+        transportId: Data(repeating: 0xE1, count: 16),
+        publicKey: Data(repeating: 0xE2, count: 32),
+        nodeName: "TypedSwiftRadio"
+      )
+      observer.drainAll()
+
+      // RX pulse streaming gate: default disabled emits pulse only with 0 entries and 0 spurious RX_LOG dirty bit.
+      try runtime.inboundFrame(
+        generation: gen,
+        bytes: Data([0x88, 20, UInt8(bitPattern: Int8(-70)), 0x11, 0x00]) + Data(repeating: 0x25, count: 32),
+        clock: EngineClock(monotonic: 2000, unix: 1_700_000_050)
+      )
+      let pulse1 = try #require(observer.waitRxPulse())
+      #expect(pulse1.radioId == radioId)
+      #expect(pulse1.receivedAtMs == Int64(1_700_000_050) * 1000)
+      #expect(observer.snapshotRxLogEntriesCount() == 0)
+      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x20) == 0 })
+
+      observer.drainAll()
+      runtime.setRxLogStreamingEnabled(enabled: true)
+      try runtime.inboundFrame(
+        generation: gen,
+        bytes: Data([0x88, 24, UInt8(bitPattern: Int8(-65)), 0x11, 0x00]) + Data(repeating: 0x26, count: 32),
+        clock: EngineClock(monotonic: 2010, unix: 1_700_000_051)
+      )
+      let pulse2 = try #require(observer.waitRxPulse())
+      let entry2 = try #require(observer.waitRxLogEntry())
+      #expect(pulse2.entryId == entry2.id)
+      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x20) == 0 })
+      runtime.setRxLogStreamingEnabled(enabled: false)
+
+      // GetDeviceGpsState & RepairTelemetryBaseGrants.
+      let gpsTask = Task {
+        try await runtime.getDeviceGpsState(clock: EngineClock(monotonic: 2100, unix: 1_700_000_060))
+      }
+      let gpsSend = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } })
+      guard case let .sendFrame(generation: _, writeId: wGps, bytes: _) = gpsSend else {
+        Issue.record("expected GetCustomVars"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wGps, outcome: .acked, clock: EngineClock(monotonic: 2105, unix: 1_700_000_060))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x15]) + Data("gps:1".utf8), clock: EngineClock(monotonic: 2108, unix: 1_700_000_060))
+      let gps = try await gpsTask.value
+      #expect(gps.isSupported && gps.isEnabled)
+      #expect(try await runtime.repairTelemetryBaseGrants(clock: EngineClock(monotonic: 2110, unix: 1_700_000_061)).isEmpty)
+
+      // Add a Room contact, login as admin, and test typed CLI ops + secret rotation.
+      let roomPkBytes = Data(repeating: 0xE5, count: 32)
+      let roomPk = try PublicKey(data: roomPkBytes)
+      let addTask = Task {
+        try await runtime.applyRadioWrite(
+          write: .addContact(contact: MeshContact(
+            publicKey: roomPkBytes, contactType: .room, flags: ContactFlags(0),
+            outPath: MeshPath(hashSize: 0, bytes: Data()), advertisedName: "TypedRoom",
+            lastAdvertisementSecs: 0, latitudeE6: 0, longitudeE6: 0, lastModifiedSecs: 0
+          )),
+          clock: EngineClock(monotonic: 2200, unix: 1_700_000_070)
+        )
+      }
+      let addSend = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } })
+      guard case let .sendFrame(generation: _, writeId: wAdd, bytes: _) = addSend else {
+        Issue.record("expected AddContact"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wAdd, outcome: .acked, clock: EngineClock(monotonic: 2205, unix: 1_700_000_070))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: 2208, unix: 1_700_000_070))
+      try await addTask.value
+
+      let roomContact = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: roomPkBytes)))
+      let sentFrame = Data([0x06, 0x00, 1, 2, 3, 4]) + leBytes(UInt32(1000))
+      let joinTask = Task {
+        try await runtime.loginRemote(
+          target: .joinRoom(
+            contactId: roomContact.id,
+            password: .explicit(Data("old-adm".utf8)),
+            passwordPersistence: .storeOrDelete(remember: true),
+            useFloodOverride: false
+          ),
+          onFloodRetry: nil,
+          clock: EngineClock(monotonic: 2250, unix: 1_700_000_075),
+          cancel: nil
+        )
+      }
+      let joinSend = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } })
+      guard case let .sendFrame(generation: _, writeId: wJoin, bytes: _) = joinSend else {
+        Issue.record("expected SendLogin"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wJoin, outcome: .acked, clock: EngineClock(monotonic: 2255, unix: 1_700_000_075))
+      try runtime.inboundFrame(generation: gen, bytes: sentFrame, clock: EngineClock(monotonic: 2258, unix: 1_700_000_075))
+      try runtime.inboundFrame(
+        generation: gen,
+        bytes: Data([0x85, 0x01]) + roomPkBytes.prefix(6) + Data([0x02, 0x01]),
+        clock: EngineClock(monotonic: 2260, unix: 1_700_000_075)
+      )
+      let login = try await joinTask.value
+      #expect(login.isAdmin)
+      _ = secrets.saveSecret(scope: .remoteAdmin, publicKey: roomPk, secretUtf8: Data("old-adm".utf8))
+
+      func answerCli(_ reply: String, mono: UInt64, unix: UInt32) throws {
+        let cliSend = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } })
+        guard case let .sendFrame(generation: _, writeId: wCli, bytes: cliBytes) = cliSend else {
+          Issue.record("expected SendMessage CLI"); return
+        }
+        try runtime.writeCompleted(generation: gen, writeId: wCli, outcome: .acked, clock: EngineClock(monotonic: mono + 5, unix: unix))
+        try runtime.inboundFrame(generation: gen, bytes: sentFrame, clock: EngineClock(monotonic: mono + 8, unix: unix))
+        let sentText = String(data: cliBytes.dropFirst(13), encoding: .utf8) ?? ""
+        let prefix = sentText.count >= 3 && sentText.dropFirst(2).first == "|" ? String(sentText.prefix(3)) : ""
+        let cliReply = Data([0x10, 12, 0, 0]) + roomPkBytes.prefix(6) + Data([0x01, 0x01]) +
+          leBytes(unix + 1) + Data("\(prefix)\(reply)".utf8)
+        try runtime.inboundFrame(generation: gen, bytes: cliReply, clock: EngineClock(monotonic: mono + 10, unix: unix))
+      }
+
+      let guestTask = Task {
+        try await runtime.getRoomGuestPassword(targetId: login.id, clock: EngineClock(monotonic: 2300, unix: 1_700_000_080))
+      }
+      try answerCli("> guest-pw", mono: 2300, unix: 1_700_000_080)
+      let guestPw = try await guestTask.value
+      #expect(String(data: guestPw, encoding: .utf8) == "guest-pw")
+
+      let rotateTask = Task {
+        try await runtime.changeRemoteAdminPassword(
+          targetId: login.id,
+          newPassword: Data("new-adm".utf8),
+          clock: EngineClock(monotonic: 2350, unix: 1_700_000_085)
+        )
+      }
+      try answerCli("password now: new-adm", mono: 2350, unix: 1_700_000_085)
+      try await rotateTask.value
+      #expect(secrets.string(scope: .remoteAdmin, publicKey: roomPk) == nil)
+
+      try runtime.handleDeviceLocked(monotonicMs: 2400, unixSecs: 1_700_000_090)
+      do {
+        _ = try await runtime.getRoomGuestPassword(targetId: login.id, clock: EngineClock(monotonic: 2410, unix: 1_700_000_091))
+        Issue.record("expected DeviceLocked")
+      } catch FfiError.DeviceLocked {}
     }
   }
 }

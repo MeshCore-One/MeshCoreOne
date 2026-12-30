@@ -322,14 +322,13 @@ pub(crate) fn status_to_metrics(s: &StatusResponse) -> NodeStatusMetrics {
 
 impl AppEngine {
     pub(crate) fn take_admin(&mut self, op_id: RemoteOpId) -> Option<ActiveRemoteAdminOp> {
-        self.active
-            .as_mut()
-            .and_then(|a| a.remote_ops.active_admins.remove(&op_id))
+        self.session_mut()
+            .and_then(|s| s.remote_ops.active_admins.remove(&op_id))
     }
 
     pub(crate) fn reinsert_admin(&mut self, op: ActiveRemoteAdminOp) {
-        if let Some(a) = self.active.as_mut() {
-            a.remote_ops.active_admins.insert(op.op_id, op);
+        if let Some(s) = self.session_mut() {
+            s.remote_ops.active_admins.insert(op.op_id, op);
         }
     }
 
@@ -438,7 +437,7 @@ impl AppEngine {
         allow_flood_fallback: bool,
         cx: &mut Cx,
     ) -> AppRes {
-        let tag = self.active.as_mut().map_or(1, |a| a.remote_ops.next_tag());
+        let tag = self.session_mut().map_or(1, |s| s.remote_ops.next_tag());
         let (cmd, priority, contact_type) =
             kind.mesh_command(public_key.0, tag, resolved_contact_type);
         let cmd_tag = CommandTag::RemoteAdminQuery(op_id);

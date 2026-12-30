@@ -1,5 +1,5 @@
 use crate::contact_mutations::contact_dto_to_mesh_contact;
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::{AppEngine, SessionLifecycle};
 use crate::error::{AppRes, CmdOut, Cx, Fx, Lq, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
@@ -198,38 +198,37 @@ fn emit_import_result(op_id: RemoteOpId, result: Result<(), OpError>, fx: &mut F
 
 impl AppEngine {
     pub(crate) fn is_node_config_import_running(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| {
+        self.session().is_some_and(|s| {
             matches!(
-                a.settings.node_config.active,
+                s.settings.node_config.active,
                 Some(ActiveNodeConfigOp::Import(_))
             )
         })
     }
 
     fn require_ready_node_config_op(&self, op_id: RemoteOpId) -> Result<RadioId, OpError> {
-        let a = self.active.as_ref().ok_or(OpError::NotConnected)?;
-        if !matches!(a.lifecycle, ConnectionLifecycle::Ready) {
+        let s = self.session().ok_or(OpError::NotConnected)?;
+        if !s.is_ready() {
             return Err(OpError::NotConnected);
         }
-        let radio_id = a.radio_id.ok_or(OpError::NotConnected)?;
+        let radio_id = s.radio_id;
         if self.has_active_op(op_id) {
             return Err(OpError::Cancelled);
         }
-        if a.settings.node_config.active.is_some() {
+        if s.settings.node_config.active.is_some() {
             return Err(OpError::Busy);
         }
         Ok(radio_id)
     }
 
     fn take_active_node_config(&mut self) -> Option<ActiveNodeConfigOp> {
-        self.active
-            .as_mut()
-            .and_then(|a| a.settings.node_config.active.take())
+        self.session_mut()
+            .and_then(|s| s.settings.node_config.active.take())
     }
 
     fn store_active_import(&mut self, imp: ActiveNodeConfigImport) {
-        if let Some(a) = self.active.as_mut() {
-            a.settings.node_config.active = Some(ActiveNodeConfigOp::Import(imp));
+        if let Some(s) = self.session_mut() {
+            s.settings.node_config.active = Some(ActiveNodeConfigOp::Import(imp));
         }
     }
 
@@ -249,9 +248,9 @@ impl AppEngine {
                 imp.handle = None;
                 let res = self.step_import(imp, out, cx);
                 if res.is_err()
-                    && self.active.as_ref().is_some_and(|a| {
-                        matches!(a.lifecycle, ConnectionLifecycle::PostSwitchoverImport)
-                            && a.settings.node_config.active.is_none()
+                    && self.session().is_some_and(|s| {
+                        matches!(s.lifecycle, SessionLifecycle::PostSwitchoverImport)
+                            && s.settings.node_config.active.is_none()
                     })
                 {
                     let _ = self.teardown_active_connection(true, false, cx.fx);
@@ -278,9 +277,8 @@ impl AppEngine {
             return emit_exported(fx, op_id, Err(err));
         }
         let Some((info, max_channels)) = self
-            .active
-            .as_ref()
-            .and_then(|a| Some((a.link.self_info()?.clone(), a.max_channels)))
+            .session()
+            .and_then(|s| Some((s.self_info()?.clone(), s.max_channels)))
         else {
             return emit_exported(fx, op_id, Err(OpError::NotConnected));
         };
@@ -321,8 +319,8 @@ impl AppEngine {
                 return emit_exported(cx.fx, op_id, Err(OpError::NotConnected));
             };
             exp.handle = handle;
-            if let Some(a) = self.active.as_mut() {
-                a.settings.node_config.active = Some(ActiveNodeConfigOp::Export(exp));
+            if let Some(s) = self.session_mut() {
+                s.settings.node_config.active = Some(ActiveNodeConfigOp::Export(exp));
             }
             return Ok(());
         }
@@ -364,7 +362,7 @@ impl AppEngine {
                     channels_overwrite_existing: false,
                 }),
                 Some(channels) => {
-                    let max_ch = self.active.as_ref().map_or(0, |a| a.max_channels);
+                    let max_ch = self.session().map_or(0, |s| s.max_channels);
                     let existing = self.sqlite_channel_slots(radio_id, max_ch)?;
                     plan_channel_writes(channels, max_ch, &existing).map(|(_, overwrite)| {
                         ConfigImportPreview {
@@ -396,13 +394,10 @@ impl AppEngine {
             }
         };
         let (max_ch, max_contacts, self_info, live_pk) =
-            self.active.as_ref().map_or((0, 0, None, None), |a| {
-                let si = a.link.self_info().cloned();
-                let pk = si
-                    .as_ref()
-                    .map(|s| s.public_key)
-                    .or_else(|| a.public_key.map(|p| p.0));
-                (a.max_channels, usize::from(a.max_contacts), si, pk)
+            self.session().map_or((0, 0, None, None), |s| {
+                let si = s.self_info().cloned();
+                let pk = Some(si.as_ref().map_or(s.public_key.0, |i| i.public_key));
+                (s.max_channels, usize::from(s.max_contacts), si, pk)
             });
         let existing_channels = if sections.channels {
             self.sqlite_channel_slots(radio_id, max_ch)?
@@ -594,7 +589,7 @@ impl AppEngine {
             };
             match action {
                 ImportAction::IdentitySwitchover(key) => {
-                    if self.active.is_none() {
+                    if self.session().is_none() {
                         return self.finish_node_config_import(imp, Err(OpError::NotConnected), cx);
                     }
                     self.store_active_import(imp);
@@ -652,7 +647,7 @@ impl AppEngine {
         if result.is_err() {
             emit_import_result(op_id, result.clone(), cx.fx);
         }
-        if needs_sync && self.active.is_some() {
+        if needs_sync && self.session().is_some() {
             self.start_established_session(radio_id, cx)?;
         }
         if result.is_ok() {
@@ -663,9 +658,8 @@ impl AppEngine {
 
     pub(crate) fn purge_node_config_secrets_on_lock(&mut self, cx: &mut Cx) {
         let op = self
-            .active
-            .as_mut()
-            .and_then(|a| a.settings.node_config.active.take_if(|op| op.is_secret()));
+            .session_mut()
+            .and_then(|s| s.settings.node_config.active.take_if(|op| op.is_secret()));
         if let Some(op) = op {
             self.finish_aborted_node_config(
                 op,
@@ -692,8 +686,8 @@ impl AppEngine {
             return Ok(());
         };
         let post_rid = self.finish_aborted_node_config(op, err, Some((cx.clock, cx.sq)), cx.fx);
-        let recover_rid = self.active.as_ref().and_then(|a| match &a.lifecycle {
-            ConnectionLifecycle::PostSwitchoverImport => post_rid,
+        let recover_rid = self.session().and_then(|s| match &s.lifecycle {
+            SessionLifecycle::PostSwitchoverImport => post_rid,
             _ => None,
         });
         if resume_post_switchover

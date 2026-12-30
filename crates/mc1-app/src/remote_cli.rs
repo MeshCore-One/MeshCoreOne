@@ -1,30 +1,40 @@
 use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx, OpError, push_ok};
 use crate::link_dispatch::{CommandTag, RemoteCliStep};
-use crate::link_types::{MeshRequestPriority, SessionError};
+use crate::link_types::MeshRequestPriority;
 use crate::radio_cli::is_secret_cli_command;
-use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
+use crate::radio_link::{CommandHandle, CommandOutput, OutboundRoomPeer, RouteRepairPolicy};
 use crate::remote_ops::LookupFailure;
 use crate::remote_parsers::{
-    classify_no_reply_command, is_admin_password_change_command, is_password_change_successful,
-    is_remote_region_load_command, rewrite_remote_cli_command, strip_leading_cli_spaces,
-    validate_sensor_command,
+    ClockSyncOutcome, FIRMWARE_REGION_NULL_TOKEN, MAX_REGION_NAME_BYTES, MAX_SENSOR_SETTINGS_PAGES,
+    ParsedDefaultScope, REGION_FETCH_CLI_TIMEOUT_MS, RegionMutationOutcome, RegionRemoveOutcome,
+    SensorSetting, UNSCOPED_REGION_NAME, classify_clock_sync_response, classify_no_reply_command,
+    classify_remote_advert_response, format_sensor_set_command, is_admin_password_change_command,
+    is_default_scope_set_reply, is_password_change_successful, is_remote_region_load_command,
+    parse_default_scope_reply, parse_region_tree, parse_remote_clock_reading,
+    parse_room_allow_read_only_reply, parse_room_guest_password_reply, parse_sensor_get_value,
+    parse_sensor_settings_page, rewrite_remote_cli_command, strip_cli_error_prefix,
+    strip_leading_cli_spaces, validate_region_token, validate_remote_password_length,
+    validate_sensor_command, validate_sensor_setting_reply,
 };
 use crate::remote_timeout::{
     DEFAULT_CLI_TIMEOUT_MS, FIRE_AND_FORGET_CLI_MS, RECIPROCAL_PATH_SETTLE_DELAY_MS, cli_timeout_ms,
 };
 use crate::secret_store::{RemoteOpId, SecretScope};
-use crate::types::{EngineClock, EngineEffect, SecretString};
+use crate::types::{EngineClock, EngineEffect, RemoteCliOperation, RemoteCliOutput, SecretString};
 use mc1_codecs::{MonotonicMillis, PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
-use mc1_store::store::rooms::{REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_ADMIN};
+use mc1_store::store::rooms::{
+    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+    ROOM_PERMISSION_ADMIN, ROOM_PERMISSION_GUEST,
+};
 use mc1_store::{log_redaction, mc1_log};
 use meshcore::protocol_limits::MAX_DIRECT_MESSAGE_LENGTH;
 use meshcore::{
-    CliResponse, Command, InboundPacket, TextType, is_plausible_response, is_read_only_query,
-    split_echoed_prefix,
+    CliResponse, Command, ContactType, InboundPacket, TextType, is_plausible_response,
+    is_read_only_query, split_echoed_prefix,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use tracing::Level;
 
 pub(crate) fn emit_cli_done(
@@ -43,6 +53,29 @@ pub(crate) fn emit_cli_done(
     )
 }
 
+pub(crate) fn emit_typed_cli_done(
+    fx: &mut Fx,
+    op_id: RemoteOpId,
+    public_key: PublicKey,
+    result: Result<RemoteCliOutput, OpError>,
+) -> AppRes {
+    push_ok(
+        fx,
+        EngineEffect::Op(crate::types::OpCompletion::TypedRemoteCliCompleted {
+            op_id,
+            public_key,
+            result,
+        }),
+    )
+}
+
+pub(crate) fn emit_cli_error(fx: &mut Fx, op: &QueuedCliOp, err: OpError) -> AppRes {
+    match op.completion {
+        CliCompletionMode::Raw => emit_cli_done(fx, op.op_id, op.public_key, Err(err)),
+        CliCompletionMode::Typed(_) => emit_typed_cli_done(fx, op.op_id, op.public_key, Err(err)),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct CliRequestId(pub(crate) u64);
 
@@ -54,7 +87,7 @@ pub(crate) struct PeerCliQueue {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CliTargetKind {
-    RemoteAdmin,
+    RemoteAdmin { role: u8 },
     RoomMembership,
     ChatContact,
 }
@@ -64,19 +97,790 @@ impl CliTargetKind {
         matches!(self, Self::ChatContact)
     }
 
+    const fn is_room_server(self) -> bool {
+        matches!(
+            self,
+            Self::RoomMembership
+                | Self::RemoteAdmin {
+                    role: REMOTE_NODE_ROLE_ROOM_SERVER
+                }
+        )
+    }
+
+    const fn contact_type(self) -> Option<ContactType> {
+        match self {
+            Self::RoomMembership
+            | Self::RemoteAdmin {
+                role: REMOTE_NODE_ROLE_ROOM_SERVER,
+            } => Some(ContactType::Room),
+            Self::RemoteAdmin {
+                role: REMOTE_NODE_ROLE_REPEATER,
+            } => Some(ContactType::Repeater),
+            Self::RemoteAdmin {
+                role: REMOTE_NODE_ROLE_SENSOR,
+            } => Some(ContactType::Sensor),
+            Self::RemoteAdmin { .. } => None,
+            Self::ChatContact => Some(ContactType::Chat),
+        }
+    }
+
     const fn secret_scope(self) -> Option<SecretScope> {
         match self {
-            Self::RemoteAdmin => Some(SecretScope::RemoteAdmin),
+            Self::RemoteAdmin { .. } => Some(SecretScope::RemoteAdmin),
             Self::RoomMembership => Some(SecretScope::RoomMember),
             Self::ChatContact => None,
         }
     }
 }
 
+pub(crate) enum SensorSetStage {
+    Writing,
+    VerifyingReadback,
+}
+
+pub(crate) enum RegionRemoveStage {
+    Removing,
+    ClearingDefaultScope,
+    Saving,
+}
+
+pub(crate) enum TypedCliWorkflow {
+    FetchSensorSettings {
+        offset: u32,
+        expected_total: Option<u32>,
+        settings: Vec<SensorSetting>,
+        seen_keys: BTreeSet<String>,
+        visited_offsets: BTreeSet<u32>,
+        pages_fetched: u32,
+    },
+    SetSensorSetting {
+        key: String,
+        value: String,
+        verify_readback: bool,
+        stage: SensorSetStage,
+    },
+    FetchRegions,
+    FetchRegionDefaultScope,
+    SetRegionFlood {
+        save_to_flash: bool,
+        saving: bool,
+    },
+    SetRegionDefaultScope,
+    PutRegion {
+        save_to_flash: bool,
+        saving: bool,
+    },
+    RemoveRegion {
+        clear_default_scope: bool,
+        save_to_flash: bool,
+        stage: RegionRemoveStage,
+    },
+    SaveRegions,
+    GetRoomGuestPassword,
+    SetRoomGuestPassword,
+    GetRoomAllowReadOnly,
+    SetRoomAllowReadOnly,
+    ChangeAdminPassword,
+    FetchRemoteClock,
+    SyncRemoteClock,
+    ForceRemoteAdvert,
+    NoReplyAction,
+}
+
+pub(crate) enum CliCompletionMode {
+    Raw,
+    Typed(Box<TypedCliWorkflow>),
+}
+
+struct NextCliStep {
+    command: SecretString,
+    timeout_ms: u64,
+    accepts_any_response: bool,
+    is_no_reply: bool,
+}
+
+enum TypedStepTransition {
+    Continue {
+        next: NextCliStep,
+        workflow: TypedCliWorkflow,
+    },
+    Finish {
+        result: Result<RemoteCliOutput, OpError>,
+        delete_remote_admin_secret: bool,
+        disconnect_session: bool,
+    },
+}
+
+fn finish_typed(result: Result<RemoteCliOutput, OpError>) -> TypedStepTransition {
+    TypedStepTransition::Finish {
+        result,
+        delete_remote_admin_secret: false,
+        disconnect_session: false,
+    }
+}
+
+fn parse_ok_or_rejected(reply: &str) -> Result<(), OpError> {
+    match CliResponse::parse(reply, None) {
+        CliResponse::Ok => Ok(()),
+        CliResponse::Error(msg) | CliResponse::UnknownCommand(msg) => Err(
+            OpError::RadioCliRejected(strip_cli_error_prefix(&msg).to_owned()),
+        ),
+        _ => Err(OpError::InvalidResponse),
+    }
+}
+
+fn map_sensor_write_error(err: OpError, verifying: bool) -> OpError {
+    if matches!(err, OpError::Cancelled | OpError::DeviceLocked) {
+        return err;
+    }
+    if verifying {
+        return OpError::SensorOutcomeUnknown;
+    }
+    match err {
+        OpError::NotConnected
+        | OpError::PermissionDenied
+        | OpError::SessionNotFound
+        | OpError::Busy
+        | OpError::InvalidSensorSetting
+        | OpError::SensorSettingRejected => err,
+        _ => OpError::SensorOutcomeUnknown,
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    !n.is_empty() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn step_sensor_settings_page(
+    reply: &str,
+    offset: u32,
+    mut expected_total: Option<u32>,
+    mut settings: Vec<SensorSetting>,
+    mut seen_keys: BTreeSet<String>,
+    mut visited_offsets: BTreeSet<u32>,
+    pages_fetched: u32,
+) -> TypedStepTransition {
+    let page = match parse_sensor_settings_page(reply, offset) {
+        Ok(page) => page,
+        Err(err) => return finish_typed(Err(err)),
+    };
+    if expected_total.is_some_and(|total| total != page.total) {
+        return finish_typed(Err(OpError::InvalidResponse));
+    }
+    expected_total = Some(page.total);
+    let next_pages = pages_fetched.saturating_add(1);
+    for setting in page.settings {
+        if !seen_keys.insert(setting.key.clone()) {
+            return finish_typed(Err(OpError::InvalidResponse));
+        }
+        settings.push(setting);
+    }
+    match page.next {
+        None => finish_typed(Ok(RemoteCliOutput::SensorSettings(settings))),
+        Some(next_offset) => {
+            if next_offset <= offset
+                || next_pages >= MAX_SENSOR_SETTINGS_PAGES
+                || !visited_offsets.insert(next_offset)
+            {
+                return finish_typed(Err(OpError::InvalidResponse));
+            }
+            TypedStepTransition::Continue {
+                next: NextCliStep {
+                    command: SecretString::from(format!("sensor list {next_offset}")),
+                    timeout_ms: DEFAULT_CLI_TIMEOUT_MS,
+                    accepts_any_response: true,
+                    is_no_reply: false,
+                },
+                workflow: TypedCliWorkflow::FetchSensorSettings {
+                    offset: next_offset,
+                    expected_total,
+                    settings,
+                    seen_keys,
+                    visited_offsets,
+                    pages_fetched: next_pages,
+                },
+            }
+        }
+    }
+}
+
+fn step_region_mutation(
+    reply: &str,
+    save_to_flash: bool,
+    saving: bool,
+    make_saving: impl FnOnce() -> TypedCliWorkflow,
+) -> TypedStepTransition {
+    if let Err(err) = parse_ok_or_rejected(reply) {
+        return finish_typed(Err(err));
+    }
+    if saving {
+        return finish_typed(Ok(RemoteCliOutput::RegionMutated(RegionMutationOutcome {
+            saved_to_flash: true,
+        })));
+    }
+    if save_to_flash {
+        TypedStepTransition::Continue {
+            next: NextCliStep {
+                command: SecretString::from("region save"),
+                timeout_ms: DEFAULT_CLI_TIMEOUT_MS,
+                accepts_any_response: false,
+                is_no_reply: false,
+            },
+            workflow: make_saving(),
+        }
+    } else {
+        finish_typed(Ok(RemoteCliOutput::RegionMutated(RegionMutationOutcome {
+            saved_to_flash: false,
+        })))
+    }
+}
+
+fn step_region_remove(
+    reply: &str,
+    clear_default_scope: bool,
+    save_to_flash: bool,
+    stage: RegionRemoveStage,
+) -> TypedStepTransition {
+    match stage {
+        RegionRemoveStage::Removing => match CliResponse::parse(reply, None) {
+            CliResponse::Ok => {
+                if clear_default_scope {
+                    TypedStepTransition::Continue {
+                        next: NextCliStep {
+                            command: SecretString::from(format!(
+                                "region default {FIRMWARE_REGION_NULL_TOKEN}"
+                            )),
+                            timeout_ms: DEFAULT_CLI_TIMEOUT_MS,
+                            accepts_any_response: true,
+                            is_no_reply: false,
+                        },
+                        workflow: TypedCliWorkflow::RemoveRegion {
+                            clear_default_scope,
+                            save_to_flash,
+                            stage: RegionRemoveStage::ClearingDefaultScope,
+                        },
+                    }
+                } else if save_to_flash {
+                    TypedStepTransition::Continue {
+                        next: NextCliStep {
+                            command: SecretString::from("region save"),
+                            timeout_ms: DEFAULT_CLI_TIMEOUT_MS,
+                            accepts_any_response: false,
+                            is_no_reply: false,
+                        },
+                        workflow: TypedCliWorkflow::RemoveRegion {
+                            clear_default_scope,
+                            save_to_flash,
+                            stage: RegionRemoveStage::Saving,
+                        },
+                    }
+                } else {
+                    finish_typed(Ok(RemoteCliOutput::RegionRemoved(
+                        RegionRemoveOutcome::Removed {
+                            saved_to_flash: false,
+                        },
+                    )))
+                }
+            }
+            _ if contains_ascii_ci(reply, "not empty") => finish_typed(Ok(
+                RemoteCliOutput::RegionRemoved(RegionRemoveOutcome::NotEmpty),
+            )),
+            _ if contains_ascii_ci(reply, "not found")
+                || contains_ascii_ci(reply, "unknown region") =>
+            {
+                finish_typed(Ok(RemoteCliOutput::RegionRemoved(
+                    RegionRemoveOutcome::UnknownRegion,
+                )))
+            }
+            _ => finish_typed(Ok(RemoteCliOutput::RegionRemoved(
+                RegionRemoveOutcome::Failed,
+            ))),
+        },
+        RegionRemoveStage::ClearingDefaultScope => {
+            if is_default_scope_set_reply(reply)
+                && parse_default_scope_reply(reply) == Some(ParsedDefaultScope::Cleared)
+            {
+                finish_typed(Ok(RemoteCliOutput::RegionRemoved(
+                    RegionRemoveOutcome::Removed {
+                        saved_to_flash: true,
+                    },
+                )))
+            } else {
+                finish_typed(parse_ok_or_rejected(reply).and(Err(OpError::InvalidResponse)))
+            }
+        }
+        RegionRemoveStage::Saving => finish_typed(parse_ok_or_rejected(reply).map(|()| {
+            RemoteCliOutput::RegionRemoved(RegionRemoveOutcome::Removed {
+                saved_to_flash: true,
+            })
+        })),
+    }
+}
+
+fn step_sensor_setting_write(
+    reply: &str,
+    key: String,
+    value: String,
+    verify_readback: bool,
+    stage: SensorSetStage,
+) -> TypedStepTransition {
+    match stage {
+        SensorSetStage::Writing => match validate_sensor_setting_reply(reply) {
+            Ok(()) if verify_readback => TypedStepTransition::Continue {
+                next: NextCliStep {
+                    command: SecretString::from(format!("sensor get {key}")),
+                    timeout_ms: DEFAULT_CLI_TIMEOUT_MS,
+                    accepts_any_response: true,
+                    is_no_reply: false,
+                },
+                workflow: TypedCliWorkflow::SetSensorSetting {
+                    key,
+                    value,
+                    verify_readback,
+                    stage: SensorSetStage::VerifyingReadback,
+                },
+            },
+            Ok(()) => finish_typed(Ok(RemoteCliOutput::SensorSetting(SensorSetting {
+                key,
+                value,
+            }))),
+            Err(OpError::SensorSettingRejected) => {
+                finish_typed(Err(OpError::SensorSettingRejected))
+            }
+            Err(_) => finish_typed(Err(OpError::SensorOutcomeUnknown)),
+        },
+        SensorSetStage::VerifyingReadback => match parse_sensor_get_value(reply) {
+            Ok(Some(actual)) if actual == value => {
+                finish_typed(Ok(RemoteCliOutput::SensorSetting(SensorSetting {
+                    key,
+                    value,
+                })))
+            }
+            _ => finish_typed(Err(OpError::SensorOutcomeUnknown)),
+        },
+    }
+}
+
+fn advance_typed_workflow(
+    workflow: TypedCliWorkflow,
+    reply: Result<String, OpError>,
+) -> TypedStepTransition {
+    let reply = match reply {
+        Ok(r) => r,
+        Err(err) => {
+            let mapped = match &workflow {
+                TypedCliWorkflow::SetSensorSetting { stage, .. } => {
+                    map_sensor_write_error(err, matches!(stage, SensorSetStage::VerifyingReadback))
+                }
+                _ => err,
+            };
+            return finish_typed(Err(mapped));
+        }
+    };
+    match workflow {
+        TypedCliWorkflow::FetchSensorSettings {
+            offset,
+            expected_total,
+            settings,
+            seen_keys,
+            visited_offsets,
+            pages_fetched,
+        } => step_sensor_settings_page(
+            &reply,
+            offset,
+            expected_total,
+            settings,
+            seen_keys,
+            visited_offsets,
+            pages_fetched,
+        ),
+        TypedCliWorkflow::SetSensorSetting {
+            key,
+            value,
+            verify_readback,
+            stage,
+        } => step_sensor_setting_write(&reply, key, value, verify_readback, stage),
+        TypedCliWorkflow::FetchRegions => {
+            let entries = parse_region_tree(&reply);
+            if entries.is_empty() {
+                finish_typed(Err(OpError::InvalidResponse))
+            } else {
+                finish_typed(Ok(RemoteCliOutput::Regions(entries)))
+            }
+        }
+        TypedCliWorkflow::FetchRegionDefaultScope => match parse_default_scope_reply(&reply) {
+            Some(scope) => finish_typed(Ok(RemoteCliOutput::DefaultScope(scope))),
+            None => finish_typed(Err(OpError::InvalidResponse)),
+        },
+        TypedCliWorkflow::SetRegionFlood {
+            save_to_flash,
+            saving,
+        } => step_region_mutation(&reply, save_to_flash, saving, || {
+            TypedCliWorkflow::SetRegionFlood {
+                save_to_flash,
+                saving: true,
+            }
+        }),
+        TypedCliWorkflow::SetRegionDefaultScope => {
+            if is_default_scope_set_reply(&reply)
+                && let Some(scope) = parse_default_scope_reply(&reply)
+            {
+                finish_typed(Ok(RemoteCliOutput::DefaultScope(scope)))
+            } else {
+                finish_typed(parse_ok_or_rejected(&reply).and(Err(OpError::InvalidResponse)))
+            }
+        }
+        TypedCliWorkflow::PutRegion {
+            save_to_flash,
+            saving,
+        } => step_region_mutation(&reply, save_to_flash, saving, || {
+            TypedCliWorkflow::PutRegion {
+                save_to_flash,
+                saving: true,
+            }
+        }),
+        TypedCliWorkflow::RemoveRegion {
+            clear_default_scope,
+            save_to_flash,
+            stage,
+        } => step_region_remove(&reply, clear_default_scope, save_to_flash, stage),
+        TypedCliWorkflow::SaveRegions => finish_typed(parse_ok_or_rejected(&reply).map(|()| {
+            RemoteCliOutput::RegionMutated(RegionMutationOutcome {
+                saved_to_flash: true,
+            })
+        })),
+        TypedCliWorkflow::GetRoomGuestPassword => finish_typed(Ok(RemoteCliOutput::GuestPassword(
+            parse_room_guest_password_reply(&reply),
+        ))),
+        TypedCliWorkflow::SetRoomGuestPassword | TypedCliWorkflow::SetRoomAllowReadOnly => {
+            finish_typed(parse_ok_or_rejected(&reply).map(|()| RemoteCliOutput::Unit))
+        }
+        TypedCliWorkflow::GetRoomAllowReadOnly => finish_typed(
+            parse_room_allow_read_only_reply(&reply).map(RemoteCliOutput::AllowReadOnly),
+        ),
+        TypedCliWorkflow::ChangeAdminPassword => {
+            if is_password_change_successful(&reply) {
+                TypedStepTransition::Finish {
+                    result: Ok(RemoteCliOutput::Unit),
+                    delete_remote_admin_secret: true,
+                    disconnect_session: false,
+                }
+            } else {
+                finish_typed(parse_ok_or_rejected(&reply).and(Err(OpError::InvalidResponse)))
+            }
+        }
+        TypedCliWorkflow::FetchRemoteClock => match parse_remote_clock_reading(&reply) {
+            Some(reading) => finish_typed(Ok(RemoteCliOutput::Clock(reading))),
+            None => finish_typed(Err(OpError::InvalidResponse)),
+        },
+        TypedCliWorkflow::SyncRemoteClock => {
+            let outcome: ClockSyncOutcome = classify_clock_sync_response(&reply);
+            finish_typed(Ok(RemoteCliOutput::ClockSync(outcome)))
+        }
+        TypedCliWorkflow::ForceRemoteAdvert => finish_typed(Ok(RemoteCliOutput::Advert(
+            classify_remote_advert_response(&reply),
+        ))),
+        TypedCliWorkflow::NoReplyAction => {
+            if reply.is_empty() {
+                TypedStepTransition::Finish {
+                    result: Ok(RemoteCliOutput::Unit),
+                    delete_remote_admin_secret: false,
+                    disconnect_session: true,
+                }
+            } else {
+                match CliResponse::parse(&reply, None) {
+                    CliResponse::Error(msg) | CliResponse::UnknownCommand(msg) => {
+                        finish_typed(Err(OpError::RadioCliRejected(
+                            strip_cli_error_prefix(&msg).to_owned(),
+                        )))
+                    }
+                    _ => TypedStepTransition::Finish {
+                        result: Ok(RemoteCliOutput::Unit),
+                        delete_remote_admin_secret: false,
+                        disconnect_session: true,
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn plan_typed_cli_operation(
+    operation: RemoteCliOperation,
+    unix_secs: i64,
+) -> Result<(NextCliStep, TypedCliWorkflow, bool), OpError> {
+    let is_secret = operation.is_secret();
+    let step = |cmd: SecretString, timeout_ms, accepts_any_response, is_no_reply| NextCliStep {
+        command: cmd,
+        timeout_ms,
+        accepts_any_response,
+        is_no_reply,
+    };
+    let (next, workflow) = match operation {
+        RemoteCliOperation::FetchSensorSettings => (
+            step(
+                SecretString::from("sensor list"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                true,
+                false,
+            ),
+            TypedCliWorkflow::FetchSensorSettings {
+                offset: 0,
+                expected_total: None,
+                settings: Vec::new(),
+                seen_keys: BTreeSet::new(),
+                visited_offsets: BTreeSet::from([0]),
+                pages_fetched: 0,
+            },
+        ),
+        RemoteCliOperation::SetSensorSetting {
+            key,
+            value,
+            verify_readback,
+        } => {
+            let cmd = format_sensor_set_command(&key, &value)?;
+            (
+                step(SecretString::from(cmd), DEFAULT_CLI_TIMEOUT_MS, true, false),
+                TypedCliWorkflow::SetSensorSetting {
+                    key,
+                    value,
+                    verify_readback,
+                    stage: SensorSetStage::Writing,
+                },
+            )
+        }
+        RemoteCliOperation::FetchRegions => (
+            step(
+                SecretString::from("region"),
+                REGION_FETCH_CLI_TIMEOUT_MS,
+                true,
+                false,
+            ),
+            TypedCliWorkflow::FetchRegions,
+        ),
+        RemoteCliOperation::FetchRegionDefaultScope => (
+            step(
+                SecretString::from("region default"),
+                REGION_FETCH_CLI_TIMEOUT_MS,
+                true,
+                false,
+            ),
+            TypedCliWorkflow::FetchRegionDefaultScope,
+        ),
+        RemoteCliOperation::SetRegionFlood {
+            name,
+            allow_flood,
+            save_to_flash,
+        } => {
+            let valid = validate_region_token(&name, None)?;
+            let verb = if allow_flood { "allowf" } else { "denyf" };
+            (
+                step(
+                    SecretString::from(format!("region {verb} {valid}")),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    false,
+                    false,
+                ),
+                TypedCliWorkflow::SetRegionFlood {
+                    save_to_flash,
+                    saving: false,
+                },
+            )
+        }
+        RemoteCliOperation::SetRegionDefaultScope { name } => {
+            let arg = match name.as_deref() {
+                None => FIRMWARE_REGION_NULL_TOKEN,
+                Some(raw) => {
+                    if raw == UNSCOPED_REGION_NAME {
+                        return Err(OpError::InvalidInput);
+                    }
+                    validate_region_token(raw, Some(MAX_REGION_NAME_BYTES))?
+                }
+            };
+            (
+                step(
+                    SecretString::from(format!("region default {arg}")),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    true,
+                    false,
+                ),
+                TypedCliWorkflow::SetRegionDefaultScope,
+            )
+        }
+        RemoteCliOperation::PutRegion {
+            name,
+            parent_name,
+            save_to_flash,
+        } => {
+            let valid = validate_region_token(&name, Some(MAX_REGION_NAME_BYTES))?;
+            let cmd = match parent_name.as_deref() {
+                Some(parent) if parent != UNSCOPED_REGION_NAME => {
+                    let valid_parent = validate_region_token(parent, Some(MAX_REGION_NAME_BYTES))?;
+                    format!("region put {valid} {valid_parent}")
+                }
+                _ => format!("region put {valid}"),
+            };
+            (
+                step(
+                    SecretString::from(cmd),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    false,
+                    false,
+                ),
+                TypedCliWorkflow::PutRegion {
+                    save_to_flash,
+                    saving: false,
+                },
+            )
+        }
+        RemoteCliOperation::RemoveRegion {
+            name,
+            clear_default_scope,
+            save_to_flash,
+        } => {
+            let valid = validate_region_token(&name, None)?;
+            (
+                step(
+                    SecretString::from(format!("region remove {valid}")),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    false,
+                    false,
+                ),
+                TypedCliWorkflow::RemoveRegion {
+                    clear_default_scope,
+                    save_to_flash,
+                    stage: RegionRemoveStage::Removing,
+                },
+            )
+        }
+        RemoteCliOperation::SaveRegions => (
+            step(
+                SecretString::from("region save"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                false,
+                false,
+            ),
+            TypedCliWorkflow::SaveRegions,
+        ),
+        RemoteCliOperation::GetRoomGuestPassword => (
+            step(
+                SecretString::from("get guest.password"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                true,
+                false,
+            ),
+            TypedCliWorkflow::GetRoomGuestPassword,
+        ),
+        RemoteCliOperation::SetRoomGuestPassword { password } => {
+            validate_remote_password_length(password.as_str())?;
+            if password.as_str().chars().any(char::is_control) {
+                return Err(OpError::InvalidInput);
+            }
+            (
+                step(
+                    SecretString::from(format!("set guest.password {}", password.as_str())),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    false,
+                    false,
+                ),
+                TypedCliWorkflow::SetRoomGuestPassword,
+            )
+        }
+        RemoteCliOperation::GetRoomAllowReadOnly => (
+            step(
+                SecretString::from("get allow.read.only"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                true,
+                false,
+            ),
+            TypedCliWorkflow::GetRoomAllowReadOnly,
+        ),
+        RemoteCliOperation::SetRoomAllowReadOnly { allow } => (
+            step(
+                SecretString::from(if allow {
+                    "set allow.read.only on"
+                } else {
+                    "set allow.read.only off"
+                }),
+                DEFAULT_CLI_TIMEOUT_MS,
+                false,
+                false,
+            ),
+            TypedCliWorkflow::SetRoomAllowReadOnly,
+        ),
+        RemoteCliOperation::ChangeAdminPassword { new_password } => {
+            if new_password.as_str().trim().is_empty()
+                || new_password.as_str().chars().any(char::is_control)
+            {
+                return Err(OpError::InvalidInput);
+            }
+            validate_remote_password_length(new_password.as_str())?;
+            (
+                step(
+                    SecretString::from(format!("password {}", new_password.as_str())),
+                    DEFAULT_CLI_TIMEOUT_MS,
+                    true,
+                    false,
+                ),
+                TypedCliWorkflow::ChangeAdminPassword,
+            )
+        }
+        RemoteCliOperation::FetchRemoteClock => (
+            step(
+                SecretString::from("clock"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                false,
+                false,
+            ),
+            TypedCliWorkflow::FetchRemoteClock,
+        ),
+        RemoteCliOperation::SyncRemoteClock => (
+            step(
+                SecretString::from(rewrite_remote_cli_command("clock sync", unix_secs)),
+                DEFAULT_CLI_TIMEOUT_MS,
+                false,
+                false,
+            ),
+            TypedCliWorkflow::SyncRemoteClock,
+        ),
+        RemoteCliOperation::ForceRemoteAdvert => (
+            step(
+                SecretString::from("advert"),
+                DEFAULT_CLI_TIMEOUT_MS,
+                false,
+                false,
+            ),
+            TypedCliWorkflow::ForceRemoteAdvert,
+        ),
+        RemoteCliOperation::RebootRemoteNode => (
+            step(
+                SecretString::from("reboot"),
+                FIRE_AND_FORGET_CLI_MS,
+                true,
+                true,
+            ),
+            TypedCliWorkflow::NoReplyAction,
+        ),
+        RemoteCliOperation::PowerOffRemoteNode => (
+            step(
+                SecretString::from("poweroff"),
+                FIRE_AND_FORGET_CLI_MS,
+                true,
+                true,
+            ),
+            TypedCliWorkflow::NoReplyAction,
+        ),
+    };
+    Ok((next, workflow, is_secret))
+}
+
 pub(crate) struct QueuedCliOp {
     pub(crate) op_id: RemoteOpId,
     pub(crate) radio_id: RadioId,
     pub(crate) public_key: PublicKey,
+    pub(crate) target_id: Option<UuidBytes>,
     pub(crate) target_kind: CliTargetKind,
     pub(crate) command: SecretString,
     pub(crate) raw_command: SecretString,
@@ -84,6 +888,7 @@ pub(crate) struct QueuedCliOp {
     pub(crate) timeout_ms: u64,
     pub(crate) accepts_any_response: bool,
     pub(crate) is_no_reply: bool,
+    pub(crate) completion: CliCompletionMode,
 }
 
 impl QueuedCliOp {
@@ -154,19 +959,18 @@ impl ActiveCliExchange {
 
 impl AppEngine {
     fn reinsert_cli(&mut self, ex: ActiveCliExchange) {
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_mut() {
             let p6 = ex.op.prefix6();
-            a.remote_ops.cli.entry(p6).or_default().active = Some(ex);
+            s.remote_ops.cli.entry(p6).or_default().active = Some(ex);
         }
     }
 
     fn take_cli(&mut self, prefix6: [u8; 6]) -> Option<ActiveCliExchange> {
-        self.active
-            .as_mut()
-            .and_then(|a| a.remote_ops.cli.get_mut(&prefix6)?.active.take())
+        self.session_mut()
+            .and_then(|s| s.remote_ops.cli.get_mut(&prefix6)?.active.take())
     }
 
-    fn fail_cli(&mut self, op: &QueuedCliOp, err: OpError, cx: &mut Cx) -> AppRes {
+    fn fail_cli(&mut self, op: QueuedCliOp, err: OpError, cx: &mut Cx) -> AppRes {
         self.finish_cli_slot_and_advance(op, Err(err), cx)
     }
 
@@ -176,22 +980,138 @@ impl AppEngine {
         radio_id: RadioId,
         pk_slice: &[u8],
         missing_err: OpError,
+        typed: bool,
         fx: &mut Fx,
     ) -> AppRes<Option<PublicKey>> {
+        let emit_err = |fx: &mut Fx, pk: PublicKey, err: OpError| -> AppRes {
+            if typed {
+                emit_typed_cli_done(fx, op_id, pk, Err(err))
+            } else {
+                emit_cli_done(fx, op_id, pk, Err(err))
+            }
+        };
         let Ok(pk_bytes) = <[u8; 32]>::try_from(pk_slice) else {
-            emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(missing_err))?;
+            emit_err(fx, PublicKey([0u8; 32]), missing_err)?;
             return Ok(None);
         };
         let pk = PublicKey(pk_bytes);
         if let Err(err) = self.require_cli_ready(radio_id)? {
-            emit_cli_done(fx, op_id, pk, Err(err))?;
+            emit_err(fx, pk, err)?;
             return Ok(None);
         }
         if self.has_active_op(op_id) {
-            emit_cli_done(fx, op_id, pk, Err(OpError::Busy))?;
+            emit_err(fx, pk, OpError::Busy)?;
             return Ok(None);
         }
         Ok(Some(pk))
+    }
+
+    fn resolve_remote_cli_target(
+        &self,
+        target_id: UuidBytes,
+    ) -> Result<(RadioId, CliTargetKind, Vec<u8>, u8), LookupFailure> {
+        match self.require_active_remote_admin_target(target_id) {
+            Ok((rid, target)) => Ok((
+                rid,
+                CliTargetKind::RemoteAdmin { role: target.role },
+                target.public_key,
+                target.permission_level,
+            )),
+            Err(LookupFailure::Op(OpError::SessionNotFound)) => {
+                let (rid, membership) = self.require_active_room_membership(target_id)?;
+                Ok((
+                    rid,
+                    CliTargetKind::RoomMembership,
+                    membership.public_key,
+                    membership.permission_level,
+                ))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) fn handle_execute_remote_cli(
+        &mut self,
+        op_id: RemoteOpId,
+        target_id: UuidBytes,
+        operation: RemoteCliOperation,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let requires_sensor = matches!(
+            operation,
+            RemoteCliOperation::FetchSensorSettings | RemoteCliOperation::SetSensorSetting { .. }
+        );
+        let (radio_id, target_kind, public_key_bytes, permission_level) = if requires_sensor {
+            match self.require_active_remote_admin_target(target_id) {
+                Ok((rid, target)) if target.role == REMOTE_NODE_ROLE_SENSOR => (
+                    rid,
+                    CliTargetKind::RemoteAdmin { role: target.role },
+                    target.public_key,
+                    target.permission_level,
+                ),
+                Ok(_) => {
+                    return emit_typed_cli_done(
+                        fx,
+                        op_id,
+                        PublicKey([0u8; 32]),
+                        Err(OpError::SessionNotFound),
+                    );
+                }
+                Err(e) => {
+                    return e.handle(|err| {
+                        let _ = emit_typed_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
+                    });
+                }
+            }
+        } else {
+            match self.resolve_remote_cli_target(target_id) {
+                Ok(t) => t,
+                Err(e) => {
+                    return e.handle(|err| {
+                        let _ = emit_typed_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
+                    });
+                }
+            }
+        };
+        let Some(public_key) = self.admit_cli_op(
+            op_id,
+            radio_id,
+            &public_key_bytes,
+            OpError::SessionNotFound,
+            true,
+            fx,
+        )?
+        else {
+            return Ok(());
+        };
+        if requires_sensor && !self.is_remote_admin_target_connected(radio_id, target_id) {
+            return emit_typed_cli_done(fx, op_id, public_key, Err(OpError::NotConnected));
+        }
+        if permission_level != ROOM_PERMISSION_ADMIN {
+            return emit_typed_cli_done(fx, op_id, public_key, Err(OpError::PermissionDenied));
+        }
+        let (step, workflow, is_secret) =
+            match plan_typed_cli_operation(operation, i64::from(clock.unix.0)) {
+                Ok(plan) => plan,
+                Err(err) => return emit_typed_cli_done(fx, op_id, public_key, Err(err)),
+            };
+        let raw_command = step.command.clone();
+        let op = QueuedCliOp {
+            op_id,
+            radio_id,
+            public_key,
+            target_id: Some(target_id),
+            target_kind,
+            command: step.command,
+            raw_command,
+            is_secret,
+            timeout_ms: step.timeout_ms,
+            accepts_any_response: step.accepts_any_response,
+            is_no_reply: step.is_no_reply,
+            completion: CliCompletionMode::Typed(Box::new(workflow)),
+        };
+        self.with_sq(clock, fx, |this, cx| this.enqueue_or_start_cli_op(op, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -205,42 +1125,27 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (radio_id, target_kind, public_key_bytes, permission_level, is_sensor) =
-            match self.require_active_remote_admin_target(target_id) {
-                Ok((rid, target)) => (
-                    rid,
-                    CliTargetKind::RemoteAdmin,
-                    target.public_key,
-                    target.permission_level,
-                    target.role == REMOTE_NODE_ROLE_SENSOR,
-                ),
-                Err(LookupFailure::Op(OpError::SessionNotFound)) => {
-                    match self.require_active_room_membership(target_id) {
-                        Ok((rid, membership)) => (
-                            rid,
-                            CliTargetKind::RoomMembership,
-                            membership.public_key,
-                            membership.permission_level,
-                            false,
-                        ),
-                        Err(e) => {
-                            return e.handle(|err| {
-                                let _ = emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
-                            });
-                        }
-                    }
-                }
+        let (radio_id, target_kind, public_key_bytes, permission_level) =
+            match self.resolve_remote_cli_target(target_id) {
+                Ok(t) => t,
                 Err(e) => {
                     return e.handle(|err| {
                         let _ = emit_cli_done(fx, op_id, PublicKey([0u8; 32]), Err(err));
                     });
                 }
             };
+        let is_sensor = matches!(
+            target_kind,
+            CliTargetKind::RemoteAdmin {
+                role: REMOTE_NODE_ROLE_SENSOR
+            }
+        );
         let Some(public_key) = self.admit_cli_op(
             op_id,
             radio_id,
             &public_key_bytes,
             OpError::SessionNotFound,
+            false,
             fx,
         )?
         else {
@@ -265,6 +1170,7 @@ impl AppEngine {
             op_id,
             radio_id,
             public_key,
+            target_id: Some(target_id),
             target_kind,
             command: rewritten,
             raw_command,
@@ -276,6 +1182,7 @@ impl AppEngine {
             },
             accepts_any_response,
             is_no_reply,
+            completion: CliCompletionMode::Raw,
         };
         self.with_sq(clock, fx, |this, cx| this.enqueue_or_start_cli_op(op, cx))
     }
@@ -302,6 +1209,7 @@ impl AppEngine {
             radio_id,
             &contact.public_key,
             OpError::ContactNotFound,
+            false,
             fx,
         )?
         else {
@@ -317,6 +1225,7 @@ impl AppEngine {
             op_id,
             radio_id,
             public_key,
+            target_id: None,
             target_kind: CliTargetKind::ChatContact,
             command,
             raw_command,
@@ -328,16 +1237,17 @@ impl AppEngine {
             },
             accepts_any_response: false,
             is_no_reply,
+            completion: CliCompletionMode::Raw,
         };
         self.with_sq(clock, fx, |this, cx| this.enqueue_or_start_cli_op(op, cx))
     }
 
     pub(crate) fn enqueue_or_start_cli_op(&mut self, op: QueuedCliOp, cx: &mut Cx) -> AppRes {
-        let Some(active) = self.active.as_mut() else {
-            return emit_cli_done(cx.fx, op.op_id, op.public_key, Err(OpError::NotConnected));
+        let Some(session) = self.session_mut() else {
+            return emit_cli_error(cx.fx, &op, OpError::NotConnected);
         };
         let prefix6 = op.prefix6();
-        if let Some(peer) = active.remote_ops.cli.get_mut(&prefix6)
+        if let Some(peer) = session.remote_ops.cli.get_mut(&prefix6)
             && peer.active.is_some()
         {
             peer.queued.push_back(op);
@@ -354,19 +1264,19 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         if let Err(err) = self.require_cli_ready(op.radio_id)? {
-            return self.fail_cli(&op, err, cx);
+            return self.fail_cli(op, err, cx);
         }
         let prefix6 = op.prefix6();
         let stripped = strip_leading_cli_spaces(op.command.as_str());
         let is_blank = op.raw_command.as_str().trim().is_empty();
         mc1_log!(Level::INFO, "sending remote CLI command", pub cmd = %log_redaction::cli_command(stripped));
-        let Some(active) = self.active.as_mut() else {
-            return emit_cli_done(cx.fx, op.op_id, op.public_key, Err(OpError::NotConnected));
+        let Some(session) = self.session_mut() else {
+            return emit_cli_error(cx.fx, &op, OpError::NotConnected);
         };
-        let request_id = active.remote_ops.next_cli_request_id();
+        let request_id = session.remote_ops.next_cli_request_id();
         let use_prefix = !is_blank
             && !retried_untagged
-            && active.remote_ops.cli_peer_tagged.get(&prefix6) != Some(&false)
+            && session.remote_ops.cli_peer_tagged.get(&prefix6) != Some(&false)
             && stripped.len() >= 2
             && stripped.len() + 3 <= MAX_DIRECT_MESSAGE_LENGTH;
         let (wire_prefix, wire_command) = if is_blank {
@@ -374,7 +1284,7 @@ impl AppEngine {
             op.accepts_any_response = true;
             (String::new(), " ".to_owned())
         } else if use_prefix {
-            let pfx = active.link.next_cli_wire_prefix();
+            let pfx = session.link.next_cli_wire_prefix();
             let cmd = format!("{pfx}{stripped}");
             (pfx, cmd)
         } else {
@@ -395,12 +1305,21 @@ impl AppEngine {
             prefix6,
             step: RemoteCliStep::Send(request_id),
         };
-        match self.enqueue_command_into(tag, cmd, cx.clock, cx.sq) {
+        let enqueue_res = if op.target_kind.is_room_server() {
+            self.enqueue_room_command_into(
+                tag,
+                cmd,
+                OutboundRoomPeer::Cli {
+                    public_key: op.public_key.0,
+                },
+                cx.clock,
+                cx.sq,
+            )
+        } else {
+            self.enqueue_command_into(tag, cmd, cx.clock, cx.sq)
+        };
+        match enqueue_res {
             Ok(handle) => {
-                if !op.target_kind.is_chat_contact() {
-                    let ts = self.effective_room_wire_now(cx.clock).saturating_add(1);
-                    self.advance_room_wire_ts(op.public_key, ts);
-                }
                 self.reinsert_cli(ActiveCliExchange {
                     op,
                     request_id,
@@ -413,7 +1332,7 @@ impl AppEngine {
                 });
                 Ok(())
             }
-            Err(_) => self.fail_cli(&op, OpError::NotConnected, cx),
+            Err(_) => self.fail_cli(op, OpError::NotConnected, cx),
         }
     }
 
@@ -438,15 +1357,11 @@ impl AppEngine {
             } => {
                 let sent_info = match out {
                     Ok(CommandOutput::Packet(InboundPacket::MessageSent(info))) => info,
-                    Ok(_) => return self.fail_cli(&ex.op, OpError::InvalidResponse, cx),
+                    Ok(_) => return self.fail_cli(ex.op, OpError::InvalidResponse, cx),
                     Err(err) => {
-                        return self.fail_cli(&ex.op, OpError::from_session_error(err), cx);
+                        return self.fail_cli(ex.op, OpError::from_session_error(err), cx);
                     }
                 };
-                if !ex.op.target_kind.is_chat_contact() {
-                    let ts = self.effective_room_wire_now(cx.clock);
-                    self.advance_room_wire_ts(ex.op.public_key, ts);
-                }
                 let deadline =
                     MonotonicMillis(cx.clock.monotonic.0.saturating_add(cli_timeout_ms(
                         sent_info.suggested_timeout_ms,
@@ -465,7 +1380,7 @@ impl AppEngine {
                 self.reinsert_cli(ex);
                 Ok(())
             }
-            _ => self.fail_cli(&ex.op, OpError::InvalidResponse, cx),
+            _ => self.fail_cli(ex.op, OpError::InvalidResponse, cx),
         }
     }
 
@@ -477,9 +1392,8 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let matched = self
-            .active
-            .as_ref()
-            .and_then(|a| a.remote_ops.cli.get(&sender_prefix)?.active.as_ref())
+            .session()
+            .and_then(|s| s.remote_ops.cli.get(&sender_prefix)?.active.as_ref())
             .and_then(|ex| ex.match_inbound_response(&text));
         let Some(response_body) = matched else {
             cx.fx.push(EngineEffect::Push(
@@ -512,16 +1426,15 @@ impl AppEngine {
             _ => false,
         };
         let echoed_prefix = split_echoed_prefix(&text).is_some();
-        if echoed_prefix && let Some(active) = self.active.as_mut() {
-            active
+        if echoed_prefix && let Some(session) = self.session_mut() {
+            session
                 .remote_ops
                 .cli_peer_tagged
                 .insert(sender_prefix, true);
         }
         let known_tagged = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.remote_ops.cli_peer_tagged.get(&sender_prefix) == Some(&true));
+            .session()
+            .is_some_and(|s| s.remote_ops.cli_peer_tagged.get(&sender_prefix) == Some(&true));
         if !ex.wire_prefix.is_empty()
             && !echoed_prefix
             && !ex.retried_untagged
@@ -532,21 +1445,22 @@ impl AppEngine {
                 CliResponse::UnknownCommand(_)
             )
         {
-            if let Some(active) = self.active.as_mut() {
-                active
+            if let Some(session) = self.session_mut() {
+                session
                     .remote_ops
                     .cli_peer_tagged
                     .insert(sender_prefix, false);
             }
             return self.start_owned_cli_op(ex.op, attempted_flood_recovery, true, cx);
         }
-        if !ex.op.target_kind.is_chat_contact()
+        if matches!(ex.op.completion, CliCompletionMode::Raw)
+            && !ex.op.target_kind.is_chat_contact()
             && is_admin_password_change_command(ex.op.raw_command.as_str())
             && is_password_change_successful(&response_body)
         {
             self.delete_secret(SecretScope::RemoteAdmin, ex.op.public_key);
         }
-        self.finish_cli_slot_and_advance(&ex.op, Ok(response_body), cx)
+        self.finish_cli_slot_and_advance(ex.op, Ok(response_body), cx)
     }
 
     fn try_cli_flood_recovery(
@@ -562,8 +1476,8 @@ impl AppEngine {
         {
             let password = match self.secret_store.load_secret(scope, ex.op.public_key) {
                 Ok(Some(secret)) => secret.as_str().to_owned(),
-                Ok(None) => return self.fail_cli(&ex.op, OpError::Timeout, cx),
-                Err(err) => return self.fail_cli(&ex.op, OpError::from(err), cx),
+                Ok(None) => return self.fail_cli(ex.op, OpError::Timeout, cx),
+                Err(err) => return self.fail_cli(ex.op, OpError::from(err), cx),
             };
             let cmd = Command::SendLogin {
                 destination: ex.op.public_key.0,
@@ -576,7 +1490,7 @@ impl AppEngine {
                 },
                 cmd,
                 MeshRequestPriority::Interactive,
-                None,
+                ex.op.target_kind.contact_type(),
                 RouteRepairPolicy::FloodOverride,
                 cx.clock,
                 cx.sq,
@@ -586,19 +1500,18 @@ impl AppEngine {
                     self.reinsert_cli(ex);
                     Ok(())
                 }
-                Err(_) => self.fail_cli(&ex.op, OpError::Timeout, cx),
+                Err(_) => self.fail_cli(ex.op, OpError::Timeout, cx),
             }
         } else {
-            self.fail_cli(&ex.op, OpError::Timeout, cx)
+            self.fail_cli(ex.op, OpError::Timeout, cx)
         }
     }
 
     pub(crate) fn fire_due_cli_timers(&mut self, cx: &mut Cx) -> AppRes {
         let due_prefixes: Vec<[u8; 6]> = self
-            .active
-            .as_ref()
-            .map(|a| {
-                a.remote_ops
+            .session()
+            .map(|s| {
+                s.remote_ops
                     .cli
                     .iter()
                     .filter(|(_, q)| {
@@ -617,7 +1530,7 @@ impl AppEngine {
             };
             match ex.stage {
                 CliExchangeStage::FireAndForgetWait(_) => {
-                    self.finish_cli_slot_and_advance(&ex.op, Ok(String::new()), cx)?;
+                    self.finish_cli_slot_and_advance(ex.op, Ok(String::new()), cx)?;
                 }
                 CliExchangeStage::WaitingReply {
                     attempted_flood_recovery,
@@ -625,7 +1538,7 @@ impl AppEngine {
                     ..
                 } => {
                     if attempted_flood_recovery || was_flood {
-                        self.fail_cli(&ex.op, OpError::Timeout, cx)?;
+                        self.fail_cli(ex.op, OpError::Timeout, cx)?;
                     } else {
                         let allow_flood = is_read_only_query(ex.op.command.as_str());
                         self.try_cli_flood_recovery(ex, prefix6, allow_flood, cx)?;
@@ -653,16 +1566,12 @@ impl AppEngine {
             return Ok(());
         };
         let CliExchangeStage::FloodRecovery(_) = ex.stage else {
-            return self.fail_cli(&ex.op, OpError::Timeout, cx);
+            return self.fail_cli(ex.op, OpError::Timeout, cx);
         };
         match out {
             Ok(CommandOutput::Login(Some(info))) => {
-                if !ex.op.target_kind.is_chat_contact() {
-                    let ts = self.effective_room_wire_now(cx.clock);
-                    self.advance_room_wire_ts(ex.op.public_key, ts);
-                }
                 if !info.is_admin() {
-                    return self.fail_cli(&ex.op, OpError::PermissionDenied, cx);
+                    return self.fail_cli(ex.op, OpError::PermissionDenied, cx);
                 }
                 ex.stage = CliExchangeStage::Settling {
                     settle_until: MonotonicMillis(
@@ -675,33 +1584,68 @@ impl AppEngine {
                 self.reinsert_cli(ex);
                 Ok(())
             }
-            Ok(CommandOutput::Login(None)) => self.fail_cli(&ex.op, OpError::PermissionDenied, cx),
-            Ok(_) => self.fail_cli(&ex.op, OpError::InvalidResponse, cx),
-            Err(err) => {
-                if !ex.op.target_kind.is_chat_contact() && matches!(err, SessionError::Timeout) {
-                    let ts = self.effective_room_wire_now(cx.clock);
-                    self.advance_room_wire_ts(ex.op.public_key, ts);
-                }
-                self.fail_cli(&ex.op, OpError::from_session_error(err), cx)
-            }
+            Ok(CommandOutput::Login(None)) => self.fail_cli(ex.op, OpError::PermissionDenied, cx),
+            Ok(_) => self.fail_cli(ex.op, OpError::InvalidResponse, cx),
+            Err(err) => self.fail_cli(ex.op, OpError::from_session_error(err), cx),
         }
     }
 
-    pub(crate) fn finish_cli_slot_and_advance(
+    fn disconnect_cli_target_session(
         &mut self,
-        op: &QueuedCliOp,
-        result: Result<String, OpError>,
-        cx: &mut Cx,
+        radio_id: RadioId,
+        target_kind: CliTargetKind,
+        target_id: Option<UuidBytes>,
+        prefix6: [u8; 6],
+        fx: &mut Fx,
     ) -> AppRes {
-        let _ = emit_cli_done(cx.fx, op.op_id, op.public_key, result);
-        let prefix6 = op.prefix6();
-        let next_queued = self.active.as_mut().and_then(|active| {
-            let peer = active.remote_ops.cli.get_mut(&prefix6)?;
+        if let Some(session) = self.session_mut() {
+            session.remote_ops.clear_peer_cli_state(prefix6);
+        }
+        let Some(tid) = target_id else {
+            return Ok(());
+        };
+        match target_kind {
+            CliTargetKind::RemoteAdmin { .. } => {
+                let perm = self
+                    .store
+                    .fetch_remote_admin_target_by_id(tid)?
+                    .map_or(ROOM_PERMISSION_GUEST, |t| t.permission_level);
+                self.mark_remote_admin_target_disconnected(radio_id, tid);
+                fx.push(EngineEffect::Push(
+                    crate::types::PushEvent::RemoteAdminTargetUpdated {
+                        target_id: tid,
+                        is_connected: false,
+                        permission_level: perm,
+                    },
+                ));
+            }
+            CliTargetKind::RoomMembership => {
+                let perm = self
+                    .store
+                    .fetch_room_membership_by_id(tid)?
+                    .map_or(ROOM_PERMISSION_GUEST, |m| m.permission_level);
+                self.mark_room_membership_disconnected(radio_id, tid);
+                fx.push(EngineEffect::Push(
+                    crate::types::PushEvent::RoomMembershipUpdated {
+                        room_membership_id: tid,
+                        is_connected: false,
+                        permission_level: perm,
+                    },
+                ));
+            }
+            CliTargetKind::ChatContact => {}
+        }
+        Ok(())
+    }
+
+    fn advance_peer_cli_queue(&mut self, prefix6: [u8; 6], cx: &mut Cx) -> AppRes {
+        let next_queued = self.session_mut().and_then(|session| {
+            let peer = session.remote_ops.cli.get_mut(&prefix6)?;
             if let Some(next_op) = peer.queued.pop_front() {
                 Some(next_op)
             } else {
                 if peer.active.is_none() {
-                    active.remote_ops.cli.remove(&prefix6);
+                    session.remote_ops.cli.remove(&prefix6);
                 }
                 None
             }
@@ -712,16 +1656,80 @@ impl AppEngine {
         Ok(())
     }
 
+    pub(crate) fn finish_cli_slot_and_advance(
+        &mut self,
+        mut op: QueuedCliOp,
+        result: Result<String, OpError>,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let prefix6 = op.prefix6();
+        let completion = std::mem::replace(&mut op.completion, CliCompletionMode::Raw);
+        match completion {
+            CliCompletionMode::Raw => {
+                if result.as_ref().is_ok_and(String::is_empty)
+                    && op.is_no_reply
+                    && matches!(
+                        op.target_kind,
+                        CliTargetKind::RemoteAdmin {
+                            role: REMOTE_NODE_ROLE_SENSOR
+                        }
+                    )
+                {
+                    self.disconnect_cli_target_session(
+                        op.radio_id,
+                        op.target_kind,
+                        op.target_id,
+                        prefix6,
+                        cx.fx,
+                    )?;
+                }
+                let _ = emit_cli_done(cx.fx, op.op_id, op.public_key, result);
+                self.advance_peer_cli_queue(prefix6, cx)
+            }
+            CliCompletionMode::Typed(workflow) => match advance_typed_workflow(*workflow, result) {
+                TypedStepTransition::Continue { next, workflow } => {
+                    op.raw_command = next.command.clone();
+                    op.command = next.command;
+                    op.timeout_ms = next.timeout_ms;
+                    op.accepts_any_response = next.accepts_any_response;
+                    op.is_no_reply = next.is_no_reply;
+                    op.completion = CliCompletionMode::Typed(Box::new(workflow));
+                    self.start_owned_cli_op(op, false, false, cx)
+                }
+                TypedStepTransition::Finish {
+                    result,
+                    delete_remote_admin_secret,
+                    disconnect_session,
+                } => {
+                    if delete_remote_admin_secret {
+                        self.delete_secret(SecretScope::RemoteAdmin, op.public_key);
+                    }
+                    if disconnect_session {
+                        self.disconnect_cli_target_session(
+                            op.radio_id,
+                            op.target_kind,
+                            op.target_id,
+                            prefix6,
+                            cx.fx,
+                        )?;
+                    }
+                    let _ = emit_typed_cli_done(cx.fx, op.op_id, op.public_key, result);
+                    self.advance_peer_cli_queue(prefix6, cx)
+                }
+            },
+        }
+    }
+
     pub(crate) fn cancel_secret_cli_ops_on_lock(&mut self, cx: &mut Cx) -> AppRes {
-        let Some(active) = self.active.as_mut() else {
+        let Some(session) = self.session_mut() else {
             return Ok(());
         };
         let mut cancelled_active = Vec::new();
-        for peer in active.remote_ops.cli.values_mut() {
+        for peer in session.remote_ops.cli.values_mut() {
             let mut kept = VecDeque::new();
             for q in std::mem::take(&mut peer.queued) {
                 if q.is_secret {
-                    let _ = emit_cli_done(cx.fx, q.op_id, q.public_key, Err(OpError::DeviceLocked));
+                    let _ = emit_cli_error(cx.fx, &q, OpError::DeviceLocked);
                 } else {
                     kept.push_back(q);
                 }
@@ -738,7 +1746,7 @@ impl AppEngine {
             if let Some(h) = ex.active_session_handle() {
                 self.cancel_session_handle_into(h, cx.clock, cx.sq);
             }
-            self.finish_cli_slot_and_advance(&ex.op, Err(OpError::DeviceLocked), cx)?;
+            self.finish_cli_slot_and_advance(ex.op, Err(OpError::DeviceLocked), cx)?;
         }
         Ok(())
     }

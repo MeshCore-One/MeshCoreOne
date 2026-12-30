@@ -189,6 +189,20 @@ impl TestObserver {
             g = self.cv.wait_timeout(g, rem).unwrap().0;
         }
     }
+    pub fn wait_batch<F: FnMut(&FfiEventBatch) -> bool>(
+        &self,
+        mut pred: F,
+    ) -> Option<FfiEventBatch> {
+        let dl = Instant::now() + Duration::from_secs(5);
+        let mut g = self.state.lock().unwrap();
+        loop {
+            if let Some(b) = g.batches.iter().find(|b| pred(b)) {
+                return Some(b.clone());
+            }
+            let rem = dl.checked_duration_since(Instant::now())?;
+            g = self.cv.wait_timeout(g, rem).unwrap().0;
+        }
+    }
     pub fn wait_deadline_update<F: FnMut(FfiDeadlineUpdate) -> bool>(
         &self,
         mut pred: F,

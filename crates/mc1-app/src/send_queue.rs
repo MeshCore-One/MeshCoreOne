@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, Cx, Fx, Lq};
 use crate::link_types::SessionError;
 use crate::radio_link::CommandHandle;
@@ -15,9 +15,7 @@ use mc1_codecs::media::{
 };
 use mc1_codecs::meshseq::{FORMAT_BYTE as MESH_SEQ_FORMAT_BYTE, validate_payload};
 use mc1_codecs::reactions::generate_message_hash;
-use mc1_codecs::{
-    ChannelSenderDisplayName, MonotonicMillis, PublicKey, RadioId, channel_datagram_dedup_key,
-};
+use mc1_codecs::{ChannelSenderDisplayName, MonotonicMillis, RadioId, channel_datagram_dedup_key};
 use mc1_store::backup::dto::{
     BroadcastDeliveryStatus, DmDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
     ReactionStatus, RoomMessageStatus,
@@ -28,7 +26,7 @@ use mc1_store::store::messages::{INITIAL_ATTEMPT_COUNT, MESSAGE_DIRECTION_OUTGOI
 use mc1_store::store::reactions::{OutgoingReactionInput, channel_reaction_target};
 use mc1_store::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
 use meshcore::protocol_limits::{MAX_DIRECT_MESSAGE_LENGTH, MAX_DM_TEXT_BYTES};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 fn emit_msg_enqueued(fx: &mut Fx, has_contact: bool, has_channel: bool) {
     let mut scopes = crate::types::DirtyScopes::MESSAGES;
@@ -96,6 +94,7 @@ pub(crate) struct QueuedRoomSend {
     pub(crate) text: String,
     pub(crate) wire_timestamp: u32,
     pub(crate) wire_attempt_offset: u8,
+    pub(crate) is_retry: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,17 +132,9 @@ pub(crate) struct SendQueueState {
     pub(crate) channel_queue: VecDeque<QueuedChannelItem>,
     pub(crate) active_channel: Option<Box<ActiveChannelSend>>,
     pub(crate) room_queue: VecDeque<QueuedRoomSend>,
-    pub(crate) last_room_wire_ts: BTreeMap<PublicKey, u32>,
-    pub(crate) seeded_room_wire_ts: BTreeSet<PublicKey>,
 }
 
 impl SendQueueState {
-    pub(crate) fn advance_room_wire_ts(&mut self, pk: PublicKey, ts: u32) {
-        self.last_room_wire_ts
-            .entry(pk)
-            .and_modify(|cur| *cur = (*cur).max(ts))
-            .or_insert(ts);
-    }
     pub(crate) fn next_deadline(&self) -> Option<MonotonicMillis> {
         let dm_dl = self
             .active_dms
@@ -438,9 +429,8 @@ impl AppEngine {
     }
 
     pub(crate) fn is_connection_ready(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| {
-            matches!(a.lifecycle, ConnectionLifecycle::Ready) && !a.erase_in_progress
-        })
+        self.session()
+            .is_some_and(|s| s.is_ready() && !s.erase_in_progress)
     }
 
     pub(crate) fn next_pool_backoff(
@@ -550,10 +540,9 @@ impl AppEngine {
                 reply_to_id,
             } => {
                 let radio_id = self
-                    .active
-                    .as_ref()
-                    .filter(|a| !a.is_retiring())
-                    .and_then(|a| a.radio_id)
+                    .session()
+                    .filter(|s| !s.is_retiring())
+                    .map(|s| s.radio_id)
                     .ok_or(AppEngineError::NotConnected)?;
                 if text.len() > max_bytes {
                     return Err(AppEngineError::InvalidState(
@@ -610,10 +599,10 @@ impl AppEngine {
                     ));
                 }
                 let target_radio = RadioId(contact.radio_id);
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.is_retiring() || a.radio_id != Some(target_radio))
+                if self.has_active_link()
+                    && !self
+                        .session_for(target_radio)
+                        .is_some_and(|s| !s.is_retiring())
                 {
                     return Err(AppEngineError::NotConnected);
                 }
@@ -636,21 +625,21 @@ impl AppEngine {
         )?;
         emit_msg_enqueued(fx, true, false);
         let mut replaced_handle = None;
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_for_mut(radio_id) {
             if is_replacement {
-                a.send_queue.dm_queue.retain(|i| {
+                s.send_queue.dm_queue.retain(|i| {
                     i.kind
                         != DmItemKind::Message {
                             message_id: req.message_id,
                         }
                 });
-                replaced_handle = a
+                replaced_handle = s
                     .send_queue
                     .active_dms
                     .remove(&req.message_id)
                     .and_then(|dm| dm.handle);
             }
-            a.send_queue.dm_queue.push_back(QueuedDmItem {
+            s.send_queue.dm_queue.push_back(QueuedDmItem {
                 pending_send_id: pending_id,
                 kind: DmItemKind::Message {
                     message_id: req.message_id,
@@ -670,10 +659,9 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let (radio_id, self_name, fw) = self
-            .active
-            .as_ref()
-            .filter(|a| !a.is_retiring())
-            .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
+            .session()
+            .filter(|s| !s.is_retiring())
+            .map(|s| (s.radio_id, s.node_name().to_owned(), s.firmware_version))
             .ok_or(AppEngineError::NotConnected)?;
         let channel = self
             .store
@@ -800,15 +788,15 @@ impl AppEngine {
         )?;
         emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_for_mut(radio_id) {
             if is_replacement {
-                a.send_queue.channel_queue.retain(|i| {
+                s.send_queue.channel_queue.retain(|i| {
                     i.kind
                         != ChannelItemKind::Message {
                             message_id: req.message_id,
                         }
                 });
-                replaced_handle = a
+                replaced_handle = s
                     .send_queue
                     .active_channel
                     .take_if(|ch| {
@@ -819,7 +807,7 @@ impl AppEngine {
                     })
                     .and_then(|ch| ch.handle);
             }
-            a.send_queue.channel_queue.push_back(QueuedChannelItem {
+            s.send_queue.channel_queue.push_back(QueuedChannelItem {
                 pending_send_id: pending_id,
                 kind: ChannelItemKind::Message {
                     message_id: req.message_id,
@@ -840,10 +828,9 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let (radio_id, self_name, fw) = self
-            .active
-            .as_ref()
-            .filter(|a| !a.is_retiring())
-            .and_then(|a| Some((a.radio_id?, a.node_name().to_owned(), a.firmware_version)))
+            .session()
+            .filter(|s| !s.is_retiring())
+            .map(|s| (s.radio_id, s.node_name().to_owned(), s.firmware_version))
             .ok_or(AppEngineError::NotConnected)?;
         if fw < crate::types::CHANNEL_DATA_MIN_FIRMWARE_VERSION {
             return Err(AppEngineError::InvalidState(
@@ -939,15 +926,15 @@ impl AppEngine {
         )?;
         emit_msg_enqueued(fx, false, true);
         let mut replaced_handle = None;
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_for_mut(radio_id) {
             if is_replacement {
-                a.send_queue.channel_queue.retain(|i| {
+                s.send_queue.channel_queue.retain(|i| {
                     i.kind
                         != ChannelItemKind::Message {
                             message_id: req.message_id,
                         }
                 });
-                replaced_handle = a
+                replaced_handle = s
                     .send_queue
                     .active_channel
                     .take_if(|ch| {
@@ -958,7 +945,7 @@ impl AppEngine {
                     })
                     .and_then(|ch| ch.handle);
             }
-            a.send_queue.channel_queue.push_back(QueuedChannelItem {
+            s.send_queue.channel_queue.push_back(QueuedChannelItem {
                 pending_send_id: pending_id,
                 kind: ChannelItemKind::Message {
                     message_id: req.message_id,
@@ -985,10 +972,9 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let radio_id = self
-            .active
-            .as_ref()
-            .filter(|a| !a.is_retiring())
-            .and_then(|a| a.radio_id)
+            .session()
+            .filter(|s| !s.is_retiring())
+            .map(|s| s.radio_id)
             .ok_or(AppEngineError::NotConnected)?;
         if let Some(cid) = channel_id
             && self
@@ -1049,9 +1035,8 @@ impl AppEngine {
             },
         ));
         let is_dm = self
-            .active
-            .as_mut()
-            .is_some_and(|a| a.send_queue.push_pending_send_row(&admitted.pending_send));
+            .session_for_mut(radio_id)
+            .is_some_and(|s| s.send_queue.push_pending_send_row(&admitted.pending_send));
         self.cancel_and_wake_send_lane(None, is_dm, clock, fx)
     }
 
@@ -1071,11 +1056,7 @@ impl AppEngine {
             ));
         }
         let radio_id = RadioId(reaction.radio_id);
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|a| !a.is_retiring() && a.radio_id == Some(radio_id))
-        {
+        if !self.session_for(radio_id).is_some_and(|s| !s.is_retiring()) {
             return Err(AppEngineError::NotConnected);
         }
         let target = self
@@ -1142,35 +1123,35 @@ impl AppEngine {
             },
         ));
         let mut replaced_handle = None;
-        if let Some(a) = self.active.as_mut() {
-            a.send_queue
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.send_queue
                 .dm_queue
                 .retain(|i| i.kind != DmItemKind::Reaction { reaction_id });
-            if a.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
+            if s.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
                 matches!(
                     &dm.target,
                     crate::send_dm::SendTarget::Dm { item, .. }
                         if item.kind == DmItemKind::Reaction { reaction_id }
                 )
             }) {
-                replaced_handle = a
+                replaced_handle = s
                     .send_queue
                     .active_dms
                     .remove(&reaction_id)
                     .and_then(|dm| dm.handle);
             }
-            a.send_queue
+            s.send_queue
                 .channel_queue
                 .retain(|i| i.kind != ChannelItemKind::Reaction { reaction_id });
-            if a.send_queue
+            if s.send_queue
                 .active_channel
                 .as_ref()
                 .is_some_and(|ch| ch.item.kind == ChannelItemKind::Reaction { reaction_id })
             {
                 replaced_handle = replaced_handle
-                    .or_else(|| a.send_queue.active_channel.take().and_then(|ch| ch.handle));
+                    .or_else(|| s.send_queue.active_channel.take().and_then(|ch| ch.handle));
             }
-            let _ = a.send_queue.push_pending_send_row(&pending);
+            let _ = s.send_queue.push_pending_send_row(&pending);
         }
         self.cancel_and_wake_send_lane(replaced_handle, is_dm, clock, fx)
     }
@@ -1220,8 +1201,8 @@ impl AppEngine {
 
     pub(crate) fn purge_sends_into(&mut self, filter: SendPurgeFilter, cx: &mut Cx) -> AppRes {
         if let SendPurgeFilter::RoomConversation { room_membership_id } = filter {
-            let had_active = self.active.as_ref().is_some_and(|a| {
-                a.send_queue
+            let had_active = self.session().is_some_and(|s| {
+                s.send_queue
                     .active_dms
                     .values()
                     .any(|dm| dm.room_membership_id() == Some(room_membership_id))
@@ -1240,67 +1221,67 @@ impl AppEngine {
         let mut cancel_handles = Vec::new();
         let mut pump_dm = false;
         let mut pump_channel = false;
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_mut() {
             match filter {
                 SendPurgeFilter::Message { message_id } => {
-                    a.send_queue
+                    s.send_queue
                         .dm_queue
                         .retain(|i| i.kind != DmItemKind::Message { message_id });
-                    if a.send_queue.active_dms.get(&message_id).is_some_and(|dm| {
+                    if s.send_queue.active_dms.get(&message_id).is_some_and(|dm| {
                         matches!(
                             &dm.target,
                             crate::send_dm::SendTarget::Dm { item, .. }
                                 if item.kind == DmItemKind::Message { message_id }
                         )
-                    }) && let Some(dm) = a.send_queue.active_dms.remove(&message_id)
+                    }) && let Some(dm) = s.send_queue.active_dms.remove(&message_id)
                     {
                         cancel_handles.extend(dm.handle);
                         pump_dm = true;
                     }
-                    a.send_queue
+                    s.send_queue
                         .channel_queue
                         .retain(|i| i.kind != ChannelItemKind::Message { message_id });
-                    if a.send_queue
+                    if s.send_queue
                         .active_channel
                         .as_ref()
                         .is_some_and(|ch| ch.item.kind == ChannelItemKind::Message { message_id })
-                        && let Some(ch) = a.send_queue.active_channel.take()
+                        && let Some(ch) = s.send_queue.active_channel.take()
                     {
                         cancel_handles.extend(ch.handle);
                         pump_channel = true;
                     }
                 }
                 SendPurgeFilter::Reaction { reaction_id } => {
-                    a.send_queue
+                    s.send_queue
                         .dm_queue
                         .retain(|i| i.kind != DmItemKind::Reaction { reaction_id });
-                    if a.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
+                    if s.send_queue.active_dms.get(&reaction_id).is_some_and(|dm| {
                         matches!(
                             &dm.target,
                             crate::send_dm::SendTarget::Dm { item, .. }
                                 if item.kind == DmItemKind::Reaction { reaction_id }
                         )
-                    }) && let Some(dm) = a.send_queue.active_dms.remove(&reaction_id)
+                    }) && let Some(dm) = s.send_queue.active_dms.remove(&reaction_id)
                     {
                         cancel_handles.extend(dm.handle);
                         pump_dm = true;
                     }
-                    a.send_queue
+                    s.send_queue
                         .channel_queue
                         .retain(|i| i.kind != ChannelItemKind::Reaction { reaction_id });
-                    if a.send_queue
+                    if s.send_queue
                         .active_channel
                         .as_ref()
                         .is_some_and(|ch| ch.item.kind == ChannelItemKind::Reaction { reaction_id })
-                        && let Some(ch) = a.send_queue.active_channel.take()
+                        && let Some(ch) = s.send_queue.active_channel.take()
                     {
                         cancel_handles.extend(ch.handle);
                         pump_channel = true;
                     }
                 }
                 SendPurgeFilter::DirectConversation { contact_id } => {
-                    a.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
-                    let active_ids: Vec<UuidBytes> = a
+                    s.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
+                    let active_ids: Vec<UuidBytes> = s
                         .send_queue
                         .active_dms
                         .iter()
@@ -1314,7 +1295,7 @@ impl AppEngine {
                         })
                         .collect();
                     for mid in active_ids {
-                        if let Some(dm) = a.send_queue.active_dms.remove(&mid) {
+                        if let Some(dm) = s.send_queue.active_dms.remove(&mid) {
                             cancel_handles.extend(dm.handle);
                             pump_dm = true;
                         }
@@ -1324,15 +1305,15 @@ impl AppEngine {
                     radio_id,
                     channel_id,
                 } => {
-                    if a.radio_id == Some(radio_id) {
-                        a.send_queue
+                    if s.radio_id == radio_id {
+                        s.send_queue
                             .channel_queue
                             .retain(|i| i.channel_id != channel_id);
-                        if a.send_queue
+                        if s.send_queue
                             .active_channel
                             .as_ref()
                             .is_some_and(|ch| ch.item.channel_id == channel_id)
-                            && let Some(ch) = a.send_queue.active_channel.take()
+                            && let Some(ch) = s.send_queue.active_channel.take()
                         {
                             cancel_handles.extend(ch.handle);
                             pump_channel = true;
@@ -1368,10 +1349,10 @@ impl AppEngine {
         mut live_cancel: Option<(EngineClock, &mut Lq)>,
         fx: &mut Fx,
     ) -> Vec<UuidBytes> {
-        let Some((active, queued)) = self.active.as_mut().map(|a| {
+        let Some((active, queued)) = self.session_mut().map(|s| {
             let mut removed = Vec::new();
-            a.send_queue.room_queue.retain(|item| {
-                let drop = filter_mid.is_none_or(|s| item.room_membership_id == s);
+            s.send_queue.room_queue.retain(|item| {
+                let drop = filter_mid.is_none_or(|mid| item.room_membership_id == mid);
                 if drop {
                     removed.push((
                         item.room_membership_id,
@@ -1381,19 +1362,19 @@ impl AppEngine {
                 }
                 !drop
             });
-            let active_ids: Vec<UuidBytes> = a
+            let active_ids: Vec<UuidBytes> = s
                 .send_queue
                 .active_dms
                 .iter()
                 .filter_map(|(&mid, dm)| {
                     dm.room_membership_id()
-                        .filter(|s| filter_mid.is_none_or(|f| *s == f))
+                        .filter(|id| filter_mid.is_none_or(|f| *id == f))
                         .map(|_| mid)
                 })
                 .collect();
             let active: Vec<_> = active_ids
                 .into_iter()
-                .filter_map(|mid| a.send_queue.active_dms.remove(&mid))
+                .filter_map(|mid| s.send_queue.active_dms.remove(&mid))
                 .collect();
             (active, removed)
         }) else {

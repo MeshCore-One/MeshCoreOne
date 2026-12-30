@@ -162,14 +162,14 @@ pub(crate) fn new_incoming_message_dto(
 
 impl AppEngine {
     pub(crate) fn active_inbound_scope(&self) -> Option<(RadioId, String, bool)> {
-        let a = self.active.as_ref()?;
-        if a.erase_in_progress || (a.is_retiring() && !a.is_flushing_pre_import_queue()) {
+        let s = self.session()?;
+        if s.erase_in_progress || (s.is_retiring() && !s.is_flushing_pre_import_queue()) {
             return None;
         }
         Some((
-            a.radio_id?,
-            a.node_name().to_owned(),
-            a.sync.suppress_notifications,
+            s.radio_id,
+            s.node_name().to_owned(),
+            s.sync.suppress_notifications,
         ))
     }
 
@@ -177,9 +177,8 @@ impl AppEngine {
         let Some(norm) = ChannelSenderDisplayName::normalize(sender) else {
             return false;
         };
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.sync.blocked_names.contains(&norm.match_key))
+        self.session()
+            .is_some_and(|s| s.sync.blocked_names.contains(&norm.match_key))
     }
 
     pub(crate) fn handle_inbound_contact_message(
@@ -260,9 +259,8 @@ impl AppEngine {
         let is_viewing = self.is_in_foreground
             && contact_id.is_some()
             && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.sync.active_conversation_contact == contact_id);
+                .session_for(radio_id)
+                .is_some_and(|s| s.sync.active_conversation_contact == contact_id);
         let (admission, recorded_blocked) = self.store.admit_direct_message_with_rules(
             &dto,
             msg.text_type.as_byte(),
@@ -311,9 +309,8 @@ impl AppEngine {
             return Ok(());
         };
         let is_verified = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.verified_slots.contains(&msg.channel_index));
+            .session_for(radio_id)
+            .is_some_and(|s| s.verified_slots.contains(&msg.channel_index));
         let channel_id = if is_verified {
             self.store
                 .fetch_channel_id_for_slot(radio_id.0, msg.channel_index)?
@@ -321,8 +318,8 @@ impl AppEngine {
             None
         };
         let Some(channel_id) = channel_id else {
-            if is_verified && let Some(a) = self.active.as_mut() {
-                a.verified_slots.remove(&msg.channel_index);
+            if is_verified && let Some(s) = self.session_for_mut(radio_id) {
+                s.verified_slots.remove(&msg.channel_index);
             }
             let frame = UnassignedChannelFrame::Text {
                 txt_type: msg.text_type.as_byte(),
@@ -371,9 +368,9 @@ impl AppEngine {
         if rows.is_empty() {
             return Ok(());
         }
-        let (self_name, suppress) = self.active.as_ref().map_or_else(
+        let (self_name, suppress) = self.session_for(radio_id).map_or_else(
             || (String::new(), true),
-            |a| (a.node_name().to_owned(), a.sync.suppress_notifications),
+            |s| (s.node_name().to_owned(), s.sync.suppress_notifications),
         );
         for row in rows {
             let receive_unix = row.received_at.clamp(0.0, f64::from(u32::MAX)).trunc() as u32;
@@ -679,9 +676,8 @@ impl AppEngine {
             .update_channel_last_message(channel_id, Some(received_at))?;
         let is_viewing = self.is_in_foreground
             && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.sync.active_conversation_channel == Some(channel_id));
+                .session()
+                .is_some_and(|s| s.sync.active_conversation_channel == Some(channel_id));
         if !is_viewing {
             self.store.increment_channel_unread_count(channel_id)?;
             if contains_self_mention {

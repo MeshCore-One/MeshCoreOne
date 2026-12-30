@@ -269,26 +269,14 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Ok(rid) = self.require_ready_radio_id() else {
+        let Some((rid, self_pk)) = self.session().and_then(|s| {
+            (s.is_ready() && !s.watchlist.is_running()).then_some((s.radio_id, s.public_key.0))
+        }) else {
             return Ok(());
         };
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.watchlist.is_running())
-        {
-            return Ok(());
-        }
-        let self_pk = self.active.as_ref().and_then(|a| a.public_key.map(|p| p.0));
         let failures = self.store.reconcile_watchlist_failures(rid.0)?;
         let raw = self.store.fetch_watchlist_contacts(rid.0)?;
-        let selected = select_watchlist_targets(
-            raw,
-            rid.0,
-            self_pk.as_ref().map(|k| k.as_slice()),
-            scope,
-            &failures,
-        );
+        let selected = select_watchlist_targets(raw, rid.0, Some(&self_pk), scope, &failures);
         let queue: VecDeque<_> = selected
             .into_iter()
             .filter_map(|c| {
@@ -369,8 +357,8 @@ impl AppEngine {
             }
             return self.start_repeater_login(run, false, cx);
         }
-        if let Some(a) = self.active.as_mut() {
-            a.watchlist = WatchlistRunState::Idle;
+        if let Some(s) = self.session_mut() {
+            s.watchlist = WatchlistRunState::Idle;
         }
         p.emit_finished(cx.fx, false);
         Ok(())
@@ -428,8 +416,8 @@ impl AppEngine {
             Ph::FetchingFirmware => WatchlistStage::FetchingFirmware(handle),
             _ => WatchlistStage::FetchingCompanionTelemetry(handle),
         };
-        if let Some(a) = self.active.as_mut() {
-            a.watchlist = WatchlistRunState::Running(run, stage);
+        if let Some(s) = self.session_mut() {
+            s.watchlist = WatchlistRunState::Running(run, stage);
         }
         Ok(())
     }
@@ -474,7 +462,14 @@ impl AppEngine {
         }
         let owner = LoginOwner::Watchlist;
         let prio = MeshRequestPriority::Background;
-        let mut driver = LoginExchangeDriver::new(owner, rid, run.pk, prio, secret);
+        let mut driver = LoginExchangeDriver::new(
+            owner,
+            rid,
+            run.pk,
+            Some(ContactType::Repeater),
+            prio,
+            secret,
+        );
         if self.remote_flood_fallback_enabled {
             driver.use_flood_override = after_status_timeout;
             driver.allow_flood_fallback = !after_status_timeout;
@@ -516,8 +511,8 @@ impl AppEngine {
         let (rid, cid) = (run.progress.radio_id, run.cid);
         match step {
             LoginDriverStep::InProgress(d) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.watchlist =
+                if let Some(s) = self.session_mut() {
+                    s.watchlist =
                         WatchlistRunState::Running(run, WatchlistStage::LoggingIn(Box::new(d)));
                 }
                 Ok(())
@@ -531,7 +526,7 @@ impl AppEngine {
                 if let Some(tid) = run.target_id {
                     let ts = Some(f64::from(cx.clock.unix.0));
                     self.store.update_remote_admin_target_login(tid, perm, ts)?;
-                    self.mark_remote_admin_target_connected(tid);
+                    self.mark_remote_admin_target_connected(rid, tid);
                     cx.fx.push(EngineEffect::Push(
                         crate::types::PushEvent::RemoteAdminTargetUpdated {
                             target_id: tid,
@@ -778,7 +773,7 @@ impl AppEngine {
         for &cid in ids {
             self.clear_watchlist_failure(rid, cid, cx.fx)?;
         }
-        let active_hit = match self.active.as_ref().map(|a| &a.watchlist) {
+        let active_hit = match self.session().map(|s| &s.watchlist) {
             Some(WatchlistRunState::Running(r, _)) if r.progress.radio_id == rid => {
                 ids.contains(&r.cid)
             }
@@ -800,7 +795,7 @@ impl AppEngine {
                 return self.finish_wl(run.progress, run.cid, Out::Cancelled, cx);
             }
         } else if let Some(WatchlistRunState::Running(run, _)) =
-            self.active.as_mut().map(|a| &mut a.watchlist)
+            self.session_mut().map(|s| &mut s.watchlist)
         {
             prune(&mut run.progress, cx.fx);
         }
@@ -811,12 +806,12 @@ impl AppEngine {
         &mut self,
         pred: impl FnOnce(&WatchlistRun, &WatchlistStage) -> bool,
     ) -> Option<(Box<WatchlistRun>, WatchlistStage)> {
-        let a = self.active.as_mut()?;
-        if !matches!(&a.watchlist, WatchlistRunState::Running(r, s) if pred(r, s)) {
+        let s = self.session_mut()?;
+        if !matches!(&s.watchlist, WatchlistRunState::Running(r, st) if pred(r, st)) {
             return None;
         }
-        match std::mem::take(&mut a.watchlist) {
-            WatchlistRunState::Running(r, s) => Some((r, s)),
+        match std::mem::take(&mut s.watchlist) {
+            WatchlistRunState::Running(r, st) => Some((r, st)),
             WatchlistRunState::Idle => None,
         }
     }
@@ -827,9 +822,8 @@ impl AppEngine {
         sq: &mut Lq,
     ) -> Option<Box<WatchlistRun>> {
         let state = self
-            .active
-            .as_mut()
-            .map(|a| std::mem::take(&mut a.watchlist))?;
+            .session_mut()
+            .map(|s| std::mem::take(&mut s.watchlist))?;
         if let Some(h) = state.active_session_handle() {
             self.cancel_session_handle_into(h, clock, sq);
         }
@@ -850,11 +844,7 @@ impl AppEngine {
     ) {
         let run = match live_cancel {
             Some((clock, sq)) => self.cancel_active_watchlist_state(clock, sq),
-            None => match self
-                .active
-                .as_mut()
-                .map(|a| std::mem::take(&mut a.watchlist))
-            {
+            None => match self.session_mut().map(|s| std::mem::take(&mut s.watchlist)) {
                 Some(WatchlistRunState::Running(run, _)) => Some(run),
                 _ => None,
             },
@@ -870,8 +860,8 @@ impl AppEngine {
         target_pk: Option<PublicKey>,
         cx: &mut Cx,
     ) -> AppRes {
-        let hit = self.active.as_ref().is_some_and(|a| {
-            matches!(&a.watchlist, WatchlistRunState::Running(r, _) if r.target_id == Some(tid) || target_pk.is_some_and(|pk| r.pk == pk))
+        let hit = self.session().is_some_and(|s| {
+            matches!(&s.watchlist, WatchlistRunState::Running(r, _) if r.target_id == Some(tid) || target_pk.is_some_and(|pk| r.pk == pk))
         });
         if hit && let Some(run) = self.cancel_active_watchlist_state(cx.clock, cx.sq) {
             self.finish_wl(run.progress, run.cid, Out::Cancelled, cx)?;

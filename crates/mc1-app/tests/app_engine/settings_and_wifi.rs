@@ -1370,3 +1370,264 @@ fn contact_mutations_reject_remove_and_block_on_virtual_local_cli_while_allowing
             .is_none()
     );
 }
+
+#[test]
+fn live_session_client_repeat_and_self_info_take_precedence_over_drifted_sqlite() {
+    let (_dir, store, mut engine, g, rid) =
+        open_ready_engine(11, "v1.11.0", pk(0xE9), "LiveFirst", &[]);
+
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_001,
+        SettingsCommand::ApplyRadioPreset {
+            preset_id: "repeat-918".into(),
+        },
+        4_000,
+        4,
+    );
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_002,
+        SettingsCommand::SetLocation {
+            latitude: Some(37.5),
+            longitude: Some(-122.25),
+            disable_gps: false,
+        },
+        4_100,
+        4,
+    );
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_003,
+        SettingsCommand::ApplyOtherParams {
+            intent: OtherParamsIntent {
+                manual_add_contacts: Some(true),
+                multi_acks: Some(1),
+                ..OtherParamsIntent::default()
+            },
+        },
+        4_200,
+        4,
+    );
+
+    let live_si = engine.session().unwrap().self_info().unwrap().clone();
+    assert_eq!(live_si.radio_bandwidth_hz, 62_500);
+    assert_eq!(live_si.radio_spreading_factor, 7);
+    assert_eq!(live_si.radio_coding_rate, 8);
+    assert_eq!(live_si.longitude_e6, -122_250_000);
+    assert!(live_si.other_params.manual_add_contacts);
+    assert_eq!(live_si.other_params.multi_acks, 1);
+
+    store
+        .update_connection_device(rid.0, |mut d| {
+            d.client_repeat = false;
+            d.bandwidth = 250_000;
+            d.spreading_factor = 12;
+            d.coding_rate = 5;
+            d.manual_add_contacts = false;
+            d.multi_acks = 0;
+            d.latitude = 10.0;
+            d.longitude = 20.0;
+            Some(d)
+        })
+        .unwrap();
+    let drifted = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+    assert!(!drifted.client_repeat);
+    assert_eq!(drifted.bandwidth, 250_000);
+
+    let radio_frame = apply_settings_ok(
+        &mut engine,
+        g,
+        2_004,
+        SettingsCommand::SetRadioParams {
+            frequency_khz: 918_000,
+            bandwidth_hz: None,
+            spreading_factor: None,
+            coding_rate: None,
+            client_repeat: None,
+            applied_radio_preset_id: None,
+            preserve_live_repeat: true,
+        },
+        4_300,
+        4,
+    );
+    assert_eq!(radio_frame[0], CommandCode::SetRadio.as_byte());
+    assert_eq!(
+        u32::from_le_bytes(radio_frame[5..9].try_into().unwrap()),
+        62_500
+    );
+    assert_eq!(radio_frame[9], 7);
+    assert_eq!(radio_frame[10], 8);
+    assert_eq!(radio_frame.get(11).copied(), Some(1));
+
+    let other_frame = apply_settings_ok(
+        &mut engine,
+        g,
+        2_005,
+        SettingsCommand::ApplyOtherParams {
+            intent: OtherParamsIntent {
+                telemetry_mode_base: Some(2),
+                ..OtherParamsIntent::default()
+            },
+        },
+        4_400,
+        4,
+    );
+    assert_eq!(other_frame[0], CommandCode::SetOtherParams.as_byte());
+    assert_eq!(other_frame[1], 1);
+    assert_eq!(other_frame[2] & 0x03, 2);
+    assert_eq!(other_frame[4], 1);
+
+    let coord_frame = apply_settings_ok(
+        &mut engine,
+        g,
+        2_006,
+        SettingsCommand::SetLocation {
+            latitude: Some(38.0),
+            longitude: None,
+            disable_gps: false,
+        },
+        4_500,
+        4,
+    );
+    assert_eq!(coord_frame[0], CommandCode::SetCoordinates.as_byte());
+    assert_eq!(
+        i32::from_le_bytes(coord_frame[1..5].try_into().unwrap()),
+        38_000_000
+    );
+    assert_eq!(
+        i32::from_le_bytes(coord_frame[5..9].try_into().unwrap()),
+        -122_250_000
+    );
+}
+
+#[test]
+fn get_device_gps_state_and_repair_telemetry_base_grants() {
+    let mut chat_orphan = typed_contact(0x91, ContactType::Chat, "OrphanChat", 0x00);
+    chat_orphan.flags = ContactFlags::TELEMETRY_LOCATION;
+    let mut chat_already = typed_contact(0x92, ContactType::Chat, "AlreadyGranted", 0x00);
+    chat_already.flags =
+        ContactFlags(ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0);
+    let mut rep_ignored = typed_contact(0x93, ContactType::Repeater, "RepNode", 0x00);
+    rep_ignored.flags = ContactFlags::TELEMETRY_LOCATION;
+
+    let (_dir, store, mut engine, g, rid) = open_ready_engine(
+        11,
+        "v1.11.0",
+        pk(0x90),
+        "TelemNode",
+        &[chat_orphan.clone(), chat_already, rep_ignored],
+    );
+    let orphan_id = contact_id_for(&store, rid, &pk(0x91));
+
+    let fx_gps = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(2_100),
+                command: SettingsCommand::GetDeviceGpsState,
+            },
+            clk(4_000, 4),
+        )
+        .unwrap();
+    let gps_frames = send_frames(&fx_gps);
+    assert_eq!(gps_frames.len(), 1);
+    assert_eq!(gps_frames[0].2[0], CommandCode::GetCustomVars.as_byte());
+    let _ = ack_all_writes(&mut engine, &fx_gps, clk(4_005, 4));
+    let mut cv = vec![ResponseCode::CustomVars.as_byte()];
+    cv.extend_from_slice(b"gps: 1 ,foo:bar");
+    let fx_gps_done = rx(&mut engine, g, cv, clk(4_010, 4));
+    assert!(fx_gps_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(2_100),
+            result: Ok(SettingsOutput::DeviceGpsState(mc1_app::DeviceGpsState {
+                is_supported: true,
+                is_enabled: true,
+            })),
+        })
+    )));
+
+    let fx_noop = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(2_101),
+                command: SettingsCommand::RepairTelemetryBaseGrants,
+            },
+            clk(4_100, 4),
+        )
+        .unwrap();
+    assert!(send_frames(&fx_noop).is_empty());
+    assert!(fx_noop.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(2_101),
+            result: Ok(SettingsOutput::TelemetryBaseGrantsRepaired(ids)),
+        }) if ids.is_empty()
+    )));
+
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_102,
+        SettingsCommand::ApplyOtherParams {
+            intent: OtherParamsIntent {
+                telemetry_mode_base: Some(2),
+                telemetry_mode_location: Some(2),
+                ..OtherParamsIntent::default()
+            },
+        },
+        4_200,
+        4,
+    );
+
+    let fx_rep = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(2_103),
+                command: SettingsCommand::RepairTelemetryBaseGrants,
+            },
+            clk(4_300, 5),
+        )
+        .unwrap();
+    let read_frames = send_frames(&fx_rep);
+    assert_eq!(read_frames.len(), 1);
+    assert_eq!(read_frames[0].2[0], CommandCode::GetContactByKey.as_byte());
+    assert_eq!(&read_frames[0].2[1..33], &pk(0x91));
+    let _ = ack_all_writes(&mut engine, &fx_rep, clk(4_305, 5));
+
+    let fx_upd = rx(&mut engine, g, contact_frame(&chat_orphan), clk(4_310, 5));
+    let upd_frames = send_frames(&fx_upd);
+    assert_eq!(upd_frames.len(), 1);
+    assert_eq!(upd_frames[0].2[0], CommandCode::UpdateContact.as_byte());
+    let written_flags = upd_frames[0].2[34];
+    assert_eq!(
+        written_flags & (ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0),
+        ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0
+    );
+    let _ = ack_all_writes(&mut engine, &fx_upd, clk(4_315, 5));
+
+    let fx_rep_done = rx(&mut engine, g, ok_frame(), clk(4_320, 5));
+    assert!(fx_rep_done.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(2_103),
+            result: Ok(SettingsOutput::TelemetryBaseGrantsRepaired(ids)),
+        }) if ids == &[orphan_id]
+    )));
+    assert!(
+        fx_rep_done
+            .iter()
+            .any(|e| e.dirty_scopes().contains(DirtyScopes::CONTACTS))
+    );
+    let updated = store
+        .fetch_contact_without_avatar_by_id(orphan_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        updated.flags & (ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0),
+        ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0
+    );
+}

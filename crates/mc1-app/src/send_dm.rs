@@ -2,7 +2,7 @@ use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::{CommandTag, DmCommandStep};
 use crate::link_types::{MeshRequestPriority, SessionError};
-use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
+use crate::radio_link::{CommandHandle, CommandOutput, OutboundRoomPeer, RouteRepairPolicy};
 use crate::remote_timeout::suggested_ack_timeout_ms;
 use crate::room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, emit_room_status, room_can_post,
@@ -55,6 +55,7 @@ pub(crate) enum SendTarget {
         submitted_mono: MonotonicMillis,
         did_route_repair: bool,
         wire_attempt_offset: u8,
+        is_manual_retry: bool,
     },
 }
 
@@ -102,8 +103,8 @@ impl ActiveDmSend {
 
 impl AppEngine {
     fn put_active_dm(&mut self, dm: ActiveDmSend) {
-        if let Some(a) = self.active.as_mut() {
-            a.send_queue.active_dms.insert(dm.message_id, dm);
+        if let Some(s) = self.session_mut() {
+            s.send_queue.active_dms.insert(dm.message_id, dm);
         }
     }
 
@@ -170,7 +171,8 @@ impl AppEngine {
         mid: UuidBytes,
         ps_id: Option<UuidBytes>,
     ) -> Option<ActiveDmSend> {
-        let dms = &mut self.active.as_mut()?.send_queue.active_dms;
+        let s = self.session_mut()?;
+        let dms = &mut s.send_queue.active_dms;
         dms.get(&mid)
             .is_some_and(|d| d.pending_send_id() == ps_id)
             .then(|| dms.remove(&mid))
@@ -197,8 +199,8 @@ impl AppEngine {
             return Ok(());
         }
         loop {
-            let Some(mut item) = self.active.as_mut().and_then(|a| {
-                let q = &mut a.send_queue;
+            let Some(mut item) = self.session_mut().and_then(|s| {
+                let q = &mut s.send_queue;
                 (q.active_dms.len() < MAX_CONCURRENT_UNACKED_SENDS)
                     .then(|| q.dm_queue.pop_front())
                     .flatten()
@@ -207,9 +209,8 @@ impl AppEngine {
             };
             let key_id = item.kind.key_id();
             if self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.send_queue.active_dms.contains_key(&key_id))
+                .session()
+                .is_some_and(|s| s.send_queue.active_dms.contains_key(&key_id))
             {
                 continue;
             }
@@ -363,30 +364,30 @@ impl AppEngine {
     pub(crate) fn try_start_one_room_send(&mut self, cx: &mut Cx) -> AppRes {
         loop {
             if !self.is_connection_ready()
-                || self.active.as_ref().is_some_and(|a| {
-                    a.send_queue.active_dms.len() >= MAX_CONCURRENT_UNACKED_SENDS
-                        || a.send_queue.active_dms.values().any(ActiveDmSend::is_room)
+                || self.session().is_some_and(|s| {
+                    s.send_queue.active_dms.len() >= MAX_CONCURRENT_UNACKED_SENDS
+                        || s.send_queue.active_dms.values().any(ActiveDmSend::is_room)
                 })
             {
                 return Ok(());
             }
             let Some((rid, item)) = self
-                .active
-                .as_mut()
-                .and_then(|a| Some((a.radio_id?, a.send_queue.room_queue.pop_front()?)))
+                .session_mut()
+                .and_then(|s| Some((s.radio_id, s.send_queue.room_queue.pop_front()?)))
             else {
                 return Ok(());
             };
-            let pk = self
+            let membership_and_pk = self
                 .store
                 .fetch_room_membership_by_id(item.room_membership_id)?
                 .and_then(|m| {
                     room_can_post(&m, rid).ok()?;
-                    <[u8; 32]>::try_from(m.public_key.as_slice())
+                    let pk = <[u8; 32]>::try_from(m.public_key.as_slice())
                         .ok()
-                        .map(PublicKey)
+                        .map(PublicKey)?;
+                    Some((m, pk))
                 });
-            let Some(pk) = pk else {
+            let Some((membership, pk)) = membership_and_pk else {
                 if let Some(ps_id) = item.pending_send_id {
                     let _ = self.store.delete_pending_send(ps_id);
                 }
@@ -404,6 +405,7 @@ impl AppEngine {
                 );
                 continue;
             };
+            self.ensure_room_wire_clock_seeded(rid, &membership, pk)?;
             let pending_send_id = if item.pending_send_id.is_some() {
                 let Some((ps_id, _)) = self
                     .store
@@ -440,6 +442,7 @@ impl AppEngine {
                     submitted_mono: cx.clock.monotonic,
                     did_route_repair: false,
                     wire_attempt_offset: item.wire_attempt_offset,
+                    is_manual_retry: item.is_retry,
                 },
             };
             return self.submit_dm_attempt(dm, cx);
@@ -448,12 +451,20 @@ impl AppEngine {
 
     fn submit_dm_attempt(&mut self, mut dm: ActiveDmSend, cx: &mut Cx) -> AppRes {
         dm.stage = DmSendStage::InFlight;
-        let wire_attempt = match dm.target {
+        let (wire_attempt, room_peer) = match dm.target {
             SendTarget::Room {
                 wire_attempt_offset,
+                is_manual_retry,
                 ..
-            } => wire_attempt_offset.saturating_add(dm.attempt).min(254),
-            SendTarget::Dm { .. } => dm.attempt,
+            } => (
+                wire_attempt_offset.saturating_add(dm.attempt).min(254),
+                Some(OutboundRoomPeer::Post {
+                    public_key: dm.contact_public_key,
+                    message_id: dm.message_id,
+                    is_retry: is_manual_retry || dm.attempt > 0,
+                }),
+            ),
+            SendTarget::Dm { .. } => (dm.attempt, None),
         };
         let cmd = Command::SendText {
             destination_prefix: dm.contact_public_key[..6].try_into().unwrap_or([0u8; 6]),
@@ -462,7 +473,17 @@ impl AppEngine {
             text_type: dm.text_type,
             attempt: wire_attempt,
         };
-        match self.enqueue_dm_cmd(&dm, DmCommandStep::Submit, cmd, cx) {
+        let enqueue_res = if let Some(peer) = room_peer {
+            let tag = CommandTag::SendDm {
+                message_id: dm.message_id,
+                pending_send_id: dm.pending_send_id(),
+                step: DmCommandStep::Submit,
+            };
+            self.enqueue_room_command_into(tag, cmd, peer, cx.clock, cx.sq)
+        } else {
+            self.enqueue_dm_cmd(&dm, DmCommandStep::Submit, cmd, cx)
+        };
+        match enqueue_res {
             Ok(h) => {
                 dm.handle = Some(h);
                 self.put_active_dm(dm);
@@ -525,7 +546,7 @@ impl AppEngine {
             DmCommandStep::Submit => self.on_send_dm_submit_finished(dm, out, cx),
             DmCommandStep::ResetPath => match out {
                 Ok(_) => {
-                    if let Some(rid) = self.active.as_ref().and_then(|a| a.radio_id) {
+                    if let Some(rid) = self.session().map(|s| s.radio_id) {
                         self.persist_contact_route_and_notify(
                             rid,
                             PublicKey(dm.contact_public_key),
@@ -546,8 +567,8 @@ impl AppEngine {
                 Ok(CommandOutput::Status(status)) => {
                     if let Some(rmid) = dm.room_membership_id() {
                         let now_secs = f64::from(cx.clock.unix.0);
-                        if let Some(a) = self.active.as_mut() {
-                            a.rooms
+                        if let Some(s) = self.session_mut() {
+                            s.rooms
                                 .last_status_poke_mono
                                 .insert(rmid, cx.clock.monotonic);
                         }
@@ -573,7 +594,7 @@ impl AppEngine {
             DmCommandStep::RepushContact => match out {
                 Ok(_) => {
                     if dm.attempt >= dm.budget.direct_attempts
-                        && let Some(rid) = self.active.as_ref().and_then(|a| a.radio_id)
+                        && let Some(rid) = self.session().map(|s| s.radio_id)
                     {
                         self.persist_contact_route_and_notify(
                             rid,
@@ -640,10 +661,9 @@ impl AppEngine {
                                 timestamp_updated: ts_updated,
                             },
                         ));
-                        if let (Some(radio_id), Some(admission)) = (
-                            self.active.as_ref().and_then(|a| a.radio_id),
-                            status_update.reaction,
-                        ) {
+                        if let (Some(radio_id), Some(admission)) =
+                            (self.session().map(|s| s.radio_id), status_update.reaction)
+                        {
                             crate::sync_inbound_extras::emit_reaction_committed(
                                 cx.fx,
                                 radio_id,
@@ -671,7 +691,7 @@ impl AppEngine {
                             .store
                             .update_reaction_status(reaction_id, ReactionStatus::OutgoingSent)?
                         && update.updated
-                        && let Some(radio_id) = self.active.as_ref().and_then(|a| a.radio_id)
+                        && let Some(radio_id) = self.session().map(|s| s.radio_id)
                     {
                         cx.fx.push(EngineEffect::Push(
                             crate::types::PushEvent::ReactionStatusResolved {
@@ -795,12 +815,10 @@ impl AppEngine {
                     .store
                     .fetch_contact_without_avatar_by_id(item.contact_id)?,
                 SendTarget::Room { .. } => self
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.radio_id)
-                    .map(|rid| {
+                    .session()
+                    .map(|s| {
                         self.store.fetch_contact_without_avatar_by_public_key(
-                            rid.0,
+                            s.radio_id.0,
                             &dm.contact_public_key,
                         )
                     })
@@ -854,10 +872,9 @@ impl AppEngine {
             return Ok(());
         }
         let due: Vec<(UuidBytes, bool)> = self
-            .active
-            .as_ref()
-            .map(|a| {
-                a.send_queue
+            .session()
+            .map(|s| {
+                s.send_queue
                     .active_dms
                     .iter()
                     .filter_map(|(&mid, dm)| match dm.stage {
@@ -874,9 +891,8 @@ impl AppEngine {
             .unwrap_or_default();
         for (mid, is_pool) in due {
             let Some(dm) = self
-                .active
-                .as_mut()
-                .and_then(|a| a.send_queue.active_dms.remove(&mid))
+                .session_mut()
+                .and_then(|s| s.send_queue.active_dms.remove(&mid))
             else {
                 continue;
             };
@@ -898,14 +914,14 @@ impl AppEngine {
         if code == [0; 4] {
             return Ok(());
         }
-        let Some((mid, dm)) = self.active.as_mut().and_then(|a| {
-            let mid = *a
+        let Some((radio_id, mid, dm)) = self.session_mut().and_then(|s| {
+            let mid = *s
                 .send_queue
                 .active_dms
                 .iter()
                 .find(|(_, dm)| dm.ack_codes.contains(&code))?
                 .0;
-            Some((mid, a.send_queue.active_dms.remove(&mid)?))
+            Some((s.radio_id, mid, s.send_queue.active_dms.remove(&mid)?))
         }) else {
             return Ok(());
         };
@@ -981,9 +997,7 @@ impl AppEngine {
                             timestamp_updated,
                         },
                     ));
-                    if let (Some(radio_id), Some(admission)) =
-                        (self.active.as_ref().and_then(|a| a.radio_id), reaction)
-                    {
+                    if let Some(admission) = reaction {
                         crate::sync_inbound_extras::emit_reaction_committed(
                             cx.fx,
                             radio_id,

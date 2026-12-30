@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
@@ -100,6 +100,17 @@ impl SyncState {
         }
     }
 
+    pub(crate) fn channel_progress_mut(&mut self) -> Option<&mut ChannelSyncProgress> {
+        match &mut self.work {
+            ActiveSyncWork::Ordinary(run) => match &mut run.stage {
+                SyncRunStage::SyncingChannels(p) => Some(p),
+                _ => None,
+            },
+            ActiveSyncWork::ChannelRetry(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub(crate) fn next_deadline(&self, can_auto_resync: bool) -> Option<MonotonicMillis> {
         if !can_auto_resync || !self.is_idle() {
             return None;
@@ -138,16 +149,12 @@ impl SyncState {
 
 impl AppEngine {
     pub(crate) fn start_connection_established_sync(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((generation, radio_id)) = self
-            .active
-            .as_ref()
-            .and_then(|a| Some((a.generation, a.radio_id?)))
-        else {
+        let Some((generation, radio_id)) = self.session_mut().map(|s| {
+            s.enter_syncing();
+            (s.generation, s.radio_id)
+        }) else {
             return Ok(());
         };
-        if let Some(a) = self.active.as_mut() {
-            a.lifecycle = ConnectionLifecycle::Syncing;
-        }
         cx.fx.push(EngineEffect::Push(
             crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Syncing {
                 generation,
@@ -163,8 +170,8 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        if force_full_sync && let Some(a) = self.active.as_mut() {
-            a.sync.auto_add_config_synced = false;
+        if force_full_sync && let Some(s) = self.session_mut() {
+            s.sync.auto_add_config_synced = false;
         }
         self.with_sq(clock, fx, |this, cx| this.begin_ordinary_sync(cx))
     }
@@ -178,37 +185,34 @@ impl AppEngine {
         is_auto_resync_retry: bool,
         cx: &mut Cx,
     ) -> AppRes {
-        let Some(radio_id) = self.active.as_ref().and_then(|a| {
-            matches!(
-                a.lifecycle,
-                ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
-            )
-            .then_some(a.radio_id)
-            .flatten()
-        }) else {
+        let Some(radio_id) = self
+            .session()
+            .filter(|s| s.is_syncing_or_ready())
+            .map(|s| s.radio_id)
+        else {
             return Err(AppEngineError::NotConnected);
         };
-        match self.active.as_ref().map(|a| &a.sync.work) {
+        match self.session().map(|s| &s.sync.work) {
             Some(ActiveSyncWork::Ordinary(_)) => return Ok(()),
             Some(ActiveSyncWork::Advert(_) | ActiveSyncWork::ChannelRetry(_)) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.sync.waiting_ordinary_sync = true;
+                if let Some(s) = self.session_mut() {
+                    s.sync.waiting_ordinary_sync = true;
                 }
                 return Ok(());
             }
             _ => {}
         }
         self.load_and_sweep_blocked_names(radio_id)?;
-        if let Some(a) = self.active.as_mut() {
-            let s = &mut a.sync;
-            s.waiting_ordinary_sync = false;
+        if let Some(s) = self.session_for_mut(radio_id) {
+            let sync = &mut s.sync;
+            sync.waiting_ordinary_sync = false;
             if !is_auto_resync_retry {
-                s.resync_budget = None;
+                sync.resync_budget = None;
             }
-            s.channel_sync_retry = None;
-            s.suppress_notifications = true;
-            s.sync_activity_active = true;
-            s.work = ActiveSyncWork::Ordinary(ActiveSyncRun::new(
+            sync.channel_sync_retry = None;
+            sync.suppress_notifications = true;
+            sync.sync_activity_active = true;
+            sync.work = ActiveSyncWork::Ordinary(ActiveSyncRun::new(
                 is_auto_resync_retry,
                 SyncRunStage::SyncingClockGetTime,
             ));
@@ -221,13 +225,14 @@ impl AppEngine {
 
     fn start_clock_sync_stage(&mut self, cx: &mut Cx) -> AppRes {
         let due = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.sync.is_clock_sync_due(cx.clock.monotonic));
+            .session()
+            .is_some_and(|s| s.sync.is_clock_sync_due(cx.clock.monotonic));
         if !due {
             return self.start_auto_add_config_stage(cx);
         }
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.stage = SyncRunStage::SyncingClockGetTime;
         }
         if let Err(err) = self.enqueue_command_into(
@@ -243,21 +248,21 @@ impl AppEngine {
     }
 
     pub(crate) fn on_sync_clock_get_time_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let in_sync_stage = self.active.as_ref().is_some_and(|a| {
+        let in_sync_stage = self.session().is_some_and(|s| {
             matches!(
-                a.sync.active_run().map(|r| &r.stage),
+                s.sync.active_run().map(|r| &r.stage),
                 Some(SyncRunStage::SyncingClockGetTime)
             )
         });
         match out {
             Ok(CommandOutput::Packet(InboundPacket::CurrentTime(radio_unix))) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.sync.last_clock_sync_at = Some(cx.clock.monotonic);
+                if let Some(s) = self.session_mut() {
+                    s.sync.last_clock_sync_at = Some(cx.clock.monotonic);
                 }
                 if cx.clock.unix.0 > radio_unix.saturating_add(CLOCK_DRIFT_SYNC_THRESHOLD_SECS) {
                     if in_sync_stage {
-                        if let Some(run) =
-                            self.active.as_mut().and_then(|a| a.sync.active_run_mut())
+                        if let Some(s) = self.session_mut()
+                            && let Some(run) = s.sync.active_run_mut()
                         {
                             run.stage = SyncRunStage::SyncingClockSetTime;
                         }
@@ -299,9 +304,9 @@ impl AppEngine {
         if let Err(err) = out {
             mc1_log!(Level::WARN, "radio clock set failed", pub error = %err);
         }
-        if self.active.as_ref().is_some_and(|a| {
+        if self.session().is_some_and(|s| {
             matches!(
-                a.sync.active_run().map(|r| &r.stage),
+                s.sync.active_run().map(|r| &r.stage),
                 Some(SyncRunStage::SyncingClockSetTime)
             )
         }) {
@@ -311,13 +316,15 @@ impl AppEngine {
     }
 
     fn start_auto_add_config_stage(&mut self, cx: &mut Cx) -> AppRes {
-        let should_query = self.active.as_ref().is_some_and(|a| {
-            a.firmware_version >= AUTO_ADD_MIN_FIRMWARE_VERSION && !a.sync.auto_add_config_synced
+        let should_query = self.session().is_some_and(|s| {
+            s.firmware_version >= AUTO_ADD_MIN_FIRMWARE_VERSION && !s.sync.auto_add_config_synced
         });
         if !should_query {
             return self.start_export_private_key_stage(cx);
         }
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.stage = SyncRunStage::GettingAutoAddConfig;
         }
         if let Err(err) = self.enqueue_command_into(
@@ -337,14 +344,16 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        let Some(radio_id) = self.active.as_ref().and_then(|a| {
-            matches!(
-                a.sync.active_run().map(|r| &r.stage),
-                Some(SyncRunStage::GettingAutoAddConfig)
-            )
-            .then_some(a.radio_id)
-            .flatten()
-        }) else {
+        let Some(radio_id) = self
+            .session()
+            .filter(|s| {
+                matches!(
+                    s.sync.active_run().map(|r| &r.stage),
+                    Some(SyncRunStage::GettingAutoAddConfig)
+                )
+            })
+            .map(|s| s.radio_id)
+        else {
             return Ok(());
         };
         match out {
@@ -356,8 +365,8 @@ impl AppEngine {
                 {
                     mc1_log!(Level::WARN, "failed to persist auto-add config", pub error = %err);
                 } else {
-                    if let Some(a) = self.active.as_mut() {
-                        a.sync.auto_add_config_synced = true;
+                    if let Some(s) = self.session_for_mut(radio_id) {
+                        s.sync.auto_add_config_synced = true;
                     }
                     cx.fx.push(EngineEffect::Dirty(
                         DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
@@ -365,15 +374,15 @@ impl AppEngine {
                 }
             }
             Err(SessionError::FeatureDisabled) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.sync.auto_add_config_synced = true;
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.sync.auto_add_config_synced = true;
                 }
             }
             Err(SessionError::DeviceError { code })
                 if code == ErrorCode::UnsupportedCommand.as_byte() =>
             {
-                if let Some(a) = self.active.as_mut() {
-                    a.sync.auto_add_config_synced = true;
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.sync.auto_add_config_synced = true;
                 }
             }
             Ok(_) => mc1_log!(Level::WARN, "unexpected output for GetAutoAddConfig"),
@@ -384,13 +393,14 @@ impl AppEngine {
 
     fn start_export_private_key_stage(&mut self, cx: &mut Cx) -> AppRes {
         let needs_key = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.radio_private_key.is_none() && !a.private_key_export_unsupported);
+            .session()
+            .is_some_and(|s| s.radio_private_key.is_none() && !s.private_key_export_unsupported);
         if !needs_key {
             return self.start_contact_sync_stage(cx);
         }
-        if let Some(run) = self.active.as_mut().and_then(|a| a.sync.active_run_mut()) {
+        if let Some(s) = self.session_mut()
+            && let Some(run) = s.sync.active_run_mut()
+        {
             run.stage = SyncRunStage::ExportingPrivateKey;
         }
         if let Err(err) = self.enqueue_command_into(
@@ -442,22 +452,22 @@ impl AppEngine {
             .filter_map(|name| mc1_codecs::ChannelSenderDisplayName::normalize(name))
             .map(|n| n.match_key)
             .collect();
-        if let Some(a) = self.active.as_mut() {
-            a.sync.blocked_names = match_keys;
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.sync.blocked_names = match_keys;
         }
         Ok(())
     }
 
     pub(crate) fn handle_refresh_blocked_names(&mut self) -> AppRes {
-        match self.active.as_ref().and_then(|a| a.radio_id) {
+        match self.session().map(|s| s.radio_id) {
             Some(rid) => self.load_and_sweep_blocked_names(rid),
             None => Ok(()),
         }
     }
 
     pub(crate) fn end_sync_activity_once(&mut self, fx: &mut Fx) {
-        if let Some(a) = self.active.as_mut()
-            && std::mem::replace(&mut a.sync.sync_activity_active, false)
+        if let Some(s) = self.session_mut()
+            && std::mem::replace(&mut s.sync.sync_activity_active, false)
         {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::SyncActivityEnded,
@@ -468,27 +478,18 @@ impl AppEngine {
     pub(crate) fn complete_active_sync(&mut self, cx: &mut Cx) -> AppRes {
         self.end_sync_activity_once(cx.fx);
         let Some((run, generation, radio_id, public_key, was_syncing)) =
-            self.active.as_mut().and_then(|a| {
-                let run = match std::mem::take(&mut a.sync.work) {
+            self.session_mut().and_then(|s| {
+                let run = match std::mem::take(&mut s.sync.work) {
                     ActiveSyncWork::Ordinary(r) => r,
                     other => {
-                        a.sync.work = other;
+                        s.sync.work = other;
                         return None;
                     }
                 };
-                a.sync.suppress_notifications = false;
-                Some((
-                    run,
-                    a.generation,
-                    a.radio_id,
-                    a.public_key,
-                    matches!(a.lifecycle, ConnectionLifecycle::Syncing),
-                ))
+                s.sync.suppress_notifications = false;
+                Some((run, s.generation, s.radio_id, s.public_key, s.is_syncing()))
             })
         else {
-            return Ok(());
-        };
-        let Some(radio_id) = radio_id else {
             return Ok(());
         };
         let result = SyncResult {
@@ -506,9 +507,9 @@ impl AppEngine {
                 result,
             }));
         if usable {
-            if let Some(a) = self.active.as_mut() {
-                a.sync.resync_budget = None;
-                a.sync.channel_sync_retry = if channels_failed {
+            if let Some(s) = self.session_for_mut(radio_id) {
+                s.sync.resync_budget = None;
+                s.sync.channel_sync_retry = if channels_failed {
                     Some(AutoResyncState {
                         retries_used: 0,
                         next_retry_at: Some(MonotonicMillis(
@@ -522,9 +523,9 @@ impl AppEngine {
                     None
                 };
             }
-            if was_syncing && let Some(public_key) = public_key {
-                if let Some(a) = self.active.as_mut() {
-                    a.lifecycle = ConnectionLifecycle::Ready;
+            if was_syncing {
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.enter_ready();
                 }
                 cx.fx.push(EngineEffect::Push(
                     crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Ready {
@@ -540,26 +541,23 @@ impl AppEngine {
             }
             self.maybe_start_auto_timezone_sync(cx)?;
         } else {
-            let exhausted = self.active.as_mut().is_some_and(|a| {
-                if !matches!(
-                    a.lifecycle,
-                    ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
-                ) {
-                    a.sync.resync_budget = None;
+            let exhausted = self.session_for_mut(radio_id).is_some_and(|s| {
+                if !s.is_syncing_or_ready() {
+                    s.sync.resync_budget = None;
                     return false;
                 }
                 let retries_used = if is_auto_resync_retry {
-                    a.sync
+                    s.sync
                         .resync_budget
                         .map_or(RESYNC_MAX_RETRY_ATTEMPTS, |b| b.retries_used)
                 } else {
                     0
                 };
                 if is_auto_resync_retry && retries_used >= RESYNC_MAX_RETRY_ATTEMPTS {
-                    a.sync.resync_budget = None;
+                    s.sync.resync_budget = None;
                     return true;
                 }
-                a.sync.resync_budget = Some(AutoResyncState {
+                s.sync.resync_budget = Some(AutoResyncState {
                     retries_used,
                     next_retry_at: Some(MonotonicMillis(
                         cx.clock
@@ -586,15 +584,11 @@ impl AppEngine {
     }
 
     pub(crate) fn fire_due_sync_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
-        let fire_resync = self.active.as_mut().is_some_and(|a| {
-            if !matches!(
-                a.lifecycle,
-                ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
-            ) || !a.sync.is_idle()
-            {
+        let fire_resync = self.session_mut().is_some_and(|s| {
+            if !s.is_syncing_or_ready() || !s.sync.is_idle() {
                 return false;
             }
-            let Some(budget) = a.sync.resync_budget.as_mut() else {
+            let Some(budget) = s.sync.resync_budget.as_mut() else {
                 return false;
             };
             if budget.next_retry_at.is_none_or(|due| clock.monotonic < due) {
@@ -609,11 +603,11 @@ impl AppEngine {
                 this.begin_ordinary_sync_internal(true, cx)
             });
         }
-        let fire_channel_retry = self.active.as_mut().is_some_and(|a| {
-            if !matches!(a.lifecycle, ConnectionLifecycle::Ready) || !a.sync.is_idle() {
+        let fire_channel_retry = self.session_mut().is_some_and(|s| {
+            if !s.is_ready() || !s.sync.is_idle() {
                 return false;
             }
-            let Some(budget) = a.sync.channel_sync_retry.as_mut() else {
+            let Some(budget) = s.sync.channel_sync_retry.as_mut() else {
                 return false;
             };
             if budget.next_retry_at.is_none_or(|due| clock.monotonic < due) {
@@ -631,9 +625,8 @@ impl AppEngine {
 
     pub(crate) fn maybe_promote_waiting_ordinary_sync(&mut self, cx: &mut Cx) -> AppRes {
         if self
-            .active
-            .as_mut()
-            .is_some_and(|a| std::mem::take(&mut a.sync.waiting_ordinary_sync))
+            .session_mut()
+            .is_some_and(|s| std::mem::take(&mut s.sync.waiting_ordinary_sync))
         {
             return self.begin_ordinary_sync(cx);
         }
@@ -646,14 +639,12 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        if let (Some(offset), Some(a)) = (utc_offset_secs, self.active.as_mut()) {
-            a.utc_offset_secs = Some(offset);
+        if let Some(offset) = utc_offset_secs {
+            self.set_active_utc_offset_secs(offset);
         }
         self.with_sq(clock, fx, |this, cx| {
-            if this.active.as_ref().is_some_and(|a| {
-                matches!(a.lifecycle, ConnectionLifecycle::Ready)
-                    && a.sync.is_idle()
-                    && a.sync.is_clock_sync_due(cx.clock.monotonic)
+            if this.session().is_some_and(|s| {
+                s.is_ready() && s.sync.is_idle() && s.sync.is_clock_sync_due(cx.clock.monotonic)
             }) && let Err(err) = this.enqueue_command_into(
                 CommandTag::SyncClockGetTime,
                 Command::GetTime,

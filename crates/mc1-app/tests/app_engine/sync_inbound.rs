@@ -279,7 +279,8 @@ fn inbound_text_rules_suppress_channel_datagram_and_room_without_leaking() {
         .fetch_room_membership_by_id(fx.room_id)
         .unwrap()
         .unwrap();
-    assert!(fx.engine.is_room_membership_connected(fx.room_id) && r.unread_count == 0);
+    let rid = fx.engine.session().unwrap().radio_id();
+    assert!(fx.engine.is_room_membership_connected(rid, fx.room_id) && r.unread_count == 0);
 }
 
 #[test]

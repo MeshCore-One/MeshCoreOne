@@ -1,8 +1,8 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::{AppEngine, SessionLifecycle};
 use crate::error::{AppEngineError, AppRes, Cx, Fx, Lq, OpError};
 use crate::radio_link::CommandHandle;
 use crate::remote_admin::{ActiveRemoteAdminOp, emit_admin_abort};
-use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_done};
+use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_error};
 use crate::remote_login::{ActiveLoginOp, emit_login_done};
 use crate::secret_store::{RemoteOpId, SecretScope};
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, SecretString};
@@ -102,17 +102,17 @@ impl AppEngine {
     }
 
     pub(crate) fn require_ready_radio_id(&self) -> Result<RadioId, OpError> {
-        let a = self
-            .active
-            .as_ref()
-            .filter(|a| matches!(a.lifecycle, ConnectionLifecycle::Ready))
-            .ok_or(OpError::NotConnected)?;
-        a.radio_id.ok_or(OpError::NotConnected)
+        self.session()
+            .filter(|s| s.is_ready())
+            .map(|s| s.radio_id)
+            .ok_or(OpError::NotConnected)
     }
 
     pub(crate) fn require_cli_ready(&self, radio_id: RadioId) -> AppRes<Result<(), OpError>> {
         if self.store.is_radio_erase_pending(radio_id.0)?
-            || !self.active.as_ref().is_some_and(|a| a.link.auto_fetch())
+            || !self
+                .session_for(radio_id)
+                .is_some_and(|s| s.link.auto_fetch())
         {
             return Ok(Err(OpError::Cancelled));
         }
@@ -167,25 +167,24 @@ impl AppEngine {
         clock: EngineClock,
         sq: &mut Lq,
     ) {
-        let Some(a) = self.active.as_mut() else {
+        let Some((_, link)) = self.active_link_mut() else {
             return;
         };
-        sq.extend(a.link.cancel(handle, clock.monotonic));
+        sq.extend(link.cancel(handle, clock));
     }
 
     pub(crate) fn handle_device_locked(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
         let in_switchover = self
-            .active
-            .as_ref()
-            .is_some_and(|a| matches!(a.lifecycle, ConnectionLifecycle::Switchover(_)));
+            .session()
+            .is_some_and(|s| matches!(s.lifecycle, SessionLifecycle::Switchover(_)));
         let had_node_config_import = self.is_node_config_import_running();
         self.with_sq(clock, fx, |this, cx| {
             let logins = this.drain_logins(|_| true);
             this.abort_login_list(logins, OpError::DeviceLocked, true, cx)?;
             this.cancel_secret_cli_ops_on_lock(cx)?;
-            if this.active.as_ref().is_some_and(|a| {
+            if this.session().is_some_and(|s| {
                 matches!(
-                    a.watchlist,
+                    s.watchlist,
                     WatchlistRunState::Running(_, WatchlistStage::LoggingIn(_))
                 )
             }) && let Some(mut run) = this.cancel_active_watchlist_state(cx.clock, cx.sq)
@@ -226,17 +225,17 @@ impl AppEngine {
         &mut self,
         pred: impl Fn(&ActiveLoginOp) -> bool,
     ) -> Vec<ActiveLoginOp> {
-        let Some(a) = self.active.as_mut() else {
+        let Some(s) = self.session_mut() else {
             return Vec::new();
         };
-        let ids: Vec<_> = a
+        let ids: Vec<_> = s
             .remote_ops
             .active_logins
             .iter()
             .filter_map(|(&id, op)| pred(op).then_some(id))
             .collect();
         ids.into_iter()
-            .filter_map(|id| a.remote_ops.active_logins.remove(&id))
+            .filter_map(|id| s.remote_ops.active_logins.remove(&id))
             .collect()
     }
 
@@ -253,12 +252,17 @@ impl AppEngine {
         self.abort_login_list(logins, reason, disconnect_sensor, cx)
     }
 
-    pub(crate) fn mark_sensor_disconnected(&mut self, target_id: UuidBytes, fx: &mut Fx) -> AppRes {
+    pub(crate) fn mark_sensor_disconnected(
+        &mut self,
+        radio_id: RadioId,
+        target_id: UuidBytes,
+        fx: &mut Fx,
+    ) -> AppRes {
         let perm = self
             .store
             .fetch_remote_admin_target_by_id(target_id)?
             .map_or(ROOM_PERMISSION_GUEST, |t| t.permission_level);
-        self.mark_remote_admin_target_disconnected(target_id);
+        self.mark_remote_admin_target_disconnected(radio_id, target_id);
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::RemoteAdminTargetUpdated {
                 target_id,
@@ -279,9 +283,10 @@ impl AppEngine {
     ) -> AppRes {
         let mut collected = handles;
         for login in logins {
-            let (handle, op_id, scope, record_id, is_sensor) = (
+            let (handle, op_id, radio_id, scope, record_id, is_sensor) = (
                 login.active_session_handle(),
                 login.meta.op_id,
+                login.meta.radio_id,
                 login.meta.scope,
                 login.meta.record_id,
                 login.meta.scope == SecretScope::RemoteAdmin
@@ -292,7 +297,7 @@ impl AppEngine {
                 out.push(h);
             }
             if disconnect_sensor && is_sensor {
-                self.mark_sensor_disconnected(record_id, fx)?;
+                self.mark_sensor_disconnected(radio_id, record_id, fx)?;
             }
             emit_login_done(fx, op_id, scope, Some(record_id), Err(reason.clone()))?;
         }
@@ -320,16 +325,16 @@ impl AppEngine {
         mut live_cancel: Option<(EngineClock, &mut Lq)>,
         fx: &mut Fx,
     ) -> AppRes<(Option<RadioId>, Vec<UuidBytes>)> {
-        let Some(a) = self.active.as_mut() else {
+        let Some(s) = self.session_mut() else {
             return Ok((None, Vec::new()));
         };
-        a.remote_ops.clear_all_peer_cli_state();
-        let radio_id = a.radio_id;
-        let logins: Vec<_> = std::mem::take(&mut a.remote_ops.active_logins)
+        s.remote_ops.clear_all_peer_cli_state();
+        let radio_id = Some(s.radio_id);
+        let logins: Vec<_> = std::mem::take(&mut s.remote_ops.active_logins)
             .into_values()
             .collect();
-        let cli_queues = std::mem::take(&mut a.remote_ops.cli);
-        let admins: Vec<_> = std::mem::take(&mut a.remote_ops.active_admins)
+        let cli_queues = std::mem::take(&mut s.remote_ops.cli);
+        let admins: Vec<_> = std::mem::take(&mut s.remote_ops.active_admins)
             .into_values()
             .collect();
         let mut handles = Vec::new();
@@ -351,7 +356,7 @@ impl AppEngine {
                 .chain(peer.queued.into_iter().map(|q| (q, None)))
             {
                 handles.extend(handle);
-                let _ = emit_cli_done(fx, op.op_id, op.public_key, Err(reason.clone()));
+                let _ = emit_cli_error(fx, &op, reason.clone());
             }
         }
         for admin in admins {
@@ -395,14 +400,10 @@ impl AppEngine {
         room_membership_id: UuidBytes,
         cx: &mut Cx,
     ) -> AppRes {
-        if self
-            .store
-            .fetch_room_membership_by_id(room_membership_id)?
-            .is_none()
-        {
+        let Some(existing) = self.store.fetch_room_membership_by_id(room_membership_id)? else {
             return Ok(());
-        }
-        self.mark_room_membership_disconnected(room_membership_id);
+        };
+        self.mark_room_membership_disconnected(RadioId(existing.radio_id), room_membership_id);
         self.purge_matching_logins(
             SecretScope::RoomMember,
             room_membership_id,
@@ -434,13 +435,13 @@ impl AppEngine {
             .try_into()
             .ok()
             .map(PublicKey);
-        if let Some(a) = self.active.as_mut()
+        if let Some(s) = self.session_mut()
             && let Some(pk) = target_pk
         {
             let p6: [u8; 6] = pk.0[..6].try_into().unwrap_or([0u8; 6]);
-            a.remote_ops.clear_peer_cli_state(p6);
+            s.remote_ops.clear_peer_cli_state(p6);
         }
-        self.mark_remote_admin_target_disconnected(target_id);
+        self.mark_remote_admin_target_disconnected(RadioId(existing.radio_id), target_id);
         self.purge_matching_logins(
             SecretScope::RemoteAdmin,
             target_id,

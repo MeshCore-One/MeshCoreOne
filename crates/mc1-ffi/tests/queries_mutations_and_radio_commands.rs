@@ -375,23 +375,21 @@ fn stateless_codec_dedup_envelope_and_sensor_exports_round_trip() {
         ]
     );
 
-    let page = mc1_ffi::parse_sensor_settings_page("1 vars\na=1".into(), 0).unwrap();
-    assert_eq!(page.total, 1);
-    assert_eq!(page.settings.len(), 1);
-    assert!(mc1_ffi::validate_sensor_setting_reply("ok".into()).is_ok());
+    assert_eq!(
+        mc1_ffi::display_owner_info("Alice|Ops\r\nTeam".into()),
+        "Alice\nOps\nTeam"
+    );
+    assert_eq!(
+        mc1_ffi::wire_owner_info("Alice\nOps\r\nTeam".into()),
+        "Alice|Ops|Team"
+    );
     assert!(matches!(
-        mc1_ffi::validate_sensor_setting_reply("can't find custom var".into()),
-        Err(FfiError::Op {
-            error: OpError::SensorSettingRejected
+        mc1_ffi::encode_outbound_frame(vec![0x01; 177]),
+        Err(FfiError::FrameTooLarge {
+            max: 176,
+            actual: 177
         })
     ));
-
-    let regions = mc1_ffi::parse_region_tree("* F\n on^ F\n  gta\n".into());
-    assert_eq!(regions.len(), 3);
-    assert_eq!(
-        mc1_ffi::parse_default_scope_reply("default scope is now #on".into()),
-        Some(ParsedDefaultScope::Named { name: "#on".into() })
-    );
     let limits = mc1_ffi::remote_node_settings_limits();
     assert_eq!(limits.owner_info_max_length, 119);
     assert_eq!(limits.firmware_region_dump_max_payload_bytes, 159);
@@ -2170,5 +2168,458 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         .unwrap();
     assert_eq!(rooms.len(), 1);
     assert!(!rooms[0].is_connected);
+    env.rt.shutdown();
+}
+
+#[test]
+fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
+    use mc1_app::{
+        ClockSyncOutcome, DeviceGpsState, LoginPasswordPersistence, LoginPasswordSource,
+        RegionMutationOutcome, RegionRemoveOutcome, RemoteAdvertOutcome, SecretString,
+        SensorSetting,
+    };
+
+    let env = TestEnv::open();
+    let r1 = env.connect([0xD1; 16], [0xD2; 32], "RadioOne", 4);
+    env.clear();
+
+    // 1. GetDeviceGpsState (custom vars reply "gps:1").
+    let gps_h = env
+        .spawn_op(|rt| async move { rt.get_device_gps_state(clk(2_500, UNIX + 10), None).await });
+    let mut cv_reply = vec![meshcore::ResponseCode::CustomVars.as_byte()];
+    cv_reply.extend_from_slice(b"gps:1");
+    env.reply(
+        Some(CommandCode::GetCustomVars),
+        vec![cv_reply],
+        2_505,
+        UNIX + 10,
+    );
+    assert_eq!(
+        gps_h.join().unwrap().unwrap(),
+        DeviceGpsState {
+            is_supported: true,
+            is_enabled: true,
+        }
+    );
+
+    // 2. RepairTelemetryBaseGrants returns empty when no contacts need repair.
+    let repair_h = env.spawn_op(|rt| async move {
+        rt.repair_telemetry_base_grants(clk(2_520, UNIX + 11), None)
+            .await
+    });
+    assert!(repair_h.join().unwrap().unwrap().is_empty());
+
+    // 3. Connect to a Repeater on RadioOne and verify RadioId-partitioned connected targets + typed CLI ops.
+    let rep_pk = pk(0xD3);
+    env.add_contact(
+        rep_pk,
+        ContactType::Repeater,
+        "SummitRep",
+        vec![],
+        2_600,
+        UNIX + 12,
+    );
+    let login_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::Node {
+                public_key: pubkey(0xD3),
+                role: 2,
+                name: "SummitRep".into(),
+                password: LoginPasswordSource::Explicit(SecretString::new("adm")),
+                password_persistence: LoginPasswordPersistence::PreserveStored,
+                require_admin: true,
+                is_background: false,
+                use_flood_override: false,
+            },
+            None,
+            clk(2_650, UNIX + 13),
+            None,
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([1, 2, 3, 4], 1_000)],
+        2_655,
+        UNIX + 13,
+    );
+    let mut login_ok = vec![0x85, 0x01];
+    login_ok.extend_from_slice(&rep_pk[..6]);
+    login_ok.extend_from_slice(&[0x02, 0x01]);
+    env.rt
+        .inbound_frame(r1.generation, login_ok, clk(2_660, UNIX + 13))
+        .unwrap();
+    let target_id = login_h.join().unwrap().unwrap().id;
+
+    let r1_connected = env
+        .rt
+        .fetch_remote_admin_targets(FfiRemoteAdminTargetQuery::ByRadio {
+            radio_id: r1.radio_id,
+            connected_only: true,
+        })
+        .unwrap();
+    assert_eq!(r1_connected.len(), 1);
+    assert_eq!(r1_connected[0].target.id, target_id);
+    assert!(r1_connected[0].is_connected);
+
+    let other_radio = mc1_codecs::RadioId([0xEE; 16]);
+    assert!(
+        env.rt
+            .fetch_remote_admin_targets(FfiRemoteAdminTargetQuery::ByRadio {
+                radio_id: other_radio,
+                connected_only: true,
+            })
+            .unwrap()
+            .is_empty()
+    );
+
+    let answer_cli = |reply: &str, mono: u64, unix: u32| {
+        let (_, _, cli_frame) = env.reply(
+            Some(CommandCode::SendMessage),
+            vec![msg_sent([2, 3, 4, 5], 1_000)],
+            mono,
+            unix,
+        );
+        let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+            .ok()
+            .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+            .unwrap_or_default();
+        let mut frame = vec![
+            meshcore::ResponseCode::ContactMessageReceivedV3.as_byte(),
+            12,
+            0,
+            0,
+        ];
+        frame.extend_from_slice(&rep_pk[..6]);
+        frame.push(0x01);
+        frame.push(meshcore::TextType::CliData.as_byte());
+        frame.extend_from_slice(&(unix + 1).to_le_bytes());
+        frame.extend_from_slice(format!("{wire_prefix}{reply}").as_bytes());
+        env.rt
+            .inbound_frame(r1.generation, frame, clk(mono + 5, unix))
+            .unwrap();
+    };
+
+    // FetchRegions + FetchRegionDefaultScope + SetRegionFlood + PutRegion + RemoveRegion + SaveRegions.
+    let reg_h = env.spawn_op(move |rt| async move {
+        rt.fetch_remote_regions(target_id, clk(2_700, UNIX + 20), None)
+            .await
+    });
+    answer_cli("* F\n on^ F\n", 2_705, UNIX + 20);
+    assert_eq!(reg_h.join().unwrap().unwrap().len(), 2);
+
+    let scope_h = env.spawn_op(move |rt| async move {
+        rt.fetch_remote_region_default_scope(target_id, clk(2_720, UNIX + 21), None)
+            .await
+    });
+    answer_cli("> default scope is <null>", 2_725, UNIX + 21);
+    assert_eq!(
+        scope_h.join().unwrap().unwrap(),
+        ParsedDefaultScope::Cleared
+    );
+
+    let flood_h = env.spawn_op(move |rt| async move {
+        rt.set_remote_region_flood(
+            target_id,
+            "on".into(),
+            false,
+            false,
+            clk(2_740, UNIX + 22),
+            None,
+        )
+        .await
+    });
+    answer_cli("OK", 2_745, UNIX + 22);
+    assert_eq!(
+        flood_h.join().unwrap().unwrap(),
+        RegionMutationOutcome {
+            saved_to_flash: false
+        }
+    );
+
+    let put_h = env.spawn_op(move |rt| async move {
+        rt.put_remote_region(
+            target_id,
+            "gta".into(),
+            Some("on".into()),
+            false,
+            clk(2_760, UNIX + 23),
+            None,
+        )
+        .await
+    });
+    answer_cli("OK", 2_765, UNIX + 23);
+    assert_eq!(
+        put_h.join().unwrap().unwrap(),
+        RegionMutationOutcome {
+            saved_to_flash: false
+        }
+    );
+
+    let rm_h = env.spawn_op(move |rt| async move {
+        rt.remove_remote_region(
+            target_id,
+            "gta".into(),
+            false,
+            false,
+            clk(2_780, UNIX + 24),
+            None,
+        )
+        .await
+    });
+    answer_cli("OK", 2_785, UNIX + 24);
+    assert_eq!(
+        rm_h.join().unwrap().unwrap(),
+        RegionRemoveOutcome::Removed {
+            saved_to_flash: false
+        }
+    );
+
+    let save_h = env.spawn_op(move |rt| async move {
+        rt.save_remote_regions(target_id, clk(2_800, UNIX + 25), None)
+            .await
+    });
+    answer_cli("OK", 2_805, UNIX + 25);
+    assert_eq!(
+        save_h.join().unwrap().unwrap(),
+        RegionMutationOutcome {
+            saved_to_flash: true
+        }
+    );
+
+    // FetchRemoteClock + SyncRemoteClock + ForceRemoteAdvert.
+    let clk_h = env.spawn_op(move |rt| async move {
+        rt.fetch_remote_clock(target_id, clk(2_820, UNIX + 26), None)
+            .await
+    });
+    answer_cli("06:40 - 18/4/2025 UTC", 2_825, UNIX + 26);
+    assert_eq!(
+        clk_h.join().unwrap().unwrap().formatted_utc,
+        "06:40 - 18/4/2025 UTC"
+    );
+
+    let sync_h = env.spawn_op(move |rt| async move {
+        rt.sync_remote_clock(target_id, clk(2_840, UNIX + 27), None)
+            .await
+    });
+    answer_cli("ERR: clock cannot go backwards", 2_845, UNIX + 27);
+    assert_eq!(
+        sync_h.join().unwrap().unwrap(),
+        ClockSyncOutcome::ClockAhead
+    );
+
+    let adv_h = env.spawn_op(move |rt| async move {
+        rt.force_remote_advert(target_id, clk(2_860, UNIX + 28), None)
+            .await
+    });
+    answer_cli("OK", 2_865, UNIX + 28);
+    assert_eq!(adv_h.join().unwrap().unwrap(), RemoteAdvertOutcome::Sent);
+
+    // Sensor settings fetch & set on a Sensor target (repeater target rejected).
+    let sensor_pk = pk(0xD5);
+    env.add_contact(
+        sensor_pk,
+        ContactType::Sensor,
+        "WeatherSensor",
+        vec![],
+        2_870,
+        UNIX + 29,
+    );
+    let sensor_contact = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r1.radio_id,
+            public_key: sensor_pk.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    let sensor_login_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::Sensor {
+                contact_id: sensor_contact.id,
+                password: LoginPasswordSource::Explicit(SecretString::new("sens-adm")),
+                password_persistence: LoginPasswordPersistence::PreserveStored,
+                require_admin: true,
+                use_flood_override: false,
+            },
+            None,
+            clk(2_875, UNIX + 29),
+            None,
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([6, 7, 8, 9], 1_000)],
+        2_876,
+        UNIX + 29,
+    );
+    let mut s_ok = vec![0x85, 0x01];
+    s_ok.extend_from_slice(&sensor_pk[..6]);
+    s_ok.extend_from_slice(&[0x02, 0x01]);
+    env.rt
+        .inbound_frame(r1.generation, s_ok, clk(2_878, UNIX + 29))
+        .unwrap();
+    let sensor_target_id = sensor_login_h.join().unwrap().unwrap().id;
+
+    let answer_sensor_cli = |reply: &str, mono: u64, unix: u32| {
+        let (_, _, cli_frame) = env.reply(
+            Some(CommandCode::SendMessage),
+            vec![msg_sent([7, 8, 9, 10], 1_000)],
+            mono,
+            unix,
+        );
+        let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+            .ok()
+            .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+            .unwrap_or_default();
+        let mut frame = vec![
+            meshcore::ResponseCode::ContactMessageReceivedV3.as_byte(),
+            12,
+            0,
+            0,
+        ];
+        frame.extend_from_slice(&sensor_pk[..6]);
+        frame.push(0x01);
+        frame.push(meshcore::TextType::CliData.as_byte());
+        frame.extend_from_slice(&(unix + 1).to_le_bytes());
+        frame.extend_from_slice(format!("{wire_prefix}{reply}").as_bytes());
+        env.rt
+            .inbound_frame(r1.generation, frame, clk(mono + 5, unix))
+            .unwrap();
+    };
+
+    let sensor_h = env.spawn_op(move |rt| async move {
+        rt.fetch_sensor_settings(sensor_target_id, clk(2_880, UNIX + 29), None)
+            .await
+    });
+    answer_sensor_cli("1 vars\ntemp=22", 2_885, UNIX + 29);
+    assert_eq!(
+        sensor_h.join().unwrap().unwrap(),
+        vec![SensorSetting {
+            key: "temp".into(),
+            value: "22".into(),
+        }]
+    );
+
+    let set_sensor_h = env.spawn_op(move |rt| async move {
+        rt.set_sensor_setting(
+            sensor_target_id,
+            "temp".into(),
+            "25".into(),
+            false,
+            clk(2_900, UNIX + 30),
+            None,
+        )
+        .await
+    });
+    answer_sensor_cli("ok", 2_905, UNIX + 30);
+    assert_eq!(
+        set_sensor_h.join().unwrap().unwrap(),
+        SensorSetting {
+            key: "temp".into(),
+            value: "25".into(),
+        }
+    );
+
+    // Room allow_read_only + guest password on a room admin session.
+    let room_pk = pk(0xD4);
+    env.add_contact(
+        room_pk,
+        ContactType::Room,
+        "RoomAdmin",
+        vec![],
+        2_950,
+        UNIX + 31,
+    );
+    let room_contact = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r1.radio_id,
+            public_key: room_pk.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    let room_login_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::JoinRoom {
+                contact_id: room_contact.id,
+                password: LoginPasswordSource::Explicit(SecretString::new("rm-adm")),
+                password_persistence: LoginPasswordPersistence::PreserveStored,
+                use_flood_override: false,
+            },
+            None,
+            clk(3_000, UNIX + 32),
+            None,
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([3, 4, 5, 6], 1_000)],
+        3_005,
+        UNIX + 32,
+    );
+    let mut r_ok = vec![0x85, 0x01];
+    r_ok.extend_from_slice(&room_pk[..6]);
+    r_ok.extend_from_slice(&[0x02, 0x01]);
+    env.rt
+        .inbound_frame(r1.generation, r_ok, clk(3_010, UNIX + 32))
+        .unwrap();
+    let room_id = room_login_h.join().unwrap().unwrap().id;
+
+    let answer_room_cli = |reply: &str, mono: u64, unix: u32| {
+        let (_, _, cli_frame) = env.reply(
+            Some(CommandCode::SendMessage),
+            vec![msg_sent([4, 5, 6, 7], 1_000)],
+            mono,
+            unix,
+        );
+        let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+            .ok()
+            .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+            .unwrap_or_default();
+        let mut frame = vec![
+            meshcore::ResponseCode::ContactMessageReceivedV3.as_byte(),
+            12,
+            0,
+            0,
+        ];
+        frame.extend_from_slice(&room_pk[..6]);
+        frame.push(0x01);
+        frame.push(meshcore::TextType::CliData.as_byte());
+        frame.extend_from_slice(&(unix + 1).to_le_bytes());
+        frame.extend_from_slice(format!("{wire_prefix}{reply}").as_bytes());
+        env.rt
+            .inbound_frame(r1.generation, frame, clk(mono + 5, unix))
+            .unwrap();
+    };
+
+    let ro_get_h = env.spawn_op(move |rt| async move {
+        rt.get_room_allow_read_only(room_id, clk(3_050, UNIX + 33), None)
+            .await
+    });
+    answer_room_cli("> on", 3_055, UNIX + 33);
+    assert!(ro_get_h.join().unwrap().unwrap());
+
+    let ro_set_h = env.spawn_op(move |rt| async move {
+        rt.set_room_allow_read_only(room_id, false, clk(3_070, UNIX + 34), None)
+            .await
+    });
+    answer_room_cli("OK", 3_075, UNIX + 34);
+    ro_set_h.join().unwrap().unwrap();
+
+    let gp_set_h = env.spawn_op(move |rt| async move {
+        rt.set_room_guest_password(
+            room_id,
+            SecretString::new("guest42"),
+            clk(3_090, UNIX + 35),
+            None,
+        )
+        .await
+    });
+    answer_room_cli("OK", 3_095, UNIX + 35);
+    gp_set_h.join().unwrap().unwrap();
+
     env.rt.shutdown();
 }

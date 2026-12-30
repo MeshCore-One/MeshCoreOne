@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use crate::engine::{AppEngine, HandshakeStep};
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, Lq};
 use crate::link_types::MeshRequestPriority;
-use crate::radio_link::{CommandHandle, CommandOutput, LinkEffect, RouteRepairPolicy};
+use crate::radio_link::{
+    CommandHandle, CommandOutput, LinkEffect, OutboundRoomPeer, RouteRepairPolicy,
+};
 use crate::remote_cli::CliRequestId;
 use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect, OpCompletion, PushEvent, TransportDirective};
@@ -119,11 +121,7 @@ impl AppEngine {
             crate::link_types::SessionError,
         >,
     ) -> AppRes<CommandHandle> {
-        let link = &mut self
-            .active
-            .as_mut()
-            .ok_or(AppEngineError::NotConnected)?
-            .link;
+        let (_, link) = self.active_link_mut().ok_or(AppEngineError::NotConnected)?;
         let (h, eff) = f(link)?;
         lq.extend(eff);
         Ok(h)
@@ -139,6 +137,17 @@ impl AppEngine {
         self.enqueue_scoped_command_into(tag, cmd, None, clock, lq)
     }
 
+    pub(crate) fn enqueue_room_command_into(
+        &mut self,
+        tag: CommandTag,
+        cmd: Command,
+        room_peer: OutboundRoomPeer,
+        clock: EngineClock,
+        lq: &mut Lq,
+    ) -> AppRes<CommandHandle> {
+        self.link_enqueue(lq, |l| l.enqueue(tag, cmd, None, Some(room_peer), clock))
+    }
+
     pub(crate) fn enqueue_scoped_command_into(
         &mut self,
         tag: CommandTag,
@@ -147,7 +156,7 @@ impl AppEngine {
         clock: EngineClock,
         lq: &mut Lq,
     ) -> AppRes<CommandHandle> {
-        self.link_enqueue(lq, |l| l.enqueue(tag, cmd, flood_scope, clock.monotonic))
+        self.link_enqueue(lq, |l| l.enqueue(tag, cmd, flood_scope, None, clock))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -162,14 +171,7 @@ impl AppEngine {
         lq: &mut Lq,
     ) -> AppRes<CommandHandle> {
         self.link_enqueue(lq, |l| {
-            l.enqueue_mesh(
-                tag,
-                cmd,
-                priority,
-                contact_type,
-                route_repair,
-                clock.monotonic,
-            )
+            l.enqueue_mesh(tag, cmd, priority, contact_type, route_repair, clock)
         })
     }
 
@@ -183,11 +185,8 @@ impl AppEngine {
     }
 
     pub(crate) fn flush_pending_cancels(&mut self, out: &mut Fx) {
-        if let Some((generation, cancels)) = self
-            .active
-            .as_mut()
-            .map(|a| (a.generation, a.link.drain_pending_cancels()))
-        {
+        if let Some((generation, link)) = self.active_link_mut() {
+            let cancels = link.drain_pending_cancels();
             out.extend(cancels.into_iter().map(|write_id| {
                 EngineEffect::Transport(TransportDirective::CancelWrite {
                     generation,
@@ -204,7 +203,7 @@ impl AppEngine {
         out: &mut Fx,
     ) -> AppRes {
         while let Some(effect) = lq.pop_front() {
-            let Some(generation) = self.active.as_ref().map(|a| a.generation) else {
+            let Some(generation) = self.active_link_generation() else {
                 break;
             };
             self.flush_pending_cancels(out);
@@ -266,7 +265,7 @@ impl AppEngine {
                     out_path_length,
                     out_path,
                 } => {
-                    if let Some(radio_id) = self.active.as_ref().and_then(|a| a.radio_id) {
+                    if let Some(radio_id) = self.session().map(|s| s.radio_id) {
                         self.persist_contact_route_and_notify(
                             radio_id,
                             PublicKey(public_key),
@@ -351,16 +350,15 @@ impl AppEngine {
     }
 
     pub(crate) fn on_export_private_key_finished(&mut self, out: CmdOut, fx: &mut Fx) -> AppRes {
-        let Some(a) = self.active.as_mut() else {
+        let Some(session) = self.session_mut() else {
             return Ok(());
         };
         let radio_id = match out {
             Ok(CommandOutput::Packet(InboundPacket::PrivateKey(raw64))) => {
                 match meshcore::ExpandedPrivateKey::from_slice(&*raw64) {
                     Ok(key) => {
-                        a.rx_log.rebuild_dm_secrets(Some(&key));
-                        a.radio_private_key = Some(key);
-                        a.radio_id
+                        session.install_exported_private_key(key);
+                        Some(session.radio_id)
                     }
                     Err(err) => {
                         mc1_log!(Level::WARN, "exported radio private key rejected", pub error = %err);
@@ -369,13 +367,13 @@ impl AppEngine {
                 }
             }
             Err(crate::link_types::SessionError::FeatureDisabled) => {
-                a.private_key_export_unsupported = true;
+                session.mark_private_key_export_unsupported();
                 None
             }
             Err(crate::link_types::SessionError::DeviceError { code })
                 if code == meshcore::ErrorCode::UnsupportedCommand.as_byte() =>
             {
-                a.private_key_export_unsupported = true;
+                session.mark_private_key_export_unsupported();
                 None
             }
             _ => None,

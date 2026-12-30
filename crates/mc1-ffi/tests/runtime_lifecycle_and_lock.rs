@@ -1246,3 +1246,277 @@ fn prepare_for_background_interrupts_inflight_backup_commit_and_rolls_back() {
 
     env.rt.shutdown();
 }
+
+fn reply_remote_cli_text(
+    env: &TestEnv,
+    generation: u64,
+    peer_pk: [u8; 32],
+    reply_text: &str,
+    mono: u64,
+    unix: u32,
+) {
+    let (_, _, cli_frame) = env.reply(
+        Some(CommandCode::SendMessage),
+        vec![msg_sent([1, 2, 3, 4], 1_000)],
+        mono,
+        unix,
+    );
+    let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+        .ok()
+        .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+        .unwrap_or_default();
+    let mut frame = vec![ResponseCode::ContactMessageReceivedV3.as_byte(), 12, 0, 0];
+    frame.extend_from_slice(&peer_pk[..6]);
+    frame.push(0x01);
+    frame.push(meshcore::TextType::CliData.as_byte());
+    frame.extend_from_slice(&(unix + 1).to_le_bytes());
+    frame.extend_from_slice(format!("{wire_prefix}{reply_text}").as_bytes());
+    env.rt
+        .inbound_frame(generation, frame, clk(mono + 5, unix))
+        .unwrap();
+}
+
+#[test]
+fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secret_on_password_rotation()
+ {
+    use mc1_app::SecretScope;
+
+    let env = TestEnv::open();
+    let r = env.connect([0x8C; 16], [0x8D; 32], "TypedSecretRadio", 4);
+    let room_pk = [0x9C; 32];
+    env.add_contact(
+        room_pk,
+        ContactType::Room,
+        "OpsRoom",
+        vec![],
+        2_500,
+        UNIX + 5,
+    );
+    let room_contact = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r.radio_id,
+            public_key: room_pk.to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    env.clear();
+
+    let login_h = env.spawn_op(move |rt| async move {
+        rt.login_remote(
+            FfiRemoteLoginTarget::JoinRoom {
+                contact_id: room_contact.id,
+                password: LoginPasswordSource::Explicit(SecretString::new("old-admin-pw")),
+                password_persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                use_flood_override: false,
+            },
+            None,
+            clk(3_000, UNIX + 10),
+            None,
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SendLogin),
+        vec![msg_sent([1, 2, 3, 4], 1_000)],
+        3_005,
+        UNIX + 10,
+    );
+    let mut login_ok = vec![0x85, 0x01];
+    login_ok.extend_from_slice(&room_pk[..6]);
+    login_ok.extend_from_slice(&[0x02, 0x01]);
+    env.rt
+        .inbound_frame(r.generation, login_ok, clk(3_010, UNIX + 10))
+        .unwrap();
+    let target_id = login_h.join().unwrap().unwrap().id;
+    env.secrets
+        .insert(SecretScope::RemoteAdmin, room_pk, "old-admin-pw");
+    env.clear();
+
+    // 1. All three secret typed CLI ops reject immediately when device is locked.
+    env.rt.handle_device_locked(3_050, UNIX + 11).unwrap();
+    assert!(matches!(
+        block_on(
+            env.rt
+                .get_room_guest_password(target_id, clk(3_060, UNIX + 12), None)
+        ),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(env.rt.set_room_guest_password(
+            target_id,
+            SecretString::new("guest-new"),
+            clk(3_061, UNIX + 12),
+            None,
+        )),
+        Err(FfiError::DeviceLocked)
+    ));
+    assert!(matches!(
+        block_on(env.rt.change_remote_admin_password(
+            target_id,
+            SecretString::new("admin-new"),
+            clk(3_062, UNIX + 12),
+            None,
+        )),
+        Err(FfiError::DeviceLocked)
+    ));
+    env.rt.notify_protected_data_available();
+    env.clear();
+
+    // 2. Queued GetRoomGuestPassword completion behind paused observer scrubs & fails DeviceLocked on lock.
+    let mut guest_fut = Box::pin(env.rt.get_room_guest_password(
+        target_id,
+        clk(3_100, UNIX + 15),
+        None,
+    ));
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    assert!(guest_fut.as_mut().poll(&mut cx).is_pending());
+
+    let (_, _, cli_frame) = env.reply(
+        Some(CommandCode::SendMessage),
+        vec![msg_sent([5, 6, 7, 8], 1_000)],
+        3_105,
+        UNIX + 15,
+    );
+    let wire_prefix = std::str::from_utf8(&cli_frame[13..])
+        .ok()
+        .and_then(|txt| meshcore::split_echoed_prefix(txt).map(|(p, _)| p.to_owned()))
+        .unwrap_or_default();
+
+    env.obs.pause();
+    env.rt
+        .inbound_frame(
+            r.generation,
+            vec![ResponseCode::Battery.as_byte(), 0x10, 0x0E],
+            clk(3_110, UNIX + 15),
+        )
+        .unwrap();
+    assert!(env.obs.wait_paused());
+
+    let mut guest_reply = vec![ResponseCode::ContactMessageReceivedV3.as_byte(), 12, 0, 0];
+    guest_reply.extend_from_slice(&room_pk[..6]);
+    guest_reply.push(0x01);
+    guest_reply.push(meshcore::TextType::CliData.as_byte());
+    guest_reply.extend_from_slice(&(UNIX + 16).to_le_bytes());
+    guest_reply.extend_from_slice(format!("{wire_prefix}> s3cr3t-guest").as_bytes());
+    env.rt
+        .inbound_frame(r.generation, guest_reply, clk(3_115, UNIX + 15))
+        .unwrap();
+    assert!(guest_fut.as_mut().poll(&mut cx).is_pending());
+
+    env.rt.handle_device_locked(3_120, UNIX + 16).unwrap();
+    env.obs.resume();
+    assert!(matches!(block_on(guest_fut), Err(FfiError::DeviceLocked)));
+
+    // 3. Unlocked GetRoomGuestPassword returns SecretString, and ChangeAdminPassword deletes stored RemoteAdmin secret.
+    env.rt.notify_protected_data_available();
+    env.clear();
+    let unlocked_guest_h = env.spawn_op(move |rt| async move {
+        rt.get_room_guest_password(target_id, clk(3_200, UNIX + 20), None)
+            .await
+    });
+    reply_remote_cli_text(
+        &env,
+        r.generation,
+        room_pk,
+        "> s3cr3t-guest",
+        3_205,
+        UNIX + 20,
+    );
+    let guest_pw = unlocked_guest_h.join().unwrap().unwrap();
+    assert_eq!(guest_pw.as_str(), "s3cr3t-guest");
+
+    assert_eq!(
+        env.secrets
+            .get(SecretScope::RemoteAdmin, room_pk)
+            .as_deref(),
+        Some("old-admin-pw")
+    );
+    let rotate_h = env.spawn_op(move |rt| async move {
+        rt.change_remote_admin_password(
+            target_id,
+            SecretString::new("rotated-admin"),
+            clk(3_250, UNIX + 25),
+            None,
+        )
+        .await
+    });
+    reply_remote_cli_text(
+        &env,
+        r.generation,
+        room_pk,
+        "password now: rotated-admin",
+        3_255,
+        UNIX + 25,
+    );
+    rotate_h.join().unwrap().unwrap();
+    assert_eq!(env.secrets.get(SecretScope::RemoteAdmin, room_pk), None);
+    env.rt.shutdown();
+}
+
+#[test]
+fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_scopes() {
+    let env = TestEnv::open();
+    let r = env.connect([0x8E; 16], [0x8F; 32], "PulseRadio", 4);
+    env.clear();
+
+    // Default: rx_log_streaming_enabled == false.
+    let mut pkt1 = vec![0x88, 20, (-70i8) as u8, 0x11, 0x00];
+    pkt1.extend_from_slice(&[0x15; 32]);
+    env.rt
+        .inbound_frame(r.generation, pkt1, clk(4_000, UNIX + 100))
+        .unwrap();
+    let b1 = env
+        .obs
+        .wait_batch(|b| !b.rx_pulses.is_empty())
+        .expect("pulse batch with streaming disabled");
+    assert_eq!(b1.rx_pulses.len(), 1);
+    assert_eq!(b1.rx_pulses[0].radio_id, r.radio_id);
+    assert_eq!(
+        b1.rx_pulses[0].received_at_ms,
+        i64::from(UNIX + 100) * 1_000
+    );
+    assert!(b1.rx_log_entries.is_empty());
+    assert_eq!(b1.dirty_scopes_bits & DIRTY_RX, 0);
+    assert!(
+        !b1.events
+            .iter()
+            .any(|e| matches!(e, PushEvent::RxLogEntryRecorded { .. }))
+    );
+
+    // Enable streaming: subsequent packet emits both rx_pulses and rx_log_entries without spurious DIRTY_RX.
+    env.clear();
+    env.rt.set_rx_log_streaming_enabled(true);
+    let mut pkt2 = vec![0x88, 24, (-65i8) as u8, 0x11, 0x00];
+    pkt2.extend_from_slice(&[0x16; 32]);
+    env.rt
+        .inbound_frame(r.generation, pkt2, clk(4_010, UNIX + 101))
+        .unwrap();
+    let b2 = env
+        .obs
+        .wait_batch(|b| !b.rx_log_entries.is_empty())
+        .expect("entry batch with streaming enabled");
+    assert_eq!(b2.rx_pulses.len(), 1);
+    assert_eq!(b2.rx_log_entries.len(), 1);
+    assert_eq!(b2.rx_pulses[0].entry_id, b2.rx_log_entries[0].id);
+    assert_eq!(b2.dirty_scopes_bits & DIRTY_RX, 0);
+
+    // Disable streaming again: subsequent packet emits pulse only.
+    env.clear();
+    env.rt.set_rx_log_streaming_enabled(false);
+    let mut pkt3 = vec![0x88, 28, (-60i8) as u8, 0x11, 0x00];
+    pkt3.extend_from_slice(&[0x17; 32]);
+    env.rt
+        .inbound_frame(r.generation, pkt3, clk(4_020, UNIX + 102))
+        .unwrap();
+    let b3 = env
+        .obs
+        .wait_batch(|b| !b.rx_pulses.is_empty())
+        .expect("pulse batch after disabling streaming");
+    assert_eq!(b3.rx_pulses.len(), 1);
+    assert!(b3.rx_log_entries.is_empty());
+    assert_eq!(b3.dirty_scopes_bits & DIRTY_RX, 0);
+
+    env.rt.shutdown();
+}

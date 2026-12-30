@@ -1,20 +1,47 @@
+use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::events::FfiDeadlineUpdate;
 use mc1_app::{DirtyScopes, OpCompletion, PushEvent, TransportDirective, mc1_log};
+use mc1_codecs::RadioId;
+use mc1_store::store::RxLogEntryDto;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use tracing::Level;
 
 pub const OBSERVER_LANE_CAPACITY: usize = 256;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRxPacketPulse {
+    pub radio_id: RadioId,
+    pub entry_id: UuidBytes,
+    pub received_at_ms: i64,
+}
+
+impl FfiRxPacketPulse {
+    fn from_entry(entry: &RxLogEntryDto) -> Self {
+        let received_at_ms = if entry.received_at.is_finite() {
+            (entry.received_at * 1_000.0).round() as i64
+        } else {
+            0
+        };
+        Self {
+            radio_id: RadioId(entry.radio_id),
+            entry_id: entry.id,
+            received_at_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct FfiEventBatch {
     pub transport_control: Vec<TransportDirective>,
     pub deadline_update: FfiDeadlineUpdate,
     pub events: Vec<PushEvent>,
+    pub rx_pulses: Vec<FfiRxPacketPulse>,
+    pub rx_log_entries: Vec<RxLogEntryDto>,
     pub dirty_scopes_bits: u8,
 }
 
@@ -23,6 +50,8 @@ impl FfiEventBatch {
         self.transport_control.is_empty()
             && self.deadline_update == FfiDeadlineUpdate::Unchanged
             && self.events.is_empty()
+            && self.rx_pulses.is_empty()
+            && self.rx_log_entries.is_empty()
             && self.dirty_scopes_bits == 0
     }
 }
@@ -155,14 +184,65 @@ impl QueuedCompletion {
     }
 }
 
+fn is_coalescible_push_event(ev: &PushEvent) -> bool {
+    use PushEvent as P;
+    match ev {
+        P::ContactAdvertisementApplied { .. }
+        | P::RoutingChanged { .. }
+        | P::MessagesRegionUpdated(_)
+        | P::HeardRepeatRecorded { .. }
+        | P::MessageStatusResolved { .. }
+        | P::MessageRetrying { .. }
+        | P::MessageResent { .. }
+        | P::ReactionCommitted { .. }
+        | P::ReactionStatusResolved { .. }
+        | P::ReactionDeleted { .. }
+        | P::RoomMessageStatusUpdated { .. }
+        | P::WatchlistPhaseChanged { .. }
+        | P::WatchlistTargetCompleted { .. } => true,
+        P::ConnectionStateChanged(_)
+        | P::IdentityImportSucceeded { .. }
+        | P::IdentityImportFailed(_)
+        | P::ChannelSlotOccupantsChanged { .. }
+        | P::RadioEraseDeferred { .. }
+        | P::SyncActivityStarted
+        | P::SyncActivityEnded
+        | P::SyncCompleted { .. }
+        | P::SyncExhausted { .. }
+        | P::NewContactDiscovered { .. }
+        | P::OrphanDirectMessagesAdopted { .. }
+        | P::ContactsDeleted { .. }
+        | P::NodeStorageFullChanged { .. }
+        | P::InboundMessageCommitted { .. }
+        | P::InboundCliResponse { .. }
+        | P::RoomMembershipUpdated { .. }
+        | P::RemoteAdminTargetUpdated { .. }
+        | P::RoomMessageCommitted { .. }
+        | P::RoomConnectionRecovered { .. }
+        | P::RoomMembershipRemoved { .. }
+        | P::RemoteAdminTargetRemoved { .. }
+        | P::WatchlistRefreshStarted { .. }
+        | P::WatchlistFailuresUpdated { .. }
+        | P::WatchlistRefreshFinished { .. }
+        | P::RadioWiFiChanged { .. }
+        | P::TraceSnrObserved { .. }
+        | P::RxLogEntryRecorded { .. }
+        | P::MeshBattery(_)
+        | P::MeshTraceData(_)
+        | P::MeshDiscoverResponse(_) => false,
+    }
+}
+
 #[derive(Default)]
 struct DispatcherQueue {
     transport: VecDeque<TransportDirective>,
     deadline_slot: FfiDeadlineUpdate,
     callbacks: VecDeque<ProgressCallback>,
     completions: VecDeque<QueuedCompletion>,
-    events: VecDeque<PushEvent>,
-    rx_log: VecDeque<PushEvent>,
+    control_events: VecDeque<PushEvent>,
+    coalescible_events: VecDeque<PushEvent>,
+    rx_pulses: VecDeque<FfiRxPacketPulse>,
+    rx_log_entries: VecDeque<RxLogEntryDto>,
     dirty_scopes: DirtyScopes,
     closed: bool,
 }
@@ -173,8 +253,10 @@ impl DispatcherQueue {
             && self.deadline_slot == FfiDeadlineUpdate::Unchanged
             && self.callbacks.is_empty()
             && self.completions.is_empty()
-            && self.events.is_empty()
-            && self.rx_log.is_empty()
+            && self.control_events.is_empty()
+            && self.coalescible_events.is_empty()
+            && self.rx_pulses.is_empty()
+            && self.rx_log_entries.is_empty()
             && self.dirty_scopes.is_empty()
     }
 
@@ -188,17 +270,31 @@ impl DispatcherQueue {
         }
     }
 
-    fn enqueue_push(&mut self, ev: PushEvent) {
+    fn enqueue_push(&mut self, ev: PushEvent, rx_log_streaming_enabled: bool) {
         match ev {
-            PushEvent::RxLogEntryRecorded { .. } => {
-                if self.rx_log.len() >= OBSERVER_LANE_CAPACITY
-                    && let Some(dropped) = self.rx_log.pop_front()
+            PushEvent::RxLogEntryRecorded { entry } => {
+                if self.rx_pulses.len() >= OBSERVER_LANE_CAPACITY {
+                    self.rx_pulses.pop_front();
+                }
+                self.rx_pulses
+                    .push_back(FfiRxPacketPulse::from_entry(&entry));
+                if rx_log_streaming_enabled {
+                    if self.rx_log_entries.len() >= OBSERVER_LANE_CAPACITY {
+                        self.rx_log_entries.pop_front();
+                        self.dirty_scopes |= DirtyScopes::RX_LOG;
+                    }
+                    self.rx_log_entries.push_back(*entry);
+                }
+            }
+            other if is_coalescible_push_event(&other) => {
+                if self.coalescible_events.len() >= OBSERVER_LANE_CAPACITY
+                    && let Some(dropped) = self.coalescible_events.pop_front()
                 {
                     self.dirty_scopes |= dropped.dirty_scopes();
                 }
-                self.rx_log.push_back(ev);
+                self.coalescible_events.push_back(other);
             }
-            other => self.events.push_back(other),
+            other => self.control_events.push_back(other),
         }
     }
 
@@ -207,17 +303,25 @@ impl DispatcherQueue {
         let deadline_update =
             std::mem::replace(&mut self.deadline_slot, FfiDeadlineUpdate::Unchanged);
         let mut dirty = std::mem::take(&mut self.dirty_scopes);
-        let mut events = Vec::with_capacity(self.events.len() + self.rx_log.len());
-        for ev in self.events.drain(..) {
+        let mut events =
+            Vec::with_capacity(self.control_events.len() + self.coalescible_events.len());
+        for ev in self.control_events.drain(..) {
             dirty |= ev.dirty_scopes();
             events.push(ev);
         }
-        events.extend(self.rx_log.drain(..));
+        for ev in self.coalescible_events.drain(..) {
+            dirty |= ev.dirty_scopes();
+            events.push(ev);
+        }
+        let rx_pulses: Vec<FfiRxPacketPulse> = self.rx_pulses.drain(..).collect();
+        let rx_log_entries: Vec<RxLogEntryDto> = self.rx_log_entries.drain(..).collect();
         (
             FfiEventBatch {
                 transport_control,
                 deadline_update,
                 events,
+                rx_pulses,
+                rx_log_entries,
                 dirty_scopes_bits: dirty.bits(),
             },
             self.callbacks.drain(..).collect(),
@@ -229,6 +333,7 @@ impl DispatcherQueue {
 pub(crate) struct EventDispatcher {
     queue: Arc<(Mutex<DispatcherQueue>, Condvar)>,
     lock_epoch: Arc<AtomicLockEpoch>,
+    rx_log_streaming_enabled: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -275,7 +380,17 @@ impl EventDispatcher {
         Self {
             queue,
             lock_epoch,
+            rx_log_streaming_enabled: AtomicBool::new(false),
             thread: Mutex::new(Some(thread)),
+        }
+    }
+
+    pub(crate) fn set_rx_log_streaming_enabled(&self, enabled: bool) {
+        let mut g = lock_unpoisoned(&self.queue.0);
+        self.rx_log_streaming_enabled
+            .store(enabled, Ordering::Release);
+        if !enabled {
+            g.rx_log_entries.clear();
         }
     }
 
@@ -310,11 +425,12 @@ impl EventDispatcher {
             if g.closed {
                 completions
             } else {
+                let rx_streaming = self.rx_log_streaming_enabled.load(Ordering::Acquire);
                 for dir in transport {
                     g.enqueue_transport(dir);
                 }
                 for ev in push {
-                    g.enqueue_push(ev);
+                    g.enqueue_push(ev, rx_streaming);
                 }
                 g.dirty_scopes |= silent_dirty;
                 g.callbacks.extend(callbacks);
@@ -423,11 +539,14 @@ mod tests {
         }
     }
 
-    fn push_rx(q: &mut DispatcherQueue, range: std::ops::Range<u32>) {
+    fn push_rx(q: &mut DispatcherQueue, range: std::ops::Range<u32>, streaming: bool) {
         for idx in range {
-            q.enqueue_push(PushEvent::RxLogEntryRecorded {
-                entry: Box::new(sample_rx_entry(idx)),
-            });
+            q.enqueue_push(
+                PushEvent::RxLogEntryRecorded {
+                    entry: Box::new(sample_rx_entry(idx)),
+                },
+                streaming,
+            );
         }
     }
 
@@ -443,46 +562,73 @@ mod tests {
         let msg_resent = [0xEE; 16];
         let contact_routed = [0xFF; 16];
 
-        push_rx(&mut q, 0..250);
-        q.enqueue_push(PushEvent::RoomMembershipRemoved {
-            room_membership_id: room_removed,
-        });
-        q.enqueue_push(PushEvent::RemoteAdminTargetRemoved {
-            target_id: admin_removed,
-        });
-        q.enqueue_push(PushEvent::ContactsDeleted {
-            radio_id: RadioId([1; 16]),
-            contact_ids: vec![[0x77; 16]],
-            clear_storage_full: false,
-        });
-        q.enqueue_push(PushEvent::RoomMembershipUpdated {
-            room_membership_id: room_updated,
-            is_connected: true,
-            permission_level: 3,
-        });
-        q.enqueue_push(PushEvent::RemoteAdminTargetUpdated {
-            target_id: admin_updated,
-            is_connected: true,
-            permission_level: 2,
-        });
-        q.enqueue_push(PushEvent::MessageStatusResolved {
-            message_id: msg_resolved,
-            status: MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
-            round_trip_time: Some(420),
-            timestamp_updated: false,
-        });
-        q.enqueue_push(PushEvent::MessageRetrying {
-            message_id: msg_retrying,
-            attempt: 2,
-            max_attempts: 4,
-        });
-        q.enqueue_push(PushEvent::MessageResent {
-            message_id: msg_resent,
-        });
-        q.enqueue_push(PushEvent::RoutingChanged {
-            contact_id: contact_routed,
-        });
-        push_rx(&mut q, 250..500);
+        push_rx(&mut q, 0..250, true);
+        q.enqueue_push(
+            PushEvent::RoomMembershipRemoved {
+                room_membership_id: room_removed,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::RemoteAdminTargetRemoved {
+                target_id: admin_removed,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::ContactsDeleted {
+                radio_id: RadioId([1; 16]),
+                contact_ids: vec![[0x77; 16]],
+                clear_storage_full: false,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::RoomMembershipUpdated {
+                room_membership_id: room_updated,
+                is_connected: true,
+                permission_level: 3,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::RemoteAdminTargetUpdated {
+                target_id: admin_updated,
+                is_connected: true,
+                permission_level: 2,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::MessageStatusResolved {
+                message_id: msg_resolved,
+                status: MessageStatus::DmOutgoing(DmDeliveryStatus::Sent),
+                round_trip_time: Some(420),
+                timestamp_updated: false,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::MessageRetrying {
+                message_id: msg_retrying,
+                attempt: 2,
+                max_attempts: 4,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::MessageResent {
+                message_id: msg_resent,
+            },
+            true,
+        );
+        q.enqueue_push(
+            PushEvent::RoutingChanged {
+                contact_id: contact_routed,
+            },
+            true,
+        );
+        push_rx(&mut q, 250..500, true);
 
         let (batch, _, _) = q.drain_batch();
         let removed_pos = batch.events.iter().position(|e| {
@@ -540,18 +686,30 @@ mod tests {
             e,
             PushEvent::RoutingChanged { contact_id } if *contact_id == contact_routed
         )));
+        assert!(
+            !batch
+                .events
+                .iter()
+                .any(|e| matches!(e, PushEvent::RxLogEntryRecorded { .. }))
+        );
 
         let rx_hashes: Vec<&str> = batch
-            .events
+            .rx_log_entries
             .iter()
-            .filter_map(|e| match e {
-                PushEvent::RxLogEntryRecorded { entry } => Some(entry.packet_hash.as_str()),
-                _ => None,
-            })
+            .map(|entry| entry.packet_hash.as_str())
             .collect();
         assert_eq!(rx_hashes.len(), OBSERVER_LANE_CAPACITY);
         assert_eq!(rx_hashes.first().copied(), Some("000000f4"));
         assert_eq!(rx_hashes.last().copied(), Some("000001f3"));
+        assert_eq!(batch.rx_pulses.len(), OBSERVER_LANE_CAPACITY);
+        assert_eq!(
+            batch.rx_pulses.first().map(|p| p.received_at_ms),
+            Some(244_000)
+        );
+        assert_eq!(
+            batch.rx_pulses.last().map(|p| p.received_at_ms),
+            Some(499_000)
+        );
         assert_ne!(batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits(), 0);
     }
 
@@ -568,14 +726,122 @@ mod tests {
             if explicit {
                 q.dirty_scopes |= DirtyScopes::RX_LOG;
             }
-            push_rx(&mut q, 0..n);
+            push_rx(&mut q, 0..n, true);
             let (batch, _, _) = q.drain_batch();
-            assert_eq!(batch.events.len(), want_len);
+            assert!(batch.events.is_empty());
+            assert_eq!(batch.rx_pulses.len(), want_len);
+            assert_eq!(batch.rx_log_entries.len(), want_len);
             assert_eq!(
                 batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits() != 0,
                 want_dirty
             );
         }
+    }
+
+    #[test]
+    fn rx_log_streaming_disabled_emits_pulses_with_zero_entries_and_no_spurious_dirty() {
+        let cap = OBSERVER_LANE_CAPACITY as u32;
+        for (explicit, n, want_pulses, want_dirty) in [
+            (false, 1, 1, false),
+            (false, cap, OBSERVER_LANE_CAPACITY, false),
+            (false, cap + 16, OBSERVER_LANE_CAPACITY, false),
+            (true, 1, 1, true),
+        ] {
+            let mut q = DispatcherQueue::default();
+            if explicit {
+                q.dirty_scopes |= DirtyScopes::RX_LOG;
+            }
+            push_rx(&mut q, 0..n, false);
+            let (batch, _, _) = q.drain_batch();
+            assert!(batch.events.is_empty());
+            assert!(batch.rx_log_entries.is_empty());
+            assert_eq!(batch.rx_pulses.len(), want_pulses);
+            assert_eq!(
+                batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits() != 0,
+                want_dirty
+            );
+        }
+    }
+
+    #[test]
+    fn coalescible_lane_overflow_sets_dirty_scopes_and_preserves_control_and_notifications() {
+        let mut q = DispatcherQueue::default();
+        let rid = RadioId([0x42; 16]);
+        let msg_notify_id = [0x91; 16];
+        let contact_notify_id = [0x92; 16];
+        let deleted_id = [0x93; 16];
+
+        for idx in 0..200u32 {
+            q.enqueue_push(
+                PushEvent::HeardRepeatRecorded {
+                    message_id: [idx as u8; 16],
+                    count: i64::from(idx),
+                },
+                false,
+            );
+        }
+        q.enqueue_push(
+            PushEvent::InboundMessageCommitted {
+                radio_id: rid,
+                message_id: msg_notify_id,
+                contact_id: Some([0x10; 16]),
+                channel_id: None,
+                suppress_notification: false,
+            },
+            false,
+        );
+        q.enqueue_push(
+            PushEvent::NewContactDiscovered {
+                radio_id: rid,
+                contact_id: contact_notify_id,
+                public_key: mc1_codecs::PublicKey([0x20; 32]),
+                name: "Beacon".into(),
+                contact_type: 1,
+                suppress_notification: false,
+            },
+            false,
+        );
+        q.enqueue_push(
+            PushEvent::ContactsDeleted {
+                radio_id: rid,
+                contact_ids: vec![deleted_id],
+                clear_storage_full: false,
+            },
+            false,
+        );
+        for idx in 0..200u32 {
+            q.enqueue_push(
+                PushEvent::ContactAdvertisementApplied {
+                    radio_id: rid,
+                    public_key: mc1_codecs::PublicKey([idx as u8; 32]),
+                },
+                false,
+            );
+        }
+
+        let (batch, _, _) = q.drain_batch();
+        let msg_pos = batch.events.iter().position(|e| {
+            matches!(e, PushEvent::InboundMessageCommitted { message_id, .. } if *message_id == msg_notify_id)
+        });
+        let contact_pos = batch.events.iter().position(|e| {
+            matches!(e, PushEvent::NewContactDiscovered { contact_id, .. } if *contact_id == contact_notify_id)
+        });
+        let del_pos = batch
+            .events
+            .iter()
+            .position(|e| matches!(e, PushEvent::ContactsDeleted { .. }));
+        assert!(
+            matches!((msg_pos, contact_pos, del_pos), (Some(m), Some(c), Some(d)) if m < c && c < d),
+            "control and notification events must never be dropped or reordered"
+        );
+        let coalescible_count = batch
+            .events
+            .iter()
+            .filter(|e| is_coalescible_push_event(e))
+            .count();
+        assert_eq!(coalescible_count, OBSERVER_LANE_CAPACITY);
+        let want_dirty = (DirtyScopes::MESSAGES | DirtyScopes::CONTACTS).bits();
+        assert_eq!(batch.dirty_scopes_bits & want_dirty, want_dirty);
     }
 
     #[test]

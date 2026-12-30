@@ -69,8 +69,8 @@ fn unread(s: &SqliteStore, sid: UuidBytes) -> i64 {
         .unwrap()
         .unread_count
 }
-fn room_conn(e: &AppEngine, sid: UuidBytes) -> bool {
-    e.is_room_membership_connected(sid)
+fn room_conn(e: &AppEngine, rid: RadioId, sid: UuidBytes) -> bool {
+    e.is_room_membership_connected(rid, sid)
 }
 fn contact_dto(
     id: UuidBytes,
@@ -218,8 +218,8 @@ fn room_server_inbound_posts_dedup_and_unread_accounting() {
     assert_eq!(row2.author_name, None);
     assert_eq!(unread(&store, sid), 1);
 
-    e.mark_room_membership_disconnected(sid);
-    assert!(!room_conn(&e, sid));
+    e.mark_room_membership_disconnected(rid, sid);
+    assert!(!room_conn(&e, rid, sid));
     let e3 = rx(
         &mut e,
         g,

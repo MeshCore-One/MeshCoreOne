@@ -1,8 +1,7 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::{ActiveConnection, AppEngine, SessionLifecycle};
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
-use crate::node_config::ActiveNodeConfigOp;
 use crate::radio_link::CommandOutput;
 use crate::sync_inbound::DeliveryContext;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, PrivateKeyBytes};
@@ -68,21 +67,14 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let id_err = OpError::IdentityImportFailed(IdentityReceiptFailure::IdentityImportFailed);
-        let ready = self.active.as_ref().map(|a| {
-            (
-                matches!(a.lifecycle, ConnectionLifecycle::Ready),
-                a.radio_id,
-                a.public_key,
-            )
-        });
-        let (rid, pk) = match ready {
+        let (rid, pk) = match self.active.as_ref() {
             None => {
                 if preserve_node_config_import {
                     self.abort_node_config_ops(OpError::NotConnected, cx.fx);
                 }
                 return Err(AppEngineError::NotConnected);
             }
-            Some((false, ..)) => {
+            Some(ActiveConnection::Handshaking(_)) => {
                 if preserve_node_config_import {
                     self.abort_node_config_ops(id_err, cx.fx);
                 }
@@ -90,24 +82,24 @@ impl AppEngine {
                     "connection is not ready for identity import",
                 ));
             }
-            Some((true, Some(r), Some(p))) => (r, p),
-            Some(_) => {
+            Some(ActiveConnection::Established(s)) if !s.is_ready() => {
                 if preserve_node_config_import {
                     self.abort_node_config_ops(id_err, cx.fx);
                 }
                 return Err(AppEngineError::InvalidState(
-                    "connection identity not yet resolved",
+                    "connection is not ready for identity import",
                 ));
             }
+            Some(ActiveConnection::Established(s)) => (s.radio_id, s.public_key),
         };
         let target_public_key = derive_public_key_from_private_key(&private_key.0);
         self.store
             .validate_identity_import_target(rid.0, pk.0, target_public_key.0)?;
         self.teardown_session_for_identity_import(preserve_node_config_import, cx)?;
         if target_public_key != pk {
-            if let Some(active) = self.active.as_mut() {
-                active.lifecycle =
-                    ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
+            if let Some(session) = self.session_mut() {
+                session.lifecycle =
+                    SessionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
                         source_radio_id: rid,
                         source_public_key: pk,
                         target_public_key,
@@ -120,8 +112,8 @@ impl AppEngine {
             }
             return self.flush_pre_import_queue_to_source_radio(cx);
         }
-        if let Some(active) = self.active.as_mut() {
-            active.lifecycle = ConnectionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
+        if let Some(session) = self.session_mut() {
+            session.lifecycle = SessionLifecycle::Switchover(Box::new(IdentitySwitchoverState {
                 source_radio_id: rid,
                 source_public_key: pk,
                 target_public_key,
@@ -154,8 +146,8 @@ impl AppEngine {
     }
 
     fn begin_importing_after_pre_import_flush(&mut self, cx: &mut Cx) -> AppRes {
-        let ready = self.active.as_mut().and_then(|active| {
-            let ConnectionLifecycle::Switchover(sw) = &mut active.lifecycle else {
+        let ready = self.session_mut().and_then(|session| {
+            let SessionLifecycle::Switchover(sw) = &mut session.lifecycle else {
                 return None;
             };
             let prev = std::mem::replace(&mut sw.stage, IdentitySwitchoverStage::Importing);
@@ -181,8 +173,8 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        let Some(flushed) = self.active.as_ref().and_then(|a| match &a.lifecycle {
-            ConnectionLifecycle::Switchover(sw) => match sw.stage {
+        let Some(flushed) = self.session().and_then(|s| match &s.lifecycle {
+            SessionLifecycle::Switchover(sw) => match sw.stage {
                 IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
                     flushed, ..
                 } => Some(flushed),
@@ -199,7 +191,7 @@ impl AppEngine {
             Ok(CommandOutput::Packet(pkt @ InboundPacket::ContactMessageReceived(_)))
             | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelMessageReceived(_)))
             | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelDataReceived(_))) => {
-                if !self.active.as_ref().is_some_and(|a| a.erase_in_progress) {
+                if !self.session().is_some_and(|s| s.erase_in_progress) {
                     match pkt {
                         InboundPacket::ContactMessageReceived(msg) => {
                             self.handle_inbound_contact_message(msg, DeliveryContext::Live, cx)?;
@@ -231,8 +223,8 @@ impl AppEngine {
                     );
                     return self.begin_importing_after_pre_import_flush(cx);
                 }
-                if let Some(ConnectionLifecycle::Switchover(sw)) =
-                    self.active.as_mut().map(|a| &mut a.lifecycle)
+                if let Some(SessionLifecycle::Switchover(sw)) =
+                    self.session_mut().map(|s| &mut s.lifecycle)
                     && let IdentitySwitchoverStage::FlushingSourceRadioQueueBeforeImport {
                         flushed: ref mut count,
                         ..
@@ -258,15 +250,15 @@ impl AppEngine {
         self.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
         self.abort_settings_for_switchover_or_erase(preserve_node_config_import, false, cx)?;
         self.end_sync_activity_once(cx.fx);
-        if let Some(active) = self.active.as_mut() {
-            let sync_cancels = active
+        if let Some(session) = self.session_mut() {
+            let sync_cancels = session
                 .link
-                .cancel_matching(CommandTag::is_sync_command, cx.clock.monotonic);
+                .cancel_matching(CommandTag::is_sync_command, cx.clock);
             cx.sq.extend(sync_cancels);
-            let _ = active.link.set_auto_fetch(false, cx.clock.monotonic);
-            active.send_queue.clear_for_hydration();
-            active.sync = crate::sync::SyncState::default();
-            active.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
+            let _ = session.link.set_auto_fetch(false, cx.clock.monotonic);
+            session.send_queue.clear_for_hydration();
+            session.sync = crate::sync::SyncState::default();
+            session.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
         }
         Ok(())
     }
@@ -350,8 +342,8 @@ impl AppEngine {
             );
         };
         {
-            let Some(ConnectionLifecycle::Switchover(sw)) =
-                self.active.as_mut().map(|a| &mut a.lifecycle)
+            let Some(SessionLifecycle::Switchover(sw)) =
+                self.session_mut().map(|s| &mut s.lifecycle)
             else {
                 return Ok(());
             };
@@ -378,14 +370,12 @@ impl AppEngine {
     }
 
     fn commit_identity_switchover(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((source_radio_id, source_public_key, endpoint, new_info)) = self
-            .active
-            .as_ref()
-            .and_then(|active| match &active.lifecycle {
-                ConnectionLifecycle::Switchover(sw) => Some((
+        let Some((source_radio_id, source_public_key, endpoint, new_info)) =
+            self.session().and_then(|session| match &session.lifecycle {
+                SessionLifecycle::Switchover(sw) => Some((
                     sw.source_radio_id,
                     sw.source_public_key,
-                    active.endpoint.clone(),
+                    session.endpoint.clone(),
                     sw.new_info.clone()?,
                 )),
                 _ => None,
@@ -413,40 +403,16 @@ impl AppEngine {
         )?;
         let (radio_id, public_key) = (RadioId(selected.radio_id), PublicKey(new_info.public_key));
         let erase_in_progress = self.store.is_radio_erase_pending(radio_id.0)?;
-        let has_preserved_import = self.active.as_mut().is_some_and(|active| {
-            let preserved_node_config = std::mem::take(&mut active.settings.node_config);
-            let has_import = matches!(
-                preserved_node_config.active,
-                Some(ActiveNodeConfigOp::Import(_))
-            );
-            active.radio_private_key = None;
-            active.private_key_export_unsupported = false;
-            active.active_trace_tags.clear();
-            active.verified_slots.clear();
-            let retained_ram_flood_scope = active.link.confirmed_flood_scope();
-            active
-                .link
-                .reset_for_switchover(new_info, retained_ram_flood_scope);
-            active.radio_id = Some(radio_id);
-            active.public_key = Some(public_key);
-            active.erase_in_progress = erase_in_progress;
-            active.sync = crate::sync::SyncState::default();
-            active.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
-            active.send_queue.clear_for_hydration();
-            active.rx_log = crate::rx_log::RxLogState::default();
-            active.rooms = crate::room_server::RoomServerState::default();
-            active.watchlist = crate::watchlist::WatchlistRunState::default();
-            active.settings = crate::settings::SettingsOpsState {
-                node_config: preserved_node_config,
-                ..Default::default()
-            };
-            active.lifecycle = if has_import {
-                ConnectionLifecycle::PostSwitchoverImport
-            } else {
-                ConnectionLifecycle::Syncing
-            };
-            has_import
-        });
+        let Some(ActiveConnection::Established(old_session)) = self.active.take() else {
+            return Ok(());
+        };
+        let (new_session, has_preserved_import) = old_session.replace_for_identity_switchover(
+            radio_id,
+            public_key,
+            new_info,
+            erase_in_progress,
+        );
+        self.active = Some(ActiveConnection::Established(Box::new(new_session)));
         cx.fx.push(EngineEffect::Push(
             crate::types::PushEvent::IdentityImportSucceeded {
                 radio_id,
@@ -466,9 +432,9 @@ impl AppEngine {
         source_public_key: PublicKey,
         new_public_key: PublicKey,
     ) -> AppRes {
-        self.disconnect_all_sessions_for_radio(source_radio_id)?;
+        self.disconnect_all_sessions_for_radio(source_radio_id);
         if adopted_radio_id != source_radio_id {
-            self.disconnect_all_sessions_for_radio(adopted_radio_id)?;
+            self.disconnect_all_sessions_for_radio(adopted_radio_id);
         }
         if new_public_key != source_public_key {
             self.drop_stale_vcontact(adopted_radio_id, source_public_key)?;

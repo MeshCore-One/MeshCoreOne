@@ -246,18 +246,18 @@ impl AppEngine {
         let mut scan_idx = 0usize;
         loop {
             let Some((radio_id, fw, max_channels, self_name, item, verified)) =
-                self.active.as_ref().and_then(|a| {
-                    if a.send_queue.active_channel.is_some() {
+                self.session().and_then(|s| {
+                    if s.send_queue.active_channel.is_some() {
                         return None;
                     }
-                    let item = a.send_queue.channel_queue.get(scan_idx)?.clone();
+                    let item = s.send_queue.channel_queue.get(scan_idx)?.clone();
                     Some((
-                        a.radio_id?,
-                        a.firmware_version,
-                        a.max_channels,
-                        a.node_name().to_owned(),
+                        s.radio_id,
+                        s.firmware_version,
+                        s.max_channels,
+                        s.node_name().to_owned(),
                         item,
-                        a.verified_slots.clone(),
+                        s.verified_slots.clone(),
                     ))
                 })
             else {
@@ -272,8 +272,8 @@ impl AppEngine {
                 }
             };
             if !has_pending {
-                if let Some(a) = self.active.as_mut() {
-                    let _ = a.send_queue.channel_queue.remove(scan_idx);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    let _ = s.send_queue.channel_queue.remove(scan_idx);
                 }
                 continue;
             }
@@ -285,8 +285,8 @@ impl AppEngine {
                 let slot = c.slot_index?;
                 Some((c, slot))
             }) else {
-                if let Some(a) = self.active.as_mut() {
-                    let _ = a.send_queue.channel_queue.remove(scan_idx);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    let _ = s.send_queue.channel_queue.remove(scan_idx);
                 }
                 self.fail_queued_channel_item(&item, item.pending_send_id, false, cx.fx)?;
                 continue;
@@ -296,9 +296,8 @@ impl AppEngine {
                 continue;
             }
             let Some(mut item) = self
-                .active
-                .as_mut()
-                .and_then(|a| a.send_queue.channel_queue.remove(scan_idx))
+                .session_for_mut(radio_id)
+                .and_then(|s| s.send_queue.channel_queue.remove(scan_idx))
             else {
                 return Ok(());
             };
@@ -502,8 +501,8 @@ impl AppEngine {
         match self.enqueue_scoped_command_into(tag, cmd, ch.flood_scope, cx.clock, cx.sq) {
             Ok(handle) => {
                 ch.handle = Some(handle);
-                if let Some(a) = self.active.as_mut() {
-                    a.send_queue.active_channel = Some(Box::new(ch));
+                if let Some(s) = self.session_mut() {
+                    s.send_queue.active_channel = Some(Box::new(ch));
                 }
                 Ok(())
             }
@@ -520,12 +519,12 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        let Some((radio_id, mut ch)) = self.active.as_mut().and_then(|a| {
-            let ch = a
+        let Some((radio_id, mut ch)) = self.session_mut().and_then(|s| {
+            let ch = s
                 .send_queue
                 .active_channel
                 .take_if(|ch| ch.item.pending_send_id == ps_id)?;
-            Some((a.radio_id, *ch))
+            Some((s.radio_id, *ch))
         }) else {
             return Ok(());
         };
@@ -566,7 +565,7 @@ impl AppEngine {
                             timestamp_updated: ch.timestamp_updated,
                         },
                     ));
-                    if let (Some(radio_id), Some(admission)) = (radio_id, status_update.reaction) {
+                    if let Some(admission) = status_update.reaction {
                         crate::sync_inbound_extras::emit_reaction_committed(
                             cx.fx,
                             radio_id,
@@ -589,7 +588,6 @@ impl AppEngine {
                         .store
                         .update_reaction_status(reaction_id, ReactionStatus::OutgoingSent)?
                     && update.updated
-                    && let Some(radio_id) = radio_id
                 {
                     cx.fx.push(EngineEffect::Push(
                         crate::types::PushEvent::ReactionStatusResolved {
@@ -641,15 +639,15 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let is_datagram = matches!(ch.payload, ChannelPayload::Datagram { .. });
-        let max_channels = self.active.as_ref().map(|a| a.max_channels);
+        let max_channels = self.session().map(|s| s.max_channels);
         match classify_channel_submit_error(is_datagram, ch.slot_index, max_channels, &err) {
             ChannelSubmitErrorKind::TxPacketPoolExhausted => {
                 if let Some(dl) =
                     self.next_pool_backoff(&mut ch.pool_backoff_retries, cx.clock.monotonic)
                 {
                     ch.pool_backoff_deadline = Some(dl);
-                    if let Some(a) = self.active.as_mut() {
-                        a.send_queue.active_channel = Some(Box::new(ch));
+                    if let Some(s) = self.session_mut() {
+                        s.send_queue.active_channel = Some(Box::new(ch));
                     }
                     return Ok(());
                 }
@@ -664,8 +662,8 @@ impl AppEngine {
         if !self.is_connection_ready() {
             return Ok(());
         }
-        if let Some(ch) = self.active.as_mut().and_then(|a| {
-            a.send_queue
+        if let Some(ch) = self.session_mut().and_then(|s| {
+            s.send_queue
                 .active_channel
                 .take_if(|ch| {
                     ch.pool_backoff_deadline

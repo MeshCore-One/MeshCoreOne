@@ -12,10 +12,10 @@ use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{
-    REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_ADMIN,
-    RemoteAdminTargetPresentation, RoomMembershipPresentation,
+    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+    ROOM_PERMISSION_ADMIN, RemoteAdminTargetPresentation, RoomMembershipPresentation,
 };
-use meshcore::{Command, ErrorCode, FLOOD_PATH_LEN_SENTINEL, LoginInfo};
+use meshcore::{Command, ContactType, ErrorCode, FLOOD_PATH_LEN_SENTINEL, LoginInfo};
 use tracing::Level;
 
 pub(crate) struct RemoteLoginRequest {
@@ -86,10 +86,20 @@ impl LoginExchangeFailure {
     }
 }
 
+const fn contact_type_for_role(role: u8) -> Option<ContactType> {
+    match role {
+        REMOTE_NODE_ROLE_REPEATER => Some(ContactType::Repeater),
+        REMOTE_NODE_ROLE_ROOM_SERVER => Some(ContactType::Room),
+        REMOTE_NODE_ROLE_SENSOR => Some(ContactType::Sensor),
+        _ => None,
+    }
+}
+
 pub(crate) struct LoginExchangeDriver {
     pub(crate) owner: LoginOwner,
     pub(crate) radio_id: RadioId,
     pub(crate) public_key: PublicKey,
+    pub(crate) contact_type: Option<ContactType>,
     pub(crate) priority: MeshRequestPriority,
     pub(crate) allow_flood_fallback: bool,
     pub(crate) use_flood_override: bool,
@@ -102,6 +112,7 @@ impl LoginExchangeDriver {
         owner: LoginOwner,
         radio_id: RadioId,
         public_key: PublicKey,
+        contact_type: Option<ContactType>,
         priority: MeshRequestPriority,
         password: SecretString,
     ) -> Self {
@@ -109,6 +120,7 @@ impl LoginExchangeDriver {
             owner,
             radio_id,
             public_key,
+            contact_type,
             priority,
             allow_flood_fallback: true,
             use_flood_override: false,
@@ -148,6 +160,7 @@ pub(crate) enum LoginDriverStep {
 
 pub(crate) struct LoginMeta {
     pub(crate) op_id: RemoteOpId,
+    pub(crate) radio_id: RadioId,
     pub(crate) scope: SecretScope,
     pub(crate) record_id: UuidBytes,
     pub(crate) role: u8,
@@ -196,8 +209,8 @@ struct ResolvedLoginTarget {
 
 impl AppEngine {
     fn reinsert_login(&mut self, op: ActiveLoginOp) {
-        if let Some(a) = self.active.as_mut() {
-            a.remote_ops.active_logins.insert(op.meta.op_id, op);
+        if let Some(s) = self.session_mut() {
+            s.remote_ops.active_logins.insert(op.meta.op_id, op);
         }
     }
 
@@ -227,8 +240,16 @@ impl AppEngine {
         } else {
             RouteRepairPolicy::None
         };
-        self.enqueue_mesh_command_into(tag, cmd, driver.priority, None, repair, clock, queue)
-            .map_err(|_| LoginExchangeFailure::Session(SessionError::NotConnected))
+        self.enqueue_mesh_command_into(
+            tag,
+            cmd,
+            driver.priority,
+            driver.contact_type,
+            repair,
+            clock,
+            queue,
+        )
+        .map_err(|_| LoginExchangeFailure::Session(SessionError::NotConnected))
     }
 
     pub(crate) fn start_login_exchange(
@@ -496,12 +517,14 @@ impl AppEngine {
             LoginOwner::Remote(op_id),
             resolved.radio_id,
             resolved.public_key,
+            contact_type_for_role(resolved.role),
             resolved.priority,
             SecretString::new(""),
         );
         driver.use_flood_override = use_flood_override;
         let meta = LoginMeta {
             op_id,
+            radio_id: resolved.radio_id,
             scope: resolved.scope,
             record_id: resolved.record_id,
             role: resolved.role,
@@ -591,25 +614,12 @@ impl AppEngine {
         match owner {
             LoginOwner::Remote(op_id) => {
                 let Some(ActiveLoginOp { meta, driver }) = self
-                    .active
-                    .as_mut()
-                    .and_then(|a| a.remote_ops.active_logins.remove(&op_id))
+                    .session_mut()
+                    .and_then(|s| s.remote_ops.active_logins.remove(&op_id))
                 else {
                     return Ok(());
                 };
-                let public_key = driver.public_key;
                 let next = self.advance_login_driver(driver, step, None, out, cx)?;
-                if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER
-                    && matches!(
-                        &next,
-                        LoginDriverStep::Failed(LoginExchangeFailure::Session(
-                            SessionError::Timeout
-                        ))
-                    )
-                {
-                    let ts = self.effective_room_wire_now(cx.clock);
-                    self.advance_room_wire_ts(public_key, ts);
-                }
                 self.apply_login_driver_step(meta, next, cx)
             }
             LoginOwner::Watchlist => {
@@ -646,9 +656,7 @@ impl AppEngine {
                     permission_level,
                     connected_at,
                 )?;
-                let ts = self.effective_room_wire_now(cx.clock);
-                self.advance_room_wire_ts(public_key, ts);
-                self.mark_room_membership_connected(meta.record_id);
+                self.mark_room_membership_connected(radio_id, meta.record_id);
             }
             SecretScope::RemoteAdmin => {
                 self.store.update_remote_admin_target_login(
@@ -656,11 +664,7 @@ impl AppEngine {
                     permission_level,
                     connected_at,
                 )?;
-                if meta.role == REMOTE_NODE_ROLE_ROOM_SERVER {
-                    let ts = self.effective_room_wire_now(cx.clock);
-                    self.advance_room_wire_ts(public_key, ts);
-                }
-                self.mark_remote_admin_target_connected(meta.record_id);
+                self.mark_remote_admin_target_connected(radio_id, meta.record_id);
             }
         }
         match meta.persistence {
@@ -707,7 +711,7 @@ impl AppEngine {
 
     fn finish_login_failure(&mut self, meta: LoginMeta, err: OpError, fx: &mut Fx) -> AppRes {
         if meta.scope == SecretScope::RemoteAdmin && meta.role == REMOTE_NODE_ROLE_SENSOR {
-            self.mark_sensor_disconnected(meta.record_id, fx)?;
+            self.mark_sensor_disconnected(meta.radio_id, meta.record_id, fx)?;
         }
         emit_login_done(fx, meta.op_id, meta.scope, Some(meta.record_id), Err(err))
     }
@@ -718,16 +722,18 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (scope, public_key, permission_level) =
+        let (radio_id, scope, public_key, permission_level) =
             match self.require_active_remote_admin_target(target_id) {
-                Ok((_, target)) => (
+                Ok((rid, target)) => (
+                    rid,
                     SecretScope::RemoteAdmin,
                     target.public_key,
                     target.permission_level,
                 ),
                 Err(LookupFailure::Op(OpError::SessionNotFound)) => {
                     match self.require_active_room_membership(target_id) {
-                        Ok((_, membership)) => (
+                        Ok((rid, membership)) => (
+                            rid,
                             SecretScope::RoomMember,
                             membership.public_key,
                             membership.permission_level,
@@ -740,8 +746,8 @@ impl AppEngine {
         let Ok(destination) = <[u8; 32]>::try_from(public_key.as_slice()) else {
             return Ok(());
         };
-        if let Some(active) = self.active.as_mut() {
-            active
+        if let Some(session) = self.session_mut() {
+            session
                 .remote_ops
                 .clear_peer_cli_state(destination[..6].try_into().unwrap_or([0u8; 6]));
         }
@@ -749,7 +755,7 @@ impl AppEngine {
             this.purge_matching_logins(scope, target_id, OpError::Cancelled, false, cx)?;
             let push = match scope {
                 SecretScope::RemoteAdmin => {
-                    this.mark_remote_admin_target_disconnected(target_id);
+                    this.mark_remote_admin_target_disconnected(radio_id, target_id);
                     crate::types::PushEvent::RemoteAdminTargetUpdated {
                         target_id,
                         is_connected: false,
@@ -758,7 +764,7 @@ impl AppEngine {
                 }
                 SecretScope::RoomMember => {
                     this.on_room_membership_disconnected(target_id, cx);
-                    this.mark_room_membership_disconnected(target_id);
+                    this.mark_room_membership_disconnected(radio_id, target_id);
                     crate::types::PushEvent::RoomMembershipUpdated {
                         room_membership_id: target_id,
                         is_connected: false,

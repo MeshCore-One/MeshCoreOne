@@ -559,6 +559,11 @@ pub enum EngineInput {
         command: SecretString,
         timeout_ms: Option<u64>,
     },
+    ExecuteRemoteCli {
+        op_id: RemoteOpId,
+        target_id: UuidBytes,
+        operation: RemoteCliOperation,
+    },
     BinaryQuery {
         op_id: RemoteOpId,
         public_key: PublicKey,
@@ -683,6 +688,93 @@ pub enum EngineInput {
     CancelEngineOp {
         op_id: RemoteOpId,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteCliOperation {
+    FetchSensorSettings,
+    SetSensorSetting {
+        key: String,
+        value: String,
+        verify_readback: bool,
+    },
+    FetchRegions,
+    FetchRegionDefaultScope,
+    SetRegionFlood {
+        name: String,
+        allow_flood: bool,
+        save_to_flash: bool,
+    },
+    SetRegionDefaultScope {
+        name: Option<String>,
+    },
+    PutRegion {
+        name: String,
+        parent_name: Option<String>,
+        save_to_flash: bool,
+    },
+    RemoveRegion {
+        name: String,
+        clear_default_scope: bool,
+        save_to_flash: bool,
+    },
+    SaveRegions,
+    GetRoomGuestPassword,
+    SetRoomGuestPassword {
+        password: SecretString,
+    },
+    GetRoomAllowReadOnly,
+    SetRoomAllowReadOnly {
+        allow: bool,
+    },
+    ChangeAdminPassword {
+        new_password: SecretString,
+    },
+    FetchRemoteClock,
+    SyncRemoteClock,
+    ForceRemoteAdvert,
+    RebootRemoteNode,
+    PowerOffRemoteNode,
+}
+
+impl RemoteCliOperation {
+    pub const fn is_secret(&self) -> bool {
+        matches!(
+            self,
+            Self::GetRoomGuestPassword
+                | Self::SetRoomGuestPassword { .. }
+                | Self::ChangeAdminPassword { .. }
+        )
+    }
+
+    pub const fn returns_secret(&self) -> bool {
+        matches!(self, Self::GetRoomGuestPassword)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteCliOutput {
+    Unit,
+    SensorSettings(Vec<crate::remote_parsers::SensorSetting>),
+    SensorSetting(crate::remote_parsers::SensorSetting),
+    Regions(Vec<crate::remote_parsers::RepeaterRegionEntry>),
+    DefaultScope(crate::remote_parsers::ParsedDefaultScope),
+    RegionMutated(crate::remote_parsers::RegionMutationOutcome),
+    RegionRemoved(crate::remote_parsers::RegionRemoveOutcome),
+    GuestPassword(SecretString),
+    AllowReadOnly(bool),
+    Clock(crate::remote_parsers::RemoteClockReading),
+    ClockSync(crate::remote_parsers::ClockSyncOutcome),
+    Advert(crate::remote_parsers::RemoteAdvertOutcome),
+}
+
+impl RemoteCliOutput {
+    pub fn zeroize_secrets(&mut self) {
+        if let Self::GuestPassword(secret) = self {
+            use zeroize::Zeroize;
+            secret.zeroize();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1084,6 +1176,11 @@ pub enum OpCompletion {
         public_key: PublicKey,
         result: Result<String, OpError>,
     },
+    TypedRemoteCliCompleted {
+        op_id: RemoteOpId,
+        public_key: PublicKey,
+        result: Result<RemoteCliOutput, OpError>,
+    },
     RemoteAdminCompleted {
         op_id: RemoteOpId,
         public_key: PublicKey,
@@ -1157,6 +1254,7 @@ impl OpCompletion {
             Self::RemoteOpRetryingViaFlood { op_id }
             | Self::RemoteLoginCompleted { op_id, .. }
             | Self::RemoteCliCompleted { op_id, .. }
+            | Self::TypedRemoteCliCompleted { op_id, .. }
             | Self::RemoteAdminCompleted { op_id, .. }
             | Self::ContactMutationCompleted { op_id, .. }
             | Self::RoomSendAccepted { op_id, .. }
@@ -1202,6 +1300,10 @@ impl OpCompletion {
                     DirtyScopes::NONE
                 }
             }
+            Self::SettingsOpCompleted {
+                result: Ok(SettingsOutput::TelemetryBaseGrantsRepaired(ids)),
+                ..
+            } if !ids.is_empty() => DirtyScopes::CONTACTS,
             Self::NodeConfigImported { .. } => {
                 DirtyScopes::CONTACTS
                     | DirtyScopes::CHANNELS

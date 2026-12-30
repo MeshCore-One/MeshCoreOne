@@ -11,6 +11,8 @@ pub enum FfiError {
     InvalidState { detail: String },
     #[error("message too long ({actual} > {max} bytes)")]
     MessageTooLong { max: u32, actual: u32 },
+    #[error("frame payload too large ({actual} > {max} bytes)")]
+    FrameTooLarge { max: u32, actual: u32 },
     #[error("channel data requires firmware version 11 or newer")]
     ChannelDataUnsupported,
     #[error("not connected")]

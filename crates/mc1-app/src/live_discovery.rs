@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::radio_link::CommandOutput;
@@ -61,11 +61,11 @@ fn push_discovered(
 
 impl AppEngine {
     fn discovery_scope(&self) -> Option<(RadioId, PublicKey)> {
-        let a = self.active.as_ref()?;
-        if a.erase_in_progress || a.is_retiring() {
+        let s = self.session()?;
+        if s.erase_in_progress || s.is_retiring() {
             return None;
         }
-        Some((a.radio_id?, a.public_key?))
+        Some((s.radio_id, s.public_key))
     }
 
     fn touch_heard(
@@ -91,12 +91,14 @@ impl AppEngine {
         };
         let ts = clock.unix.0;
         let known = self.touch_heard(rid, &pk, ts, ts)?;
-        if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
+        let is_in_foreground = self.is_in_foreground;
+        if let Some(s) = self.session_for_mut(rid) {
+            let ld = &mut s.live_discovery;
             ld.needs_delta_sync = true;
             if !known {
                 ld.pending_unknown_adverts.insert(pk);
             }
-            if self.is_in_foreground {
+            if is_in_foreground {
                 ld.arm(clock.monotonic);
             } else if known {
                 ld.has_pending_fg_update = true;
@@ -129,9 +131,8 @@ impl AppEngine {
             return Ok(());
         }
         let suppress = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.sync.suppress_notifications);
+            .session_for(rid)
+            .is_some_and(|s| s.sync.suppress_notifications);
         for (n, is_new) in results {
             let Ok(pk) = <[u8; 32]>::try_from(n.public_key.as_slice()) else {
                 continue;
@@ -148,21 +149,20 @@ impl AppEngine {
             }
         }
         if !self.is_in_foreground
-            && let Some(a) = self.active.as_mut()
+            && let Some(s) = self.session_for_mut(rid)
         {
-            a.live_discovery.has_pending_fg_update = true;
+            s.live_discovery.has_pending_fg_update = true;
         }
         Ok(())
     }
 
     pub(crate) fn handle_inbound_path_update(&mut self, pk: [u8; 32], cx: &mut Cx) -> AppRes {
-        if self.discovery_scope().is_none() {
+        let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
-        }
+        };
         let inserted = self
-            .active
-            .as_mut()
-            .is_some_and(|a| a.live_discovery.pending_path_updates.insert(pk));
+            .session_for_mut(rid)
+            .is_some_and(|s| s.live_discovery.pending_path_updates.insert(pk));
         if !inserted {
             return Ok(());
         }
@@ -173,10 +173,12 @@ impl AppEngine {
             cx.sq,
         ) {
             mc1_log!(Level::WARN, "failed to enqueue GetContactByKey for PathUpdate", pub error = %err);
-            if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
+            let is_in_foreground = self.is_in_foreground;
+            if let Some(s) = self.session_for_mut(rid) {
+                let ld = &mut s.live_discovery;
                 ld.pending_path_updates.remove(&pk);
                 ld.needs_delta_sync = true;
-                if self.is_in_foreground {
+                if is_in_foreground {
                     ld.arm(cx.clock.monotonic);
                 }
             }
@@ -190,8 +192,8 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
-            ld.pending_path_updates.remove(&pk);
+        if let Some(s) = self.session_mut() {
+            s.live_discovery.pending_path_updates.remove(&pk);
         }
         let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
@@ -211,9 +213,8 @@ impl AppEngine {
                     f64::from(cx.clock.unix.0),
                 )?;
                 if !self
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.rx_log.has_contact_key(&pk))
+                    .session_for(rid)
+                    .is_some_and(|s| s.rx_log.has_contact_key(&pk))
                 {
                     self.refresh_rx_log_contacts_and_reprocess(rid, cx.fx)?;
                 }
@@ -222,9 +223,11 @@ impl AppEngine {
             }
             Ok(CommandOutput::Contact(None)) => {}
             Ok(_) | Err(_) => {
-                if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
+                let is_in_foreground = self.is_in_foreground;
+                if let Some(s) = self.session_for_mut(rid) {
+                    let ld = &mut s.live_discovery;
                     ld.needs_delta_sync = true;
-                    if self.is_in_foreground {
+                    if is_in_foreground {
                         ld.arm(cx.clock.monotonic);
                     }
                 }
@@ -240,8 +243,8 @@ impl AppEngine {
         if zc_vcontact_public_key(&self_pk.0).as_ref() == Some(&pk) {
             return Ok(());
         }
-        if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
-            ld.pending_unknown_adverts.remove(&pk);
+        if let Some(s) = self.session_for_mut(rid) {
+            s.live_discovery.pending_unknown_adverts.remove(&pk);
         }
         let keys = BTreeSet::from([pk.to_vec()]);
         let prev_fails = self.store.fetch_watchlist_failures(rid.0)?.len();
@@ -252,9 +255,8 @@ impl AppEngine {
         self.cancel_watchlist_for_contacts_into(rid, &deleted_ids, cx)?;
         self.remove_remote_records_for_public_keys(rid, &keys, cx)?;
         let rx_keys = self.store.fetch_contact_public_keys_by_prefix(rid.0)?;
-        if let Some(a) = self.active.as_mut() {
-            a.rx_log
-                .set_contact_keys_from_raw(rx_keys, a.radio_private_key.as_ref());
+        if let Some(s) = self.session_for_mut(rid) {
+            s.set_rx_log_contact_keys(rx_keys);
         }
         let after_fails = self.store.fetch_watchlist_failures(rid.0)?;
         if after_fails.len() != prev_fails {
@@ -293,19 +295,18 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        if self.discovery_scope().is_none() {
+        let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
-        }
+        };
         let due = self
-            .active
-            .as_ref()
-            .and_then(|a| a.live_discovery.debounce_deadline)
+            .session_for(rid)
+            .and_then(|s| s.live_discovery.debounce_deadline)
             .is_some_and(|d| clock.monotonic >= d);
         if !due {
             return Ok(());
         }
-        if let Some(a) = self.active.as_mut() {
-            a.live_discovery.debounce_deadline = None;
+        if let Some(s) = self.session_for_mut(rid) {
+            s.live_discovery.debounce_deadline = None;
         }
         self.with_sq(clock, fx, |this, cx| {
             this.maybe_rearm_or_fire_live_delta_sync(cx)
@@ -313,13 +314,12 @@ impl AppEngine {
     }
 
     pub(crate) fn on_app_foregrounded_live_discovery(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((_rid, _)) = self.discovery_scope() else {
+        let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
         };
         let upd = self
-            .active
-            .as_mut()
-            .is_some_and(|a| std::mem::take(&mut a.live_discovery.has_pending_fg_update));
+            .session_for_mut(rid)
+            .is_some_and(|s| std::mem::take(&mut s.live_discovery.has_pending_fg_update));
         if upd {
             cx.fx
                 .push(EngineEffect::Dirty(crate::types::DirtyScopes::CONTACTS));
@@ -328,9 +328,9 @@ impl AppEngine {
     }
 
     pub(crate) fn resume_live_delta_sync_after_contact_mutation(&mut self, cx: &mut Cx) -> AppRes {
-        let resume = self.active.as_mut().is_some_and(|a| {
-            if std::mem::take(&mut a.live_discovery.deferred_by_contact_mutation) {
-                a.live_discovery.debounce_deadline = None;
+        let resume = self.session_mut().is_some_and(|s| {
+            if std::mem::take(&mut s.live_discovery.deferred_by_contact_mutation) {
+                s.live_discovery.debounce_deadline = None;
                 true
             } else {
                 false
@@ -349,35 +349,29 @@ impl AppEngine {
         let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
         };
-        let Some(unknown) = self.active.as_mut().and_then(|a| {
-            let ld = &mut a.live_discovery;
-            if !ld.needs_delta_sync
-                || ld
+        let Some(unknown) = self.session_for_mut(rid).and_then(|s| {
+            if !s.live_discovery.needs_delta_sync
+                || s.live_discovery
                     .debounce_deadline
                     .is_some_and(|dl| cx.clock.monotonic < dl)
             {
                 return None;
             }
-            ld.debounce_deadline = None;
-            if !matches!(a.lifecycle, ConnectionLifecycle::Ready) || !a.sync.is_idle() {
-                ld.arm(cx.clock.monotonic);
+            s.live_discovery.debounce_deadline = None;
+            if !s.is_ready() || !s.sync.is_idle() {
+                s.live_discovery.arm(cx.clock.monotonic);
                 return None;
             }
-            let has_active_contact_mutation = a.settings.local_ops.values().any(|(_, op)| {
-                matches!(
-                    op,
-                    crate::settings::LocalRadioOp::ContactMutation(_)
-                        | crate::settings::LocalRadioOp::AddContact { .. }
-                )
-            });
-            if has_active_contact_mutation {
-                ld.deferred_by_contact_mutation = true;
-                ld.arm(cx.clock.monotonic);
+            if s.has_active_contact_mutation() {
+                s.live_discovery.deferred_by_contact_mutation = true;
+                s.live_discovery.arm(cx.clock.monotonic);
                 return None;
             }
-            ld.deferred_by_contact_mutation = false;
-            ld.needs_delta_sync = false;
-            Some(std::mem::take(&mut ld.pending_unknown_adverts))
+            s.live_discovery.deferred_by_contact_mutation = false;
+            s.live_discovery.needs_delta_sync = false;
+            Some(std::mem::take(
+                &mut s.live_discovery.pending_unknown_adverts,
+            ))
         }) else {
             return Ok(());
         };
@@ -386,22 +380,22 @@ impl AppEngine {
             .fetch_device_by_radio_id(rid.0)?
             .map(|d| d.last_contact_sync);
         let since_secs = plan_advert_contact_sync_since(classify_contact_watermark(stored), false);
-        if let Some(a) = self.active.as_mut() {
-            a.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
+        if let Some(s) = self.session_for_mut(rid) {
+            s.sync.work = ActiveSyncWork::Advert(AdvertSyncRun {
                 since_secs,
                 auto_unknown: unknown,
             });
         }
         if let Err(err) = self.enqueue_contact_fetch(true, since_secs, cx.clock, cx.sq) {
             mc1_log!(Level::WARN, "failed to enqueue auto advert contact delta sync", pub error = %err);
-            if let Some(a) = self.active.as_mut()
-                && let ActiveSyncWork::Advert(run) = std::mem::take(&mut a.sync.work)
+            if let Some(s) = self.session_for_mut(rid)
+                && let ActiveSyncWork::Advert(run) = std::mem::take(&mut s.sync.work)
             {
-                a.live_discovery.needs_delta_sync = true;
-                a.live_discovery
+                s.live_discovery.needs_delta_sync = true;
+                s.live_discovery
                     .pending_unknown_adverts
                     .extend(run.auto_unknown);
-                a.live_discovery.arm(cx.clock.monotonic);
+                s.live_discovery.arm(cx.clock.monotonic);
             }
             self.maybe_promote_waiting_ordinary_sync(cx)?;
         }
@@ -418,7 +412,8 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         if !synced {
-            if let Some(ld) = self.active.as_mut().map(|a| &mut a.live_discovery) {
+            if let Some(s) = self.session_for_mut(rid) {
+                let ld = &mut s.live_discovery;
                 ld.needs_delta_sync = true;
                 ld.pending_unknown_adverts.extend(unknown_at_start);
                 ld.arm(clock.monotonic);
@@ -436,9 +431,8 @@ impl AppEngine {
                 .batch_upsert_discovered_nodes(rid.0, &discovered_entries)?;
         }
         let suppress = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.sync.suppress_notifications);
+            .session_for(rid)
+            .is_some_and(|s| s.sync.suppress_notifications);
         let mut emitted = false;
         for pk in unknown_at_start {
             if let Some(c) = self

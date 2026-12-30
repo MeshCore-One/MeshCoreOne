@@ -501,11 +501,10 @@ impl AppEngine {
             .fetch_device_by_radio_id(radio_id.0)?
             .map(|d| d.known_regions)
             .unwrap_or_default();
-        if let Some(a) = self.active.as_mut() {
-            a.rx_log.set_channels_from_slots(&slots);
-            a.rx_log
-                .set_contact_keys_from_raw(contact_keys, a.radio_private_key.as_ref());
-            let _ = a.rx_log.set_known_regions(known_regions);
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.rx_log.set_channels_from_slots(&slots);
+            s.set_rx_log_contact_keys(contact_keys);
+            let _ = s.rx_log.set_known_regions(known_regions);
         }
         Ok(())
     }
@@ -516,18 +515,17 @@ impl AppEngine {
         updated_slots: &[PersistedChannelSlot],
         fx: &mut Fx,
     ) -> AppRes {
-        let Some(active) = self.active.as_mut() else {
+        let Some((session, store)) = self.session_for_mut_with_store(radio_id) else {
             return Ok(());
         };
-        active.rx_log.set_channels_from_slots(updated_slots);
-        if active.rx_log.channel_secrets.is_empty() {
+        session.rx_log.set_channels_from_slots(updated_slots);
+        if session.rx_log.channel_secrets.is_empty() {
             return Ok(());
         }
-        let mut entries = self
-            .store
-            .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_NO_MATCHING_KEY)?;
+        let mut entries =
+            store.fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_NO_MATCHING_KEY)?;
         entries.extend(
-            self.store
+            store
                 .fetch_undecoded_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
                 .into_iter()
                 .filter(|e| channel_payload_type(e.payload_type).is_some()),
@@ -536,41 +534,38 @@ impl AppEngine {
             return Ok(());
         }
         let (mut updates, mut reprocessed) = (Vec::new(), Vec::new());
-        if let Some(active) = self.active.as_ref() {
-            for entry in entries {
-                let Some(pt) = channel_payload_type(entry.payload_type) else {
-                    continue;
-                };
-                if let RxLogDecryptOutcome::Channel {
-                    channel_id,
-                    channel_name,
-                    decoded,
-                } = active
-                    .rx_log
-                    .classify_and_decrypt(pt, &entry.packet_payload, None, None)
-                {
-                    let was_unmatched = entry.decrypt_status == DECRYPT_STATUS_NO_MATCHING_KEY;
-                    let sender_timestamp = decoded.sender_timestamp();
-                    let (decoded_text, datagram_data_type, datagram_data) =
-                        decoded.decoded_fields();
-                    let meta = was_unmatched.then(|| RxRepeatMeta::from_entry(&entry));
-                    updates.push(RxLogDecryptionUpdate {
-                        id: entry.id,
-                        channel_id: Some(channel_id),
-                        channel_name: Some(channel_name),
-                        sender_timestamp,
-                        decoded_text,
-                        datagram_data_type,
-                        datagram_data,
-                    });
-                    if let Some(meta) = meta {
-                        reprocessed.push((meta, channel_id, decoded));
-                    }
+        for entry in entries {
+            let Some(pt) = channel_payload_type(entry.payload_type) else {
+                continue;
+            };
+            if let RxLogDecryptOutcome::Channel {
+                channel_id,
+                channel_name,
+                decoded,
+            } = session
+                .rx_log
+                .classify_and_decrypt(pt, &entry.packet_payload, None, None)
+            {
+                let was_unmatched = entry.decrypt_status == DECRYPT_STATUS_NO_MATCHING_KEY;
+                let sender_timestamp = decoded.sender_timestamp();
+                let (decoded_text, datagram_data_type, datagram_data) = decoded.decoded_fields();
+                let meta = was_unmatched.then(|| RxRepeatMeta::from_entry(&entry));
+                updates.push(RxLogDecryptionUpdate {
+                    id: entry.id,
+                    channel_id: Some(channel_id),
+                    channel_name: Some(channel_name),
+                    sender_timestamp,
+                    decoded_text,
+                    datagram_data_type,
+                    datagram_data,
+                });
+                if let Some(meta) = meta {
+                    reprocessed.push((meta, channel_id, decoded));
                 }
             }
         }
         if !updates.is_empty() {
-            self.store.batch_update_rx_log_decryption(&updates)?;
+            store.batch_update_rx_log_decryption(&updates)?;
             fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::RX_LOG));
             for (meta, ch_id, decoded) in reprocessed {
                 self.process_rx_entry_for_repeats(radio_id, &meta, ch_id, &decoded, fx)?;
@@ -585,10 +580,9 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let raw_keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
-        let added = self.active.as_mut().is_some_and(|a| {
-            a.rx_log
-                .set_contact_keys_from_raw(raw_keys, a.radio_private_key.as_ref())
-        });
+        let added = self
+            .session_for_mut(radio_id)
+            .is_some_and(|s| s.set_rx_log_contact_keys(raw_keys));
         if !added {
             return Ok(());
         }
@@ -596,55 +590,47 @@ impl AppEngine {
     }
 
     pub(crate) fn reprocess_dm_rx_log_entries(&mut self, radio_id: RadioId, fx: &mut Fx) -> AppRes {
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.radio_private_key.is_some())
-        {
+        let Some((session, store)) = self.session_for_with_store(radio_id) else {
+            return Ok(());
+        };
+        if session.radio_private_key.is_none() {
             return Ok(());
         }
-        let mut entries = self
-            .store
-            .fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_DM_NO_MATCHING_KEY)?;
+        let mut entries =
+            store.fetch_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_DM_NO_MATCHING_KEY)?;
         entries.extend(
-            self.store
+            store
                 .fetch_undecoded_entries_by_decrypt_status(radio_id.0, DECRYPT_STATUS_SUCCESS)?
                 .into_iter()
                 .filter(|e| e.payload_type == i64::from(PayloadType::TextMessage.as_byte())),
         );
-        let updates: Vec<_> = self
-            .active
-            .as_ref()
-            .map(|active| {
-                entries
-                    .into_iter()
-                    .filter_map(|e| {
-                        match active.rx_log.classify_and_decrypt(
-                            PayloadType::TextMessage,
-                            &e.packet_payload,
-                            active.public_key,
-                            active.radio_private_key.as_ref(),
-                        ) {
-                            RxLogDecryptOutcome::DirectMessage {
-                                sender_timestamp,
-                                text,
-                            } => Some(RxLogDecryptionUpdate {
-                                id: e.id,
-                                channel_id: None,
-                                channel_name: None,
-                                sender_timestamp: Some(sender_timestamp),
-                                decoded_text: text,
-                                datagram_data_type: None,
-                                datagram_data: None,
-                            }),
-                            _ => None,
-                        }
-                    })
-                    .collect()
+        let updates: Vec<_> = entries
+            .into_iter()
+            .filter_map(|e| {
+                match session.rx_log.classify_and_decrypt(
+                    PayloadType::TextMessage,
+                    &e.packet_payload,
+                    Some(session.public_key),
+                    session.radio_private_key.as_ref(),
+                ) {
+                    RxLogDecryptOutcome::DirectMessage {
+                        sender_timestamp,
+                        text,
+                    } => Some(RxLogDecryptionUpdate {
+                        id: e.id,
+                        channel_id: None,
+                        channel_name: None,
+                        sender_timestamp: Some(sender_timestamp),
+                        decoded_text: text,
+                        datagram_data_type: None,
+                        datagram_data: None,
+                    }),
+                    _ => None,
+                }
             })
-            .unwrap_or_default();
+            .collect();
         if !updates.is_empty() {
-            self.store.batch_update_rx_log_decryption(&updates)?;
+            store.batch_update_rx_log_decryption(&updates)?;
             fx.push(EngineEffect::Dirty(crate::types::DirtyScopes::RX_LOG));
         }
         Ok(())
@@ -655,24 +641,16 @@ impl AppEngine {
         regions: Vec<String>,
         effects: &mut Fx,
     ) -> Result<(), AppEngineError> {
-        let (radio_id, added, removed) = {
-            let Some(active) = self.active.as_mut() else {
-                return Ok(());
-            };
-            let (added, removed) = active.rx_log.set_known_regions(regions);
-            let Some(rid) = active.radio_id else {
-                return Ok(());
-            };
-            (rid, added, removed)
+        let Some((session, store)) = self.session_mut_with_store() else {
+            return Ok(());
         };
+        let radio_id = session.radio_id;
+        let (added, removed) = session.rx_log.set_known_regions(regions);
         if added.is_empty() && removed.is_empty() {
             return Ok(());
         }
-        let entries = self
-            .store
-            .fetch_entries_with_transport_code(radio_id.0, RX_LOG_KEEP_COUNT)?;
-        let mut channel_secrets: BTreeMap<UuidBytes, [u8; 16]> = self
-            .store
+        let entries = store.fetch_entries_with_transport_code(radio_id.0, RX_LOG_KEEP_COUNT)?;
+        let mut channel_secrets: BTreeMap<UuidBytes, [u8; 16]> = store
             .fetch_channels(radio_id.0)?
             .into_iter()
             .filter_map(|ch| {
@@ -680,11 +658,9 @@ impl AppEngine {
                 Some((ch.id, secret))
             })
             .collect();
-        if let Some(active) = self.active.as_ref() {
-            for (&cid, secret) in &active.rx_log.channel_secrets {
-                if let Ok(bytes) = <[u8; 16]>::try_from(secret.as_slice()) {
-                    channel_secrets.insert(cid, bytes);
-                }
+        for (&cid, secret) in &session.rx_log.channel_secrets {
+            if let Ok(bytes) = <[u8; 16]>::try_from(secret.as_slice()) {
+                channel_secrets.insert(cid, bytes);
             }
         }
         let (mut rx_updates, mut datagram_updates, mut channel_updates, mut dm_updates) = (
@@ -767,15 +743,14 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some(active) = self.active.as_ref() else {
+        let Some((session, store)) = self.session_with_store() else {
             return Ok(());
         };
-        if active.erase_in_progress || active.is_retiring() {
+        if session.erase_in_progress || session.is_retiring() {
             return Ok(());
         }
-        let Some(radio_id) = active.radio_id else {
-            return Ok(());
-        };
+        let radio_id = session.radio_id;
+        let self_pk = session.public_key;
         let packet_hash = encode_hex_lower(&parsed.packet_hash());
         let (
             channel_id,
@@ -784,11 +759,11 @@ impl AppEngine {
             decrypt_status,
             decoded_channel,
             dm_decoded_text,
-        ) = match active.rx_log.classify_and_decrypt(
+        ) = match session.rx_log.classify_and_decrypt(
             parsed.payload_type,
             &parsed.packet_payload,
-            active.public_key,
-            active.radio_private_key.as_ref(),
+            Some(self_pk),
+            session.radio_private_key.as_ref(),
         ) {
             RxLogDecryptOutcome::Channel {
                 channel_id,
@@ -833,15 +808,15 @@ impl AppEngine {
             parsed.transport_code.as_ref().map(|c| c.as_slice()),
             parsed.payload_type.as_byte(),
             &parsed.packet_payload,
-            &active.rx_log.scope_key_cache,
+            &session.rx_log.scope_key_cache,
         );
         if parsed.payload_type == PayloadType::Advert
             && parsed.route_type.is_flood()
             && let Some((pubkey, advert_ts)) = verify_advert_signature(&parsed.packet_payload)
-            && active.public_key.is_none_or(|self_pk| self_pk.0 != *pubkey)
+            && self_pk.0 != *pubkey
             && let Some(decoded) = decode_path_len(parsed.path_length_byte())
         {
-            self.store.set_inbound_hop_count(
+            store.set_inbound_hop_count(
                 radio_id.0,
                 pubkey,
                 i64::from(decoded.hop_count),
@@ -890,12 +865,8 @@ impl AppEngine {
         };
         let outgoing_dm_recipient_hash = (parsed.payload_type == PayloadType::TextMessage
             && parsed.packet_payload.len() >= DM_ADDR_PREFIX_LEN
-            && self
-                .active
-                .as_ref()
-                .and_then(|a| a.public_key)
-                .is_some_and(|self_pk| self_pk.0[0] == parsed.packet_payload[1]))
-        .then(|| parsed.packet_payload[0]);
+            && self_pk.0[0] == parsed.packet_payload[1])
+            .then(|| parsed.packet_payload[0]);
         let repeat_meta = (decoded_channel.is_some() || outgoing_dm_recipient_hash.is_some())
             .then(|| RxRepeatMeta::from_entry(&entry));
         self.store.save_rx_log_entry(entry.clone())?;
@@ -948,8 +919,8 @@ impl AppEngine {
             } => {
                 let (sender_opt, body) = parse_channel_sender_and_body(text);
                 let is_self_sender = sender_opt.is_some_and(|sender_name| {
-                    self.active.as_ref().is_some_and(|a| {
-                        channel_sender_display_names_match(a.node_name(), sender_name)
+                    self.session_for(radio_id).is_some_and(|s| {
+                        channel_sender_display_names_match(s.node_name(), sender_name)
                     })
                 });
                 if is_self_sender
@@ -1412,10 +1383,31 @@ mod tests {
                 },
             )
             .unwrap();
-        let active = engine.active.as_mut().unwrap();
-        active.radio_id = Some(rid);
-        active.public_key = Some(PublicKey(self_pk));
-        active.radio_private_key = Some(ExpandedPrivateKey::from_slice(&rec_key).unwrap());
+        let Some(crate::engine::ActiveConnection::Handshaking(tl)) = engine.active.take() else {
+            panic!("expected handshaking transport link");
+        };
+        let caps = meshcore::DeviceCapabilities {
+            firmware_version: 14,
+            max_contacts: 100,
+            max_channels: 8,
+            ble_pin: 0,
+            firmware_build: String::new(),
+            model: String::new(),
+            version: "v1.19.0".to_owned(),
+            client_repeat: false,
+            path_hash_mode: 0,
+        };
+        let mut session = crate::engine::EstablishedRadioSession::from_transport_link(
+            *tl,
+            rid,
+            PublicKey(self_pk),
+            &caps,
+            false,
+        );
+        session.radio_private_key = Some(ExpandedPrivateKey::from_slice(&rec_key).unwrap());
+        engine.active = Some(crate::engine::ActiveConnection::Established(Box::new(
+            session,
+        )));
 
         let mut fx = Vec::new();
         engine

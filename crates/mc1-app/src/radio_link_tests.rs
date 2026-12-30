@@ -1,17 +1,21 @@
 use super::{
-    CommandHandle, CommandOutput, LinkEffect, RadioLink, RadioLinkConfig, RouteRepairPolicy,
+    CommandHandle, CommandOutput, LinkEffect, OutboundRoomPeer, RadioLink, RadioLinkConfig,
+    RouteRepairPolicy,
 };
 use crate::link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
-use crate::types::RADIO_ERASE_REBOOT_GRACE_MS;
-use mc1_codecs::MonotonicMillis;
+use crate::types::{EngineClock, RADIO_ERASE_REBOOT_GRACE_MS};
+use mc1_codecs::{MonotonicMillis, UnixSeconds};
 use meshcore::{
     Command, CommandCode, ContactType, ErrorCode, FLOOD_PATH_LEN_SENTINEL, FloodScopeKey,
     InboundPacket, ResponseCode, TextType,
 };
 
+const BASE_UNIX: u32 = 1_700_000_000;
+
 struct TestHarness {
     link: RadioLink<u64>,
     now_ms: u64,
+    unix_secs: u32,
     sent: Vec<(WriteId, Vec<u8>)>,
     finished: Vec<(u64, Result<CommandOutput, SessionError>)>,
     retrying_via_flood: Vec<u64>,
@@ -25,10 +29,18 @@ impl TestHarness {
         Self {
             link,
             now_ms: 0,
+            unix_secs: BASE_UNIX,
             sent: Vec::new(),
             finished: Vec::new(),
             retrying_via_flood: Vec::new(),
             route_changes: Vec::new(),
+        }
+    }
+
+    fn clock(&self) -> EngineClock {
+        EngineClock {
+            monotonic: MonotonicMillis(self.now_ms),
+            unix: UnixSeconds(self.unix_secs),
         }
     }
 
@@ -66,9 +78,19 @@ impl TestHarness {
     }
 
     fn enqueue(&mut self, owner: u64, cmd: Command, scope: Option<FloodScopeKey>) -> CommandHandle {
+        self.enqueue_with_room_peer(owner, cmd, scope, None)
+    }
+
+    fn enqueue_with_room_peer(
+        &mut self,
+        owner: u64,
+        cmd: Command,
+        scope: Option<FloodScopeKey>,
+        room_peer: Option<OutboundRoomPeer>,
+    ) -> CommandHandle {
         let (h, eff) = self
             .link
-            .enqueue(owner, cmd, scope, MonotonicMillis(self.now_ms))
+            .enqueue(owner, cmd, scope, room_peer, self.clock())
             .unwrap();
         self.record(eff);
         h
@@ -100,7 +122,7 @@ impl TestHarness {
                 priority,
                 contact_type,
                 route_repair,
-                MonotonicMillis(self.now_ms),
+                self.clock(),
             )
             .unwrap();
         self.record(eff);
@@ -108,16 +130,14 @@ impl TestHarness {
     }
 
     fn deliver(&mut self, raw: Vec<u8>) {
-        let eff = self
-            .link
-            .handle_inbound_frame(&raw, MonotonicMillis(self.now_ms));
+        let eff = self.link.handle_inbound_frame(&raw, self.clock());
         self.record(eff);
     }
 
     fn complete_write(&mut self, write_id: WriteId, result: Result<(), WriteError>) {
         let eff = self
             .link
-            .handle_write_completed(write_id, result, MonotonicMillis(self.now_ms));
+            .handle_write_completed(write_id, result, self.clock());
         self.record(eff);
     }
 
@@ -129,9 +149,7 @@ impl TestHarness {
 
     fn advance(&mut self, ms: u64) {
         self.now_ms += ms;
-        let eff = self
-            .link
-            .handle_deadline_elapsed(MonotonicMillis(self.now_ms));
+        let eff = self.link.handle_deadline_elapsed(self.clock());
         self.record(eff);
     }
 
@@ -572,7 +590,7 @@ fn cancel_active_mesh_unwedges_pending_write_and_detaches_in_flight() {
     let first_sent = h.take_sent();
     assert_eq!(first_sent[0].1[0], CommandCode::BinaryRequest.as_byte());
 
-    let c1 = h.link.cancel(h1, MonotonicMillis(h.now_ms));
+    let c1 = h.link.cancel(h1, h.clock());
     h.record(c1);
     assert_eq!(h.link.drain_pending_cancels(), vec![first_sent[0].0]);
     let _ = h.enqueue(2, Command::GetBattery, None);
@@ -594,7 +612,7 @@ fn cancel_active_mesh_unwedges_pending_write_and_detaches_in_flight() {
         None,
     );
     let wid2 = h.take_sent()[0].0;
-    let c2 = h.link.cancel(h2, MonotonicMillis(h.now_ms));
+    let c2 = h.link.cancel(h2, h.clock());
     h.record(c2);
     let _ = h.enqueue_mesh(
         4,
@@ -669,7 +687,7 @@ fn mesh_priority_retry_room_and_repeater_status_and_truncation() {
     );
 
     assert_eq!(&h.take_sent()[0].1[1..33], &k3);
-    let _ = h.link.cancel(h_bg, MonotonicMillis(h.now_ms));
+    let _ = h.link.cancel(h_bg, h.clock());
     h.deliver(sent_frame([3; 4], 500));
     h.deliver(binary_resp([3; 4], b"1.9\nRelay\nOps"));
     assert!(matches!(
@@ -732,9 +750,7 @@ fn atomic_cancel_matching_cancels_only_matching_local_and_mesh_owners() {
         None,
     );
 
-    let eff = h
-        .link
-        .cancel_matching(|owner| owner < 20, MonotonicMillis(h.now_ms));
+    let eff = h.link.cancel_matching(|owner| owner < 20, h.clock());
     h.record(eff);
     assert_eq!(h.link.drain_pending_cancels(), vec![wid_local]);
     assert!(h.take_finished().is_empty());
@@ -1128,7 +1144,7 @@ fn zero_hop_direct_policy_runs_inside_mesh_gate_and_rolls_back_on_completion_and
     assert_eq!(sent_anon[0].1[0], CommandCode::SendAnonReq.as_byte());
     h.deliver(sent_frame_route(0, [2; 4], 1_000));
 
-    let fx_cancel = h.link.cancel(h_regions, MonotonicMillis(h.now_ms));
+    let fx_cancel = h.link.cancel(h_regions, h.clock());
     let rollback = fx_cancel
         .into_iter()
         .find_map(|e| match e {
@@ -1191,7 +1207,7 @@ fn same_discriminant_send_login_prefix_hazard_and_immediate_cancel_retry() {
     );
     let _ = h.ack_sent();
     h.deliver(sent_frame_route(0, [3; 4], 930));
-    let c_eff = h.link.cancel(h_cancel, MonotonicMillis(h.now_ms));
+    let c_eff = h.link.cancel(h_cancel, h.clock());
     h.record(c_eff);
 
     let _ = h.enqueue_mesh(
@@ -1251,7 +1267,7 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
     let _ = h.ack_sent();
     h.deliver(sent_frame_route(1, [4; 4], 980));
 
-    let c_eff = h.link.cancel(h_ov, MonotonicMillis(h.now_ms));
+    let c_eff = h.link.cancel(h_ov, h.clock());
     h.record(c_eff);
     let rb2 = h.ack_sent();
     assert_eq!(
@@ -1598,7 +1614,7 @@ fn cancel_local_zeroizes_and_clears_then_send_secret_frame() {
         "witness: ApplyFloodScopeThenSend holds secret next_frame before cancel"
     );
 
-    let eff = h.link.cancel(handle, MonotonicMillis(h.now_ms));
+    let eff = h.link.cancel(handle, h.clock());
     h.record(eff);
 
     match &h.link.active_local.as_ref().unwrap().expect {
@@ -1614,4 +1630,299 @@ fn cancel_local_zeroizes_and_clears_then_send_secret_frame() {
     }
     h.deliver(vec![ResponseCode::Ok.as_byte()]);
     assert!(h.take_sent().is_empty());
+}
+
+fn wire_send_text_ts_and_attempt(frame: &[u8]) -> (u32, u8) {
+    assert_eq!(frame[0], CommandCode::SendMessage.as_byte());
+    (
+        u32::from_le_bytes(frame[3..7].try_into().unwrap()),
+        frame[2],
+    )
+}
+
+#[test]
+fn outbound_room_peer_encoder_advances_room_clock_across_login_post_and_cli() {
+    let mut h = TestHarness::new();
+    let room_pk = [0x31; 32];
+    let room_p6 = [0x31; 6];
+    let post_1 = [0xA1; 16];
+    let post_2 = [0xA2; 16];
+
+    let _ = h.enqueue_mesh(
+        1,
+        Command::SendLogin {
+            destination: room_pk,
+            password: meshcore::Secret::new("admin".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Room),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame([0x31; 4], 500));
+    h.deliver(login_ok_frame(room_p6, true));
+    let _ = h.take_finished();
+    let after_login = h.link.room_wire_clocks.get(&room_pk).copied().unwrap();
+    assert_eq!(after_login.last_wire_ts, BASE_UNIX);
+
+    let _ = h.enqueue_with_room_peer(
+        2,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("post 1".into()),
+            timestamp_secs: BASE_UNIX,
+            text_type: TextType::PlainText,
+            attempt: 0,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: false,
+        }),
+    );
+    let frame_1 = h.ack_sent();
+    let (ts_1, attempt_1) = wire_send_text_ts_and_attempt(&frame_1);
+    assert_eq!(ts_1, BASE_UNIX + 1);
+    assert_eq!(attempt_1, 0);
+    h.deliver(sent_frame([1; 4], 500));
+    let _ = h.take_finished();
+
+    let _ = h.enqueue_with_room_peer(
+        3,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("post 1".into()),
+            timestamp_secs: BASE_UNIX,
+            text_type: TextType::PlainText,
+            attempt: 1,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: true,
+        }),
+    );
+    let frame_1_retry = h.ack_sent();
+    let (ts_1_retry, attempt_1_retry) = wire_send_text_ts_and_attempt(&frame_1_retry);
+    assert_eq!(ts_1_retry, ts_1);
+    assert_eq!(attempt_1_retry, 1);
+    h.deliver(sent_frame([2; 4], 500));
+    let _ = h.take_finished();
+
+    let _ = h.enqueue_with_room_peer(
+        4,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("01|get name".into()),
+            timestamp_secs: BASE_UNIX,
+            text_type: TextType::CliData,
+            attempt: 0,
+        },
+        None,
+        Some(OutboundRoomPeer::Cli {
+            public_key: room_pk,
+        }),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame([0; 4], 500));
+    let _ = h.take_finished();
+    let after_cli = h.link.room_wire_clocks.get(&room_pk).copied().unwrap();
+    assert_eq!(after_cli.last_wire_ts, BASE_UNIX + 1);
+
+    let _ = h.enqueue_with_room_peer(
+        5,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("post 1".into()),
+            timestamp_secs: BASE_UNIX,
+            text_type: TextType::PlainText,
+            attempt: 5,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: true,
+        }),
+    );
+    let frame_after_cli = h.ack_sent();
+    let (ts_after_cli, attempt_after_cli) = wire_send_text_ts_and_attempt(&frame_after_cli);
+    assert!(ts_after_cli > after_cli.last_wire_ts);
+    assert_eq!(attempt_after_cli, 0);
+    h.deliver(sent_frame([3; 4], 500));
+    let _ = h.take_finished();
+
+    let _ = h.enqueue_with_room_peer(
+        6,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("post 2".into()),
+            timestamp_secs: BASE_UNIX,
+            text_type: TextType::PlainText,
+            attempt: 0,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_2,
+            is_retry: false,
+        }),
+    );
+    let frame_2 = h.ack_sent();
+    let (ts_2, attempt_2) = wire_send_text_ts_and_attempt(&frame_2);
+    assert!(ts_2 > ts_after_cli);
+    assert_eq!(attempt_2, 0);
+}
+
+#[test]
+fn repeater_and_sensor_cli_and_login_do_not_advance_room_wire_clocks() {
+    let mut h = TestHarness::new();
+    let room_pk = [0x41; 32];
+    let room_p6 = [0x41; 6];
+    let rep_pk = [0x42; 32];
+    let rep_p6 = [0x42; 6];
+    let sensor_pk = [0x43; 32];
+    let sensor_p6 = [0x43; 6];
+    let post_1 = [0xB1; 16];
+
+    h.unix_secs = BASE_UNIX + 10;
+    h.now_ms = 10_000;
+    let _ = h.enqueue_with_room_peer(
+        1,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("room post".into()),
+            timestamp_secs: BASE_UNIX + 10,
+            text_type: TextType::PlainText,
+            attempt: 0,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: false,
+        }),
+    );
+    let frame_1 = h.ack_sent();
+    let (ts_1, _) = wire_send_text_ts_and_attempt(&frame_1);
+    assert_eq!(ts_1, BASE_UNIX + 10);
+    h.deliver(sent_frame([1; 4], 500));
+    let _ = h.take_finished();
+
+    h.unix_secs = BASE_UNIX + 50;
+    h.now_ms = 50_000;
+    for (owner, peer_pk, peer_p6, ct) in [
+        (2u64, rep_pk, rep_p6, ContactType::Repeater),
+        (4u64, sensor_pk, sensor_p6, ContactType::Sensor),
+    ] {
+        let _ = h.enqueue_mesh(
+            owner,
+            Command::SendLogin {
+                destination: peer_pk,
+                password: meshcore::Secret::new("admin".into()),
+            },
+            MeshRequestPriority::Interactive,
+            Some(ct),
+        );
+        let _ = h.ack_sent();
+        h.deliver(sent_frame([peer_p6[0]; 4], 500));
+        h.deliver(login_ok_frame(peer_p6, true));
+        let _ = h.take_finished();
+
+        let _ = h.enqueue(
+            owner + 1,
+            Command::SendText {
+                destination_prefix: peer_p6,
+                text: meshcore::Secret::new("01|get name".into()),
+                timestamp_secs: BASE_UNIX + 50,
+                text_type: TextType::CliData,
+                attempt: 0,
+            },
+            None,
+        );
+        let _ = h.ack_sent();
+        h.deliver(sent_frame([0; 4], 500));
+        let _ = h.take_finished();
+    }
+
+    assert!(!h.link.room_wire_clocks.contains_key(&rep_pk));
+    assert!(!h.link.room_wire_clocks.contains_key(&sensor_pk));
+    assert_eq!(
+        h.link
+            .room_wire_clocks
+            .get(&room_pk)
+            .map(|c| c.last_wire_ts),
+        Some(BASE_UNIX + 10)
+    );
+
+    let _ = h.enqueue_with_room_peer(
+        6,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("room post".into()),
+            timestamp_secs: BASE_UNIX + 10,
+            text_type: TextType::PlainText,
+            attempt: 5,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: true,
+        }),
+    );
+    let frame_retry_after_non_room_cli = h.ack_sent();
+    let (ts_retry_1, attempt_retry_1) =
+        wire_send_text_ts_and_attempt(&frame_retry_after_non_room_cli);
+    assert_eq!(ts_retry_1, BASE_UNIX + 10);
+    assert_eq!(attempt_retry_1, 5);
+    h.deliver(sent_frame([2; 4], 500));
+    let _ = h.take_finished();
+
+    let _ = h.enqueue_with_room_peer(
+        7,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("02|get name".into()),
+            timestamp_secs: BASE_UNIX + 50,
+            text_type: TextType::CliData,
+            attempt: 0,
+        },
+        None,
+        Some(OutboundRoomPeer::Cli {
+            public_key: room_pk,
+        }),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame([0; 4], 500));
+    let _ = h.take_finished();
+    let room_clock_after_room_cli = h
+        .link
+        .room_wire_clocks
+        .get(&room_pk)
+        .map(|c| c.last_wire_ts)
+        .unwrap();
+    assert!(room_clock_after_room_cli >= BASE_UNIX + 50);
+
+    let _ = h.enqueue_with_room_peer(
+        8,
+        Command::SendText {
+            destination_prefix: room_p6,
+            text: meshcore::Secret::new("room post".into()),
+            timestamp_secs: BASE_UNIX + 10,
+            text_type: TextType::PlainText,
+            attempt: 5,
+        },
+        None,
+        Some(OutboundRoomPeer::Post {
+            public_key: room_pk,
+            message_id: post_1,
+            is_retry: true,
+        }),
+    );
+    let frame_retry_after_room_cli = h.ack_sent();
+    let (ts_retry_2, attempt_retry_2) = wire_send_text_ts_and_attempt(&frame_retry_after_room_cli);
+    assert!(ts_retry_2 > room_clock_after_room_cli);
+    assert_eq!(attempt_retry_2, 0);
 }

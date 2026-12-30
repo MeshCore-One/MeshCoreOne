@@ -273,9 +273,8 @@ impl AppEngine {
             return Ok(());
         };
         let is_verified = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.verified_slots.contains(&dgram.channel_index));
+            .session_for(radio_id)
+            .is_some_and(|s| s.verified_slots.contains(&dgram.channel_index));
         let channel_id = if is_verified {
             self.store
                 .fetch_channel_id_for_slot(radio_id.0, dgram.channel_index)?
@@ -283,8 +282,8 @@ impl AppEngine {
             None
         };
         let Some(channel_id) = channel_id else {
-            if is_verified && let Some(a) = self.active.as_mut() {
-                a.verified_slots.remove(&dgram.channel_index);
+            if is_verified && let Some(s) = self.session_for_mut(radio_id) {
+                s.verified_slots.remove(&dgram.channel_index);
             }
             let frame = UnassignedChannelFrame::GroupData {
                 data_type: dgram.data_type,

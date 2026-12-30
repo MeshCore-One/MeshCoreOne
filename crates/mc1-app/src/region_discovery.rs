@@ -1,11 +1,11 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx, Lq, push_ok};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::{MeshRequestPriority, SessionError};
 use crate::radio_link::{CommandHandle, CommandOutput, RouteRepairPolicy};
 use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect};
-use mc1_codecs::MonotonicMillis;
+use mc1_codecs::{MonotonicMillis, RadioId};
 use meshcore::{Command, ContactType, DiscoverResponse, ErrorCode, MeshPath};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -41,12 +41,12 @@ fn in_win(slot: RateSlot, now: MonotonicMillis, win: u64) -> bool {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct RegionRateLimits {
+struct RadioRegionRateLimits {
     discover: RateSlot,
     anon: BTreeMap<[u8; 32], RateSlot>,
 }
 
-impl RegionRateLimits {
+impl RadioRegionRateLimits {
     fn allow_discover(&mut self, now: MonotonicMillis) -> bool {
         let win = DISCOVER_RATE_LIMIT_WINDOW_MS;
         if in_win(self.discover, now, win) {
@@ -76,6 +76,41 @@ impl RegionRateLimits {
         } else {
             (Some(now), 1)
         };
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RegionRateLimits {
+    per_radio: BTreeMap<RadioId, RadioRegionRateLimits>,
+}
+
+impl RegionRateLimits {
+    fn allow_discover(&mut self, radio_id: RadioId, now: MonotonicMillis) -> bool {
+        self.per_radio
+            .entry(radio_id)
+            .or_default()
+            .allow_discover(now)
+    }
+
+    fn can_allow_anon(&self, radio_id: RadioId, pk: &[u8; 32], now: MonotonicMillis) -> bool {
+        self.per_radio
+            .get(&radio_id)
+            .is_none_or(|r| r.can_allow_anon(pk, now))
+    }
+
+    fn record_anon(&mut self, radio_id: RadioId, pk: [u8; 32], now: MonotonicMillis) {
+        self.per_radio
+            .entry(radio_id)
+            .or_default()
+            .record_anon(pk, now);
+    }
+
+    pub(crate) fn remove_radio(&mut self, radio_id: RadioId) {
+        self.per_radio.remove(&radio_id);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.per_radio.clear();
     }
 }
 
@@ -113,6 +148,7 @@ pub(crate) struct RegionProbeRun {
 
 pub(crate) struct RegionQueryRun {
     op_id: RemoteOpId,
+    radio_id: RadioId,
     known: BTreeSet<String>,
     remaining: VecDeque<[u8; 32]>,
     total: usize,
@@ -172,9 +208,8 @@ impl AppEngine {
     }
 
     fn take_region_state(&mut self) -> Option<RegionDiscoveryState> {
-        self.active
-            .as_mut()
-            .map(|a| std::mem::take(&mut a.settings.region_discovery))
+        self.session_mut()
+            .map(|s| std::mem::take(&mut s.settings.region_discovery))
     }
 
     pub(crate) fn handle_discover_regions(
@@ -186,13 +221,9 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         use RegionDiscoveryOutcome as R;
-        let ready = self
-            .active
-            .as_ref()
-            .filter(|a| matches!(a.lifecycle, ConnectionLifecycle::Ready));
-        let Some(busy) = ready.and_then(|a| {
-            a.radio_id?;
-            Some(a.settings.region_discovery.is_active())
+        let Some((radio_id, busy)) = self.session().and_then(|s| {
+            s.is_ready()
+                .then_some((s.radio_id, s.settings.region_discovery.is_active()))
         }) else {
             return push_ok(
                 fx,
@@ -206,7 +237,10 @@ impl AppEngine {
             Some(R::Cancelled)
         } else if busy {
             Some(R::Busy)
-        } else if !self.region_rate_limits.allow_discover(clock.monotonic) {
+        } else if !self
+            .region_rate_limits
+            .allow_discover(radio_id, clock.monotonic)
+        {
             Some(R::RateLimited)
         } else {
             None
@@ -237,7 +271,7 @@ impl AppEngine {
                 }),
             );
         };
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_mut() {
             let known = known_regions.into_iter().collect();
             let probe = RegionProbeRun {
                 op_id,
@@ -247,7 +281,7 @@ impl AppEngine {
                 handle: Some(handle),
                 deadline: None,
             };
-            a.settings.region_discovery = RegionDiscoveryState::Probing(Box::new(probe));
+            s.settings.region_discovery = RegionDiscoveryState::Probing(Box::new(probe));
         }
         self.drain_link_queue(q, clock, fx)
     }
@@ -263,8 +297,8 @@ impl AppEngine {
     }
 
     pub(crate) fn on_discover_response_for_region_discovery(&mut self, resp: &DiscoverResponse) {
-        if let Some(a) = self.active.as_mut()
-            && let RegionDiscoveryState::Probing(p) = &mut a.settings.region_discovery
+        if let Some(s) = self.session_mut()
+            && let RegionDiscoveryState::Probing(p) = &mut s.settings.region_discovery
             && p.tag == u32::from_le_bytes(resp.tag)
             && resp.node_type == ContactType::Repeater
             && let Ok(pk) = <[u8; 32]>::try_from(resp.public_key.as_slice())
@@ -281,14 +315,14 @@ impl AppEngine {
     ) {
         let prev = self.take_region_state();
         let Some(RegionDiscoveryState::Probing(mut p)) = prev else {
-            if let (Some(a), Some(s)) = (self.active.as_mut(), prev) {
-                a.settings.region_discovery = s;
+            if let (Some(s), Some(prev)) = (self.session_mut(), prev) {
+                s.settings.region_discovery = prev;
             }
             return;
         };
         if p.handle.is_none() {
-            if let Some(a) = self.active.as_mut() {
-                a.settings.region_discovery = RegionDiscoveryState::Probing(p);
+            if let Some(s) = self.session_mut() {
+                s.settings.region_discovery = RegionDiscoveryState::Probing(p);
             }
             return;
         }
@@ -300,8 +334,8 @@ impl AppEngine {
         p.deadline = Some(MonotonicMillis(
             clock.monotonic.0.saturating_add(REGION_DISCOVERY_LISTEN_MS),
         ));
-        if let Some(a) = self.active.as_mut() {
-            a.settings.region_discovery = RegionDiscoveryState::Probing(p);
+        if let Some(s) = self.session_mut() {
+            s.settings.region_discovery = RegionDiscoveryState::Probing(p);
         }
     }
 
@@ -311,9 +345,8 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let due = self
-            .active
-            .as_ref()
-            .and_then(|a| a.settings.region_discovery.next_deadline())
+            .session()
+            .and_then(|s| s.settings.region_discovery.next_deadline())
             .is_some_and(|d| clock.monotonic >= d);
         if !due {
             return Ok(());
@@ -321,21 +354,22 @@ impl AppEngine {
         let Some(RegionDiscoveryState::Probing(p)) = self.take_region_state() else {
             return Ok(());
         };
-        let (ad_hoc, radio_id) = match self.active.as_ref() {
-            Some(a) => (
-                supports_ad_hoc_repeater_request(a.firmware_version, &a.firmware_version_string),
-                a.radio_id,
-            ),
-            None => (false, None),
+        let Some((ad_hoc, radio_id)) = self.session().map(|s| {
+            (
+                supports_ad_hoc_repeater_request(s.firmware_version, &s.firmware_version_string),
+                s.radio_id,
+            )
+        }) else {
+            return self.finish_region(p.op_id, RegionDiscoveryOutcome::NoRepeatersResponded, fx);
         };
         let targets: VecDeque<[u8; 32]> = if p.responses.is_empty() {
             VecDeque::new()
         } else if ad_hoc {
             p.responses.into_iter().collect()
-        } else if let Some(rid) = radio_id {
+        } else {
             let known_keys: BTreeSet<[u8; 32]> = self
                 .store
-                .fetch_repeater_contacts_without_avatars(rid.0)?
+                .fetch_repeater_contacts_without_avatars(radio_id.0)?
                 .into_iter()
                 .filter(|c| c.node_type == mc1_store::ContactNodeType::Repeater)
                 .filter_map(|c| <[u8; 32]>::try_from(c.public_key.as_slice()).ok())
@@ -344,8 +378,6 @@ impl AppEngine {
                 .into_iter()
                 .filter(|pk| known_keys.contains(pk))
                 .collect()
-        } else {
-            VecDeque::new()
         };
         if targets.is_empty() {
             return self.finish_region(p.op_id, RegionDiscoveryOutcome::NoRepeatersResponded, fx);
@@ -353,6 +385,7 @@ impl AppEngine {
         let total = targets.len();
         let run = Box::new(RegionQueryRun {
             op_id: p.op_id,
+            radio_id,
             known: p.known,
             total,
             remaining: targets,
@@ -367,12 +400,13 @@ impl AppEngine {
         while let Some(pk) = run.remaining.pop_front() {
             if !self
                 .region_rate_limits
-                .can_allow_anon(&pk, cx.clock.monotonic)
+                .can_allow_anon(run.radio_id, &pk, cx.clock.monotonic)
             {
                 run.counts.rate_limited += 1;
                 continue;
             }
-            self.region_rate_limits.record_anon(pk, cx.clock.monotonic);
+            self.region_rate_limits
+                .record_anon(run.radio_id, pk, cx.clock.monotonic);
             let zero_hop = MeshPath::direct(1, Vec::new()).expect("0-hop");
             let cmd = Command::RequestRegions {
                 public_key: pk,
@@ -391,8 +425,8 @@ impl AppEngine {
                 return self.finish_region(run.op_id, RegionDiscoveryOutcome::NotConnected, cx.fx);
             };
             run.handle = h;
-            if let Some(a) = self.active.as_mut() {
-                a.settings.region_discovery = RegionDiscoveryState::Querying(run);
+            if let Some(s) = self.session_mut() {
+                s.settings.region_discovery = RegionDiscoveryState::Querying(run);
             }
             return Ok(());
         }
@@ -424,8 +458,8 @@ impl AppEngine {
     ) -> AppRes {
         let prev = self.take_region_state();
         let Some(RegionDiscoveryState::Querying(mut run)) = prev else {
-            if let (Some(a), Some(s)) = (self.active.as_mut(), prev) {
-                a.settings.region_discovery = s;
+            if let (Some(s), Some(prev)) = (self.session_mut(), prev) {
+                s.settings.region_discovery = prev;
             }
             return Ok(());
         };

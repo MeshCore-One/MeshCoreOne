@@ -148,7 +148,57 @@ fn is_lock_gated_input(input: &EngineInput) -> bool {
         I::SendRemoteCliCommand { command, .. } | I::SendContactCliCommand { command, .. } => {
             is_secret_cli_command(command.as_str())
         }
-        _ => false,
+        I::ExecuteRemoteCli { operation, .. } => operation.is_secret(),
+        I::TransportConnected { .. }
+        | I::TransportDisconnected { .. }
+        | I::InboundFrame { .. }
+        | I::WriteCompleted { .. }
+        | I::Tick
+        | I::AppDidEnterBackground
+        | I::AppWillEnterForeground { .. }
+        | I::DisconnectRequested { .. }
+        | I::TriggerFullSync { .. }
+        | I::SetActiveConversation { .. }
+        | I::SetTextRulesPreference(_)
+        | I::RefreshBlockedNames
+        | I::UpdateKnownRegions { .. }
+        | I::EnqueueDirectMessage { .. }
+        | I::StageDirectMessageRetry { .. }
+        | I::EnqueueChannelMessage { .. }
+        | I::EnqueueChannelDatagram { .. }
+        | I::EnqueueReaction { .. }
+        | I::RetryReaction { .. }
+        | I::DeleteReaction { .. }
+        | I::BeginRadioErase { .. }
+        | I::PairingRemoved { .. }
+        | I::ResumePendingRadioErases { .. }
+        | I::BackupImportCommitted
+        | I::ProtectedDataWillBecomeUnavailable
+        | I::SetRemoteFloodFallbackEnabled(_)
+        | I::SetDmSendBudget { .. }
+        | I::LogoutRemoteNode { .. }
+        | I::RemoveRemoteAdminTarget { .. }
+        | I::BinaryQuery { .. }
+        | I::FetchAllRemoteNeighbours { .. }
+        | I::DiscoverContactPath { .. }
+        | I::ContactMutation { .. }
+        | I::LeaveRoom { .. }
+        | I::SendRoomMessage { .. }
+        | I::RetryRoomMessage { .. }
+        | I::SetActiveRoomMembership { .. }
+        | I::RefreshRoomMessages { .. }
+        | I::ClearWatchlistFailure { .. }
+        | I::StartWatchlistRefresh { .. }
+        | I::CancelWatchlistRefresh
+        | I::DiscoverRegions { .. }
+        | I::CancelRegionDiscovery
+        | I::SetChannel { .. }
+        | I::ClearChannel { .. }
+        | I::DeleteChannel { .. }
+        | I::AddContact { .. }
+        | I::SimpleRadioCommand { .. }
+        | I::ExecuteTrace { .. }
+        | I::CancelEngineOp { .. } => false,
     }
 }
 
@@ -160,36 +210,138 @@ fn is_secret_result_input(input: &EngineInput) -> bool {
         I::SendRemoteCliCommand { command, .. } | I::SendContactCliCommand { command, .. } => {
             is_secret_cli_command(command.as_str())
         }
-        _ => false,
+        I::ExecuteRemoteCli { operation, .. } => operation.is_secret(),
+        I::TransportConnected { .. }
+        | I::TransportDisconnected { .. }
+        | I::InboundFrame { .. }
+        | I::WriteCompleted { .. }
+        | I::Tick
+        | I::AppDidEnterBackground
+        | I::AppWillEnterForeground { .. }
+        | I::DisconnectRequested { .. }
+        | I::ImportIdentityKey { .. }
+        | I::TriggerFullSync { .. }
+        | I::SetActiveConversation { .. }
+        | I::SetTextRulesPreference(_)
+        | I::RefreshBlockedNames
+        | I::UpdateKnownRegions { .. }
+        | I::EnqueueDirectMessage { .. }
+        | I::StageDirectMessageRetry { .. }
+        | I::EnqueueChannelMessage { .. }
+        | I::EnqueueChannelDatagram { .. }
+        | I::EnqueueReaction { .. }
+        | I::RetryReaction { .. }
+        | I::DeleteReaction { .. }
+        | I::BeginRadioErase { .. }
+        | I::PairingRemoved { .. }
+        | I::ResumePendingRadioErases { .. }
+        | I::BackupImportCommitted
+        | I::ProtectedDataWillBecomeUnavailable
+        | I::SetRemoteFloodFallbackEnabled(_)
+        | I::SetDmSendBudget { .. }
+        | I::LoginRemoteNode { .. }
+        | I::ConnectSensor { .. }
+        | I::LogoutRemoteNode { .. }
+        | I::RemoveRemoteAdminTarget { .. }
+        | I::BinaryQuery { .. }
+        | I::FetchAllRemoteNeighbours { .. }
+        | I::DiscoverContactPath { .. }
+        | I::ContactMutation { .. }
+        | I::JoinRoom { .. }
+        | I::ReconnectRoom { .. }
+        | I::LeaveRoom { .. }
+        | I::SendRoomMessage { .. }
+        | I::RetryRoomMessage { .. }
+        | I::SetActiveRoomMembership { .. }
+        | I::RefreshRoomMessages { .. }
+        | I::ClearWatchlistFailure { .. }
+        | I::StartWatchlistRefresh { .. }
+        | I::CancelWatchlistRefresh
+        | I::PreviewNodeConfigImport { .. }
+        | I::ImportNodeConfig { .. }
+        | I::DiscoverRegions { .. }
+        | I::CancelRegionDiscovery
+        | I::SetChannel { .. }
+        | I::ClearChannel { .. }
+        | I::DeleteChannel { .. }
+        | I::AddContact { .. }
+        | I::SimpleRadioCommand { .. }
+        | I::ExecuteTrace { .. }
+        | I::CancelEngineOp { .. } => false,
     }
 }
 
 pub(crate) fn zeroize_secret_completion(op: &mut OpCompletion) {
+    use mc1_app::{RemoteCliOutput, SettingsOutput};
     match op {
-        OpCompletion::SettingsOpCompleted {
-            result: Ok(mc1_app::SettingsOutput::CliReply(s)),
-            ..
-        }
-        | OpCompletion::RemoteCliCompleted { result: Ok(s), .. } => {
-            s.zeroize();
-        }
-        OpCompletion::SettingsOpCompleted {
-            result: Ok(mc1_app::SettingsOutput::WiFiCredentials(creds)),
-            ..
-        } => {
-            creds.ssid.zeroize();
-            creds.password.zeroize();
-        }
-        OpCompletion::NodeConfigExported {
-            result: Ok(cfg), ..
-        } => {
-            if let Some(channels) = &mut cfg.channels {
-                for ch in channels {
-                    ch.secret.zeroize();
+        OpCompletion::SettingsOpCompleted { result, .. } => {
+            if let Ok(output) = result {
+                match output {
+                    SettingsOutput::CliReply(s) => s.zeroize(),
+                    SettingsOutput::WiFiCredentials(creds) => {
+                        creds.ssid.zeroize();
+                        creds.password.zeroize();
+                    }
+                    SettingsOutput::Unit
+                    | SettingsOutput::SelfInfo(_)
+                    | SettingsOutput::DeviceGpsState(_)
+                    | SettingsOutput::AutoAddConfig(_)
+                    | SettingsOutput::PathHashMode(_)
+                    | SettingsOutput::DefaultFloodScope(_)
+                    | SettingsOutput::WiFiStatus(_)
+                    | SettingsOutput::TelemetryBaseGrantsRepaired(_) => {}
                 }
             }
         }
-        _ => {}
+        OpCompletion::RemoteCliCompleted { result, .. } => {
+            if let Ok(s) = result {
+                s.zeroize();
+            }
+        }
+        OpCompletion::TypedRemoteCliCompleted { result, .. } => {
+            if let Ok(output) = result {
+                match output {
+                    RemoteCliOutput::GuestPassword(secret) => secret.zeroize(),
+                    RemoteCliOutput::Unit
+                    | RemoteCliOutput::SensorSettings(_)
+                    | RemoteCliOutput::SensorSetting(_)
+                    | RemoteCliOutput::Regions(_)
+                    | RemoteCliOutput::DefaultScope(_)
+                    | RemoteCliOutput::RegionMutated(_)
+                    | RemoteCliOutput::RegionRemoved(_)
+                    | RemoteCliOutput::AllowReadOnly(_)
+                    | RemoteCliOutput::Clock(_)
+                    | RemoteCliOutput::ClockSync(_)
+                    | RemoteCliOutput::Advert(_) => {}
+                }
+            }
+        }
+        OpCompletion::NodeConfigExported { result, .. } => {
+            if let Ok(cfg) = result {
+                if let Some(private_key) = &mut cfg.private_key {
+                    private_key.zeroize();
+                }
+                if let Some(channels) = &mut cfg.channels {
+                    for ch in channels {
+                        ch.secret.zeroize();
+                    }
+                }
+            }
+        }
+        OpCompletion::RemoteOpRetryingViaFlood { .. }
+        | OpCompletion::RemoteLoginCompleted { .. }
+        | OpCompletion::RemoteAdminCompleted { .. }
+        | OpCompletion::ContactMutationCompleted { .. }
+        | OpCompletion::RoomSendAccepted { .. }
+        | OpCompletion::RoomSendRejected { .. }
+        | OpCompletion::RoomRefreshCompleted { .. }
+        | OpCompletion::RoomLeft { .. }
+        | OpCompletion::RadioCommandCompleted { .. }
+        | OpCompletion::NodeConfigImportPreviewed { .. }
+        | OpCompletion::NodeConfigImportProgress { .. }
+        | OpCompletion::NodeConfigImported { .. }
+        | OpCompletion::RegionDiscoveryCompleted { .. }
+        | OpCompletion::TraceCompleted { .. } => {}
     }
 }
 
@@ -462,8 +614,8 @@ pub struct Mc1Runtime {
     pub(crate) store: RwLock<Option<Arc<SqliteStore>>>,
     pub(crate) paths: StoragePaths,
     next_op_id: AtomicU64,
-    connected_room_memberships: Arc<RwLock<BTreeSet<UuidBytes>>>,
-    connected_remote_admin_targets: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_room_memberships: Arc<RwLock<BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>>>>,
+    connected_remote_admin_targets: Arc<RwLock<BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>>>>,
     control: Arc<RuntimeControl>,
     dispatcher: Arc<EventDispatcher>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -546,8 +698,7 @@ fn partition_effects(
                             done.push(QueuedCompletion::secret(p.complete, op, lock_epoch));
                         }
                         Some(p) => done.push(QueuedCompletion::public(p.complete, Ok(op))),
-                        None if redact => zeroize_secret_completion(&mut op),
-                        None => {}
+                        None => zeroize_secret_completion(&mut op),
                     }
                 }
             },
@@ -566,8 +717,8 @@ struct WorkerState {
     engine: AppEngine,
     secret_store: Arc<dyn SecretStore>,
     last_deadline: Option<u64>,
-    connected_room_memberships: Arc<RwLock<BTreeSet<UuidBytes>>>,
-    connected_remote_admin_targets: Arc<RwLock<BTreeSet<UuidBytes>>>,
+    connected_room_memberships: Arc<RwLock<BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>>>>,
+    connected_remote_admin_targets: Arc<RwLock<BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>>>>,
     control: Arc<RuntimeControl>,
     dispatcher: Arc<EventDispatcher>,
 }
@@ -951,13 +1102,17 @@ impl Mc1Runtime {
             cancel_on_drop,
         }
     }
-    pub(crate) fn connected_room_memberships_snapshot(&self) -> BTreeSet<UuidBytes> {
+    pub(crate) fn connected_room_memberships_snapshot(
+        &self,
+    ) -> BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>> {
         self.connected_room_memberships
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    pub(crate) fn connected_remote_admin_targets_snapshot(&self) -> BTreeSet<UuidBytes> {
+    pub(crate) fn connected_remote_admin_targets_snapshot(
+        &self,
+    ) -> BTreeMap<mc1_codecs::RadioId, BTreeSet<UuidBytes>> {
         self.connected_remote_admin_targets
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -990,8 +1145,8 @@ impl Mc1Runtime {
             );
         }
         let last_deadline = engine.next_deadline().map(|d| d.0);
-        let connected_room_memberships = Arc::new(RwLock::new(BTreeSet::new()));
-        let connected_remote_admin_targets = Arc::new(RwLock::new(BTreeSet::new()));
+        let connected_room_memberships = Arc::new(RwLock::new(BTreeMap::new()));
+        let connected_remote_admin_targets = Arc::new(RwLock::new(BTreeMap::new()));
         let dispatcher = Arc::new(EventDispatcher::start(
             observer,
             Arc::clone(&control.lock_epoch),
@@ -1101,6 +1256,9 @@ impl Mc1Runtime {
     }
     pub fn clear_diagnostics_log_ring(&self) {
         crate::logging::clear_diagnostics_log_ring_lines();
+    }
+    pub fn set_rx_log_streaming_enabled(&self, enabled: bool) {
+        self.dispatcher.set_rx_log_streaming_enabled(enabled);
     }
     pub fn cancel_background_work(&self) -> Result<(), FfiError> {
         let guard = match self.store.try_read() {
@@ -1322,6 +1480,77 @@ mod tests {
                 ..
             } if c.ssid.is_empty() && c.password.is_empty()
         ));
+
+        let mut guest_pw_op = OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(2),
+            public_key: PublicKey([0x33; 32]),
+            result: Ok(mc1_app::RemoteCliOutput::GuestPassword(SecretString::new(
+                "room-guest-secret",
+            ))),
+        };
+        zeroize_secret_completion(&mut guest_pw_op);
+        assert!(matches!(
+            guest_pw_op,
+            OpCompletion::TypedRemoteCliCompleted {
+                result: Ok(mc1_app::RemoteCliOutput::GuestPassword(ref s)),
+                ..
+            } if s.is_empty()
+        ));
+
+        let mut cfg_op = OpCompletion::NodeConfigExported {
+            op_id: RemoteOpId(3),
+            result: Ok(mc1_app::NodeConfig {
+                name: Some("Node".into()),
+                public_key: None,
+                private_key: Some(SecretString::new("deadbeef")),
+                radio_settings: None,
+                position_settings: None,
+                other_settings: None,
+                channels: Some(vec![mc1_app::NodeConfigChannel {
+                    name: "Priv".into(),
+                    secret: "00112233".into(),
+                }]),
+                contacts: None,
+            }),
+        };
+        zeroize_secret_completion(&mut cfg_op);
+        assert!(matches!(
+            cfg_op,
+            OpCompletion::NodeConfigExported { result: Ok(ref c), .. }
+                if c.private_key.as_ref().is_some_and(SecretString::is_empty)
+                    && c.channels.as_ref().is_some_and(|chs| chs[0].secret.is_empty())
+        ));
+
+        for secret_op in [
+            mc1_app::RemoteCliOperation::GetRoomGuestPassword,
+            mc1_app::RemoteCliOperation::SetRoomGuestPassword {
+                password: SecretString::new("g"),
+            },
+            mc1_app::RemoteCliOperation::ChangeAdminPassword {
+                new_password: SecretString::new("a"),
+            },
+        ] {
+            let input = EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(4),
+                target_id: [0x44; 16],
+                operation: secret_op,
+            };
+            assert!(is_lock_gated_input(&input));
+            assert!(is_secret_result_input(&input));
+        }
+        for public_op in [
+            mc1_app::RemoteCliOperation::FetchRegions,
+            mc1_app::RemoteCliOperation::FetchSensorSettings,
+            mc1_app::RemoteCliOperation::FetchRemoteClock,
+        ] {
+            let input = EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(5),
+                target_id: [0x44; 16],
+                operation: public_op,
+            };
+            assert!(!is_lock_gated_input(&input));
+            assert!(!is_secret_result_input(&input));
+        }
     }
 
     struct NoopObserver;

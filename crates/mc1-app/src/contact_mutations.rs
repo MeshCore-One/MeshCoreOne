@@ -245,9 +245,8 @@ impl AppEngine {
             }
         };
         if self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.sync.is_contact_sync_in_flight())
+            .session_for(radio_id)
+            .is_some_and(|s| s.sync.is_contact_sync_in_flight())
             || self.has_active_op(op_id)
         {
             return emit_cm_done(fx, op_id, contact_id, Err(E::Busy));
@@ -277,7 +276,7 @@ impl AppEngine {
             if is_vcontact {
                 return emit_cm_done(fx, op_id, contact_id, Err(E::VirtualLocalCliNotAllowed));
             }
-            let self_pk = self.active.as_ref().and_then(|a| a.public_key);
+            let self_pk = self.session_for(radio_id).map(|s| s.public_key);
             if !is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice())) {
                 return emit_cm_done(fx, op_id, contact_id, Err(E::InvalidResponse));
             }
@@ -430,13 +429,15 @@ impl AppEngine {
         self.resume_live_delta_sync_after_contact_mutation(cx)
     }
 
-    fn is_virtual_local_cli_contact(&self, contact: &ContactDto, pk_bytes: &[u8; 32]) -> bool {
+    pub(crate) fn is_virtual_local_cli_contact(
+        &self,
+        contact: &ContactDto,
+        pk_bytes: &[u8; 32],
+    ) -> bool {
         contact.is_virtual_local_cli
             || self
-                .active
-                .as_ref()
-                .and_then(|a| a.public_key)
-                .and_then(|pk| zc_vcontact_public_key(&pk.0))
+                .session()
+                .and_then(|s| zc_vcontact_public_key(&s.public_key.0))
                 .is_some_and(|vk| vk == *pk_bytes)
     }
 
@@ -494,9 +495,8 @@ impl AppEngine {
         let keys = BTreeSet::from([public_key.0.to_vec()]);
         self.remove_remote_records_for_public_keys(radio_id, &keys, cx)?;
         let rx_keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
-        if let Some(a) = self.active.as_mut() {
-            a.rx_log
-                .set_contact_keys_from_raw(rx_keys, a.radio_private_key.as_ref());
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.set_rx_log_contact_keys(rx_keys);
         }
         cx.fx.push(EngineEffect::Push(
             crate::types::PushEvent::ContactsDeleted {
@@ -522,10 +522,11 @@ impl AppEngine {
         cx: &mut Cx,
     ) {
         let cid = op.contact_id;
+        let radio_id = op.radio_id;
         match self.enqueue_command_into(CommandTag::LocalRadioOp(op_id), cmd, cx.clock, cx.sq) {
             Ok(handle) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.settings
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.settings
                         .local_ops
                         .insert(op_id, (handle, LocalRadioOp::ContactMutation(Box::new(op))));
                 } else {

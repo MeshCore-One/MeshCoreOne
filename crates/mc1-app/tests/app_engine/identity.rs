@@ -1,11 +1,11 @@
 use crate::common::raw::{
-    ack_writes, clock, complete_handshake, drive_empty_sync, ed25519_public_key_from_expanded,
-    is_remote_session_connected, make_clamped_key64, no_more_messages_frame, ok_frame, open_engine,
-    rx, seed_connected_remote_session, seed_device, seed_pubkey, seed_uuid, seed_vcontact,
-    self_info_frame,
+    ack_writes, clock, complete_handshake, device_info_frame, drive_empty_sync,
+    ed25519_public_key_from_expanded, is_remote_session_connected, make_clamped_key64,
+    no_more_messages_frame, ok_frame, open_engine, rx, seed_connected_remote_session, seed_device,
+    seed_pubkey, seed_uuid, seed_vcontact, self_info_frame,
 };
 use mc1_app::{
-    AppEngine, ConnectionPhase, EngineConnectionState, EngineEffect, EngineInput,
+    ActiveConnection, AppEngine, ConnectionPhase, EngineConnectionState, EngineEffect, EngineInput,
     IdentityReceiptFailure, PrivateKeyBytes,
 };
 use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
@@ -192,4 +192,84 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
                 .public_key
                 == pk3
     );
+}
+
+#[test]
+fn transport_link_promotes_to_established_session_and_identity_import_rebuilds_cleanly() {
+    let (_d, store, mut e) = open_engine();
+    let ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(77));
+    let ep = RadioEndpoint::Bluetooth {
+        address: ble_addr,
+        display_name: Some("Promo-BLE".into()),
+    };
+    let pk1 = seed_pubkey(0x21);
+    let key2 = make_clamped_key64(0x62);
+    let pk2 = ed25519_public_key_from_expanded(&key2);
+
+    let fx_conn = e
+        .step(
+            EngineInput::TransportConnected {
+                endpoint: Some(ep.clone()),
+                utc_offset_secs: None,
+            },
+            clock(10, 1),
+        )
+        .unwrap();
+    let g = ack_writes(&mut e, &fx_conn, clock(11, 1))[0].0;
+    assert!(matches!(e.active(), Some(ActiveConnection::Handshaking(_))));
+    assert!(e.active().unwrap().as_transport_link().is_some());
+    assert!(e.active().unwrap().as_established().is_none());
+    assert!(e.session().is_none());
+    assert_eq!(e.active().unwrap().radio_id(), None);
+    assert_eq!(e.active().unwrap().public_key(), None);
+    assert_eq!(e.active().unwrap().phase(), ConnectionPhase::Handshaking);
+
+    let fx_di = rx(&mut e, g, device_info_frame(14, 100, 1), clock(20, 1));
+    let _ = ack_writes(&mut e, &fx_di, clock(21, 1));
+    assert!(matches!(e.active(), Some(ActiveConnection::Handshaking(_))));
+    assert!(e.session().is_none());
+
+    let fx_si = rx(&mut e, g, self_info_frame(pk1, "PromoRadio"), clock(30, 1));
+    let _ = ack_writes(&mut e, &fx_si, clock(31, 1));
+    assert!(matches!(e.active(), Some(ActiveConnection::Handshaking(_))));
+    assert!(e.session().is_none());
+
+    let fx_fs = rx(&mut e, g, ok_frame(), clock(40, 1));
+    let _ = ack_writes(&mut e, &fx_fs, clock(41, 1));
+    assert!(matches!(e.active(), Some(ActiveConnection::Established(_))));
+    assert!(e.active().unwrap().as_transport_link().is_none());
+    let sess = e.session().expect("promoted to established session");
+    let rid1 = sess.radio_id();
+    assert_eq!(sess.public_key(), PublicKey(pk1));
+    assert_eq!(sess.generation(), g);
+    assert_eq!(sess.endpoint(), Some(&ep));
+    assert_eq!(sess.phase(), ConnectionPhase::Syncing);
+
+    let _ = drive_empty_sync(&mut e, g, &fx_fs, clock(50, 1));
+    assert_eq!(e.session().unwrap().phase(), ConnectionPhase::Ready);
+
+    let room_id = seed_uuid(901);
+    seed_connected_remote_session(&store, &mut e, room_id, rid1, seed_pubkey(0x88));
+    assert!(e.is_room_membership_connected(rid1, room_id));
+
+    let ghost_rid = seed_uuid(902);
+    store
+        .save_device(&seed_device(ghost_rid, pk2, "GhostTarget"))
+        .unwrap();
+
+    let fx_rot = drive_switchover(&mut e, g, key2, pk2, "PromoRadio-New", 500, 5);
+    assert!(fx_rot.iter().any(|ev| matches!(
+        ev,
+        EngineEffect::Push(mc1_app::PushEvent::IdentityImportSucceeded {
+            radio_id,
+            public_key,
+        }) if *radio_id == RadioId(ghost_rid) && *public_key == PublicKey(pk2)
+    )));
+    let rebuilt = e.session().expect("rebuilt established session");
+    assert_eq!(rebuilt.generation(), g);
+    assert_eq!(rebuilt.endpoint(), Some(&ep));
+    assert_eq!(rebuilt.radio_id(), RadioId(ghost_rid));
+    assert_eq!(rebuilt.public_key(), PublicKey(pk2));
+    assert_eq!(rebuilt.phase(), ConnectionPhase::Ready);
+    assert!(!e.is_room_membership_connected(rid1, room_id));
 }

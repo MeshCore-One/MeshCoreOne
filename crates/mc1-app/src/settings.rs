@@ -1,5 +1,5 @@
 use crate::contact_mutations::{ContactMutationOp, emit_cm_done};
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, Lq, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::{SessionError, WriteError};
@@ -52,7 +52,7 @@ impl DeviceGpsState {
         match vars.get("gps") {
             Some(value) => Self {
                 is_supported: true,
-                is_enabled: value == "1",
+                is_enabled: value.trim() == "1",
             },
             None => Self {
                 is_supported: false,
@@ -106,6 +106,7 @@ pub enum SettingsCommand {
         longitude: Option<f64>,
         disable_gps: bool,
     },
+    GetDeviceGpsState,
     SetDeviceGpsEnabled {
         enabled: bool,
     },
@@ -128,6 +129,7 @@ pub enum SettingsCommand {
     ApplyOtherParams {
         intent: OtherParamsIntent,
     },
+    RepairTelemetryBaseGrants,
     GetAutoAddConfig,
     SetAutoAddConfig {
         config: AutoAddConfig,
@@ -164,6 +166,7 @@ pub enum SettingsOutput {
     WiFiStatus(RadioWiFiStatus),
     WiFiCredentials(RadioWiFiCredentials),
     CliReply(String),
+    TelemetryBaseGrantsRepaired(Vec<UuidBytes>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,6 +376,14 @@ pub(crate) enum LaneState {
         width: RoutingHashWidth,
     },
     OtherParams(OtherParamsIntent),
+    ReadingGpsState,
+    RepairingTelemetryBaseGrants {
+        expected_modes: OtherParamsConfig,
+        current: (UuidBytes, [u8; 32]),
+        remaining: VecDeque<(UuidBytes, [u8; 32])>,
+        writing_flags: Option<u8>,
+        repaired: Vec<UuidBytes>,
+    },
     Wifi(WifiOp),
     Timezone {
         offset_secs: i32,
@@ -569,23 +580,18 @@ fn apply_radio_plan_to_dto(
 
 impl AppEngine {
     fn active_device_identity(&self) -> Option<(RadioId, PublicKey)> {
-        let a = self.active.as_ref()?;
-        Some((a.radio_id?, a.public_key?))
+        let s = self.session()?;
+        Some((s.radio_id, s.public_key))
     }
 
     pub(crate) fn is_settings_lane_ready(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| {
-            matches!(a.lifecycle, ConnectionLifecycle::Ready) && a.radio_id.is_some()
-        })
+        self.session().is_some_and(|s| s.is_ready())
     }
 
     fn ready_radio_id_and_max_channels(&self) -> Option<(RadioId, u8)> {
-        let a = self.active.as_ref()?;
-        matches!(
-            a.lifecycle,
-            ConnectionLifecycle::Syncing | ConnectionLifecycle::Ready
-        )
-        .then_some((a.radio_id?, a.max_channels))
+        let s = self.session()?;
+        s.is_syncing_or_ready()
+            .then_some((s.radio_id, s.max_channels))
     }
 
     pub(crate) fn current_active_device(&self) -> Option<DeviceDto> {
@@ -621,7 +627,7 @@ impl AppEngine {
             update(&mut d);
             d
         })?;
-        if self.active.as_ref().and_then(|a| a.radio_id).is_some() {
+        if self.session().is_some() {
             fx.push(EngineEffect::Dirty(
                 DirtyScopes::DEVICES | DirtyScopes::SETTINGS,
             ));
@@ -630,11 +636,8 @@ impl AppEngine {
     }
 
     pub(crate) fn resolved_live_client_repeat(&self) -> Option<bool> {
-        let a = self.active.as_ref()?;
-        (a.firmware_version >= CLIENT_REPEAT_MIN_FIRMWARE_VERSION).then(|| {
-            self.current_active_device()
-                .map_or(a.client_repeat, |d| d.client_repeat)
-        })
+        let s = self.session()?;
+        (s.firmware_version >= CLIENT_REPEAT_MIN_FIRMWARE_VERSION).then_some(s.client_repeat)
     }
 
     pub(crate) fn resolved_live_client_repeat_for_freq(&self, frequency_khz: u32) -> Option<bool> {
@@ -643,15 +646,15 @@ impl AppEngine {
     }
 
     pub(crate) fn commit_node_name(&mut self, name: String, fx: &mut Fx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            a.link.update_self_info(|i| i.name = name.clone());
+        if let Some(s) = self.session_mut() {
+            s.link.update_self_info(|i| i.name = name.clone());
         }
         self.commit_active_device(fx, |d| d.node_name = name)
     }
 
     pub(crate) fn commit_coordinates(&mut self, lat_e6: i32, lon_e6: i32, fx: &mut Fx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            a.link.update_self_info(|i| {
+        if let Some(s) = self.session_mut() {
+            s.link.update_self_info(|i| {
                 (i.latitude_e6, i.longitude_e6) = (lat_e6, lon_e6);
             });
         }
@@ -662,16 +665,16 @@ impl AppEngine {
     }
 
     pub(crate) fn commit_tx_power(&mut self, power: i8, fx: &mut Fx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            a.link.update_self_info(|i| i.tx_power = power);
+        if let Some(s) = self.session_mut() {
+            s.link.update_self_info(|i| i.tx_power = power);
         }
         self.commit_active_device(fx, |d| d.tx_power = power)
     }
 
     pub(crate) fn commit_other_params(&mut self, intent: OtherParamsIntent, fx: &mut Fx) -> AppRes {
         let intent = intent.normalized();
-        if let Some(a) = self.active.as_mut() {
-            a.link
+        if let Some(s) = self.session_mut() {
+            s.link
                 .update_self_info(|i| i.other_params = intent.apply_to(i.other_params));
         }
         self.commit_active_device(fx, |d| {
@@ -692,11 +695,11 @@ impl AppEngine {
         update_repeat: bool,
         fx: &mut Fx,
     ) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
+        if let Some(s) = self.session_mut() {
             if update_repeat && let Some(rep) = plan.client_repeat {
-                a.client_repeat = rep;
+                s.client_repeat = rep;
             }
-            a.link.update_self_info(|i| {
+            s.link.update_self_info(|i| {
                 i.radio_frequency_khz = plan.frequency_khz;
                 i.radio_bandwidth_hz = plan.bandwidth_hz;
                 i.radio_spreading_factor = plan.spreading_factor;
@@ -709,9 +712,10 @@ impl AppEngine {
     }
 
     fn commit_self_info(&mut self, info: &SelfInfo, fx: &mut Fx) -> AppRes {
-        if let Some(a) = self.active.as_mut() {
-            a.link.update_self_info(|i| *i = info.clone());
-        }
+        let live_client_repeat = self.session_mut().map(|s| {
+            s.link.update_self_info(|i| *i = info.clone());
+            s.client_repeat
+        });
         self.commit_active_device(fx, |d| {
             d.node_name = info.name.clone();
             d.latitude = info.latitude();
@@ -728,9 +732,10 @@ impl AppEngine {
             d.telemetry_mode_env = info.other_params.telemetry_mode_environment;
             d.advert_location_policy = info.other_params.advertisement_location_policy;
             d.multi_acks = info.other_params.multi_acks;
+            let client_repeat = live_client_repeat.unwrap_or(d.client_repeat);
             d.applied_radio_preset_id = reconcile_catalog_preset_id_with_path_hash_mode(
                 d.applied_radio_preset_id.as_deref(),
-                d.client_repeat,
+                client_repeat,
                 info.radio_frequency_khz,
                 info.radio_bandwidth_hz,
                 info.radio_spreading_factor,
@@ -765,8 +770,8 @@ impl AppEngine {
                     return Ok(());
                 }
             };
-        if let Some(a) = self.active.as_mut() {
-            a.settings.local_ops.insert(op_id, (handle, op));
+        if let Some(s) = self.session_mut() {
+            s.settings.local_ops.insert(op_id, (handle, op));
         }
         self.drain_link_queue(lq, clock, fx)
     }
@@ -782,10 +787,10 @@ impl AppEngine {
             return emit_rc_err(fx, op_id, OpError::NotConnected);
         };
         if let SimpleRadioOp::SendTrace { tag, .. } = &op
-            && let Some(a) = self.active.as_mut()
-            && !a.active_trace_tags.contains(tag)
+            && let Some(s) = self.session_mut()
+            && !s.active_trace_tags.contains(tag)
         {
-            crate::sync_inbound_extras::bounded_push_back(&mut a.active_trace_tags, 16, *tag);
+            crate::sync_inbound_extras::bounded_push_back(&mut s.active_trace_tags, 16, *tag);
         }
         use {
             Command as C, CommandOutput as O, InboundPacket as P, LocalRadioOp as L,
@@ -915,11 +920,11 @@ impl AppEngine {
             emit_trace_done(fx, op_id, Err(OpError::NotConnected));
             return Ok(());
         }
-        if let Some(a) = self.active.as_mut() {
-            if !a.active_trace_tags.contains(&tag) {
-                crate::sync_inbound_extras::bounded_push_back(&mut a.active_trace_tags, 16, tag);
+        if let Some(s) = self.session_mut() {
+            if !s.active_trace_tags.contains(&tag) {
+                crate::sync_inbound_extras::bounded_push_back(&mut s.active_trace_tags, 16, tag);
             }
-            a.settings.pending_traces.insert(
+            s.settings.pending_traces.insert(
                 op_id,
                 PendingTrace {
                     radio_id,
@@ -950,15 +955,15 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) {
-        let Some((op_id, started_mono)) = self.active.as_mut().and_then(|a| {
-            let active_radio = a.radio_id?;
-            let op_id = *a
+        let Some((op_id, started_mono)) = self.session_mut().and_then(|s| {
+            let active_radio = s.radio_id;
+            let op_id = *s
                 .settings
                 .pending_traces
                 .iter()
                 .find(|(_, t)| t.tag == trace.tag && t.radio_id == active_radio)?
                 .0;
-            let t = a.settings.pending_traces.remove(&op_id)?;
+            let t = s.settings.pending_traces.remove(&op_id)?;
             Some((op_id, t.started_mono))
         }) else {
             return;
@@ -984,11 +989,8 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) {
-        let Some((op_id, started_mono)) = self.active.as_mut().and_then(|a| {
-            if a.radio_id != Some(radio_id) {
-                return None;
-            }
-            let op_id = *a
+        let Some((op_id, started_mono)) = self.session_for_mut(radio_id).and_then(|s| {
+            let op_id = *s
                 .settings
                 .pending_traces
                 .iter()
@@ -998,8 +1000,8 @@ impl AppEngine {
                         && t.radio_id == radio_id
                 })?
                 .0;
-            let t = a.settings.pending_traces.remove(&op_id)?;
-            a.active_trace_tags.retain(|&x| x != tag);
+            let t = s.settings.pending_traces.remove(&op_id)?;
+            s.active_trace_tags.retain(|&x| x != tag);
             Some((op_id, t.started_mono))
         }) else {
             return;
@@ -1020,10 +1022,9 @@ impl AppEngine {
 
     pub(crate) fn fire_due_trace_timers(&mut self, clock: EngineClock, fx: &mut Fx) {
         let expired: Vec<(RemoteOpId, u32)> = self
-            .active
-            .as_mut()
-            .map(|a| {
-                let ids: Vec<RemoteOpId> = a
+            .session_mut()
+            .map(|s| {
+                let ids: Vec<RemoteOpId> = s
                     .settings
                     .pending_traces
                     .iter()
@@ -1033,15 +1034,15 @@ impl AppEngine {
                     })
                     .collect();
                 ids.into_iter()
-                    .filter_map(|id| a.settings.pending_traces.remove(&id).map(|t| (id, t.tag)))
+                    .filter_map(|id| s.settings.pending_traces.remove(&id).map(|t| (id, t.tag)))
                     .collect()
             })
             .unwrap_or_default();
         for (op_id, tag) in expired {
-            if let Some(a) = self.active.as_mut()
-                && !a.settings.pending_traces.values().any(|t| t.tag == tag)
+            if let Some(s) = self.session_mut()
+                && !s.settings.pending_traces.values().any(|t| t.tag == tag)
             {
-                a.active_trace_tags.retain(|&x| x != tag);
+                s.active_trace_tags.retain(|&x| x != tag);
             }
             emit_trace_done(fx, op_id, Err(OpError::Timeout));
         }
@@ -1126,7 +1127,7 @@ impl AppEngine {
             .fetch_slots_for_channel(radio_id.0, channel_id)?
             .into();
         let Some(current_slot) = slots.pop_front() else {
-            if self.active.is_some() {
+            if self.session().is_some() {
                 let purge_fx = self.purge_sends(
                     crate::send_queue::SendPurgeFilter::ChannelConversation {
                         radio_id,
@@ -1137,14 +1138,10 @@ impl AppEngine {
                 fx.extend(purge_fx);
             }
             let _ = self.store.delete_channel(channel_id)?;
-            if self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.radio_id == Some(radio_id))
-            {
+            if self.session_for(radio_id).is_some() {
                 let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
-                if let Some(a) = self.active.as_mut() {
-                    a.rx_log.set_channels_from_slots(&updated);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.rx_log.set_channels_from_slots(&updated);
                 }
             }
             fx.push(EngineEffect::Dirty(
@@ -1190,9 +1187,9 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((radio_id, syncing_contacts)) = self.active.as_ref().and_then(|a| {
-            matches!(a.lifecycle, ConnectionLifecycle::Ready)
-                .then_some((a.radio_id?, a.sync.is_contact_sync_in_flight()))
+        let Some((radio_id, syncing_contacts)) = self.session().and_then(|s| {
+            s.is_ready()
+                .then_some((s.radio_id, s.sync.is_contact_sync_in_flight()))
         }) else {
             return emit_rc_err(fx, op_id, OpError::NotConnected);
         };
@@ -1218,9 +1215,8 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> AppRes {
         let Some((_, op)) = self
-            .active
-            .as_mut()
-            .and_then(|a| a.settings.local_ops.remove(&op_id))
+            .session_mut()
+            .and_then(|s| s.settings.local_ops.remove(&op_id))
         else {
             return Ok(());
         };
@@ -1229,12 +1225,12 @@ impl AppEngine {
             return self.on_contact_mutation_finished(op_id, *m, out, cx);
         }
         if matches!(op, L::TraceExecute) {
-            let Some(a) = self.active.as_mut() else {
+            let Some(s) = self.session_mut() else {
                 return Ok(());
             };
             let err = match out {
                 Ok(O::Packet(InboundPacket::MessageSent(sent))) => {
-                    if let Some(t) = a.settings.pending_traces.get_mut(&op_id) {
+                    if let Some(t) = s.settings.pending_traces.get_mut(&op_id) {
                         let timeout = trace_response_timeout_ms(t.mode, sent.suggested_timeout_ms);
                         t.stage = PendingTraceStage::WaitingReply(MonotonicMillis(
                             cx.clock.monotonic.0.saturating_add(timeout),
@@ -1245,8 +1241,8 @@ impl AppEngine {
                 Ok(_) => OpError::InvalidResponse,
                 Err(err) => OpError::from_session_error(err),
             };
-            if let Some(t) = a.settings.pending_traces.remove(&op_id) {
-                a.active_trace_tags.retain(|&x| x != t.tag);
+            if let Some(t) = s.settings.pending_traces.remove(&op_id) {
+                s.active_trace_tags.retain(|&x| x != t.tag);
                 emit_trace_done(cx.fx, op_id, Err(err));
             }
             return Ok(());
@@ -1299,10 +1295,8 @@ impl AppEngine {
                 let prior = self.store.fetch_persisted_channel_slots(radio_id.0)?;
                 let batch = diff_channel_slots(&prior, &[], &[ChannelSlotIndex(index)], None);
                 self.apply_channel_slot_batch(radio_id, &batch, true, cx.fx)?;
-                if let Some(a) = self.active.as_mut()
-                    && a.radio_id == Some(radio_id)
-                {
-                    a.verified_slots.insert(index);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.verified_slots.insert(index);
                 }
                 if let Some(channel_id) = prior_channel_id
                     && self
@@ -1319,8 +1313,8 @@ impl AppEngine {
                     )?;
                     let _ = self.store.delete_channel(channel_id)?;
                     let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
-                    if let Some(a) = self.active.as_mut() {
-                        a.rx_log.set_channels_from_slots(&updated);
+                    if let Some(s) = self.session_for_mut(radio_id) {
+                        s.rx_log.set_channels_from_slots(&updated);
                     }
                     cx.fx.push(EngineEffect::Dirty(
                         DirtyScopes::MESSAGES | DirtyScopes::CHANNELS | DirtyScopes::RX_LOG,
@@ -1347,11 +1341,9 @@ impl AppEngine {
                 let updated = self
                     .store
                     .apply_channel_batch_sync_plan(radio_id.0, &batch)?;
-                if let Some(a) = self.active.as_mut()
-                    && a.radio_id == Some(radio_id)
-                {
-                    a.verified_slots.insert(current_slot);
-                    a.rx_log.set_channels_from_slots(&updated);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.verified_slots.insert(current_slot);
+                    s.rx_log.set_channels_from_slots(&updated);
                 }
                 cleared_slots.insert(ChannelSlotIndex(current_slot));
                 if let Some(next_slot) = remaining_slots.pop_front() {
@@ -1366,8 +1358,8 @@ impl AppEngine {
                         cx.sq,
                     ) {
                         Ok(handle) => {
-                            if let Some(a) = self.active.as_mut() {
-                                a.settings.local_ops.insert(
+                            if let Some(s) = self.session_mut() {
+                                s.settings.local_ops.insert(
                                     op_id,
                                     (
                                         handle,
@@ -1403,10 +1395,8 @@ impl AppEngine {
                 )?;
                 let _ = self.store.delete_channel(channel_id)?;
                 let updated = self.store.fetch_persisted_channel_slots(radio_id.0)?;
-                if let Some(a) = self.active.as_mut()
-                    && a.radio_id == Some(radio_id)
-                {
-                    a.rx_log.set_channels_from_slots(&updated);
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.rx_log.set_channels_from_slots(&updated);
                 }
                 cx.fx.push(EngineEffect::Push(
                     crate::types::PushEvent::ChannelSlotOccupantsChanged {
@@ -1423,9 +1413,8 @@ impl AppEngine {
             (L::AddContact { radio_id, contact }, O::Unit) => {
                 self.store.save_contact_from_frame(radio_id.0, &contact)?;
                 let keys = self.store.fetch_contact_public_keys_by_prefix(radio_id.0)?;
-                if let Some(a) = self.active.as_mut() {
-                    a.rx_log
-                        .set_contact_keys_from_raw(keys, a.radio_private_key.as_ref());
+                if let Some(s) = self.session_for_mut(radio_id) {
+                    s.set_rx_log_contact_keys(keys);
                 }
                 cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
                 Ok(R::Unit)
@@ -1477,10 +1466,8 @@ impl AppEngine {
         let prior = self.store.fetch_persisted_channel_slots(radio_id.0)?;
         let batch = diff_channel_slots(&prior, &[info], &[], None);
         self.apply_channel_slot_batch(radio_id, &batch, refresh_rx_log, fx)?;
-        if let Some(a) = self.active.as_mut()
-            && a.radio_id == Some(radio_id)
-        {
-            a.verified_slots.insert(slot_index);
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.verified_slots.insert(slot_index);
         }
         Ok(())
     }
@@ -1597,8 +1584,8 @@ impl AppEngine {
             emit_settings_done(fx, op_id, Err(OpError::Cancelled));
             return Ok(());
         }
-        if let Some(a) = self.active.as_mut() {
-            a.settings
+        if let Some(s) = self.session_mut() {
+            s.settings
                 .queue
                 .push_back((Some(op_id), LaneTask::Settings(command)));
         }
@@ -1614,8 +1601,8 @@ impl AppEngine {
     ) -> bool {
         match res {
             Ok(handle) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.settings.active = Some(ActiveLaneOp {
+                if let Some(s) = self.session_mut() {
+                    s.settings.active = Some(ActiveLaneOp {
                         op_id,
                         state,
                         handle,
@@ -1649,11 +1636,11 @@ impl AppEngine {
     }
 
     pub(crate) fn pump_radio_lane(&mut self, cx: &mut Cx) -> AppRes {
-        while let Some((op_id, task)) = self.active.as_mut().and_then(|a| {
-            a.settings
+        while let Some((op_id, task)) = self.session_mut().and_then(|s| {
+            s.settings
                 .active
                 .is_none()
-                .then(|| a.settings.queue.pop_front())
+                .then(|| s.settings.queue.pop_front())
                 .flatten()
         }) {
             if self.start_lane_task(op_id, task, cx)? {
@@ -1728,15 +1715,18 @@ impl AppEngine {
                 let resolved_radio = match (bandwidth_hz, spreading_factor, coding_rate) {
                     (Some(bw), Some(sf), Some(cr)) => Ok((bw, sf, cr)),
                     (bw, sf, cr) => self
-                        .current_active_device()
-                        .map(|d| (d.bandwidth, d.spreading_factor, d.coding_rate))
-                        .or_else(|| {
-                            let i = self.active.as_ref()?.link.self_info()?;
-                            Some((
+                        .session()
+                        .and_then(|s| s.self_info())
+                        .map(|i| {
+                            (
                                 i.radio_bandwidth_hz,
                                 i.radio_spreading_factor,
                                 i.radio_coding_rate,
-                            ))
+                            )
+                        })
+                        .or_else(|| {
+                            self.current_active_device()
+                                .map(|d| (d.bandwidth, d.spreading_factor, d.coding_rate))
                         })
                         .map(|(cur_bw, cur_sf, cur_cr)| {
                             (
@@ -1799,15 +1789,7 @@ impl AppEngine {
                 if intent.is_empty() {
                     Ok(None)
                 } else {
-                    self.current_active_device()
-                        .map(|d| dto_other_params(&d))
-                        .or_else(|| {
-                            self.active
-                                .as_ref()?
-                                .link
-                                .self_info()
-                                .map(|i| i.other_params)
-                        })
+                    self.live_other_params()
                         .ok_or(OpError::NotConnected)
                         .map(|cur| {
                             let expected = intent.apply_to(cur);
@@ -1817,6 +1799,10 @@ impl AppEngine {
                             ))
                         })
                 }
+            }
+            C::GetDeviceGpsState => Ok(Some((LaneState::ReadingGpsState, Command::GetCustomVars))),
+            C::RepairTelemetryBaseGrants => {
+                return self.start_telemetry_base_grant_repair(op_id, cx);
             }
             C::RunRadioCli { command } => {
                 let is_secret = is_secret_cli_command(command.as_str());
@@ -1943,19 +1929,15 @@ impl AppEngine {
         cx: &mut Cx,
     ) -> bool {
         let fb = self
-            .current_active_device()
-            .and_then(|d| {
-                Some((
-                    scaled_latitude_e6(d.latitude)?,
-                    scaled_longitude_e6(d.longitude)?,
-                ))
-            })
+            .session()
+            .and_then(|s| s.self_info().map(|i| (i.latitude_e6, i.longitude_e6)))
             .or_else(|| {
-                self.active
-                    .as_ref()?
-                    .link
-                    .self_info()
-                    .map(|i| (i.latitude_e6, i.longitude_e6))
+                self.current_active_device().and_then(|d| {
+                    Some((
+                        scaled_latitude_e6(d.latitude)?,
+                        scaled_longitude_e6(d.longitude)?,
+                    ))
+                })
             });
         let resolved = match (
             lat.and_then(scaled_latitude_e6),
@@ -1990,7 +1972,7 @@ impl AppEngine {
 
     pub(crate) fn on_settings_lane_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
         let Some(ActiveLaneOp { op_id, state, .. }) =
-            self.active.as_mut().and_then(|a| a.settings.active.take())
+            self.session_mut().and_then(|s| s.settings.active.take())
         else {
             return Ok(());
         };
@@ -2076,9 +2058,8 @@ impl AppEngine {
                 Ok(()) => {
                     if let Some(width) = plan.preset_path_hash_width {
                         if self
-                            .active
-                            .as_ref()
-                            .is_some_and(|a| a.firmware_version >= PATH_HASH_MODE_MIN_FW)
+                            .session()
+                            .is_some_and(|s| s.firmware_version >= PATH_HASH_MODE_MIN_FW)
                         {
                             let mut fallback = plan.clone();
                             if self.enqueue_lane_step(
@@ -2126,6 +2107,31 @@ impl AppEngine {
                 }
                 Err(err) => Err(err),
             },
+            LaneState::ReadingGpsState => match expect_packet(out, |p| match p {
+                InboundPacket::CustomVars(vars) => Some(vars),
+                _ => None,
+            }) {
+                Ok(vars) => Ok(Some(SettingsOutput::DeviceGpsState(
+                    DeviceGpsState::from_custom_vars(&vars),
+                ))),
+                Err(err) => Err(err),
+            },
+            LaneState::RepairingTelemetryBaseGrants {
+                expected_modes,
+                current,
+                remaining,
+                writing_flags,
+                repaired,
+            } => self.step_telemetry_base_grant_repair(
+                op_id,
+                expected_modes,
+                current,
+                remaining,
+                writing_flags,
+                repaired,
+                out,
+                cx,
+            )?,
             LaneState::Single(cmd) => self
                 .finish_single_settings_command(*cmd, out, cx.fx)?
                 .map(Some),
@@ -2152,6 +2158,189 @@ impl AppEngine {
         self.pump_radio_lane(cx)
     }
 
+    fn live_other_params(&self) -> Option<OtherParamsConfig> {
+        self.session()
+            .and_then(|s| s.self_info().map(|i| i.other_params))
+            .or_else(|| self.current_active_device().map(|d| dto_other_params(&d)))
+    }
+
+    fn start_telemetry_base_grant_repair(
+        &mut self,
+        op_id: Option<RemoteOpId>,
+        cx: &mut Cx,
+    ) -> AppRes<bool> {
+        let Some(radio_id) = self.session().map(|s| s.radio_id) else {
+            if let Some(id) = op_id {
+                emit_settings_done(cx.fx, id, Err(OpError::NotConnected));
+            }
+            return Ok(false);
+        };
+        if self
+            .session()
+            .is_some_and(|s| s.sync.is_contact_sync_in_flight())
+        {
+            if let Some(id) = op_id {
+                emit_settings_done(cx.fx, id, Err(OpError::Busy));
+            }
+            return Ok(false);
+        }
+        let Some(expected_modes) = self.live_other_params() else {
+            if let Some(id) = op_id {
+                emit_settings_done(cx.fx, id, Err(OpError::NotConnected));
+            }
+            return Ok(false);
+        };
+        if expected_modes.telemetry_mode_base != crate::remote_parsers::TELEMETRY_AUDIENCE_CONTACTS
+        {
+            if let Some(id) = op_id {
+                emit_settings_done(
+                    cx.fx,
+                    id,
+                    Ok(SettingsOutput::TelemetryBaseGrantsRepaired(Vec::new())),
+                );
+            }
+            return Ok(false);
+        }
+        let mut candidates: Vec<(UuidBytes, [u8; 32])> = self
+            .store
+            .fetch_contacts_without_avatars(radio_id.0)?
+            .into_iter()
+            .filter(|c| c.node_type == mc1_store::backup::dto::ContactNodeType::Chat)
+            .filter_map(|c| {
+                let pk = <[u8; 32]>::try_from(c.public_key.as_slice()).ok()?;
+                if self.is_virtual_local_cli_contact(&c, &pk) {
+                    return None;
+                }
+                crate::remote_parsers::contact_needs_telemetry_base_grant(c.flags, &expected_modes)
+                    .then_some((c.id, pk))
+            })
+            .collect();
+        candidates.sort_by_key(|(id, _)| *id);
+        let mut remaining: VecDeque<(UuidBytes, [u8; 32])> = candidates.into();
+        let Some(current) = remaining.pop_front() else {
+            if let Some(id) = op_id {
+                emit_settings_done(
+                    cx.fx,
+                    id,
+                    Ok(SettingsOutput::TelemetryBaseGrantsRepaired(Vec::new())),
+                );
+            }
+            return Ok(false);
+        };
+        let cmd = Command::GetContactByKey {
+            public_key: current.1,
+        };
+        Ok(self.enqueue_lane_step(
+            op_id,
+            LaneState::RepairingTelemetryBaseGrants {
+                expected_modes,
+                current,
+                remaining,
+                writing_flags: None,
+                repaired: Vec::new(),
+            },
+            cmd,
+            cx,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_telemetry_base_grant_repair(
+        &mut self,
+        op_id: Option<RemoteOpId>,
+        expected_modes: OtherParamsConfig,
+        current: (UuidBytes, [u8; 32]),
+        mut remaining: VecDeque<(UuidBytes, [u8; 32])>,
+        writing_flags: Option<u8>,
+        mut repaired: Vec<UuidBytes>,
+        out: CmdOut,
+        cx: &mut Cx,
+    ) -> AppRes<Result<Option<SettingsOutput>, OpError>> {
+        if self.live_other_params() != Some(expected_modes) {
+            return Ok(Ok(Some(SettingsOutput::TelemetryBaseGrantsRepaired(
+                repaired,
+            ))));
+        }
+        if let Some(flags) = writing_flags {
+            if let Err(err) = expect_unit(out) {
+                if !repaired.is_empty() {
+                    cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+                }
+                return Ok(Err(err));
+            }
+            let mask = meshcore::ContactFlags::TELEMETRY_BASE.0
+                | meshcore::ContactFlags::TELEMETRY_LOCATION.0
+                | meshcore::ContactFlags::TELEMETRY_ENVIRONMENT.0;
+            self.store.update_contact_telemetry_permissions(
+                current.0,
+                meshcore::ContactFlags(flags & mask),
+            )?;
+            repaired.push(current.0);
+            if self.live_other_params() != Some(expected_modes) {
+                return Ok(Ok(Some(SettingsOutput::TelemetryBaseGrantsRepaired(
+                    repaired,
+                ))));
+            }
+            if let Some(next) = remaining.pop_front() {
+                let cmd = Command::GetContactByKey { public_key: next.1 };
+                self.enqueue_lane_step(
+                    op_id,
+                    LaneState::RepairingTelemetryBaseGrants {
+                        expected_modes,
+                        current: next,
+                        remaining,
+                        writing_flags: None,
+                        repaired,
+                    },
+                    cmd,
+                    cx,
+                );
+                return Ok(Ok(None));
+            }
+            return Ok(Ok(Some(SettingsOutput::TelemetryBaseGrantsRepaired(
+                repaired,
+            ))));
+        }
+        match out {
+            Ok(CommandOutput::Contact(Some(mut live))) => {
+                live.flags =
+                    meshcore::ContactFlags(live.flags.0 | meshcore::ContactFlags::TELEMETRY_BASE.0);
+                let next_flags = live.flags.0;
+                self.enqueue_lane_step(
+                    op_id,
+                    LaneState::RepairingTelemetryBaseGrants {
+                        expected_modes,
+                        current,
+                        remaining,
+                        writing_flags: Some(next_flags),
+                        repaired,
+                    },
+                    Command::UpdateContact(live),
+                    cx,
+                );
+                Ok(Ok(None))
+            }
+            Ok(CommandOutput::Contact(None)) => {
+                if !repaired.is_empty() {
+                    cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+                }
+                Ok(Err(OpError::ContactNotFound))
+            }
+            Ok(_) => {
+                if !repaired.is_empty() {
+                    cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+                }
+                Ok(Err(OpError::InvalidResponse))
+            }
+            Err(err) => {
+                if !repaired.is_empty() {
+                    cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+                }
+                Ok(Err(OpError::from_session_error(err)))
+            }
+        }
+    }
+
     pub(crate) fn fire_due_settings_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
         self.fire_due_region_discovery_timer(clock, fx)?;
         self.fire_due_trace_timers(clock, fx);
@@ -2160,16 +2349,16 @@ impl AppEngine {
 
     pub(crate) fn purge_radio_lane_secrets_on_lock(&mut self, cx: &mut Cx) {
         let (mut cancel, mut active_purged, mut queued_purged) = (None, None, Vec::new());
-        if let Some(a) = self.active.as_mut() {
-            if let Some(op) = a.settings.active.take_if(|o| o.state.is_secret()) {
+        if let Some(s) = self.session_mut() {
+            if let Some(op) = s.settings.active.take_if(|o| o.state.is_secret()) {
                 cancel = Some(op.handle);
                 active_purged = Some(op);
             }
-            for item in std::mem::take(&mut a.settings.queue) {
+            for item in std::mem::take(&mut s.settings.queue) {
                 if item.1.is_secret() {
                     queued_purged.push(item);
                 } else {
-                    a.settings.queue.push_back(item);
+                    s.settings.queue.push_back(item);
                 }
             }
         }
@@ -2224,11 +2413,11 @@ impl AppEngine {
         active_op_dispatched: bool,
         fx: &mut Fx,
     ) {
-        let Some(a) = self.active.as_mut() else {
+        let Some(s) = self.session_mut() else {
             return;
         };
         let is_disconnect = live_cancel.is_none();
-        let active_op = a.settings.active.take().map(|op| {
+        let active_op = s.settings.active.take().map(|op| {
             let disconnect_out = (is_disconnect && active_op_dispatched)
                 .then(|| match &op.state {
                     LaneState::PowerOff => Some(SettingsOutput::Unit),
@@ -2243,11 +2432,11 @@ impl AppEngine {
                 .flatten();
             (op, disconnect_out)
         });
-        let queued = std::mem::take(&mut a.settings.queue);
-        let local_ops: Vec<_> = std::mem::take(&mut a.settings.local_ops)
+        let queued = std::mem::take(&mut s.settings.queue);
+        let local_ops: Vec<_> = std::mem::take(&mut s.settings.local_ops)
             .into_iter()
             .collect();
-        let pending_traces: Vec<_> = std::mem::take(&mut a.settings.pending_traces)
+        let pending_traces: Vec<_> = std::mem::take(&mut s.settings.pending_traces)
             .into_iter()
             .collect();
         if let Some((op, disconnect_out)) = active_op {
@@ -2331,13 +2520,7 @@ mod tests {
             ack_writes(&mut engine, &fx_write, ms + 1);
             let _ = rx(&mut engine, g, vec![ResponseCode::Ok.as_byte()], ms + 2);
 
-            let live = engine
-                .active()
-                .unwrap()
-                .link
-                .self_info()
-                .unwrap()
-                .other_params;
+            let live = engine.session().unwrap().self_info().unwrap().other_params;
             assert_eq!(live.telemetry_mode_base, expected);
             assert_eq!(live.telemetry_mode_location, expected);
             assert_eq!(live.telemetry_mode_environment, expected);

@@ -128,10 +128,6 @@ pub fn prepare_room_post_text(text: &str) -> Result<String, OpError> {
     Ok(prepared)
 }
 
-pub fn next_monotonic_room_wire_timestamp(now_unix: u32, previous: Option<u32>) -> u32 {
-    previous.map_or(now_unix, |prev| now_unix.max(prev.saturating_add(1)))
-}
-
 impl AppEngine {
     fn require_room_membership(
         &self,
@@ -156,10 +152,8 @@ impl AppEngine {
     }
 
     pub(crate) fn self_author_dedup_prefix(&self) -> Vec<u8> {
-        self.active
-            .as_ref()
-            .and_then(|a| a.public_key)
-            .map(|pk| pk.0[..ROOM_AUTHOR_PREFIX_LEN].to_vec())
+        self.session()
+            .map(|s| s.public_key.0[..ROOM_AUTHOR_PREFIX_LEN].to_vec())
             .unwrap_or_default()
     }
 
@@ -167,11 +161,11 @@ impl AppEngine {
         if !self.is_in_foreground {
             return;
         }
-        if let Some(a) = self.active.as_mut()
-            && a.rooms.active_room_membership == Some(mid)
+        if let Some(s) = self.session_mut()
+            && s.rooms.active_room_membership == Some(mid)
         {
             let next = MonotonicMillis(base.0.saturating_add(ROOM_KEEP_ALIVE_INTERVAL_MS));
-            a.rooms.keep_alive = Some(ActiveRoomKeepAlive {
+            s.rooms.keep_alive = Some(ActiveRoomKeepAlive {
                 room_membership_id: mid,
                 public_key: pk,
                 handle: None,
@@ -228,8 +222,8 @@ impl AppEngine {
                 cx.sq,
             )
             .map_err(|_| OpError::NotConnected)?;
-        if let Some(a) = self.active.as_mut() {
-            a.rooms
+        if let Some(s) = self.session_mut() {
+            s.rooms
                 .last_status_poke_mono
                 .insert(mid, cx.clock.monotonic);
         }
@@ -243,7 +237,7 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let (_, m, pk) = match self.require_room_membership(mid, false) {
+        let (rid, m, pk) = match self.require_room_membership(mid, false) {
             Ok(v) => v,
             Err(e) => {
                 return e.handle(|err| {
@@ -255,7 +249,7 @@ impl AppEngine {
                 });
             }
         };
-        self.mark_room_membership_disconnected(mid);
+        self.mark_room_membership_disconnected(rid, mid);
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::RoomMembershipUpdated {
                 room_membership_id: mid,
@@ -288,8 +282,8 @@ impl AppEngine {
             Ok((_, _, pk)) => pk,
             Err(e) => return e.handle(|_| {}),
         };
-        let recent = self.active.as_ref().and_then(|a| {
-            a.rooms
+        let recent = self.session().and_then(|s| {
+            s.rooms
                 .last_status_poke_mono
                 .get(&mid)
                 .copied()
@@ -313,8 +307,8 @@ impl AppEngine {
     ) -> AppRes {
         self.with_sq(clock, fx, |this, cx| {
             this.stop_active_keep_alive_into(cx);
-            if let Some(a) = this.active.as_mut() {
-                a.rooms.active_room_membership = None;
+            if let Some(s) = this.session_mut() {
+                s.rooms.active_room_membership = None;
             }
             let Some(mid) = room_membership_id else {
                 return Ok(());
@@ -322,8 +316,8 @@ impl AppEngine {
             if let Err(e) = this.require_room_membership(mid, false) {
                 return e.handle(|_| {});
             }
-            if let Some(a) = this.active.as_mut() {
-                a.rooms.active_room_membership = Some(mid);
+            if let Some(s) = this.session_mut() {
+                s.rooms.active_room_membership = Some(mid);
             }
             this.activate_room_keep_alive_into(mid, cx)
         })
@@ -350,8 +344,8 @@ impl AppEngine {
         self.with_sq(clock, fx, |this, cx| {
             match this.enqueue_room_status(mid, Some(op_id), pk, cx) {
                 Ok(handle) => {
-                    if let Some(a) = this.active.as_mut() {
-                        a.rooms.manual_refreshes.insert(op_id, (mid, handle));
+                    if let Some(s) = this.session_mut() {
+                        s.rooms.manual_refreshes.insert(op_id, (mid, handle));
                     }
                     Ok(())
                 }
@@ -369,17 +363,16 @@ impl AppEngine {
             Err(LookupFailure::Fatal(e)) => return Err(e),
         };
         if self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.rooms.manual_refreshes.values().any(|&(s, _)| s == mid))
+            .session()
+            .is_some_and(|s| s.rooms.manual_refreshes.values().any(|&(m, _)| m == mid))
         {
             self.schedule_keep_alive_after(mid, pk, cx.clock.monotonic);
             return Ok(());
         }
         match self.enqueue_room_status(mid, None, pk, cx) {
             Ok(handle) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.rooms.keep_alive = Some(ActiveRoomKeepAlive {
+                if let Some(s) = self.session_mut() {
+                    s.rooms.keep_alive = Some(ActiveRoomKeepAlive {
                         room_membership_id: mid,
                         public_key: pk,
                         handle: Some(handle),
@@ -401,8 +394,8 @@ impl AppEngine {
     ) -> AppRes {
         let res = match out {
             Ok(CommandOutput::Status(status)) => {
-                if let Some(a) = self.active.as_mut() {
-                    a.rooms
+                if let Some(s) = self.session_mut() {
+                    s.rooms
                         .last_status_poke_mono
                         .insert(mid, cx.clock.monotonic);
                 }
@@ -416,8 +409,8 @@ impl AppEngine {
             }
             Ok(_) => Err(OpError::InvalidResponse),
             Err(SessionError::Cancelled) if manual.is_none() => {
-                if let Some(a) = self.active.as_mut() {
-                    let _ = a
+                if let Some(s) = self.session_mut() {
+                    let _ = s
                         .rooms
                         .keep_alive
                         .take_if(|k| k.room_membership_id == mid && k.handle.is_some());
@@ -428,16 +421,15 @@ impl AppEngine {
         };
         if let Some(op_id) = manual {
             let Some((mid, _)) = self
-                .active
-                .as_mut()
-                .and_then(|a| a.rooms.manual_refreshes.remove(&op_id))
+                .session_mut()
+                .and_then(|s| s.rooms.manual_refreshes.remove(&op_id))
             else {
                 return Ok(());
             };
             return emit_room_refresh(cx.fx, op_id, mid, res);
         }
-        let Some(ka) = self.active.as_mut().and_then(|a| {
-            a.rooms
+        let Some(ka) = self.session_mut().and_then(|s| {
+            s.rooms
                 .keep_alive
                 .take_if(|k| k.room_membership_id == mid && k.handle.is_some())
         }) else {
@@ -463,11 +455,16 @@ impl AppEngine {
         match error {
             OpError::Cancelled | OpError::SessionNotFound => {}
             OpError::ContactNotFound | OpError::PermissionDenied => {
-                let perm = self
-                    .store
-                    .fetch_room_membership_by_id(mid)?
+                let membership = self.store.fetch_room_membership_by_id(mid)?;
+                let perm = membership
+                    .as_ref()
                     .map_or(ROOM_PERMISSION_GUEST, |m| m.permission_level);
-                self.mark_room_membership_disconnected(mid);
+                if let Some(rid) = membership
+                    .map(|m| RadioId(m.radio_id))
+                    .or_else(|| self.session().map(|s| s.radio_id))
+                {
+                    self.mark_room_membership_disconnected(rid, mid);
+                }
                 fx.push(EngineEffect::Push(
                     crate::types::PushEvent::RoomMembershipUpdated {
                         room_membership_id: mid,
@@ -483,52 +480,34 @@ impl AppEngine {
 
     pub(crate) fn stop_active_keep_alive_into(&mut self, cx: &mut Cx) {
         if let Some(h) = self
-            .active
-            .as_mut()
-            .and_then(|a| a.rooms.keep_alive.take().and_then(|k| k.handle))
+            .session_mut()
+            .and_then(|s| s.rooms.keep_alive.take().and_then(|k| k.handle))
         {
             self.cancel_session_handle_into(h, cx.clock, cx.sq);
         }
     }
 
-    pub(crate) fn advance_room_wire_ts(&mut self, pk: PublicKey, ts: u32) {
-        if let Some(a) = self.active.as_mut() {
-            a.send_queue.advance_room_wire_ts(pk, ts);
-        }
-    }
-
-    fn resolve_room_wire_ts_watermark(
+    pub(crate) fn ensure_room_wire_clock_seeded(
         &mut self,
         rid: RadioId,
         membership: &RoomMembershipDto,
         pk: PublicKey,
-    ) -> AppRes<Option<u32>> {
+    ) -> AppRes {
         let needs_seed = self
-            .active
-            .as_ref()
-            .is_some_and(|a| !a.send_queue.seeded_room_wire_ts.contains(&pk));
+            .session_for(rid)
+            .is_some_and(|s| !s.link.is_room_wire_clock_seeded(pk.0));
         if needs_seed {
             let persisted_msg_ts = self.store.fetch_room_max_wire_timestamp(rid.0, &pk.0)?;
             let login_ts = membership
                 .last_connected_date
                 .filter(|d| d.is_finite() && *d >= 0.0 && *d <= f64::from(u32::MAX))
                 .map(|d| d as u32);
-            let seeded = match (persisted_msg_ts, login_ts) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                (None, None) => None,
-            };
-            if let Some(a) = self.active.as_mut() {
-                if let Some(ts) = seeded {
-                    a.send_queue.advance_room_wire_ts(pk, ts);
-                }
-                a.send_queue.seeded_room_wire_ts.insert(pk);
+            if let Some(s) = self.session_for_mut(rid) {
+                s.link
+                    .seed_room_wire_clock(pk.0, persisted_msg_ts, login_ts);
             }
         }
-        Ok(self
-            .active
-            .as_ref()
-            .and_then(|a| a.send_queue.last_room_wire_ts.get(&pk).copied()))
+        Ok(())
     }
 
     pub(crate) fn stage_room_post(
@@ -551,9 +530,8 @@ impl AppEngine {
             Ok(())
         };
         let busy = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.send_queue.has_in_flight_room_message(mid));
+            .session()
+            .is_some_and(|s| s.send_queue.has_in_flight_room_message(mid));
         let item = if let Some((rmid, text)) = new_post {
             let (rid, m, pk) = match self.require_room_membership(rmid, false) {
                 Ok(v) => v,
@@ -573,11 +551,9 @@ impl AppEngine {
             if busy || self.store.fetch_room_message(mid)?.is_some() {
                 return rej(fx, rmid, OpError::Busy);
             }
+            self.ensure_room_wire_clock_seeded(rid, &m, pk)?;
             let dedup_prefix = self.self_author_dedup_prefix();
-            let prev = self.resolve_room_wire_ts_watermark(rid, &m, pk)?;
-            let now_unix = self.effective_room_wire_now(clock);
-            let ts = next_monotonic_room_wire_timestamp(now_unix, prev);
-            self.advance_room_wire_ts(pk, ts);
+            let ts = clock.unix.0;
             let dto = RoomMessageDto {
                 admitted_seq: 0,
                 id: mid,
@@ -612,6 +588,7 @@ impl AppEngine {
                 text: prepared,
                 wire_timestamp: ts,
                 wire_attempt_offset: 0,
+                is_retry: false,
             }
         } else {
             let rid = match self.require_ready_radio_id() {
@@ -636,23 +613,11 @@ impl AppEngine {
             if let Err(e) = room_can_post(&m, rid) {
                 return rej(fx, ex.room_membership_id, e);
             }
-            let Ok(pk) = <[u8; 32]>::try_from(m.public_key.as_slice()).map(PublicKey) else {
+            if <[u8; 32]>::try_from(m.public_key.as_slice()).is_err() {
                 return rej(fx, ex.room_membership_id, OpError::SessionNotFound);
-            };
-            let prev = self.resolve_room_wire_ts_watermark(rid, &m, pk)?;
+            }
             let next_retry = ex.retry_attempt.saturating_add(1);
-            let (wire_ts, wire_attempt_offset) = if prev.is_some_and(|p| ex.timestamp < p) {
-                let now_unix = self.effective_room_wire_now(clock);
-                let ts = next_monotonic_room_wire_timestamp(now_unix, prev);
-                let dedup_prefix = self.self_author_dedup_prefix();
-                let dedup = room_message_dedup_key(ts, &dedup_prefix, &ex.text);
-                self.store
-                    .update_room_message_wire_timestamp(mid, ts, &dedup)?;
-                (ts, 0)
-            } else {
-                (ex.timestamp, next_retry_wire_attempt_offset(next_retry))
-            };
-            self.advance_room_wire_ts(pk, wire_ts);
+            let wire_attempt_offset = next_retry_wire_attempt_offset(next_retry);
             self.store.update_room_message_retry_status(
                 mid,
                 BroadcastDeliveryStatus::Pending,
@@ -670,13 +635,14 @@ impl AppEngine {
                 room_membership_id: ex.room_membership_id,
                 message_id: mid,
                 text: ex.text,
-                wire_timestamp: wire_ts,
+                wire_timestamp: ex.timestamp,
                 wire_attempt_offset,
+                is_retry: true,
             }
         };
         let room_membership_id = item.room_membership_id;
-        if let Some(a) = self.active.as_mut() {
-            a.send_queue.room_queue.push_back(item);
+        if let Some(s) = self.session_mut() {
+            s.send_queue.room_queue.push_back(item);
         }
         fx.push(EngineEffect::Op(
             crate::types::OpCompletion::RoomSendAccepted {
@@ -702,10 +668,10 @@ impl AppEngine {
             return Ok(());
         };
         let sig = msg.signature.filter(|s| *s != [0; ROOM_AUTHOR_PREFIX_LEN]);
-        let (is_from_self, is_viewing) = self.active.as_ref().map_or((false, false), |a| {
+        let (is_from_self, is_viewing) = self.session_for(radio_id).map_or((false, false), |s| {
             (
-                sig.is_some_and(|s| a.public_key.is_some_and(|pk| pk.0.starts_with(&s))),
-                self.is_in_foreground && a.rooms.active_room_membership == Some(m.id),
+                sig.is_some_and(|sig_bytes| s.public_key.0.starts_with(&sig_bytes)),
+                self.is_in_foreground && s.rooms.active_room_membership == Some(m.id),
             )
         });
         let author = if is_from_self {
@@ -748,7 +714,7 @@ impl AppEngine {
             !is_from_self && !is_viewing,
             self.text_rules_preference.as_ref(),
         )?;
-        if self.mark_room_membership_connected(m.id) {
+        if self.mark_room_membership_connected(radio_id, m.id) {
             fx.push(EngineEffect::Push(
                 crate::types::PushEvent::RoomConnectionRecovered {
                     room_membership_id: m.id,
@@ -776,8 +742,8 @@ impl AppEngine {
         if !self.is_in_foreground {
             return Ok(());
         }
-        let Some(ka) = self.active.as_mut().and_then(|a| {
-            a.rooms
+        let Some(ka) = self.session_mut().and_then(|s| {
+            s.rooms
                 .keep_alive
                 .take_if(|k| k.next_tick_mono.is_some_and(|dl| clock.monotonic >= dl))
         }) else {
@@ -795,15 +761,15 @@ impl AppEngine {
         mut live_cancel: Option<(EngineClock, &mut Lq)>,
         fx: &mut Fx,
     ) {
-        let removed: Vec<_> = self.active.as_mut().map_or_default(|a| {
-            let ids: Vec<_> = a
+        let removed: Vec<_> = self.session_mut().map_or_default(|s| {
+            let ids: Vec<_> = s
                 .rooms
                 .manual_refreshes
                 .iter()
-                .filter_map(|(&id, &(s, _))| filter_mid.is_none_or(|f| s == f).then_some(id))
+                .filter_map(|(&id, &(m, _))| filter_mid.is_none_or(|f| m == f).then_some(id))
                 .collect();
             ids.into_iter()
-                .filter_map(|id| a.rooms.manual_refreshes.remove(&id).map(|v| (id, v)))
+                .filter_map(|id| s.rooms.manual_refreshes.remove(&id).map(|v| (id, v)))
                 .collect()
         });
         for (op_id, (mid, handle)) in removed {
@@ -822,16 +788,15 @@ impl AppEngine {
     ) -> Vec<UuidBytes> {
         if let Some((clock, sq)) = live_cancel.as_mut() {
             if let Some(h) = self
-                .active
-                .as_mut()
-                .and_then(|a| a.rooms.keep_alive.take().and_then(|k| k.handle))
+                .session_mut()
+                .and_then(|s| s.rooms.keep_alive.take().and_then(|k| k.handle))
             {
                 self.cancel_session_handle_into(h, *clock, sq);
             }
-        } else if let Some(a) = self.active.as_mut() {
-            a.rooms.keep_alive = None;
-            a.rooms.active_room_membership = None;
-            a.rooms.last_status_poke_mono.clear();
+        } else if let Some(s) = self.session_mut() {
+            s.rooms.keep_alive = None;
+            s.rooms.active_room_membership = None;
+            s.rooms.last_status_poke_mono.clear();
         }
         let failed = self.drain_room_sends(
             None,
@@ -850,12 +815,12 @@ impl AppEngine {
             Some((cx.clock, cx.sq)),
             cx.fx,
         );
-        let stop_ka = self.active.as_mut().is_some_and(|a| {
-            a.rooms.last_status_poke_mono.remove(&mid);
-            if a.rooms.active_room_membership == Some(mid) {
-                a.rooms.active_room_membership = None;
+        let stop_ka = self.session_mut().is_some_and(|s| {
+            s.rooms.last_status_poke_mono.remove(&mid);
+            if s.rooms.active_room_membership == Some(mid) {
+                s.rooms.active_room_membership = None;
             }
-            a.rooms
+            s.rooms
                 .keep_alive
                 .as_ref()
                 .is_some_and(|k| k.room_membership_id == mid)
@@ -872,12 +837,12 @@ impl AppEngine {
             Some((cx.clock, cx.sq)),
             cx.fx,
         );
-        let stop_ka = self.active.as_mut().is_some_and(|a| {
-            a.rooms.last_status_poke_mono.remove(&mid);
-            if a.rooms.active_room_membership == Some(mid) {
-                a.rooms.active_room_membership = None;
+        let stop_ka = self.session_mut().is_some_and(|s| {
+            s.rooms.last_status_poke_mono.remove(&mid);
+            if s.rooms.active_room_membership == Some(mid) {
+                s.rooms.active_room_membership = None;
             }
-            a.rooms
+            s.rooms
                 .keep_alive
                 .as_ref()
                 .is_some_and(|k| k.room_membership_id == mid)

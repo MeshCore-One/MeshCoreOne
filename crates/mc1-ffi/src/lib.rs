@@ -16,9 +16,8 @@ use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;
 use mc1_app::radio_presets::{self as presets, RadioRegionFilter};
 use mc1_app::{
-    NoReplyCommandKind, ParsedDefaultScope, RadioPresetCatalog, RadioRegion,
-    RemoteBehaviorValidation, RemoteIdentityValidation, RemoteNodeSettingsLimits,
-    RepeaterRegionEntry, SensorSettingsPage, WiFiCredentialsError,
+    NoReplyCommandKind, RadioPresetCatalog, RadioRegion, RemoteBehaviorValidation,
+    RemoteIdentityValidation, RemoteNodeSettingsLimits, WiFiCredentialsError,
 };
 use mc1_codecs::{
     ChannelId, ChannelSenderDisplayName, PublicKey, Seed32, channel_sender, dedup, log_redaction,
@@ -64,8 +63,14 @@ pub fn generate_vanity_keypair(
 
 #[uniffi::export]
 pub fn encode_outbound_frame(payload: Vec<u8>) -> Result<Vec<u8>, FfiError> {
-    meshcore::encode_outbound_frame(&payload).map_err(|e| FfiError::InvalidArgument {
-        detail: e.to_string(),
+    meshcore::encode_outbound_frame(&payload).map_err(|e| match e {
+        meshcore::WireError::FrameLengthExceeded { len, max } => FfiError::FrameTooLarge {
+            max: u32::try_from(max).unwrap_or(u32::MAX),
+            actual: u32::try_from(len).unwrap_or(u32::MAX),
+        },
+        other => FfiError::InvalidArgument {
+            detail: other.to_string(),
+        },
     })
 }
 
@@ -437,26 +442,13 @@ pub fn channel_reaction_target_for_transport(
 }
 
 #[uniffi::export]
-pub fn parse_sensor_settings_page(
-    response: String,
-    offset: u32,
-) -> Result<SensorSettingsPage, FfiError> {
-    Ok(mc1_app::parse_sensor_settings_page(&response, offset)?)
+pub fn display_owner_info(wire: String) -> String {
+    mc1_app::display_owner_info(&wire)
 }
 
 #[uniffi::export]
-pub fn validate_sensor_setting_reply(response: String) -> Result<(), FfiError> {
-    Ok(mc1_app::validate_sensor_setting_reply(&response)?)
-}
-
-#[uniffi::export]
-pub fn parse_region_tree(response: String) -> Vec<RepeaterRegionEntry> {
-    mc1_app::parse_region_tree(&response)
-}
-
-#[uniffi::export]
-pub fn parse_default_scope_reply(response: String) -> Option<ParsedDefaultScope> {
-    mc1_app::parse_default_scope_reply(&response)
+pub fn wire_owner_info(display: String) -> String {
+    mc1_app::wire_owner_info(&display)
 }
 
 #[uniffi::export]

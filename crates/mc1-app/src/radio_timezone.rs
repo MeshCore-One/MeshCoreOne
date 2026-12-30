@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, OpError};
 use crate::link_types::SessionError;
 use crate::radio_cli::{RadioCliKey, parse_radio_cli_get_reply, validate_radio_cli_write};
@@ -80,23 +80,21 @@ fn expect_reply(out: CmdOut) -> Result<String, OpError> {
 
 impl AppEngine {
     fn allow_fractional_timezone(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| {
-            a.firmware_version >= FRACTIONAL_TZ_MIN_FW
-                || firmware_version_at_least(&a.firmware_version_string, 1, 19)
+        self.session().is_some_and(|s| {
+            s.firmware_version >= FRACTIONAL_TZ_MIN_FW
+                || firmware_version_at_least(&s.firmware_version_string, 1, 19)
         })
     }
 
     pub(crate) fn maybe_start_auto_timezone_sync(&mut self, cx: &mut Cx) -> AppRes {
-        let Some(offset) = self.active.as_ref().and_then(|a| {
-            if !matches!(a.lifecycle, ConnectionLifecycle::Ready)
-                || a.firmware_version < RADIO_CLI_MIN_FIRMWARE_VERSION
-            {
+        let Some(offset) = self.session().and_then(|s| {
+            if !s.is_ready() || s.firmware_version < RADIO_CLI_MIN_FIRMWARE_VERSION {
                 return None;
             }
             let already_pending = matches!(
-                a.settings.active.as_ref().map(|o| &o.state),
+                s.settings.active.as_ref().map(|o| &o.state),
                 Some(LaneState::Timezone { .. })
-            ) || a
+            ) || s
                 .settings
                 .queue
                 .iter()
@@ -104,21 +102,21 @@ impl AppEngine {
             if already_pending {
                 return None;
             }
-            let off = a.utc_offset_secs?;
-            (a.settings.auto_synced_offset_secs != Some(off)).then_some(off)
+            let off = s.utc_offset_secs?;
+            (s.settings.auto_synced_offset_secs != Some(off)).then_some(off)
         }) else {
             return Ok(());
         };
         let Some(qh) =
             valid_timezone_offset_quarter_hours(offset, self.allow_fractional_timezone())
         else {
-            if let Some(a) = self.active.as_mut() {
-                a.settings.auto_synced_offset_secs = Some(offset);
+            if let Some(s) = self.session_mut() {
+                s.settings.auto_synced_offset_secs = Some(offset);
             }
             return Ok(());
         };
-        if let Some(a) = self.active.as_mut() {
-            a.settings.queue.push_back((
+        if let Some(s) = self.session_mut() {
+            s.settings.queue.push_back((
                 None,
                 LaneTask::Timezone {
                     offset_secs: offset,
@@ -137,8 +135,8 @@ impl AppEngine {
         out: CmdOut,
     ) -> Option<(LaneState, Command)> {
         let stamp_synced = |this: &mut Self| {
-            if let Some(a) = this.active.as_mut() {
-                a.settings.auto_synced_offset_secs = Some(offset_secs);
+            if let Some(s) = this.session_mut() {
+                s.settings.auto_synced_offset_secs = Some(offset_secs);
             }
         };
         if matches!(out, Err(SessionError::FeatureDisabled))

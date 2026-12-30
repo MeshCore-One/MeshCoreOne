@@ -196,24 +196,24 @@ fn parse_get(out: CmdOut) -> Result<String, OpError> {
 
 impl AppEngine {
     fn mark_wifi_reboot_pending(&mut self, fx: &mut Fx) {
-        let Some(a) = self.active.as_mut() else {
+        let Some(s) = self.session_mut() else {
             return;
         };
-        if !a.wifi_reboot_pending {
-            a.wifi_reboot_pending = true;
-            if let Some(radio_id) = a.radio_id {
-                fx.push(EngineEffect::Push(
-                    crate::types::PushEvent::RadioWiFiChanged {
-                        radio_id,
-                        reboot_pending: true,
-                    },
-                ));
-            }
+        if !s.wifi_reboot_pending {
+            s.wifi_reboot_pending = true;
+            fx.push(EngineEffect::Push(
+                crate::types::PushEvent::RadioWiFiChanged {
+                    radio_id: s.radio_id,
+                    reboot_pending: true,
+                },
+            ));
         }
     }
 
     pub(crate) fn emit_wifi_state_for_ready(&self, radio_id: RadioId, fx: &mut Fx) {
-        let reboot_pending = self.active.as_ref().is_some_and(|a| a.wifi_reboot_pending);
+        let reboot_pending = self
+            .session_for(radio_id)
+            .is_some_and(|s| s.wifi_reboot_pending);
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::RadioWiFiChanged {
                 radio_id,

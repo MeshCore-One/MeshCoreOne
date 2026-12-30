@@ -126,7 +126,7 @@ pub use cli::{
     cli_apply_completion, cli_completions, cli_should_send_radio_cli, parse_cli_local_command,
 };
 pub use contact_mutations::{ContactLocalFieldsUpdate, ContactMutationAction, ContactOcvConfig};
-pub use engine::{ActiveConnection, AppEngine};
+pub use engine::{ActiveConnection, AppEngine, EstablishedRadioSession, TransportLink};
 pub use error::{AppEngineError, OpError, StepError};
 pub use link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
 pub use mc1_codecs::{
@@ -148,6 +148,7 @@ pub use radio_cli::{
 };
 pub use radio_link::{
     CommandHandle, CommandOutput, ContactFetchResult, RadioLinkConfig, RouteRepairPolicy,
+    next_monotonic_room_wire_timestamp,
 };
 pub use radio_presets::{
     AU_SUBDIVISIONS, CA_SUBDIVISIONS, COUNTRY_CONTINENTS, CountryCatalogEntry,
@@ -184,17 +185,25 @@ pub use remote_admin::{
 };
 pub use remote_login::LoginPasswordPersistence;
 pub use remote_parsers::{
-    ADVERT_INTERVAL_MAX_MINUTES, ADVERT_INTERVAL_MIN_MINUTES,
+    ADVERT_INTERVAL_MAX_MINUTES, ADVERT_INTERVAL_MIN_MINUTES, ClockSyncOutcome,
     FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES, FIRMWARE_REGION_NULL_TOKEN, FLOOD_INTERVAL_MAX_HOURS,
     FLOOD_INTERVAL_MIN_HOURS, FLOOD_MAX_HOPS_MAX, FLOOD_MAX_HOPS_MIN, MAX_REGION_NAME_BYTES,
-    NoReplyCommandKind, OWNER_INFO_MAX_LENGTH, ParsedDefaultScope, RemoteBehaviorValidation,
-    RemoteIdentityValidation, RemoteNodeSettingsLimits, RepeaterRegionEntry,
-    SENSOR_TRUNCATED_BODY_PREFIX_BYTES, SensorSetting, SensorSettingsPage, UNSCOPED_REGION_NAME,
-    classify_no_reply_command, is_admin_password_change_command, is_password_change_successful,
-    parse_default_scope_reply, parse_region_tree, parse_sensor_settings_page,
+    MAX_SENSOR_SETTINGS_PAGES, NoReplyCommandKind, OWNER_INFO_MAX_LENGTH, ParsedDefaultScope,
+    REGION_FETCH_CLI_TIMEOUT_MS, RegionMutationOutcome, RegionRemoveOutcome, RemoteAdvertOutcome,
+    RemoteBehaviorValidation, RemoteClockReading, RemoteIdentityValidation,
+    RemoteNodeSettingsLimits, RepeaterRegionEntry, SENSOR_MAX_COMMAND_BYTES,
+    SENSOR_TRUNCATED_BODY_PREFIX_BYTES, SensorSetting, SensorSettingsPage,
+    TELEMETRY_AUDIENCE_CONTACTS, UNSCOPED_REGION_NAME, classify_clock_sync_response,
+    classify_no_reply_command, classify_remote_advert_response, contact_needs_telemetry_base_grant,
+    display_owner_info, format_sensor_set_command, is_admin_password_change_command,
+    is_default_scope_set_reply, is_password_change_successful, parse_default_scope_reply,
+    parse_region_tree, parse_remote_clock_reading, parse_room_allow_read_only_reply,
+    parse_room_guest_password_reply, parse_sensor_get_value, parse_sensor_settings_page,
     remote_node_settings_limits, resolve_permission_level, rewrite_remote_cli_command,
-    strip_leading_cli_spaces, validate_remote_behavior_fields, validate_remote_identity_fields,
+    strip_cli_error_prefix, strip_cli_prompt, strip_leading_cli_spaces, validate_region_token,
+    validate_remote_behavior_fields, validate_remote_identity_fields,
     validate_remote_password_length, validate_sensor_command, validate_sensor_setting_reply,
+    wire_owner_info,
 };
 pub use remote_timeout::{
     ACK_TIMEOUT_HEADROOM_DEN, ACK_TIMEOUT_HEADROOM_NUM, BINARY_REQUEST_HEADROOM,
@@ -207,7 +216,7 @@ pub use remote_timeout::{
 pub use room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, ROOM_KEEP_ALIVE_INTERVAL_MS,
     ROOM_MAX_POST_TEXT_LEN, ROOM_TOTAL_SEND_ATTEMPTS, ROOM_VIEW_ENTRY_POKE_COOLDOWN_MS,
-    next_monotonic_room_wire_timestamp, prepare_room_post_text,
+    prepare_room_post_text,
 };
 pub use secret_store::{
     LoginPasswordSource, NoopSecretStore, RemoteOpId, SecretScope, SecretStore, SecretStoreError,
@@ -232,8 +241,9 @@ pub use types::{
     EngineConnectionState, EngineEffect, EngineInput, FieldPatch, IdentityReceiptFailure,
     OpCompletion, OtherParamsIntent, PairingOutcome, PrivateKeyBytes, PushEvent,
     RADIO_ERASE_REBOOT_GRACE_MS, RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS,
-    RemoteAdminOutput, RemoteLoginOutcome, RemoteNeighboursResult, SecretString, SyncPhaseStatus,
-    SyncResult, TraceExecutionMode, TraceExecutionOutput, TransportDirective, WriteOutcome,
+    RemoteAdminOutput, RemoteCliOperation, RemoteCliOutput, RemoteLoginOutcome,
+    RemoteNeighboursResult, SecretString, SyncPhaseStatus, SyncResult, TraceExecutionMode,
+    TraceExecutionOutput, TransportDirective, WriteOutcome,
 };
 pub use watchlist::{
     OWNER_INFO_MIN_FIRMWARE_LEVEL, RepeaterAclPersistence, WATCHLIST_OWNER_INFO_TTL_SECS,

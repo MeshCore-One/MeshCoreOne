@@ -1,5 +1,6 @@
 use crate::engine::{
-    ActiveConnection, AppEngine, ConnectionLifecycle, HandshakeState, HandshakeStep,
+    ActiveConnection, AppEngine, EstablishedRadioSession, HandshakeState, HandshakeStep,
+    TransportLink,
 };
 use crate::error::{AppEngineError, AppRes, Cx, Fx, Lq};
 use crate::link_dispatch::CommandTag;
@@ -35,12 +36,12 @@ impl AppEngine {
         let mut link = RadioLink::new(crate::radio_link::RadioLinkConfig::default());
         link.on_transport_connected();
 
-        self.active = Some(ActiveConnection::new(
+        self.active = Some(ActiveConnection::Handshaking(Box::new(TransportLink::new(
             generation,
             endpoint,
             utc_offset_secs,
             link,
-        ));
+        ))));
 
         effects.push(EngineEffect::Push(
             crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Handshaking {
@@ -60,17 +61,11 @@ impl AppEngine {
     }
 
     fn take_handshake_state(&mut self) -> Option<HandshakeState> {
-        let active = self.active.as_mut()?;
-        match std::mem::replace(
-            &mut active.lifecycle,
-            ConnectionLifecycle::Handshaking(HandshakeState::DeviceInfo),
-        ) {
-            ConnectionLifecycle::Handshaking(state) => Some(state),
-            other => {
-                active.lifecycle = other;
-                None
-            }
-        }
+        let tl = self.transport_link_mut()?;
+        Some(std::mem::replace(
+            &mut tl.handshake,
+            HandshakeState::DeviceInfo,
+        ))
     }
 
     pub(crate) fn on_handshake_step(
@@ -87,9 +82,8 @@ impl AppEngine {
                     let Some(HandshakeState::DeviceInfo) = self.take_handshake_state() else {
                         return Ok(());
                     };
-                    if let Some(a) = self.active.as_mut() {
-                        a.lifecycle =
-                            ConnectionLifecycle::Handshaking(HandshakeState::SelfInfo(caps));
+                    if let Some(tl) = self.transport_link_mut() {
+                        tl.handshake = HandshakeState::SelfInfo(caps);
                     }
                     self.enqueue_command_into(
                         CommandTag::Handshake(HandshakeStep::Start),
@@ -107,10 +101,9 @@ impl AppEngine {
                         return Ok(());
                     };
                     if caps.firmware_version >= FLOOD_SCOPE_MIN_FIRMWARE_VERSION {
-                        if let Some(a) = self.active.as_mut() {
-                            a.lifecycle = ConnectionLifecycle::Handshaking(
-                                HandshakeState::FloodScopeReset(Box::new((caps, self_info))),
-                            );
+                        if let Some(tl) = self.transport_link_mut() {
+                            tl.handshake =
+                                HandshakeState::FloodScopeReset(Box::new((caps, self_info)));
                         }
                         self.enqueue_command_into(
                             CommandTag::Handshake(HandshakeStep::FloodScopeReset),
@@ -120,8 +113,8 @@ impl AppEngine {
                         )?;
                         return Ok(());
                     }
-                    if let Some(a) = self.active.as_mut() {
-                        a.link.confirm_baseline_flood_scope();
+                    if let Some(tl) = self.transport_link_mut() {
+                        tl.link.confirm_baseline_flood_scope();
                     }
                     self.finalize_handshake_registration(caps, self_info, clock, queue, effects)
                 }
@@ -169,7 +162,7 @@ impl AppEngine {
         queue: &mut Lq,
         effects: &mut Vec<EngineEffect>,
     ) -> Result<(), AppEngineError> {
-        let Some(endpoint) = self.active.as_ref().map(|a| a.endpoint.clone()) else {
+        let Some(endpoint) = self.transport_link().map(|tl| tl.endpoint.clone()) else {
             return Ok(());
         };
 
@@ -193,17 +186,17 @@ impl AppEngine {
         let public_key = PublicKey(self_info.public_key);
         let erase_in_progress = self.store.is_radio_erase_pending(radio_id.0)?;
 
-        if let Some(active) = self.active.as_mut() {
-            active.radio_id = Some(radio_id);
-            active.public_key = Some(public_key);
-            active.firmware_version = caps.firmware_version;
-            active.firmware_version_string = caps.version.clone();
-            active.max_contacts = caps.max_contacts;
-            active.max_channels = caps.max_channels;
-            active.client_repeat = caps.client_repeat;
-            active.erase_in_progress = erase_in_progress;
-            active.manufacturer_name = caps.model.clone();
-        }
+        let Some(ActiveConnection::Handshaking(transport)) = self.active.take() else {
+            return Ok(());
+        };
+        let session = EstablishedRadioSession::from_transport_link(
+            *transport,
+            radio_id,
+            public_key,
+            &caps,
+            erase_in_progress,
+        );
+        self.active = Some(ActiveConnection::Established(Box::new(session)));
 
         self.start_established_session(
             radio_id,
@@ -419,6 +412,7 @@ impl AppEngine {
                         text: room_msg.text,
                         wire_timestamp: room_msg.timestamp,
                         wire_attempt_offset: 0,
+                        is_retry: false,
                     });
                 }
             }
@@ -427,13 +421,13 @@ impl AppEngine {
             fx.push(EngineEffect::Dirty(DirtyScopes::MESSAGES));
         }
 
-        if let Some(active) = self.active.as_mut() {
-            active.send_queue.clear_for_hydration();
+        if let Some(session) = self.session_mut() {
+            session.send_queue.clear_for_hydration();
             for row in &queued_rows {
-                active.send_queue.push_pending_send_row(row);
+                session.send_queue.push_pending_send_row(row);
             }
             for post in queued_room_posts {
-                active.send_queue.room_queue.push_back(post);
+                session.send_queue.room_queue.push_back(post);
             }
         }
         Ok(())
@@ -776,7 +770,7 @@ pub(crate) mod tests {
         adv_pkt.extend_from_slice(&peer_path);
         let _ = rx(&mut e, g, adv_pkt, 900);
         assert!(
-            e.active()
+            e.session()
                 .unwrap()
                 .live_discovery
                 .next_deadline(true, true)
@@ -893,13 +887,13 @@ pub(crate) mod tests {
         assert_ne!(rid1, rid2);
         assert!(store.fetch_discovered_nodes(rid2.0).unwrap().is_empty());
         assert!(
-            e.active()
+            e.session()
                 .unwrap()
                 .live_discovery
                 .next_deadline(true, true)
                 .is_none()
         );
-        assert_eq!(e.active().unwrap().node_name(), "NewName");
+        assert_eq!(e.session().unwrap().node_name(), "NewName");
 
         let fx_path2 = rx(&mut e, g, path_pkt, ms + 50);
         assert!(
@@ -909,9 +903,9 @@ pub(crate) mod tests {
         );
 
         let _ = rx(&mut e, g, self_info_frame(new_pk, "Renamed"), ms + 80);
-        assert_eq!(e.active().unwrap().node_name(), "Renamed");
+        assert_eq!(e.session().unwrap().node_name(), "Renamed");
 
-        e.active.as_mut().unwrap().erase_in_progress = true;
+        e.session_mut().unwrap().erase_in_progress = true;
         let rx_log_pkt = vec![
             ResponseCode::LogData.as_byte(),
             20,
@@ -973,8 +967,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
         }
-        e.active
-            .as_mut()
+        e.session_mut()
             .unwrap()
             .send_queue
             .channel_queue
@@ -1048,7 +1041,7 @@ pub(crate) mod tests {
         store
             .update_room_membership_login(mid, ROOM_PERMISSION_READ_WRITE, Some(1_700_000_000.0))
             .unwrap();
-        e.mark_room_membership_connected(mid);
+        e.mark_room_membership_connected(rid, mid);
 
         let m_fail = uid(0x81);
         let fx_a0 = e

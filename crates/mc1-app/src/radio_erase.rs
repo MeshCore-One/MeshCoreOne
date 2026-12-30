@@ -1,4 +1,4 @@
-use crate::engine::{AppEngine, ConnectionLifecycle};
+use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, CmdOut, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::types::{DirtyScopes, EngineClock, EngineEffect, PairingOutcome};
@@ -22,32 +22,29 @@ impl AppEngine {
                 .ok_or(AppEngineError::Storage(
                     mc1_store::StorageError::DeviceNotFound,
                 ))?;
-        let is_active = self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.radio_id == Some(radio_id));
+        let is_active = self.session_for(radio_id).is_some();
         if is_active {
             self.with_sq(clock, fx, |this, cx| {
                 this.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
                 this.abort_settings_for_switchover_or_erase(false, true, cx)?;
                 this.end_sync_activity_once(cx.fx);
-                if let Some(a) = this.active.as_mut() {
-                    let sync_cancels = a
+                if let Some(s) = this.session_for_mut(radio_id) {
+                    let sync_cancels = s
                         .link
-                        .cancel_matching(CommandTag::is_sync_command, cx.clock.monotonic);
+                        .cancel_matching(CommandTag::is_sync_command, cx.clock);
                     cx.sq.extend(sync_cancels);
-                    a.sync.work = crate::sync::ActiveSyncWork::Idle;
-                    a.sync.waiting_ordinary_sync = false;
-                    a.sync.resync_budget = None;
-                    a.sync.suppress_notifications = false;
-                    let _ = a.link.set_auto_fetch(false, cx.clock.monotonic);
+                    s.sync.work = crate::sync::ActiveSyncWork::Idle;
+                    s.sync.waiting_ordinary_sync = false;
+                    s.sync.resync_budget = None;
+                    s.sync.suppress_notifications = false;
+                    let _ = s.link.set_auto_fetch(false, cx.clock.monotonic);
                 }
                 Ok(())
             })?;
         }
         let target = self.store.begin_radio_erase(radio_id.0, is_factory_reset)?;
-        if is_active && let Some(a) = self.active.as_mut() {
-            a.erase_in_progress = true;
+        if is_active && let Some(s) = self.session_for_mut(radio_id) {
+            s.erase_in_progress = true;
         }
         if is_factory_reset && is_active {
             let mut sq = VecDeque::new();
@@ -58,8 +55,8 @@ impl AppEngine {
                 &mut sq,
             ) {
                 Ok(handle) => {
-                    if let Some(a) = self.active.as_mut() {
-                        a.awaiting_factory_reset = Some((target.bluetooth_address, handle));
+                    if let Some(s) = self.session_for_mut(radio_id) {
+                        s.awaiting_factory_reset = Some((target.bluetooth_address, handle));
                     }
                     self.drain_link_queue(sq, clock, fx)?;
                 }
@@ -91,10 +88,8 @@ impl AppEngine {
         fx: &mut Fx,
     ) -> AppRes {
         let Some((bluetooth_address, _)) = self
-            .active
-            .as_mut()
-            .filter(|a| a.radio_id == Some(radio_id))
-            .and_then(|a| a.awaiting_factory_reset.take())
+            .session_for_mut(radio_id)
+            .and_then(|s| s.awaiting_factory_reset.take())
         else {
             return Ok(());
         };
@@ -124,18 +119,10 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        let Some((is_syncing, is_ready)) = self
-            .active
-            .as_mut()
-            .filter(|a| a.radio_id == Some(radio_id))
-            .map(|a| {
-                a.erase_in_progress = false;
-                (
-                    matches!(a.lifecycle, ConnectionLifecycle::Syncing),
-                    matches!(a.lifecycle, ConnectionLifecycle::Ready),
-                )
-            })
-        else {
+        let Some((is_syncing, is_ready)) = self.session_for_mut(radio_id).map(|s| {
+            s.erase_in_progress = false;
+            (s.is_syncing(), s.is_ready())
+        }) else {
             return Ok(());
         };
         if is_syncing {
@@ -144,8 +131,8 @@ impl AppEngine {
             })?;
         } else if is_ready {
             self.with_sq(clock, fx, |this, cx| {
-                if let Some(a) = this.active.as_mut() {
-                    let eff = a.link.set_auto_fetch(true, cx.clock.monotonic);
+                if let Some(s) = this.session_for_mut(radio_id) {
+                    let eff = s.link.set_auto_fetch(true, cx.clock.monotonic);
                     cx.sq.extend(eff);
                 }
                 this.try_start_dm_sends(cx)?;
@@ -163,12 +150,8 @@ impl AppEngine {
         clock: EngineClock,
         fx: &mut Fx,
     ) -> AppRes {
-        if let Some(a) = self
-            .active
-            .as_mut()
-            .filter(|a| a.radio_id == Some(radio_id))
-        {
-            a.awaiting_factory_reset = None;
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.awaiting_factory_reset = None;
         }
         let row = self
             .store
@@ -190,21 +173,12 @@ impl AppEngine {
                 }
             }
             PairingOutcome::Removed => {
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| a.radio_id == Some(radio_id))
-                {
+                if self.session_for(radio_id).is_some() {
                     self.teardown_active_connection(true, false, fx)?;
                 }
-                self.disconnect_all_sessions_for_radio(radio_id)?;
+                self.clear_runtime_caches_for_radio(radio_id);
                 let orphans = self.store.complete_radio_erase(radio_id.0)?;
                 self.delete_orphaned_secrets(&orphans);
-                self.watchlist_firmware_checked
-                    .retain(|(rid, _), _| *rid != radio_id);
-                self.swept_blocked_names.remove(&radio_id);
-                self.pending_reactions.remove(&radio_id);
-                self.pending_dm_reactions.remove(&radio_id);
                 fx.push(EngineEffect::Dirty(DirtyScopes::ALL));
             }
             PairingOutcome::Failed => {

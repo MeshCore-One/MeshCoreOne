@@ -1,13 +1,16 @@
 use crate::error::OpError;
+use crate::types::SecretString;
 use mc1_store::store::rooms::{
     REMOTE_NODE_ROLE_ROOM_SERVER, ROOM_PERMISSION_ADMIN, ROOM_PERMISSION_GUEST,
     ROOM_PERMISSION_READ_WRITE,
 };
-use meshcore::CliResponse;
 use meshcore::protocol_limits::{
     MAX_DIRECT_MESSAGE_LENGTH, MAX_REMOTE_PASSWORD_BYTES, MAX_USABLE_NAME_BYTES,
 };
-use meshcore::{PERM_ACL_ADMIN, PERM_ACL_READ_WRITE, PERM_ACL_ROLE_MASK};
+use meshcore::{
+    CliResponse, ContactFlags, OtherParamsConfig, PERM_ACL_ADMIN, PERM_ACL_READ_WRITE,
+    PERM_ACL_ROLE_MASK,
+};
 
 use std::collections::BTreeSet;
 
@@ -20,12 +23,23 @@ const SENSOR_LIST_COUNT_SUFFIX: &str = " vars";
 const SENSOR_NEXT_PAGE_PREFIX: &str = "... next:";
 const SENSOR_ACCEPTED_SET_RESPONSE: &str = "ok";
 const SENSOR_REJECTED_SET_RESPONSE: &str = "can't find custom var";
+const SENSOR_MISSING_GET_RESPONSE: &str = "null";
+const SENSOR_SET_PREFIX: &str = "sensor set ";
+const CLOCK_AHEAD_ERROR_FRAGMENT: &str = "clock cannot go backwards";
+const DEFAULT_SCOPE_SET_REPLY_MARKER: &str = "default scope is now";
+const CLI_CORRELATION_PREFIX_BYTES: usize = 3;
 const CLI_REPLY_MAX_BYTES: usize = 160;
 const SENSOR_NEXT_RESERVE_BYTES: usize = 16;
 const NUL_BYTE_LEN: usize = 1;
 pub const SENSOR_TRUNCATED_BODY_PREFIX_BYTES: usize =
     CLI_REPLY_MAX_BYTES - SENSOR_NEXT_RESERVE_BYTES - NUL_BYTE_LEN;
 const _: () = assert!(SENSOR_TRUNCATED_BODY_PREFIX_BYTES == 143);
+pub const SENSOR_MAX_COMMAND_BYTES: usize =
+    MAX_DIRECT_MESSAGE_LENGTH - CLI_CORRELATION_PREFIX_BYTES;
+const _: () = assert!(SENSOR_MAX_COMMAND_BYTES == 157);
+pub const MAX_SENSOR_SETTINGS_PAGES: u32 = 64;
+pub const REGION_FETCH_CLI_TIMEOUT_MS: u64 = 10_000;
+pub const TELEMETRY_AUDIENCE_CONTACTS: u8 = 2;
 
 pub const FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES: usize = CLI_REPLY_MAX_BYTES - NUL_BYTE_LEN;
 const _: () = assert!(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES == 159);
@@ -57,6 +71,45 @@ pub struct RepeaterRegionEntry {
 pub enum ParsedDefaultScope {
     Cleared,
     Named { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RemoteClockReading {
+    pub formatted_utc: String,
+    pub utc_epoch_seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum ClockSyncOutcome {
+    Synced { clock: Option<RemoteClockReading> },
+    ClockAhead,
+    Failed { message: String },
+    Unexpected { response: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RemoteAdvertOutcome {
+    Sent,
+    Failed { message: String },
+    Unexpected { response: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RegionMutationOutcome {
+    pub saved_to_flash: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RegionRemoveOutcome {
+    Removed { saved_to_flash: bool },
+    NotEmpty,
+    UnknownRegion,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -432,11 +485,281 @@ pub fn parse_sensor_settings_page(
 pub fn validate_sensor_setting_reply(response: &str) -> Result<(), OpError> {
     if response == SENSOR_ACCEPTED_SET_RESPONSE {
         Ok(())
-    } else if response == SENSOR_REJECTED_SET_RESPONSE {
+    } else if response == SENSOR_REJECTED_SET_RESPONSE
+        || matches!(CliResponse::parse(response, None), CliResponse::Error(_))
+    {
         Err(OpError::SensorSettingRejected)
     } else {
         Err(OpError::InvalidResponse)
     }
+}
+
+pub fn strip_cli_prompt(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("> ") {
+        rest
+    } else if trimmed == ">" {
+        ""
+    } else {
+        trimmed
+    }
+}
+
+pub fn strip_cli_error_prefix(message: &str) -> &str {
+    let trimmed = message.trim();
+    for prefix in [
+        "err: ", "err:", "err - ", "err ", "error: ", "error, ", "error ",
+    ] {
+        if let Some(head) = trimmed.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            return trimmed[prefix.len()..].trim_start();
+        }
+    }
+    trimmed
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let d = i64::from(day);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+fn parse_clock_at_separator(text: &str, sep_idx: usize) -> Option<RemoteClockReading> {
+    let b = text.as_bytes();
+    if sep_idx < 4 {
+        return None;
+    }
+    let minute = parse_ascii_digits(&b[sep_idx - 2..sep_idx])?;
+    if b[sep_idx - 3] != b':' {
+        return None;
+    }
+    let colon = sep_idx - 3;
+    let hour_start = if colon >= 2 && b[colon - 2].is_ascii_digit() {
+        colon - 2
+    } else {
+        colon - 1
+    };
+    if hour_start > 0 && b[hour_start - 1].is_ascii_digit() {
+        return None;
+    }
+    let hour = parse_ascii_digits(&b[hour_start..colon])?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+
+    let date_start = sep_idx + 3;
+    let rest = &b[date_start..];
+    let slash1 = rest.iter().position(|&c| c == b'/')?;
+    if !(1..=2).contains(&slash1) {
+        return None;
+    }
+    let day = parse_ascii_digits(&rest[..slash1])?;
+    let after_slash1 = &rest[slash1 + 1..];
+    let slash2 = after_slash1.iter().position(|&c| c == b'/')?;
+    if !(1..=2).contains(&slash2) {
+        return None;
+    }
+    let month = parse_ascii_digits(&after_slash1[..slash2])?;
+    let after_slash2 = &after_slash1[slash2 + 1..];
+    if after_slash2.len() < 8 || &after_slash2[4..8] != b" UTC" {
+        return None;
+    }
+    let year = parse_ascii_digits(&after_slash2[..4])?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > u32::from(days_in_month(i64::from(year), month as u8))
+    {
+        return None;
+    }
+    let end = date_start + slash1 + 1 + slash2 + 1 + 8;
+    let days = days_from_civil(i64::from(year), month as u8, day as u8);
+    let utc_epoch_seconds = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60;
+    Some(RemoteClockReading {
+        formatted_utc: text[hour_start..end].to_owned(),
+        utc_epoch_seconds,
+    })
+}
+
+pub fn parse_remote_clock_reading(text: &str) -> Option<RemoteClockReading> {
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(" - ") {
+        let sep_idx = search_from + rel;
+        if let Some(reading) = parse_clock_at_separator(text, sep_idx) {
+            return Some(reading);
+        }
+        search_from = sep_idx + 3;
+    }
+    None
+}
+
+pub fn classify_clock_sync_response(response: &str) -> ClockSyncOutcome {
+    match CliResponse::parse(response, None) {
+        CliResponse::Ok => ClockSyncOutcome::Synced {
+            clock: parse_remote_clock_reading(response),
+        },
+        CliResponse::Error(msg) => {
+            if contains_ascii_case_insensitive(&msg, CLOCK_AHEAD_ERROR_FRAGMENT) {
+                ClockSyncOutcome::ClockAhead
+            } else {
+                ClockSyncOutcome::Failed {
+                    message: strip_cli_error_prefix(&msg).to_owned(),
+                }
+            }
+        }
+        _ => ClockSyncOutcome::Unexpected {
+            response: response.to_owned(),
+        },
+    }
+}
+
+pub fn classify_remote_advert_response(response: &str) -> RemoteAdvertOutcome {
+    match CliResponse::parse(response, None) {
+        CliResponse::Ok => RemoteAdvertOutcome::Sent,
+        CliResponse::Error(msg) => {
+            let stripped = strip_cli_error_prefix(&msg);
+            RemoteAdvertOutcome::Failed {
+                message: if stripped.is_empty() {
+                    msg
+                } else {
+                    stripped.to_owned()
+                },
+            }
+        }
+        CliResponse::UnknownCommand(msg) => RemoteAdvertOutcome::Failed { message: msg },
+        _ => RemoteAdvertOutcome::Unexpected {
+            response: response.to_owned(),
+        },
+    }
+}
+
+pub fn parse_room_guest_password_reply(response: &str) -> SecretString {
+    match CliResponse::parse(response, Some("get guest.password")) {
+        CliResponse::Ok | CliResponse::Error(_) | CliResponse::UnknownCommand(_) => {
+            SecretString::new(String::new())
+        }
+        _ => SecretString::new(strip_cli_prompt(response).to_owned()),
+    }
+}
+
+pub fn parse_room_allow_read_only_reply(response: &str) -> Result<bool, OpError> {
+    match CliResponse::parse(response, Some("get allow.read.only")) {
+        CliResponse::Raw(value) => {
+            let trimmed = value.trim();
+            if trimmed.eq_ignore_ascii_case("on") {
+                Ok(true)
+            } else if trimmed.eq_ignore_ascii_case("off") {
+                Ok(false)
+            } else {
+                Err(OpError::InvalidResponse)
+            }
+        }
+        CliResponse::Error(msg) | CliResponse::UnknownCommand(msg) => Err(
+            OpError::RadioCliRejected(strip_cli_error_prefix(&msg).to_owned()),
+        ),
+        _ => Err(OpError::InvalidResponse),
+    }
+}
+
+pub fn parse_sensor_get_value(response: &str) -> Result<Option<String>, OpError> {
+    if response == SENSOR_MISSING_GET_RESPONSE {
+        return Ok(None);
+    }
+    response
+        .strip_prefix("> ")
+        .map(|v| Some(v.to_owned()))
+        .ok_or(OpError::InvalidResponse)
+}
+
+fn is_sensor_token(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+pub fn format_sensor_set_command(key: &str, value: &str) -> Result<String, OpError> {
+    if !is_sensor_token(key) || !is_sensor_token(value) {
+        return Err(OpError::InvalidSensorSetting);
+    }
+    let command = format!("{SENSOR_SET_PREFIX}{key} {value}");
+    if command.len() > SENSOR_MAX_COMMAND_BYTES {
+        return Err(OpError::InvalidSensorSetting);
+    }
+    validate_sensor_command(&command)?;
+    Ok(command)
+}
+
+pub fn validate_region_token(name: &str, max_bytes: Option<usize>) -> Result<&str, OpError> {
+    if name.is_empty()
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+        || max_bytes.is_some_and(|max| name.len() > max)
+    {
+        return Err(OpError::InvalidInput);
+    }
+    Ok(name)
+}
+
+pub fn is_default_scope_set_reply(response: &str) -> bool {
+    contains_ascii_case_insensitive(response, DEFAULT_SCOPE_SET_REPLY_MARKER)
+}
+
+pub fn display_owner_info(wire: &str) -> String {
+    wire.replace("\r\n", "\n").replace(['\r', '|'], "\n")
+}
+
+pub fn wire_owner_info(display: &str) -> String {
+    display.replace("\r\n", "|").replace(['\r', '\n'], "|")
+}
+
+pub const fn contact_needs_telemetry_base_grant(
+    flags: u8,
+    other_params: &OtherParamsConfig,
+) -> bool {
+    if other_params.telemetry_mode_base != TELEMETRY_AUDIENCE_CONTACTS {
+        return false;
+    }
+    if (flags & ContactFlags::TELEMETRY_BASE.0) != 0 {
+        return false;
+    }
+    let needs_location = other_params.telemetry_mode_location == TELEMETRY_AUDIENCE_CONTACTS
+        && (flags & ContactFlags::TELEMETRY_LOCATION.0) != 0;
+    let needs_environment = other_params.telemetry_mode_environment == TELEMETRY_AUDIENCE_CONTACTS
+        && (flags & ContactFlags::TELEMETRY_ENVIRONMENT.0) != 0;
+    needs_location || needs_environment
 }
 
 #[cfg(test)]
@@ -662,5 +985,161 @@ mod tests {
         assert!(
             bad_id.name_too_long && bad_id.latitude_out_of_range && bad_id.longitude_out_of_range
         );
+    }
+
+    #[test]
+    fn cli_stdout_scrapers_clock_sync_sensor_and_telemetry_base_grant_helpers() {
+        assert_eq!(strip_cli_prompt("  > value  "), "value");
+        assert_eq!(strip_cli_prompt(">"), "");
+        assert_eq!(strip_cli_prompt("plain"), "plain");
+
+        assert_eq!(strip_cli_error_prefix("ERR: denied"), "denied");
+        assert_eq!(
+            strip_cli_error_prefix("Err - unknown region"),
+            "unknown region"
+        );
+        assert_eq!(strip_cli_error_prefix("Error, bad"), "bad");
+        assert_eq!(strip_cli_error_prefix("ERR: "), "");
+
+        let reading = parse_remote_clock_reading("OK - clock set: 06:40 - 18/4/2025 UTC").unwrap();
+        assert_eq!(reading.formatted_utc, "06:40 - 18/4/2025 UTC");
+        assert_eq!(reading.utc_epoch_seconds, 1_744_958_400);
+        let leap = parse_remote_clock_reading("> 23:59 - 29/2/2024 UTC").unwrap();
+        assert_eq!(leap.formatted_utc, "23:59 - 29/2/2024 UTC");
+        assert_eq!(leap.utc_epoch_seconds, 1_709_251_140);
+        for bad in [
+            "24:00 - 18/4/2025 UTC",
+            "12:60 - 18/4/2025 UTC",
+            "12:00 - 29/2/2025 UTC",
+            "12:00 - 31/4/2025 UTC",
+            "12:00 - 0/4/2025 UTC",
+            "12:00 - 18/13/2025 UTC",
+            "12:00 - 18/4/25 UTC",
+            "12:5 - 18/4/2025 UTC",
+            "123:45 - 18/4/2025 UTC",
+            "no clock here",
+        ] {
+            assert_eq!(parse_remote_clock_reading(bad), None, "{bad}");
+        }
+
+        assert_eq!(
+            classify_clock_sync_response("OK - clock set: 06:40 - 18/4/2025 UTC"),
+            ClockSyncOutcome::Synced {
+                clock: Some(reading),
+            }
+        );
+        assert_eq!(
+            classify_clock_sync_response("OK"),
+            ClockSyncOutcome::Synced { clock: None }
+        );
+        assert_eq!(
+            classify_clock_sync_response("ERR: clock cannot go backwards"),
+            ClockSyncOutcome::ClockAhead
+        );
+        assert_eq!(
+            classify_clock_sync_response("ERR: rtc fault"),
+            ClockSyncOutcome::Failed {
+                message: "rtc fault".into(),
+            }
+        );
+        assert_eq!(
+            classify_clock_sync_response("unexpected"),
+            ClockSyncOutcome::Unexpected {
+                response: "unexpected".into(),
+            }
+        );
+
+        assert_eq!(
+            classify_remote_advert_response("OK"),
+            RemoteAdvertOutcome::Sent
+        );
+        assert_eq!(
+            classify_remote_advert_response("ERR: rate limited"),
+            RemoteAdvertOutcome::Failed {
+                message: "rate limited".into(),
+            }
+        );
+        assert_eq!(
+            classify_remote_advert_response("Unknown command"),
+            RemoteAdvertOutcome::Failed {
+                message: "Unknown command".into(),
+            }
+        );
+
+        assert_eq!(
+            parse_room_guest_password_reply("> guest123").as_str(),
+            "guest123"
+        );
+        assert_eq!(parse_room_guest_password_reply("> OK").as_str(), "OK");
+        assert_eq!(parse_room_guest_password_reply("> ").as_str(), "");
+        assert_eq!(parse_room_guest_password_reply("OK").as_str(), "");
+        assert_eq!(
+            parse_room_guest_password_reply("ERR: unsupported").as_str(),
+            ""
+        );
+
+        assert_eq!(parse_room_allow_read_only_reply("> on"), Ok(true));
+        assert_eq!(parse_room_allow_read_only_reply("> OFF"), Ok(false));
+        assert_eq!(
+            parse_room_allow_read_only_reply("maybe"),
+            Err(OpError::InvalidResponse)
+        );
+
+        assert_eq!(parse_sensor_get_value("> 1"), Ok(Some("1".into())));
+        assert_eq!(parse_sensor_get_value("null"), Ok(None));
+        assert_eq!(parse_sensor_get_value("1"), Err(OpError::InvalidResponse));
+
+        assert_eq!(
+            validate_sensor_setting_reply("ERR: bad value"),
+            Err(OpError::SensorSettingRejected)
+        );
+        assert_eq!(
+            validate_sensor_setting_reply("Err - out of range"),
+            Err(OpError::SensorSettingRejected)
+        );
+        assert_eq!(
+            format_sensor_set_command("gps", "1"),
+            Ok("sensor set gps 1".into())
+        );
+        assert_eq!(
+            format_sensor_set_command("bad key", "1"),
+            Err(OpError::InvalidSensorSetting)
+        );
+        assert_eq!(
+            format_sensor_set_command("gps", &"x".repeat(SENSOR_MAX_COMMAND_BYTES)),
+            Err(OpError::InvalidSensorSetting)
+        );
+
+        assert_eq!(
+            display_owner_info("Alice|Bob\r\nCarol"),
+            "Alice\nBob\nCarol"
+        );
+        assert_eq!(wire_owner_info("Alice\r\nBob\nCarol"), "Alice|Bob|Carol");
+
+        let mut params = OtherParamsConfig {
+            manual_add_contacts: false,
+            telemetry_mode_base: TELEMETRY_AUDIENCE_CONTACTS,
+            telemetry_mode_location: TELEMETRY_AUDIENCE_CONTACTS,
+            telemetry_mode_environment: 0,
+            advertisement_location_policy: 0,
+            multi_acks: 0,
+        };
+        assert!(contact_needs_telemetry_base_grant(
+            ContactFlags::TELEMETRY_LOCATION.0,
+            &params
+        ));
+        assert!(!contact_needs_telemetry_base_grant(
+            ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0,
+            &params
+        ));
+        assert!(!contact_needs_telemetry_base_grant(
+            ContactFlags::TELEMETRY_ENVIRONMENT.0,
+            &params
+        ));
+        params.telemetry_mode_base = 1;
+        assert!(!contact_needs_telemetry_base_grant(
+            ContactFlags::TELEMETRY_LOCATION.0,
+            &params
+        ));
     }
 }

@@ -6,19 +6,22 @@ use crate::common::raw::{
 };
 use mc1_app::MeshRequestPriority;
 use mc1_app::{
-    AppEngine, ConnectionPhase, ContactLocalFieldsUpdate, ContactMutationAction, ContactOcvConfig,
-    EngineClock, EngineEffect, EngineInput, FieldPatch, LoginPasswordPersistence,
-    LoginPasswordSource, OpCompletion, OpError, PairingOutcome, PrivateKeyBytes, PushEvent,
-    RemoteOpId, SecretScope, SecretString, validate_remote_password_length,
+    AppEngine, ClockSyncOutcome, ConnectionPhase, ContactLocalFieldsUpdate, ContactMutationAction,
+    ContactOcvConfig, EngineClock, EngineEffect, EngineInput, FieldPatch, LoginPasswordPersistence,
+    LoginPasswordSource, MAX_SENSOR_SETTINGS_PAGES, OpCompletion, OpError, PairingOutcome,
+    ParsedDefaultScope, PrivateKeyBytes, PushEvent, RegionMutationOutcome, RegionRemoveOutcome,
+    RemoteAdvertOutcome, RemoteCliOperation, RemoteCliOutput, RemoteOpId, RepeaterRegionEntry,
+    SENSOR_TRUNCATED_BODY_PREFIX_BYTES, SecretScope, SecretString, SensorSetting,
+    validate_remote_password_length,
 };
 use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::{BluetoothAddress, RadioEndpoint};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::db::SqliteStore;
 use mc1_store::store::rooms::{
-    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, ROOM_PERMISSION_ADMIN,
-    ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE, RemoteAdminTargetPresentation,
-    RoomMembershipPresentation,
+    REMOTE_NODE_ROLE_REPEATER, REMOTE_NODE_ROLE_ROOM_SERVER, REMOTE_NODE_ROLE_SENSOR,
+    ROOM_PERMISSION_ADMIN, ROOM_PERMISSION_GUEST, ROOM_PERMISSION_READ_WRITE,
+    RemoteAdminTargetPresentation, RoomMembershipPresentation,
 };
 use meshcore::{CommandCode, ContactType, FLOOD_PATH_LEN_SENTINEL, ResponseCode};
 
@@ -188,7 +191,7 @@ fn remote_login_permissions_and_cross_radio_secret_lifecycle() {
             .as_deref(),
         Some("adminpass")
     );
-    assert!(e.is_remote_admin_target_connected(rep_sid));
+    assert!(e.is_remote_admin_target_connected(radio_a, rep_sid));
 
     let (rep2_pk, rep2_sid, op2) = (seed_pubkey(0x45), seed_uuid(13), RemoteOpId(21));
     let rep2_cid = seed_c(
@@ -299,7 +302,7 @@ fn remote_cli_serial_queue_password_invalidation_and_unsolicited_passthrough() {
     let rep_p6: [u8; 6] = rep_pk[..6].try_into().unwrap();
     seed_c(&store, rid, rep_pk, "CLI-Rep", 1, vec![0xAB]);
     seed_s(&store, rep_sid, rid, rep_pk, "CLI-Rep", true);
-    e.mark_remote_admin_target_connected(rep_sid);
+    e.mark_remote_admin_target_connected(rid, rep_sid);
 
     let (op1, op2) = (RemoteOpId(40), RemoteOpId(41));
     let e1 = send_cli(&mut e, op1, rep_sid, "get name", false, 2_000, 20);
@@ -1181,7 +1184,8 @@ fn logout_remote_node_disconnects_room_membership_without_deleting_row_or_secret
         20,
     );
     let room_mid = join_out.id;
-    assert!(e.is_room_membership_connected(room_mid));
+    let rid = e.session().unwrap().radio_id();
+    assert!(e.is_room_membership_connected(rid, room_mid));
     assert_eq!(
         secrets
             .get(SecretScope::RoomMember, &PublicKey(room_pk))
@@ -1212,7 +1216,7 @@ fn logout_remote_node_disconnects_room_membership_without_deleting_row_or_secret
             permission_level: ROOM_PERMISSION_ADMIN,
         }) if *room_membership_id == room_mid
     )));
-    assert!(!e.is_room_membership_connected(room_mid));
+    assert!(!e.is_room_membership_connected(rid, room_mid));
     assert!(
         store
             .fetch_room_membership_by_id(room_mid)
@@ -1443,4 +1447,756 @@ fn room_membership_admin_cli_and_flood_recovery_respect_secret_scope() {
             .as_deref(),
         Some("room-admin-pw")
     );
+}
+
+fn extract_writes(fx: &[EngineEffect]) -> Vec<(LinkGeneration, mc1_app::WriteId, Vec<u8>)> {
+    fx.iter()
+        .filter_map(|x| match x {
+            EngineEffect::Transport(mc1_app::TransportDirective::SendFrame {
+                generation,
+                write_id,
+                bytes,
+            }) => Some((*generation, *write_id, bytes.to_vec())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn typed_cli_step_reply(
+    e: &mut AppEngine,
+    g: LinkGeneration,
+    prefix6: [u8; 6],
+    writes: &[(LinkGeneration, mc1_app::WriteId, Vec<u8>)],
+    reply: &str,
+    t_ms: u64,
+    u_off: u32,
+) -> (String, Vec<EngineEffect>) {
+    let send_frame = writes
+        .iter()
+        .find(|(_, _, b)| b.first() == Some(&CommandCode::SendMessage.as_byte()))
+        .expect("expected SendMessage frame");
+    let text = std::str::from_utf8(&send_frame.2[13..])
+        .expect("utf8 cli payload")
+        .to_owned();
+    let echoed = if text.len() >= 3 && text.as_bytes()[2] == b'|' {
+        format!("{}{reply}", &text[..3])
+    } else {
+        reply.to_owned()
+    };
+    let _ = rx(
+        e,
+        g,
+        message_sent_frame(0, [1, 2, 3, 4], 500),
+        clock(t_ms + 10, u_off),
+    );
+    let fx = rx(
+        e,
+        g,
+        contact_message_frame(prefix6, 0, 0x01, FIXED_EPOCH + u_off, None, &echoed),
+        clock(t_ms + 20, u_off),
+    );
+    let _ = ack_writes(e, &fx, clock(t_ms + 25, u_off));
+    (text, fx)
+}
+
+#[test]
+fn typed_sensor_pagination_143b_truncation_cycle_guard_and_validated_writes() {
+    let (_d, store, secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(110), "Me", clock(1_000, 1));
+    let sensor_pk = seed_pubkey(111);
+    let sensor_p6: [u8; 6] = sensor_pk[..6].try_into().unwrap();
+    let target = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid.0,
+            public_key: sensor_pk.to_vec(),
+            name: "EnvSensor".into(),
+            role: REMOTE_NODE_ROLE_SENSOR,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .unwrap();
+
+    let fx_disconnected = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(900),
+                target_id: target.id,
+                operation: RemoteCliOperation::FetchSensorSettings,
+            },
+            clock(2_000, 2),
+        )
+        .unwrap();
+    assert!(fx_disconnected.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(900),
+            result: Err(OpError::NotConnected),
+            ..
+        })
+    )));
+
+    e.mark_remote_admin_target_connected(rid, target.id);
+    let fx0 = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(901),
+                target_id: target.id,
+                operation: RemoteCliOperation::FetchSensorSettings,
+            },
+            clock(3_000, 3),
+        )
+        .unwrap();
+    let w0 = ack_writes(&mut e, &fx0, clock(3_005, 3));
+    let header = "3 vars";
+    let key_len = SENSOR_TRUNCATED_BODY_PREFIX_BYTES - (header.len() + 1);
+    let oversized_key = "k".repeat(key_len);
+    let page0 = format!("{header}\n{oversized_key}... next:1");
+    let (cmd0, fx1) = typed_cli_step_reply(&mut e, g, sensor_p6, &w0, &page0, 3_010, 3);
+    assert!(cmd0.ends_with("sensor list"));
+    let w1 = extract_writes(&fx1);
+    let (cmd1, fx2) = typed_cli_step_reply(
+        &mut e,
+        g,
+        sensor_p6,
+        &w1,
+        "3 vars\ngps=1\n... next:2",
+        3_100,
+        4,
+    );
+    assert!(cmd1.ends_with("sensor list 1"));
+    let w2 = extract_writes(&fx2);
+    let (cmd2, fx_done) =
+        typed_cli_step_reply(&mut e, g, sensor_p6, &w2, "3 vars\ninterval=60", 3_200, 5);
+    assert!(cmd2.ends_with("sensor list 2"));
+    assert!(fx_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(901),
+            result: Ok(RemoteCliOutput::SensorSettings(items)),
+            ..
+        }) if items == &[
+            SensorSetting { key: oversized_key.clone(), value: String::new() },
+            SensorSetting { key: "gps".into(), value: "1".into() },
+            SensorSetting { key: "interval".into(), value: "60".into() },
+        ]
+    )));
+
+    let total_excess = MAX_SENSOR_SETTINGS_PAGES + 2;
+    let fx_cap = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(902),
+                target_id: target.id,
+                operation: RemoteCliOperation::FetchSensorSettings,
+            },
+            clock(4_000, 6),
+        )
+        .unwrap();
+    let mut cur_writes = ack_writes(&mut e, &fx_cap, clock(4_005, 6));
+    let mut cap_failed = false;
+    for page_idx in 0..=MAX_SENSOR_SETTINGS_PAGES {
+        let reply = format!(
+            "{total_excess} vars\nv{page_idx}=1\n... next:{}",
+            page_idx + 1
+        );
+        let (_, fx_next) = typed_cli_step_reply(
+            &mut e,
+            g,
+            sensor_p6,
+            &cur_writes,
+            &reply,
+            4_020 + u64::from(page_idx) * 30,
+            6 + page_idx,
+        );
+        if fx_next.iter().any(|x| {
+            matches!(
+                x,
+                EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+                    op_id: RemoteOpId(902),
+                    result: Err(OpError::InvalidResponse),
+                    ..
+                })
+            )
+        }) {
+            cap_failed = true;
+            assert_eq!(page_idx + 1, MAX_SENSOR_SETTINGS_PAGES);
+            break;
+        }
+        cur_writes = extract_writes(&fx_next);
+    }
+    assert!(cap_failed, "max-page guard must terminate pagination");
+
+    let fx_set_err = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(903),
+                target_id: target.id,
+                operation: RemoteCliOperation::SetSensorSetting {
+                    key: "gps".into(),
+                    value: "9".into(),
+                    verify_readback: true,
+                },
+            },
+            clock(10_000, 80),
+        )
+        .unwrap();
+    let w_err = ack_writes(&mut e, &fx_set_err, clock(10_005, 80));
+    let (_, fx_err_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        sensor_p6,
+        &w_err,
+        "ERR: invalid value",
+        10_010,
+        80,
+    );
+    assert!(fx_err_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(903),
+            result: Err(OpError::SensorSettingRejected),
+            ..
+        })
+    )));
+
+    let fx_set_ok = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(904),
+                target_id: target.id,
+                operation: RemoteCliOperation::SetSensorSetting {
+                    key: "gps".into(),
+                    value: "1".into(),
+                    verify_readback: true,
+                },
+            },
+            clock(11_000, 81),
+        )
+        .unwrap();
+    let w_set = ack_writes(&mut e, &fx_set_ok, clock(11_005, 81));
+    let (set_cmd, fx_get) = typed_cli_step_reply(&mut e, g, sensor_p6, &w_set, "ok", 11_010, 81);
+    assert!(set_cmd.ends_with("sensor set gps 1"));
+    let w_get = extract_writes(&fx_get);
+    let (get_cmd, fx_verified) =
+        typed_cli_step_reply(&mut e, g, sensor_p6, &w_get, "> 1", 11_100, 82);
+    assert!(get_cmd.ends_with("sensor get gps"));
+    assert!(fx_verified.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(904),
+            result: Ok(RemoteCliOutput::SensorSetting(s)),
+            ..
+        }) if s == &SensorSetting { key: "gps".into(), value: "1".into() }
+    )));
+    let _ = secrets;
+}
+
+#[test]
+fn typed_region_tree_default_scope_flash_save_and_clock_advert_cli_ops() {
+    let (_d, store, _secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(112), "Me", clock(1_000, 1));
+    let rep_pk = seed_pubkey(113);
+    let rep_p6: [u8; 6] = rep_pk[..6].try_into().unwrap();
+    let target = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid.0,
+            public_key: rep_pk.to_vec(),
+            name: "RegionRep".into(),
+            role: REMOTE_NODE_ROLE_REPEATER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .unwrap();
+
+    let fx_tree = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(910),
+                target_id: target.id,
+                operation: RemoteCliOperation::FetchRegions,
+            },
+            clock(2_000, 2),
+        )
+        .unwrap();
+    let w_tree = ack_writes(&mut e, &fx_tree, clock(2_005, 2));
+    let (_, fx_tree_done) =
+        typed_cli_step_reply(&mut e, g, rep_p6, &w_tree, "* F\n on^ F\n  gta\n", 2_010, 2);
+    assert!(fx_tree_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(910),
+            result: Ok(RemoteCliOutput::Regions(entries)),
+            ..
+        }) if entries == &[
+            RepeaterRegionEntry { name: "*".into(), parent_name: None, depth: 0, flood_allowed: true, is_home: false },
+            RepeaterRegionEntry { name: "on".into(), parent_name: Some("*".into()), depth: 1, flood_allowed: true, is_home: true },
+            RepeaterRegionEntry { name: "gta".into(), parent_name: Some("on".into()), depth: 2, flood_allowed: false, is_home: false },
+        ]
+    )));
+
+    let fx_put = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(911),
+                target_id: target.id,
+                operation: RemoteCliOperation::PutRegion {
+                    name: "ottawa".into(),
+                    parent_name: Some("on".into()),
+                    save_to_flash: true,
+                },
+            },
+            clock(3_000, 3),
+        )
+        .unwrap();
+    let w_put = ack_writes(&mut e, &fx_put, clock(3_005, 3));
+    let (put_cmd, fx_save) =
+        typed_cli_step_reply(&mut e, g, rep_p6, &w_put, "OK - (flood allowed)", 3_010, 3);
+    assert!(put_cmd.ends_with("region put ottawa on"));
+    let w_save = extract_writes(&fx_save);
+    let (save_cmd, fx_put_done) = typed_cli_step_reply(&mut e, g, rep_p6, &w_save, "OK", 3_100, 4);
+    assert!(save_cmd.ends_with("region save"));
+    assert!(fx_put_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(911),
+            result: Ok(RemoteCliOutput::RegionMutated(RegionMutationOutcome {
+                saved_to_flash: true,
+            })),
+            ..
+        })
+    )));
+
+    let fx_def = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(912),
+                target_id: target.id,
+                operation: RemoteCliOperation::SetRegionDefaultScope {
+                    name: Some("on".into()),
+                },
+            },
+            clock(4_000, 5),
+        )
+        .unwrap();
+    let w_def = ack_writes(&mut e, &fx_def, clock(4_005, 5));
+    let (def_cmd, fx_def_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        rep_p6,
+        &w_def,
+        " default scope is now on",
+        4_010,
+        5,
+    );
+    assert!(def_cmd.ends_with("region default on"));
+    assert!(fx_def_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(912),
+            result: Ok(RemoteCliOutput::DefaultScope(ParsedDefaultScope::Named { name })),
+            ..
+        }) if name == "on"
+    )));
+
+    let fx_rm = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(913),
+                target_id: target.id,
+                operation: RemoteCliOperation::RemoveRegion {
+                    name: "on".into(),
+                    clear_default_scope: true,
+                    save_to_flash: false,
+                },
+            },
+            clock(5_000, 6),
+        )
+        .unwrap();
+    let w_rm = ack_writes(&mut e, &fx_rm, clock(5_005, 6));
+    let (_, fx_clr) = typed_cli_step_reply(&mut e, g, rep_p6, &w_rm, "OK", 5_010, 6);
+    let w_clr = extract_writes(&fx_clr);
+    let (clr_cmd, fx_rm_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        rep_p6,
+        &w_clr,
+        " default scope is now <null>",
+        5_100,
+        7,
+    );
+    assert!(clr_cmd.ends_with("region default <null>"));
+    assert!(fx_rm_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(913),
+            result: Ok(RemoteCliOutput::RegionRemoved(
+                RegionRemoveOutcome::Removed {
+                    saved_to_flash: true
+                }
+            )),
+            ..
+        })
+    )));
+
+    let fx_sync = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(914),
+                target_id: target.id,
+                operation: RemoteCliOperation::SyncRemoteClock,
+            },
+            clock(6_000, 8),
+        )
+        .unwrap();
+    let w_sync = ack_writes(&mut e, &fx_sync, clock(6_005, 8));
+    let (sync_cmd, fx_sync_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        rep_p6,
+        &w_sync,
+        "OK - clock set: 06:40 - 18/4/2025 UTC",
+        6_010,
+        8,
+    );
+    assert!(sync_cmd.contains("time "));
+    assert!(fx_sync_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(914),
+            result: Ok(RemoteCliOutput::ClockSync(ClockSyncOutcome::Synced {
+                clock: Some(reading),
+            })),
+            ..
+        }) if reading.utc_epoch_seconds == 1_744_958_400
+    )));
+
+    let fx_adv = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(915),
+                target_id: target.id,
+                operation: RemoteCliOperation::ForceRemoteAdvert,
+            },
+            clock(7_000, 9),
+        )
+        .unwrap();
+    let w_adv = ack_writes(&mut e, &fx_adv, clock(7_005, 9));
+    let (_, fx_adv_done) = typed_cli_step_reply(&mut e, g, rep_p6, &w_adv, "OK", 7_010, 9);
+    assert!(fx_adv_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(915),
+            result: Ok(RemoteCliOutput::Advert(RemoteAdvertOutcome::Sent)),
+            ..
+        })
+    )));
+}
+
+#[test]
+fn typed_secret_cli_ops_abort_on_lock_zeroize_guest_password_and_rotate_admin_secret() {
+    let (_d, store, secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(114), "Me", clock(1_000, 1));
+    let room_pk = seed_pubkey(115);
+    let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+    let membership = store
+        .reuse_or_create_room_membership(&RoomMembershipPresentation {
+            radio_id: rid.0,
+            public_key: room_pk.to_vec(),
+            name: "SecretRoom".into(),
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_room_membership_login(membership.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .unwrap();
+    e.mark_room_membership_connected(rid, membership.id);
+    secrets.insert(SecretScope::RemoteAdmin, PublicKey(room_pk), "old-admin");
+    secrets.insert(
+        SecretScope::RoomMember,
+        PublicKey(room_pk),
+        "room-member-pw",
+    );
+
+    let fx_get = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(920),
+                target_id: membership.id,
+                operation: RemoteCliOperation::GetRoomGuestPassword,
+            },
+            clock(2_000, 2),
+        )
+        .unwrap();
+    let w_get = ack_writes(&mut e, &fx_get, clock(2_005, 2));
+    let (_, fx_get_done) =
+        typed_cli_step_reply(&mut e, g, room_p6, &w_get, "> secret-guest", 2_010, 2);
+    let mut guest_out = fx_get_done
+        .into_iter()
+        .find_map(|x| match x {
+            EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+                op_id: RemoteOpId(920),
+                result: Ok(out),
+                ..
+            }) => Some(out),
+            _ => None,
+        })
+        .expect("guest password output");
+    assert!(
+        matches!(&guest_out, RemoteCliOutput::GuestPassword(s) if s.as_str() == "secret-guest")
+    );
+    guest_out.zeroize_secrets();
+    assert!(matches!(&guest_out, RemoteCliOutput::GuestPassword(s) if s.is_empty()));
+
+    let fx_active = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(921),
+                target_id: membership.id,
+                operation: RemoteCliOperation::GetRoomGuestPassword,
+            },
+            clock(3_000, 3),
+        )
+        .unwrap();
+    let _ = ack_writes(&mut e, &fx_active, clock(3_005, 3));
+    let _ = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(922),
+                target_id: membership.id,
+                operation: RemoteCliOperation::SetRoomGuestPassword {
+                    password: SecretString::new("queued-guest"),
+                },
+            },
+            clock(3_010, 3),
+        )
+        .unwrap();
+    let _ = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(923),
+                target_id: membership.id,
+                operation: RemoteCliOperation::ChangeAdminPassword {
+                    new_password: SecretString::new("queued-admin"),
+                },
+            },
+            clock(3_015, 3),
+        )
+        .unwrap();
+    let fx_lock = e
+        .step(
+            EngineInput::ProtectedDataWillBecomeUnavailable,
+            clock(3_020, 3),
+        )
+        .unwrap();
+    for expected_id in [RemoteOpId(921), RemoteOpId(922), RemoteOpId(923)] {
+        assert!(
+            fx_lock.iter().any(|x| matches!(
+                x,
+                EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+                    op_id,
+                    result: Err(OpError::DeviceLocked),
+                    ..
+                }) if *op_id == expected_id
+            )),
+            "expected DeviceLocked abort for {expected_id:?}"
+        );
+    }
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [4, 5, 6, 7], 500),
+        clock(3_030, 3),
+    );
+
+    let _ = secrets.take_deleted();
+    let fx_rot_fail = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(924),
+                target_id: membership.id,
+                operation: RemoteCliOperation::ChangeAdminPassword {
+                    new_password: SecretString::new("guest-dup"),
+                },
+            },
+            clock(4_000, 4),
+        )
+        .unwrap();
+    let w_rot_fail = ack_writes(&mut e, &fx_rot_fail, clock(4_005, 4));
+    let (_, fx_rot_fail_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        room_p6,
+        &w_rot_fail,
+        "Error, must differ from guest and ro passwords",
+        4_010,
+        4,
+    );
+    assert!(fx_rot_fail_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(924),
+            result: Err(OpError::RadioCliRejected(_)),
+            ..
+        })
+    )));
+    assert!(
+        secrets.take_deleted().is_empty(),
+        "rejected admin password rotation must not delete stored secret"
+    );
+
+    let fx_rot_ok = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(925),
+                target_id: membership.id,
+                operation: RemoteCliOperation::ChangeAdminPassword {
+                    new_password: SecretString::new("new-admin-pw"),
+                },
+            },
+            clock(5_000, 5),
+        )
+        .unwrap();
+    let w_rot_ok = ack_writes(&mut e, &fx_rot_ok, clock(5_005, 5));
+    let (_, fx_rot_ok_done) = typed_cli_step_reply(
+        &mut e,
+        g,
+        room_p6,
+        &w_rot_ok,
+        "password now: new-admin-pw",
+        5_010,
+        5,
+    );
+    assert!(fx_rot_ok_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(925),
+            result: Ok(RemoteCliOutput::Unit),
+            ..
+        })
+    )));
+    assert_eq!(
+        secrets.take_deleted(),
+        vec![(SecretScope::RemoteAdmin, PublicKey(room_pk))]
+    );
+    assert_eq!(
+        secrets
+            .get(SecretScope::RoomMember, &PublicKey(room_pk))
+            .as_deref(),
+        Some("room-member-pw")
+    );
+}
+
+#[test]
+fn typed_reboot_and_poweroff_complete_without_reply_and_disconnect_target_session() {
+    let (_d, store, _secrets, mut e) = open_engine_with_secrets();
+    let (g, rid) = connect_ready(&mut e, seed_pubkey(116), "Me", clock(1_000, 1));
+    let rep_pk = seed_pubkey(117);
+    let sensor_pk = seed_pubkey(118);
+
+    let rep = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid.0,
+            public_key: rep_pk.to_vec(),
+            name: "RebootRep".into(),
+            role: REMOTE_NODE_ROLE_REPEATER,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(rep.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .unwrap();
+    e.mark_remote_admin_target_connected(rid, rep.id);
+    assert!(e.is_remote_admin_target_connected(rid, rep.id));
+
+    let fx_reb = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(930),
+                target_id: rep.id,
+                operation: RemoteCliOperation::RebootRemoteNode,
+            },
+            clock(2_000, 2),
+        )
+        .unwrap();
+    let _ = ack_writes(&mut e, &fx_reb, clock(2_005, 2));
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [9, 8, 7, 6], 10_000),
+        clock(2_010, 2),
+    );
+    let dl = e.next_deadline().expect("fire-and-forget deadline");
+    assert_eq!(dl.0, 2_010 + mc1_app::FIRE_AND_FORGET_CLI_MS);
+    let fx_done = e.step(EngineInput::Tick, clock(dl.0, 4)).unwrap();
+    assert!(fx_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(930),
+            result: Ok(RemoteCliOutput::Unit),
+            ..
+        })
+    )));
+    assert!(fx_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Push(PushEvent::RemoteAdminTargetUpdated {
+            target_id,
+            is_connected: false,
+            ..
+        }) if *target_id == rep.id
+    )));
+    assert!(!e.is_remote_admin_target_connected(rid, rep.id));
+
+    let sensor = store
+        .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+            radio_id: rid.0,
+            public_key: sensor_pk.to_vec(),
+            name: "PowerSensor".into(),
+            role: REMOTE_NODE_ROLE_SENSOR,
+            latitude: 0.0,
+            longitude: 0.0,
+        })
+        .unwrap();
+    store
+        .update_remote_admin_target_login(sensor.id, ROOM_PERMISSION_ADMIN, Some(1.0))
+        .unwrap();
+    e.mark_remote_admin_target_connected(rid, sensor.id);
+    assert!(e.is_remote_admin_target_connected(rid, sensor.id));
+
+    let fx_off = e
+        .step(
+            EngineInput::ExecuteRemoteCli {
+                op_id: RemoteOpId(931),
+                target_id: sensor.id,
+                operation: RemoteCliOperation::PowerOffRemoteNode,
+            },
+            clock(6_000, 6),
+        )
+        .unwrap();
+    let _ = ack_writes(&mut e, &fx_off, clock(6_005, 6));
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [5, 4, 3, 2], 10_000),
+        clock(6_010, 6),
+    );
+    let dl_off = e.next_deadline().expect("poweroff deadline");
+    assert_eq!(dl_off.0, 6_010 + mc1_app::FIRE_AND_FORGET_CLI_MS);
+    let fx_off_done = e.step(EngineInput::Tick, clock(dl_off.0, 8)).unwrap();
+    assert!(fx_off_done.iter().any(|x| matches!(
+        x,
+        EngineEffect::Op(OpCompletion::TypedRemoteCliCompleted {
+            op_id: RemoteOpId(931),
+            result: Ok(RemoteCliOutput::Unit),
+            ..
+        })
+    )));
+    assert!(!e.is_remote_admin_target_connected(rid, sensor.id));
 }

@@ -2,14 +2,16 @@ use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, parse_key64};
 use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
 use mc1_app::{
-    BinaryQueryRequest as Bq, ConfigImportStep, ConfigSections, ContactMutationAction,
-    DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei, LoginPasswordPersistence,
-    LoginPasswordSource, MeshRequestPriority, NodeConfig, OpCompletion as Ef, OpError,
-    OtherParamsIntent, PairingOutcome, PrivateKeyBytes, RadioCommandOutput as Ro,
-    RadioWiFiCredentials, RadioWiFiStatus, RegionDiscoveryOutcome, RemoteAdminOutput as Ao,
-    RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, SecretString, SettingsCommand as Sc,
-    SettingsOutput as So, SimpleRadioOp as Sr, TraceExecutionMode, TraceExecutionOutput,
-    WatchlistRefreshScope, WriteId, WriteOutcome,
+    BinaryQueryRequest as Bq, ClockSyncOutcome, ConfigImportStep, ConfigSections,
+    ContactMutationAction, DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei,
+    LoginPasswordPersistence, LoginPasswordSource, MeshRequestPriority, NodeConfig,
+    OpCompletion as Ef, OpError, OtherParamsIntent, PairingOutcome, ParsedDefaultScope,
+    PrivateKeyBytes, RadioCommandOutput as Ro, RadioWiFiCredentials, RadioWiFiStatus,
+    RegionDiscoveryOutcome, RegionMutationOutcome, RegionRemoveOutcome, RemoteAdminOutput as Ao,
+    RemoteAdvertOutcome, RemoteCliOperation as Rco, RemoteCliOutput as Rcout, RemoteClockReading,
+    RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, RepeaterRegionEntry, SecretString,
+    SensorSetting, SettingsCommand as Sc, SettingsOutput as So, SimpleRadioOp as Sr,
+    TraceExecutionMode, TraceExecutionOutput, WatchlistRefreshScope, WriteId, WriteOutcome,
 };
 use mc1_codecs::{ChannelId, ChannelSecret16, LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::MessagePayloadKind;
@@ -669,6 +671,29 @@ impl Mc1Runtime {
             _ => Err(bad_resp()),
         })
     }
+
+    fn run_typed_remote_cli<T: Send + 'static>(
+        &self,
+        target_id: UuidBytes,
+        operation: Rco,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+        extract: impl FnOnce(Rcout) -> Result<T, FfiError> + Send + 'static,
+    ) -> OpFuture<T> {
+        self.run_op(
+            clock,
+            cancel,
+            |op_id| Ei::ExecuteRemoteCli {
+                op_id,
+                target_id,
+                operation,
+            },
+            move |e| match e {
+                Ef::TypedRemoteCliCompleted { result, .. } => extract(result?),
+                _ => Err(bad_resp()),
+            },
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -882,6 +907,19 @@ impl Mc1Runtime {
     }
 
     #[uniffi::method(default(cancel = None))]
+    pub async fn get_device_gps_state(
+        &self,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<DeviceGpsState, FfiError> {
+        self.run_settings(clock, cancel, Sc::GetDeviceGpsState, |r| match r {
+            So::DeviceGpsState(s) => Ok(s),
+            _ => Err(bad_resp()),
+        })
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
     pub async fn set_device_gps_enabled(
         &self,
         enabled: bool,
@@ -897,6 +935,19 @@ impl Mc1Runtime {
                 _ => Err(bad_resp()),
             },
         )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn repair_telemetry_base_grants(
+        &self,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<Vec<UuidBytes>, FfiError> {
+        self.run_settings(clock, cancel, Sc::RepairTelemetryBaseGrants, |r| match r {
+            So::TelemetryBaseGrantsRepaired(ids) => Ok(ids),
+            _ => Err(bad_resp()),
+        })
         .await
     }
 
@@ -1494,6 +1545,406 @@ impl Mc1Runtime {
                 action,
             },
             out_unit,
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn fetch_sensor_settings(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<Vec<SensorSetting>, FfiError> {
+        self.run_typed_remote_cli(target_id, Rco::FetchSensorSettings, clock, cancel, |out| {
+            match out {
+                Rcout::SensorSettings(settings) => Ok(settings),
+                _ => Err(bad_resp()),
+            }
+        })
+        .await
+    }
+
+    #[uniffi::method(default(verify_readback = true, cancel = None))]
+    pub async fn set_sensor_setting(
+        &self,
+        target_id: UuidBytes,
+        key: String,
+        value: String,
+        verify_readback: bool,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<SensorSetting, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SetSensorSetting {
+                key,
+                value,
+                verify_readback,
+            },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::SensorSetting(setting) => Ok(setting),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn fetch_remote_regions(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<Vec<RepeaterRegionEntry>, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::FetchRegions,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Regions(regions) => Ok(regions),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn fetch_remote_region_default_scope(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<ParsedDefaultScope, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::FetchRegionDefaultScope,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::DefaultScope(scope) => Ok(scope),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_remote_region_flood(
+        &self,
+        target_id: UuidBytes,
+        name: String,
+        allow_flood: bool,
+        save_to_flash: bool,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RegionMutationOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SetRegionFlood {
+                name,
+                allow_flood,
+                save_to_flash,
+            },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::RegionMutated(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_remote_region_default_scope(
+        &self,
+        target_id: UuidBytes,
+        name: Option<String>,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<ParsedDefaultScope, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SetRegionDefaultScope { name },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::DefaultScope(scope) => Ok(scope),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn put_remote_region(
+        &self,
+        target_id: UuidBytes,
+        name: String,
+        parent_name: Option<String>,
+        save_to_flash: bool,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RegionMutationOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::PutRegion {
+                name,
+                parent_name,
+                save_to_flash,
+            },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::RegionMutated(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn remove_remote_region(
+        &self,
+        target_id: UuidBytes,
+        name: String,
+        clear_default_scope: bool,
+        save_to_flash: bool,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RegionRemoveOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::RemoveRegion {
+                name,
+                clear_default_scope,
+                save_to_flash,
+            },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::RegionRemoved(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn save_remote_regions(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RegionMutationOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SaveRegions,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::RegionMutated(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn get_room_guest_password(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<SecretString, FfiError> {
+        self.run_typed_remote_cli(target_id, Rco::GetRoomGuestPassword, clock, cancel, |out| {
+            match out {
+                Rcout::GuestPassword(password) => Ok(password),
+                _ => Err(bad_resp()),
+            }
+        })
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_room_guest_password(
+        &self,
+        target_id: UuidBytes,
+        password: SecretString,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<(), FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SetRoomGuestPassword { password },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Unit => Ok(()),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn get_room_allow_read_only(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<bool, FfiError> {
+        self.run_typed_remote_cli(target_id, Rco::GetRoomAllowReadOnly, clock, cancel, |out| {
+            match out {
+                Rcout::AllowReadOnly(allow) => Ok(allow),
+                _ => Err(bad_resp()),
+            }
+        })
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn set_room_allow_read_only(
+        &self,
+        target_id: UuidBytes,
+        allow: bool,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<(), FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SetRoomAllowReadOnly { allow },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Unit => Ok(()),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn change_remote_admin_password(
+        &self,
+        target_id: UuidBytes,
+        new_password: SecretString,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<(), FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::ChangeAdminPassword { new_password },
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Unit => Ok(()),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn fetch_remote_clock(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RemoteClockReading, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::FetchRemoteClock,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Clock(reading) => Ok(reading),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn sync_remote_clock(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<ClockSyncOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::SyncRemoteClock,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::ClockSync(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn force_remote_advert(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<RemoteAdvertOutcome, FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::ForceRemoteAdvert,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Advert(outcome) => Ok(outcome),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn reboot_remote_node(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<(), FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::RebootRemoteNode,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Unit => Ok(()),
+                _ => Err(bad_resp()),
+            },
+        )
+        .await
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn power_off_remote_node(
+        &self,
+        target_id: UuidBytes,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<(), FfiError> {
+        self.run_typed_remote_cli(
+            target_id,
+            Rco::PowerOffRemoteNode,
+            clock,
+            cancel,
+            |out| match out {
+                Rcout::Unit => Ok(()),
+                _ => Err(bad_resp()),
+            },
         )
         .await
     }

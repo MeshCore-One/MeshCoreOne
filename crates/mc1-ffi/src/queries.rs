@@ -668,10 +668,13 @@ impl Mc1Runtime {
                 FfiRoomMembershipQuery::ByRadio {
                     radio_id,
                     connected_only: true,
-                } => s.fetch_room_memberships_by_ids(
-                    radio_id.0,
-                    &conn.iter().copied().collect::<Vec<_>>(),
-                )?,
+                } => {
+                    let ids: Vec<UuidBytes> = conn
+                        .get(&radio_id)
+                        .map(|set| set.iter().copied().collect())
+                        .unwrap_or_default();
+                    s.fetch_room_memberships_by_ids(radio_id.0, &ids)?
+                }
                 FfiRoomMembershipQuery::ByRadio {
                     radio_id,
                     connected_only: false,
@@ -681,7 +684,9 @@ impl Mc1Runtime {
         Ok(rows
             .into_iter()
             .map(|membership| {
-                let is_connected = conn.contains(&membership.id);
+                let is_connected = conn
+                    .get(&RadioId(membership.radio_id))
+                    .is_some_and(|set| set.contains(&membership.id));
                 RoomMembershipView {
                     membership,
                     is_connected,
@@ -717,10 +722,13 @@ impl Mc1Runtime {
                 FfiRemoteAdminTargetQuery::ByRadio {
                     radio_id,
                     connected_only: true,
-                } => s.fetch_remote_admin_targets_by_ids(
-                    radio_id.0,
-                    &conn.iter().copied().collect::<Vec<_>>(),
-                )?,
+                } => {
+                    let ids: Vec<UuidBytes> = conn
+                        .get(&radio_id)
+                        .map(|set| set.iter().copied().collect())
+                        .unwrap_or_default();
+                    s.fetch_remote_admin_targets_by_ids(radio_id.0, &ids)?
+                }
                 FfiRemoteAdminTargetQuery::ByRadio {
                     radio_id,
                     connected_only: false,
@@ -730,7 +738,9 @@ impl Mc1Runtime {
         Ok(rows
             .into_iter()
             .map(|target| {
-                let is_connected = conn.contains(&target.id);
+                let is_connected = conn
+                    .get(&RadioId(target.radio_id))
+                    .is_some_and(|set| set.contains(&target.id));
                 RemoteAdminTargetView {
                     target,
                     is_connected,

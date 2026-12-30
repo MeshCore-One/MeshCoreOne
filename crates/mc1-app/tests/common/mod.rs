@@ -1266,12 +1266,19 @@ pub fn seed_connected_remote_session(
     pk: [u8; 32],
 ) {
     seed_session_dto(store, id, rid, pk, "Room", 3, true, 1, 0, 0);
-    engine.mark_room_membership_connected(id);
+    engine.mark_room_membership_connected(rid, id);
 }
 
 #[allow(dead_code)]
 pub fn is_remote_session_connected(engine: &AppEngine, sid: UuidBytes) -> bool {
-    engine.is_room_membership_connected(sid) || engine.is_remote_admin_target_connected(sid)
+    engine
+        .connected_room_memberships()
+        .values()
+        .any(|set| set.contains(&sid))
+        || engine
+            .connected_remote_admin_targets()
+            .values()
+            .any(|set| set.contains(&sid))
 }
 
 #[allow(dead_code)]
@@ -1343,7 +1350,7 @@ pub fn assert_engine_invariants(
             chk(
                 targets
                     .iter()
-                    .all(|t| !engine.is_remote_admin_target_connected(t.id)),
+                    .all(|t| !engine.is_remote_admin_target_connected(RadioId(d.radio_id), t.id)),
                 "disconnected radio has connected remote admin target",
             );
             for p in store.fetch_pending_sends(d.radio_id).expect("disc pending") {

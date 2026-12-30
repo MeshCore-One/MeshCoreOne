@@ -1,11 +1,12 @@
 use crate::common::raw::{
     ack_writes, clock, complete_handshake, decode_hex, err_frame, fixture_path, hex_lower,
-    mesh_contact_for, message_sent_frame, ok_frame, open_engine, rx, seed_pubkey, tick,
+    mesh_contact_for, message_sent_frame, ok_frame, open_engine, rx, seed_pubkey, seed_uuid, tick,
 };
 use mc1_app::{
-    ConfigSections, EngineEffect, EngineInput, ImportAction, NodeConfig, NodeConfigContact,
-    OpError, REGION_DISCOVERY_LISTEN_MS, RegionDiscoveryOutcome, RemoteOpId, extract_trace_snr,
-    plan_channel_writes, plan_config_import, supports_ad_hoc_repeater_request,
+    ConfigSections, DISCOVER_RATE_LIMIT_MAX, EngineEffect, EngineInput, ImportAction, NodeConfig,
+    NodeConfigContact, OpError, PairingOutcome, REGION_DISCOVERY_LISTEN_MS, RegionDiscoveryOutcome,
+    RemoteOpId, extract_trace_snr, plan_channel_writes, plan_config_import,
+    supports_ad_hoc_repeater_request,
 };
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{
@@ -390,6 +391,168 @@ fn v13_uncached_region_discovery_queries_without_sqlite_rows() {
             },
         }) if new_regions == &vec!["EU".to_owned(), "US".to_owned()]
     )));
+}
+
+#[test]
+fn runtime_caches_partition_by_radio_id_and_invalidate_on_erase_and_backup_import() {
+    let (_d, _store, mut e) = open_engine();
+    let pk_a = seed_pubkey(0xA1);
+    let pk_b = seed_pubkey(0xB2);
+
+    let (ga, _, _) = complete_handshake(&mut e, pk_a, "Radio-A", 13, None, clock(1_000, 10));
+    let rid_a = e.session().unwrap().radio_id();
+
+    let shared_room_id = seed_uuid(0x41);
+    let shared_admin_id = seed_uuid(0x42);
+
+    let (gb, _, _) = complete_handshake(&mut e, pk_b, "Radio-B", 13, None, clock(2_000, 20));
+    let rid_b = e.session().unwrap().radio_id();
+    assert_ne!(rid_a, rid_b);
+
+    assert!(e.mark_room_membership_connected(rid_a, shared_room_id));
+    assert!(e.mark_room_membership_connected(rid_b, shared_room_id));
+    assert!(e.mark_remote_admin_target_connected(rid_a, shared_admin_id));
+    assert!(e.mark_remote_admin_target_connected(rid_b, shared_admin_id));
+
+    assert!(e.mark_room_membership_disconnected(rid_a, shared_room_id));
+    assert!(!e.is_room_membership_connected(rid_a, shared_room_id));
+    assert!(e.is_room_membership_connected(rid_b, shared_room_id));
+    assert!(e.mark_room_membership_connected(rid_a, shared_room_id));
+
+    let exhaust_discover_quota = |engine: &mut mc1_app::AppEngine,
+                                  g: mc1_codecs::LinkGeneration,
+                                  op_base: u64,
+                                  t_base: u64| {
+        for i in 0..u64::from(DISCOVER_RATE_LIMIT_MAX) {
+            let t = t_base + i * 50;
+            let fx = engine
+                .step(
+                    EngineInput::DiscoverRegions {
+                        op_id: RemoteOpId(op_base + i),
+                        known_regions: Vec::new(),
+                        tag: (op_base + i) as u32,
+                    },
+                    clock(t, (t / 1_000) as u32),
+                )
+                .unwrap();
+            let writes = ack_writes(engine, &fx, clock(t + 10, (t / 1_000) as u32));
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].2[0], CommandCode::SendControlData.as_byte());
+            let _ = rx(
+                engine,
+                g,
+                err_frame(ErrorCode::NotFound.as_byte()),
+                clock(t + 20, (t / 1_000) as u32),
+            );
+        }
+        let fx_limited = engine
+            .step(
+                EngineInput::DiscoverRegions {
+                    op_id: RemoteOpId(op_base + 99),
+                    known_regions: Vec::new(),
+                    tag: (op_base + 99) as u32,
+                },
+                clock(t_base + 500, ((t_base + 500) / 1_000) as u32),
+            )
+            .unwrap();
+        assert!(fx_limited.iter().any(|ev| matches!(
+            ev,
+            EngineEffect::Op(mc1_app::OpCompletion::RegionDiscoveryCompleted {
+                op_id,
+                outcome: RegionDiscoveryOutcome::RateLimited,
+            }) if *op_id == RemoteOpId(op_base + 99)
+        )));
+    };
+
+    let (ga2, _, _) = complete_handshake(&mut e, pk_a, "Radio-A", 13, None, clock(3_000, 30));
+    assert_eq!(e.session().unwrap().radio_id(), rid_a);
+    let _ = (ga, gb);
+    assert!(e.is_remote_admin_target_connected(rid_a, shared_admin_id));
+    assert!(!e.is_remote_admin_target_connected(rid_b, shared_admin_id));
+    assert!(e.mark_remote_admin_target_connected(rid_b, shared_admin_id));
+    exhaust_discover_quota(&mut e, ga2, 1_000, 4_000);
+
+    let (gb2, _, _) = complete_handshake(&mut e, pk_b, "Radio-B", 13, None, clock(5_000, 50));
+    assert_eq!(e.session().unwrap().radio_id(), rid_b);
+    assert!(e.is_room_membership_connected(rid_a, shared_room_id));
+    assert!(e.is_room_membership_connected(rid_b, shared_room_id));
+    assert!(!e.is_remote_admin_target_connected(rid_a, shared_admin_id));
+    assert!(e.is_remote_admin_target_connected(rid_b, shared_admin_id));
+    assert!(e.mark_remote_admin_target_connected(rid_a, shared_admin_id));
+
+    exhaust_discover_quota(&mut e, gb2, 2_000, 6_000);
+
+    let _ = e
+        .step(
+            EngineInput::BeginRadioErase {
+                radio_id: rid_a,
+                is_factory_reset: false,
+            },
+            clock(7_000, 70),
+        )
+        .unwrap();
+    let _ = e
+        .step(
+            EngineInput::PairingRemoved {
+                radio_id: rid_a,
+                outcome: PairingOutcome::Removed,
+            },
+            clock(7_050, 70),
+        )
+        .unwrap();
+    assert!(!e.is_room_membership_connected(rid_a, shared_room_id));
+    assert!(!e.is_remote_admin_target_connected(rid_a, shared_admin_id));
+    assert!(e.is_room_membership_connected(rid_b, shared_room_id));
+    assert!(e.is_remote_admin_target_connected(rid_b, shared_admin_id));
+
+    let fx_b_still_limited = e
+        .step(
+            EngineInput::DiscoverRegions {
+                op_id: RemoteOpId(2_200),
+                known_regions: Vec::new(),
+                tag: 2_200,
+            },
+            clock(7_100, 71),
+        )
+        .unwrap();
+    assert!(fx_b_still_limited.iter().any(|ev| matches!(
+        ev,
+        EngineEffect::Op(mc1_app::OpCompletion::RegionDiscoveryCompleted {
+            op_id: RemoteOpId(2_200),
+            outcome: RegionDiscoveryOutcome::RateLimited,
+        })
+    )));
+
+    let _ = e
+        .step(
+            EngineInput::DisconnectRequested {
+                fail_pending_acks: false,
+            },
+            clock(7_200, 72),
+        )
+        .unwrap();
+    let _ = e
+        .step(EngineInput::BackupImportCommitted, clock(7_250, 72))
+        .unwrap();
+    assert!(e.connected_room_memberships().is_empty());
+    assert!(e.connected_remote_admin_targets().is_empty());
+
+    let (gb3, _, _) = complete_handshake(&mut e, pk_b, "Radio-B", 13, None, clock(8_000, 80));
+    assert_eq!(e.session().unwrap().radio_id(), rid_b);
+    let fx_after_backup = e
+        .step(
+            EngineInput::DiscoverRegions {
+                op_id: RemoteOpId(3_000),
+                known_regions: Vec::new(),
+                tag: 3_000,
+            },
+            clock(8_500, 85),
+        )
+        .unwrap();
+    let writes = ack_writes(&mut e, &fx_after_backup, clock(8_510, 85));
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].2[0], CommandCode::SendControlData.as_byte());
+    let _ = rx(&mut e, gb3, ok_frame(), clock(8_520, 85));
 }
 
 #[test]

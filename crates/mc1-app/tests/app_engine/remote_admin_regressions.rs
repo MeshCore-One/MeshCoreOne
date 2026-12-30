@@ -121,6 +121,17 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         WriteOutcome::LinkRejectedBeforeSubmit,
         clk(2_005, 10),
     );
+    let persisted_post_a_before = store.fetch_room_message(post_a).unwrap().unwrap();
+    assert_eq!(persisted_post_a_before.timestamp, BASE_UNIX + 10);
+    let assert_post_a_persisted_unchanged = || {
+        let row = store.fetch_room_message(post_a).unwrap().unwrap();
+        assert_eq!(row.timestamp, persisted_post_a_before.timestamp);
+        assert_eq!(row.created_at, persisted_post_a_before.created_at);
+        assert_eq!(
+            row.deduplication_key,
+            persisted_post_a_before.deduplication_key
+        );
+    };
 
     let fx_b = engine
         .step(
@@ -157,7 +168,7 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
     let mut engine = AppEngine::new(Arc::clone(&store));
     let g2 = ready(&mut engine, 4_000, 25);
 
-    let retry_ts = |e: &mut AppEngine, op_id: u64, t: u64, u: u32, fail: bool| -> u32 {
+    let retry_frame = |e: &mut AppEngine, op_id: u64, t: u64, u: u32, fail: bool| -> (u32, u8) {
         let mut fx = e
             .step(
                 EngineInput::RetryRoomMessage {
@@ -191,11 +202,20 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
                 WriteOutcome::LinkRejectedBeforeSubmit,
                 clk(t + 5, u),
             );
+        } else {
+            let _ = write_completed(e, g2, wid, WriteOutcome::Acked, clk(t + 5, u));
         }
-        u32::from_le_bytes(frame[3..7].try_into().unwrap())
+        (
+            u32::from_le_bytes(frame[3..7].try_into().unwrap()),
+            frame[2],
+        )
     };
 
-    assert!(retry_ts(&mut engine, 4, 5_000, 25, true) > BASE_UNIX + 20);
+    let (ts_after_reconnect, attempt_after_reconnect) =
+        retry_frame(&mut engine, 4, 5_000, 25, true);
+    assert!(ts_after_reconnect > BASE_UNIX + 20);
+    assert_eq!(attempt_after_reconnect, 0);
+    assert_post_a_persisted_unchanged();
 
     let fx_relogin = engine
         .step(
@@ -210,7 +230,10 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
     let _ = ack_all_writes(&mut engine, &fx_relogin, clk(6_005, 60));
     let _ = rx(&mut engine, g2, sent_frame(0, [3; 4], 500), clk(6_010, 60));
     let _ = rx(&mut engine, g2, login_ok_frame(room_p6), clk(6_020, 60));
-    assert!(retry_ts(&mut engine, 6, 6_100, 60, true) > BASE_UNIX + 60);
+    let (ts_after_relogin, attempt_after_relogin) = retry_frame(&mut engine, 6, 6_100, 60, true);
+    assert!(ts_after_relogin > BASE_UNIX + 60);
+    assert_eq!(attempt_after_relogin, 0);
+    assert_post_a_persisted_unchanged();
 
     let room_admin_target = store
         .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
@@ -257,7 +280,23 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
         ),
         clk(7_020, 90),
     );
-    assert!(retry_ts(&mut engine, 8, 7_100, 90, false) > BASE_UNIX + 90);
+    let (ts_after_cli, attempt_after_cli) = retry_frame(&mut engine, 8, 7_100, 90, false);
+    assert!(ts_after_cli > BASE_UNIX + 90);
+    assert_eq!(attempt_after_cli, 0);
+    let _ = rx(&mut engine, g2, sent_frame(0, [5; 4], 500), clk(7_110, 90));
+    let _ = rx(
+        &mut engine,
+        g2,
+        send_confirmed_frame([5; 4], 60),
+        clk(7_120, 90),
+    );
+    let delivered_post_a = store.fetch_room_message(post_a).unwrap().unwrap();
+    assert_eq!(
+        delivered_post_a.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+    );
+    assert_eq!(delivered_post_a.ack_code, Some(u32::from_le_bytes([5; 4])));
+    assert_post_a_persisted_unchanged();
 }
 
 #[test]
@@ -914,7 +953,7 @@ fn room_post_wire_timestamp_exceeds_companion_rtc_same_second_login_cli_and_posi
             RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
         );
         assert_eq!(persisted.ack_code, Some(u32::from_le_bytes([0xD1; 4])));
-        assert_eq!(persisted.timestamp, wire_ts);
+        assert_eq!(persisted.timestamp, BASE_UNIX + op_unix);
     }
 }
 
@@ -1344,7 +1383,7 @@ fn same_second_status_request_advances_room_login_and_post_wire_timestamp() {
         RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
     );
     assert_eq!(persisted.ack_code, Some(u32::from_le_bytes([0xC4; 4])));
-    assert_eq!(persisted.timestamp, wire_ts);
+    assert_eq!(persisted.timestamp, t_now);
 }
 
 #[test]
@@ -1506,4 +1545,223 @@ fn watchlist_contact_telemetry_uses_flood_fallback_on_direct_timeout() {
         send_frames(&fx_fl)[0].2[0],
         CommandCode::SendTelemetryReq.as_byte()
     );
+}
+
+#[test]
+fn repeater_and_sensor_cli_do_not_advance_room_wire_clock_while_room_cli_does() {
+    let room = typed_contact(0xE1, ContactType::Room, "ClockRoom", 0xAA);
+    let rep = typed_contact(0xE2, ContactType::Repeater, "ClockRep", 0xBB);
+    let sensor = typed_contact(0xE3, ContactType::Sensor, "ClockSensor", 0xCC);
+    let (room_pk, rep_pk, sensor_pk) = (room.public_key, rep.public_key, sensor.public_key);
+    let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+    let rep_p6: [u8; 6] = rep_pk[..6].try_into().unwrap();
+    let sensor_p6: [u8; 6] = sensor_pk[..6].try_into().unwrap();
+
+    let (_dir, store, mut engine, g, _) =
+        open_ready_engine(14, "v1.19.0", pk(0xE0), "Me", &[room, rep, sensor]);
+    let rid = engine.active().unwrap().radio_id().unwrap();
+    let room_cid = contact_id_for(&store, rid, &room_pk);
+
+    let room_sid = login_session(
+        &mut engine,
+        g,
+        2001,
+        EngineInput::JoinRoom {
+            op_id: RemoteOpId(2001),
+            contact_id: room_cid,
+            password: LoginPasswordSource::Explicit(SecretString::new("admin")),
+            password_persistence: LoginPasswordPersistence::PreserveStored,
+            use_flood_override: false,
+        },
+        room_p6,
+        1_000,
+        5,
+    );
+
+    let post_id = uuid(0xE4);
+    let fx_post = engine
+        .step(
+            EngineInput::SendRoomMessage {
+                op_id: RemoteOpId(2002),
+                room_membership_id: room_sid,
+                message_id: post_id,
+                text: "stable timestamp post".into(),
+            },
+            clk(10_000, 10),
+        )
+        .unwrap();
+    let (_, wid_post, post_frame) = send_frames(&fx_post).into_iter().next().unwrap();
+    let initial_wire_ts = u32::from_le_bytes(post_frame[3..7].try_into().unwrap());
+    assert_eq!(initial_wire_ts, BASE_UNIX + 10);
+    let _ = write_completed(
+        &mut engine,
+        g,
+        wid_post,
+        WriteOutcome::LinkRejectedBeforeSubmit,
+        clk(10_005, 10),
+    );
+    let original_row = store.fetch_room_message(post_id).unwrap().unwrap();
+    assert_eq!(original_row.timestamp, BASE_UNIX + 10);
+
+    let create_admin_target = |target_pk: &[u8; 32], name: &str, role: u8| {
+        let target = store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: rid.0,
+                public_key: target_pk.to_vec(),
+                name: name.into(),
+                role,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_remote_admin_target_login(
+                target.id,
+                ROOM_PERMISSION_ADMIN,
+                Some(f64::from(BASE_UNIX + 5)),
+            )
+            .unwrap();
+        target.id
+    };
+    let rep_target = create_admin_target(&rep_pk, "ClockRep", REMOTE_NODE_ROLE_REPEATER);
+    let sensor_target = create_admin_target(&sensor_pk, "ClockSensor", REMOTE_NODE_ROLE_SENSOR);
+    let room_admin_target =
+        create_admin_target(&room_pk, "ClockRoom", REMOTE_NODE_ROLE_ROOM_SERVER);
+
+    let run_cli = |e: &mut AppEngine,
+                   op_id: u64,
+                   target_id: [u8; 16],
+                   peer_p6: [u8; 6],
+                   t: u64,
+                   u: u32,
+                   reply: &str| {
+        let fx = e
+            .step(
+                EngineInput::SendRemoteCliCommand {
+                    op_id: RemoteOpId(op_id),
+                    target_id,
+                    command: SecretString::new("get name"),
+                    timeout_ms: Some(2_000),
+                    accepts_any_response: false,
+                },
+                clk(t, u),
+            )
+            .unwrap();
+        let cli_frame = send_frames(&fx).into_iter().next().unwrap().2;
+        let cli_prefix = std::str::from_utf8(&cli_frame[13..16]).unwrap().to_owned();
+        let _ = ack_all_writes(e, &fx, clk(t + 5, u));
+        let _ = rx(e, g, sent_frame(0, [0; 4], 500), clk(t + 10, u));
+        let fx_done = rx(
+            e,
+            g,
+            contact_msg_frame_typed(
+                peer_p6,
+                TextType::CliData,
+                BASE_UNIX + u,
+                &format!("{cli_prefix}> {reply}"),
+            ),
+            clk(t + 20, u),
+        );
+        assert!(fx_done.iter().any(|ev| matches!(
+            ev,
+            EngineEffect::Op(OpCompletion::RemoteCliCompleted {
+                op_id: id,
+                result: Ok(_),
+                ..
+            }) if *id == RemoteOpId(op_id)
+        )));
+    };
+
+    run_cli(
+        &mut engine,
+        2003,
+        rep_target,
+        rep_p6,
+        40_000,
+        40,
+        "ClockRep",
+    );
+    run_cli(
+        &mut engine,
+        2004,
+        sensor_target,
+        sensor_p6,
+        41_000,
+        41,
+        "ClockSensor",
+    );
+
+    let fx_retry_1 = engine
+        .step(
+            EngineInput::RetryRoomMessage {
+                op_id: RemoteOpId(2005),
+                message_id: post_id,
+            },
+            clk(45_000, 45),
+        )
+        .unwrap();
+    let (_, wid_retry_1, frame_retry_1) = send_frames(&fx_retry_1).into_iter().next().unwrap();
+    let retry_1_ts = u32::from_le_bytes(frame_retry_1[3..7].try_into().unwrap());
+    assert_eq!(retry_1_ts, initial_wire_ts);
+    assert!(frame_retry_1[2] > 0);
+    let _ = write_completed(
+        &mut engine,
+        g,
+        wid_retry_1,
+        WriteOutcome::LinkRejectedBeforeSubmit,
+        clk(45_005, 45),
+    );
+
+    run_cli(
+        &mut engine,
+        2006,
+        room_admin_target,
+        room_p6,
+        50_000,
+        50,
+        "ClockRoom",
+    );
+
+    let fx_retry_2 = engine
+        .step(
+            EngineInput::RetryRoomMessage {
+                op_id: RemoteOpId(2007),
+                message_id: post_id,
+            },
+            clk(50_100, 50),
+        )
+        .unwrap();
+    let (_, wid_retry_2, frame_retry_2) = send_frames(&fx_retry_2).into_iter().next().unwrap();
+    let retry_2_ts = u32::from_le_bytes(frame_retry_2[3..7].try_into().unwrap());
+    assert!(retry_2_ts > BASE_UNIX + 50);
+    assert_eq!(frame_retry_2[2], 0);
+    let _ = write_completed(
+        &mut engine,
+        g,
+        wid_retry_2,
+        WriteOutcome::Acked,
+        clk(50_105, 50),
+    );
+    let _ = rx(
+        &mut engine,
+        g,
+        sent_frame(0, [0xE5; 4], 500),
+        clk(50_110, 50),
+    );
+    let _ = rx(
+        &mut engine,
+        g,
+        send_confirmed_frame([0xE5; 4], 55),
+        clk(50_120, 50),
+    );
+
+    let final_row = store.fetch_room_message(post_id).unwrap().unwrap();
+    assert_eq!(
+        final_row.status,
+        RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent)
+    );
+    assert_eq!(final_row.ack_code, Some(u32::from_le_bytes([0xE5; 4])));
+    assert_eq!(final_row.timestamp, original_row.timestamp);
+    assert_eq!(final_row.created_at, original_row.created_at);
+    assert_eq!(final_row.deduplication_key, original_row.deduplication_key);
 }

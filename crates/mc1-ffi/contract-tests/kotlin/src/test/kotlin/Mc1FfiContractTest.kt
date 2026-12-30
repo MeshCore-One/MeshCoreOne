@@ -69,16 +69,48 @@ private class RecordingObserver : Mc1EventObserver {
     private val cond = lock.newCondition()
     private val transport = ArrayDeque<TransportDirective>()
     private val events = ArrayDeque<PushEvent>()
+    private val rxPulses = ArrayDeque<FfiRxPacketPulse>()
+    private val rxLogEntries = ArrayDeque<RxLogEntryDto>()
     private val dirtyScopes = ArrayDeque<UByte>()
 
     override fun onEvents(batch: FfiEventBatch) {
         lock.withLock {
             transport.addAll(batch.transportControl)
             events.addAll(batch.events)
+            rxPulses.addAll(batch.rxPulses)
+            rxLogEntries.addAll(batch.rxLogEntries)
             if (batch.dirtyScopesBits != 0u.toUByte()) dirtyScopes.addLast(batch.dirtyScopesBits)
             cond.signalAll()
         }
     }
+
+    fun waitRxPulse(timeoutMs: Long = 5_000): FfiRxPacketPulse? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        lock.withLock {
+            while (true) {
+                if (rxPulses.isNotEmpty()) return rxPulses.removeFirst()
+                val rem = deadline - System.nanoTime()
+                if (rem <= 0) return rxPulses.removeFirstOrNull()
+                cond.awaitNanos(rem)
+            }
+        }
+    }
+
+    fun waitRxLogEntry(timeoutMs: Long = 5_000): RxLogEntryDto? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        lock.withLock {
+            while (true) {
+                if (rxLogEntries.isNotEmpty()) return rxLogEntries.removeFirst()
+                val rem = deadline - System.nanoTime()
+                if (rem <= 0) return rxLogEntries.removeFirstOrNull()
+                cond.awaitNanos(rem)
+            }
+        }
+    }
+
+    fun snapshotRxLogEntriesCount(): Int = lock.withLock { rxLogEntries.size }
+
+    fun snapshotDirtyScopes(): List<UByte> = lock.withLock { dirtyScopes.toList() }
 
     fun waitTransport(timeoutMs: Long = 5_000, predicate: (TransportDirective) -> Boolean): TransportDirective? {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
@@ -122,6 +154,8 @@ private class RecordingObserver : Mc1EventObserver {
     fun drainAll() = lock.withLock {
         transport.clear()
         events.clear()
+        rxPulses.clear()
+        rxLogEntries.clear()
         dirtyScopes.clear()
     }
 }
@@ -522,8 +556,8 @@ class Mc1FfiContractTest {
                 assertEquals(ChannelSenderDisplayName("Ada", "ada"), cleanedMeshSeq)
                 assertNull(normalizeChannelSenderDisplayName("\uFEFF\u202E\u00A0", true))
                 assertEquals(0u, runtime.countRecentlyBlockedMessages())
-                assertEquals(2, parseRegionTree("* F\n on^ F\n").size)
-                assertEquals(ParsedDefaultScope.Cleared, parseDefaultScopeReply("default scope is <null>"))
+                assertEquals("a\nb", displayOwnerInfo("a|b"))
+                assertEquals("a|b", wireOwnerInfo("a\nb"))
                 assertEquals(119u, remoteNodeSettingsLimits().ownerInfoMaxLength)
                 assertTrue(validateRemoteBehaviorFields(59, null, null).advertIntervalInvalid)
                 assertTrue(validateRemoteIdentityFields("a".repeat(32), null, null).nameTooLong)
@@ -629,6 +663,11 @@ class Mc1FfiContractTest {
                 assertThrows(FfiException.InvalidArgument::class.java) {
                     encodeOutboundFrame(ByteArray(0))
                 }
+                val tooLarge = assertThrows(FfiException.FrameTooLarge::class.java) {
+                    encodeOutboundFrame(ByteArray(177) { 0x01 })
+                }
+                assertEquals(176u, tooLarge.max)
+                assertEquals(177u, tooLarge.actual)
                 assertThrows(FfiException.InvalidState::class.java) {
                     runtime.dispatchSessionAction(
                         FfiSessionAction.StageDirectMessageRetry(
@@ -1983,6 +2022,171 @@ class Mc1FfiContractTest {
                     assertEquals(TranslationTargetPreference.Language("es"), staged.manifest().userDefaults?.translationTargetPreference)
                 } finally {
                     staged.cancel()
+                }
+            } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
+    }
+
+    @Test
+    fun typedRemoteCliRxPulseStreamingGateAndLockGatedSecretRotation() {
+        initLogging()
+        withTempDirs("mc1-ffi-kotlin-typed-") { _, dbDir, stagingDir ->
+            val observer = RecordingObserver()
+            val secrets = ScopedSecretStore()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, secrets)
+            try {
+                val (gen, radioId) = connectHandshake(
+                    runtime,
+                    observer,
+                    ByteArray(16) { 0xE1.toByte() },
+                    ByteArray(32) { 0xE2.toByte() },
+                    "TypedKotlinRadio",
+                )
+                observer.drainAll()
+
+                // Default streaming disabled: pulse emits with 0 entries and 0 spurious RX_LOG dirty bit.
+                runtime.inboundFrame(
+                    gen,
+                    byteArrayOf(0x88.toByte(), 20, (-70).toByte(), 0x11, 0x00) + ByteArray(32) { 0x25 },
+                    EngineClock(2_000UL, 1_700_000_050u),
+                )
+                val pulse1 = observer.waitRxPulse()
+                assertNotNull(pulse1)
+                assertEquals(radioId, pulse1!!.radioId)
+                assertEquals(1_700_000_050L * 1_000L, pulse1.receivedAtMs)
+                assertEquals(0, observer.snapshotRxLogEntriesCount())
+                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x20) == 0 })
+
+                observer.drainAll()
+                runtime.setRxLogStreamingEnabled(true)
+                runtime.inboundFrame(
+                    gen,
+                    byteArrayOf(0x88.toByte(), 24, (-65).toByte(), 0x11, 0x00) + ByteArray(32) { 0x26 },
+                    EngineClock(2_010UL, 1_700_000_051u),
+                )
+                val pulse2 = observer.waitRxPulse()
+                val entry2 = observer.waitRxLogEntry()
+                assertNotNull(pulse2)
+                assertNotNull(entry2)
+                assertArrayEquals(pulse2!!.entryId, entry2!!.id)
+                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x20) == 0 })
+                runtime.setRxLogStreamingEnabled(false)
+
+                // GetDeviceGpsState & RepairTelemetryBaseGrants.
+                val gps = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.getDeviceGpsState(EngineClock(2_100UL, 1_700_000_060u), null)
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_105UL, 1_700_000_060u))
+                    runtime.inboundFrame(gen, byteArrayOf(0x15) + "gps:1".toByteArray(Charsets.UTF_8), EngineClock(2_108UL, 1_700_000_060u))
+                    job.await()
+                }
+                assertTrue(gps.isSupported && gps.isEnabled)
+                runBlocking {
+                    assertTrue(runtime.repairTelemetryBaseGrants(EngineClock(2_110UL, 1_700_000_061u), null).isEmpty())
+                }
+
+                // Add Room contact, login as admin, test typed CLI ops + secret rotation + lock gate.
+                val roomPkBytes = ByteArray(32) { 0xE5.toByte() }
+                val roomPk = PublicKey.fromBytes(roomPkBytes)
+                runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.applyRadioWrite(
+                            FfiRadioWrite.AddContact(
+                                MeshContact(
+                                    publicKey = roomPkBytes,
+                                    contactType = ContactType.Room,
+                                    flags = ContactFlags(0),
+                                    outPath = MeshPath(0u, ByteArray(0)),
+                                    advertisedName = "TypedRoom",
+                                    lastAdvertisementSecs = 0u,
+                                    latitudeE6 = 0,
+                                    longitudeE6 = 0,
+                                    lastModifiedSecs = 0u,
+                                ),
+                            ),
+                            EngineClock(2_200UL, 1_700_000_070u),
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_205UL, 1_700_000_070u))
+                    runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(2_208UL, 1_700_000_070u))
+                    job.await()
+                }
+
+                val roomContact = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, roomPkBytes))!!
+                val sentFrame = byteArrayOf(0x06, 0x00, 1, 2, 3, 4) + putU32Le(1_000u)
+                val login = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.loginRemote(
+                            FfiRemoteLoginTarget.JoinRoom(
+                                roomContact.id,
+                                LoginPasswordSource.Explicit("old-adm".toByteArray()),
+                                LoginPasswordPersistence.StoreOrDelete(true),
+                                false,
+                            ),
+                            null,
+                            EngineClock(2_250UL, 1_700_000_075u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_255UL, 1_700_000_075u))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(2_258UL, 1_700_000_075u))
+                    runtime.inboundFrame(
+                        gen,
+                        byteArrayOf(0x85.toByte(), 0x01) + roomPkBytes.copyOfRange(0, 6) + byteArrayOf(0x02, 0x01),
+                        EngineClock(2_260UL, 1_700_000_075u),
+                    )
+                    job.await()
+                }
+                assertTrue(login.isAdmin)
+                secrets.saveSecret(SecretScope.REMOTE_ADMIN, roomPk, "old-adm".toByteArray())
+
+                fun answerCli(reply: String, mono: ULong, unix: UInt) {
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(mono + 5UL, unix))
+                    runtime.inboundFrame(gen, sentFrame, EngineClock(mono + 8UL, unix))
+                    val sentText = sf.bytes.copyOfRange(13, sf.bytes.size).toString(Charsets.UTF_8)
+                    val prefix = if (sentText.length >= 3 && sentText[2] == '|') sentText.substring(0, 3) else ""
+                    val replyFrame = byteArrayOf(0x10, 12, 0, 0) + roomPkBytes.copyOfRange(0, 6) +
+                        byteArrayOf(0x01, 0x01) + putU32Le(unix + 1u) +
+                        "$prefix$reply".toByteArray(Charsets.UTF_8)
+                    runtime.inboundFrame(gen, replyFrame, EngineClock(mono + 10UL, unix))
+                }
+
+                val guestPw = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.getRoomGuestPassword(login.id, EngineClock(2_300UL, 1_700_000_080u), null)
+                    }
+                    answerCli("> guest-pw", 2_300UL, 1_700_000_080u)
+                    job.await()
+                }
+                assertEquals("guest-pw", guestPw.toString(Charsets.UTF_8))
+
+                runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.changeRemoteAdminPassword(
+                            login.id,
+                            "new-adm".toByteArray(),
+                            EngineClock(2_350UL, 1_700_000_085u),
+                            null,
+                        )
+                    }
+                    answerCli("password now: new-adm", 2_350UL, 1_700_000_085u)
+                    job.await()
+                }
+                assertNull(secrets.getString(SecretScope.REMOTE_ADMIN, roomPk))
+
+                runtime.handleDeviceLocked(2_400UL, 1_700_000_090u)
+                assertThrows(FfiException.DeviceLocked::class.java) {
+                    runBlocking {
+                        runtime.getRoomGuestPassword(login.id, EngineClock(2_410UL, 1_700_000_091u), null)
+                    }
                 }
             } finally {
                 runtime.shutdown()
