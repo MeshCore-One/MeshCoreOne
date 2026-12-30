@@ -295,7 +295,7 @@
         radioID: radioID,
         publicKey: Data(repeating: keyByte, count: 32),
         name: name,
-        typeRawValue: type.rawValue,
+        nodeType: ContactNodeType(contactType: type),
         flags: 0,
         outPathLength: 0,
         outPath: Data(),

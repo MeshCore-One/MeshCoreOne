@@ -50,6 +50,9 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
   /// Group-datagram data field. Filled by decryption and not stored.
   public var datagramData: Data?
 
+  public let packetPath: PacketPath?
+  public let traceHashWidth: TraceHashWidth?
+
   public init(
     id: UUID = UUID(),
     radioID: UUID,
@@ -76,7 +79,9 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     payloadTypeBits: UInt8 = 0,
     decodedText: String? = nil,
     datagramDataType: UInt16? = nil,
-    datagramData: Data? = nil
+    datagramData: Data? = nil,
+    packetPath: PacketPath? = nil,
+    traceHashWidth: TraceHashWidth? = nil
   ) {
     self.id = id
     self.radioID = radioID
@@ -104,31 +109,32 @@ public struct RxLogEntryDTO: Sendable, Identifiable, Equatable, Hashable {
     self.decodedText = decodedText
     self.datagramDataType = datagramDataType
     self.datagramData = datagramData
+    self.packetPath = packetPath ?? PacketPath.decodeMessage(
+      pathLength: pathLength,
+      pathNodes: pathNodes,
+      routeType: routeType.rawValue
+    )
+    self.traceHashWidth = traceHashWidth
   }
 
   // MARK: - Computed Properties
 
-  /// Hash size per hop in bytes (1, 2, or 3), derived from pathLength upper 2 bits.
   public var pathHashSize: Int {
-    decodePathLen(pathLength)?.hashSize ?? 1
+    packetPath?.hashWidth?.byteCount ?? 1
   }
 
-  /// Hop count decoded from pathLength.
   public var hopCount: Int {
-    decodePathLen(pathLength)?.hopCount ?? 0
+    packetPath?.hopCount ?? 0
   }
 
-  /// Per-hop public-key prefixes from `pathNodes`, chunked by `pathHashSize`.
   public var pathHopHashes: [Data] {
-    pathNodes.pathHopChunks(hashSize: pathHashSize)
+    packetPath?.hops ?? []
   }
 
-  /// Target node hashes extracted from TRACE payload.
-  /// Layout: [tag:4][auth:4][flags:1][hashes...], hash size from flags lower 2 bits.
   public var traceTargetHashes: [Data]? {
     guard payloadType == .trace, packetPayload.count > 9 else { return nil }
-    let pathSz = Int(packetPayload[8] & 0x03)
-    let hashSize = 1 << pathSz
+    let width = traceHashWidth ?? TraceHashWidth(flags: packetPayload[8])
+    guard let hashSize = width?.byteCount else { return nil }
     let hashBytes = packetPayload.dropFirst(9)
     guard !hashBytes.isEmpty, hashBytes.count % hashSize == 0 else { return nil }
     return stride(from: hashBytes.startIndex, to: hashBytes.endIndex, by: hashSize).map { start in

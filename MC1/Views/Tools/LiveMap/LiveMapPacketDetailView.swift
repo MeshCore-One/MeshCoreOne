@@ -66,7 +66,7 @@ struct LiveMapPacketDetailView: View {
       }
       fact(
         L10n.Tools.Tools.LiveMap.Detail.hops,
-        "\(labels.hopCountLabel(for: entry)) · \(entry.isFlood ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct)"
+        "\(labels.hopCountLabel(for: entry)) · \((entry.packetPath?.isFlood ?? entry.isFlood) ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct)"
       )
       if arrivals.count > 1 {
         fact(L10n.Tools.Tools.LiveMap.Detail.arrivals, arrivals.count.formatted())

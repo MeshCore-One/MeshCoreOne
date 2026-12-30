@@ -145,17 +145,20 @@ class TracePathBuilderTest {
             val mode2 = builder(service, devicePathHashMode = 2)
             mode2.load()
             mode2.appendHop(PickerNode.Contact(repeaterA))
-            assertEquals(4, mode2.hashSize, "trace widths are power-of-2: mode 2 is 4 bytes, not 3")
-            assertContentEquals(byteArrayOf(0x11, 0x22, 0x33, 0x44), mode2.outboundPath.single().hashBytes)
-            assertContentEquals(byteArrayOf(0x11, 0x22, 0x33, 0x44), mode2.fullPathBytes(autoReturnPath = false))
-
-            mode2.setTraceHashMode(0)
-            assertEquals(1, mode2.hashSize)
+            assertEquals(1, mode2.hashSize, "3-byte routing mode 2 falls back to 1-byte trace, not 4-byte")
+            assertEquals(0, mode2.effectiveTraceMode)
+            assertEquals(TraceHashWidth.ONE_BYTE, mode2.effectiveTraceHashWidth)
             assertContentEquals(byteArrayOf(0x11), mode2.outboundPath.single().hashBytes)
+            assertContentEquals(byteArrayOf(0x11), mode2.fullPathBytes(autoReturnPath = false))
+
+            mode2.setTraceHashMode(2)
+            assertEquals(4, mode2.hashSize)
+            assertEquals(TraceHashWidth.FOUR_BYTE, mode2.effectiveTraceHashWidth)
+            assertContentEquals(byteArrayOf(0x11, 0x22, 0x33, 0x44), mode2.outboundPath.single().hashBytes)
             mode2.clearPath()
             assertTrue(mode2.outboundPath.isEmpty())
             assertNull(mode2.traceHashMode.value)
-            assertEquals(2, mode2.effectiveTraceMode)
+            assertEquals(0, mode2.effectiveTraceMode)
 
             val unknown = builder(service, devicePathHashMode = null)
             unknown.load()
@@ -215,7 +218,11 @@ class TracePathBuilderTest {
 
             val savedBuilder = builder(service, devicePathHashMode = 0)
             savedBuilder.load()
-            savedBuilder.loadSavedPath(byteArrayOf(0x11, 0x22, 0x66, 0x77, 0x11, 0x22), savedHashSize = 2)
+            savedBuilder.loadSavedPath(
+                byteArrayOf(0x11, 0x22, 0x66, 0x77, 0x11, 0x22),
+                savedHashSize = 2,
+                isAutoReturn = true,
+            )
             assertEquals(2, savedBuilder.hashSize)
             assertEquals(listOf("Alpha", "Bravo"), savedBuilder.outboundPath.map { it.resolvedName })
 

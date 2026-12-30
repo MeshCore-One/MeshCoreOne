@@ -12,6 +12,7 @@ import one.meshcore.pathedit.PathHop
 import one.meshcore.runExceptionFallback
 import one.meshcore.tools.ui.recordRunsOnMatchingSavedPath
 import one.meshcore.tools.ui.traceRunFailureMessage
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TraceResult
 
 private data class Execution(
@@ -101,7 +102,7 @@ private suspend fun TracePathViewModel.execute(execution: Execution) {
             )
             outcomes += resolved
             publish(outcomes, resolved)
-            recordMember(owner, matchingPaths, execution.path, resolved)
+            recordMember(owner, matchingPaths, execution.path, execution.hashSize, resolved)
             if (index < execution.runs - 1) delay(INTER_TRACE_BUFFER_MS)
         }
         val messages = dependencies.messages()
@@ -135,12 +136,15 @@ private suspend fun TracePathViewModel.recordMember(
     owner: TracePathViewModel.Owner,
     savedPaths: List<SavedTracePathDto>,
     path: ByteArray,
+    hashSize: Int,
     result: TraceResult,
 ) {
     val store = dependencies.savedPathStore ?: return
+    val radioId = owner.radioId ?: return
+    val hashWidth = TraceHashWidth.fromByteCount(hashSize) ?: return
     currentCoroutineContext().ensureActive()
     if (!owns(owner)) return
-    recordRunsOnMatchingSavedPath(store, savedPaths, path, listOf(result))
+    recordRunsOnMatchingSavedPath(store, savedPaths, radioId, path, hashWidth, listOf(result))
     currentCoroutineContext().ensureActive()
     if (owns(owner)) reloadSaved(owner)
 }

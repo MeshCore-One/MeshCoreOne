@@ -42,10 +42,9 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
   public var frequentEmojis: [String]?
   public var recentEmojis: [String]?
   public var hasSeenRepeaterDragHint: Bool?
-  public var translationTargetLanguage: String?
-  public var useDefaultTranslationApp: Bool?
+  public var translationTargetPreference: TranslationTargetPreference?
   public var translationOffersEnabled: Bool?
-  public var regionSelection: RegionSelection?
+  public var presetLocation: PresetLocation?
   public var quickRepliesPreferences: QuickRepliesPreferences?
 
   // MARK: - Notification preferences
@@ -69,8 +68,10 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
 
   private static let frequentEmojisKey = AppStorageKey.frequentEmojis.rawValue
   private static let recentReactionEmojisKey = AppStorageKey.recentReactionEmojis.rawValue
-  /// Public so `AppState` (and tests) can persist via the same key without a duplicated literal.
+  /// Sacred 1.x UserDefaults keys preserved for on-device persistence and backup round-tripping.
   public static let regionSelectionKey = "userPrefs.region"
+  public static let translationTargetLanguageKey = AppStorageKey.translationTargetLanguage.rawValue
+  public static let useDefaultTranslationAppKey = AppStorageKey.useDefaultTranslationApp.rawValue
   private static let quickRepliesPreferencesKey = AppStorageKey.quickRepliesPreferences.rawValue
 
   /// Property names handled by hand-rolled branches in `snapshot`/`restore`
@@ -79,25 +80,21 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
   static let specialCasedPropertyNames: Set<String> = [
     "frequentEmojis",
     "recentEmojis",
-    "regionSelection",
+    "presetLocation",
+    "translationTargetPreference",
     "quickRepliesPreferences"
   ]
 
-  // MARK: - Region selection persistence
-
-  /// Single source of truth for the encoder/decoder used by `regionSelection`.
-  /// Both `BackupUserDefaults.snapshot`/`restore` and `AppState`'s live persistence
-  /// path go through these helpers, so the on-disk format cannot drift.
-  public static func loadRegionSelection(from defaults: UserDefaults = .standard) -> RegionSelection? {
+  public static func loadPresetLocation(from defaults: UserDefaults = .standard) -> PresetLocation? {
     guard let data = defaults.data(forKey: regionSelectionKey) else { return nil }
-    return try? JSONDecoder().decode(RegionSelection.self, from: data)
+    return try? JSONDecoder().decode(PresetLocation.self, from: data)
   }
 
-  public static func persistRegionSelection(
-    _ region: RegionSelection?,
+  public static func persistPresetLocation(
+    _ location: PresetLocation?,
     to defaults: UserDefaults = .standard
   ) {
-    if let region, let data = try? JSONEncoder().encode(region) {
+    if let location, let data = try? JSONEncoder().encode(location) {
       defaults.set(data, forKey: regionSelectionKey)
     } else {
       defaults.removeObject(forKey: regionSelectionKey)
@@ -157,7 +154,6 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
     (\.linkPreviewsAutoResolveChannels, AppStorageKey.linkPreviewsAutoResolveChannels.rawValue),
     (\.showMapPreviewThumbnails, AppStorageKey.showMapPreviewThumbnails.rawValue),
     (\.hasSeenRepeaterDragHint, AppStorageKey.hasSeenRepeaterDragHint.rawValue),
-    (\.useDefaultTranslationApp, AppStorageKey.useDefaultTranslationApp.rawValue),
     (\.translationOffersEnabled, AppStorageKey.translationOffersEnabled.rawValue),
     (\.remoteFloodFallback, AppStorageKey.remoteFloodFallback.rawValue),
     (\.notifyContactMessages, AppStorageKey.notifyContactMessages.rawValue),
@@ -190,7 +186,6 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
     (\.discoverySortOrder, AppStorageKey.discoverySortOrder.rawValue),
     (\.nodesSortOrder, AppStorageKey.nodesSortOrder.rawValue),
     (\.tracePathViewMode, AppStorageKey.tracePathViewMode.rawValue),
-    (\.translationTargetLanguage, AppStorageKey.translationTargetLanguage.rawValue),
     (\.selectedThemeID, PersistenceKeys.selectedThemeID),
     (\.appColorSchemePreference, PersistenceKeys.appColorSchemePreference),
   ]
@@ -247,7 +242,17 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
 
     result.recentEmojis = defaults.stringArray(forKey: Self.recentReactionEmojisKey)
 
-    result.regionSelection = Self.loadRegionSelection(from: defaults)
+    result.presetLocation = Self.loadPresetLocation(from: defaults)
+    let languageRawValue = defaults.object(forKey: Self.translationTargetLanguageKey) != nil
+      ? defaults.string(forKey: Self.translationTargetLanguageKey)
+      : nil
+    let useDefaultTranslationApp = defaults.object(forKey: Self.useDefaultTranslationAppKey) != nil
+      ? defaults.bool(forKey: Self.useDefaultTranslationAppKey)
+      : nil
+    result.translationTargetPreference = TranslationTargetPreference.fromUserDefaults(
+      languageRawValue: languageRawValue,
+      useDefaultTranslationApp: useDefaultTranslationApp
+    )
     result.quickRepliesPreferences = Self.loadQuickRepliesPreferences(from: defaults)
 
     return result
@@ -294,10 +299,22 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
       setKeys.append(Self.recentReactionEmojisKey)
     }
 
-    if let region = regionSelection,
+    if let location = presetLocation,
        defaults.object(forKey: Self.regionSelectionKey) == nil {
-      Self.persistRegionSelection(region, to: defaults)
+      Self.persistPresetLocation(location, to: defaults)
       setKeys.append(Self.regionSelectionKey)
+    }
+
+    if let translationPreference = translationTargetPreference {
+      let (language, useDefault) = translationPreference.userDefaultsRepresentation
+      if defaults.object(forKey: Self.translationTargetLanguageKey) == nil {
+        defaults.set(language, forKey: Self.translationTargetLanguageKey)
+        setKeys.append(Self.translationTargetLanguageKey)
+      }
+      if defaults.object(forKey: Self.useDefaultTranslationAppKey) == nil {
+        defaults.set(useDefault, forKey: Self.useDefaultTranslationAppKey)
+        setKeys.append(Self.useDefaultTranslationAppKey)
+      }
     }
 
     if let quickReplies = quickRepliesPreferences,

@@ -66,7 +66,7 @@ public enum CLICommandSupport {
     case setRadio(frequencyMHz: Double, bandwidthKHz: Double, spreadingFactor: UInt8, codingRate: UInt8)
     case setFrequency(Double)
     case setMultiAcks(UInt8)
-    case setPathHashMode(UInt8)
+    case setPathHashMode(RoutingHashWidth)
     case getCustomVars
     case getCustomVar(String)
     case setCustomVar(key: String, value: String)
@@ -113,7 +113,7 @@ public enum CLICommandSupport {
         )
       case let .setFrequency(frequencyMhz): self = .setFrequency(frequencyMhz)
       case let .setMultiAcks(value): self = .setMultiAcks(value)
-      case let .setPathHashMode(mode): self = .setPathHashMode(mode)
+      case let .setPathHashMode(width): self = .setPathHashMode(RoutingHashWidth(ffi: width))
       case .getCustomVars: self = .getCustomVars
       case let .getCustomVar(key): self = .getCustomVar(key)
       case let .setCustomVar(key, value): self = .setCustomVar(key: key, value: value)

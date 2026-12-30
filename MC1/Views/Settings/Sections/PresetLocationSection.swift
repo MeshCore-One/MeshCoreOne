@@ -8,7 +8,7 @@ struct PresetLocationSection: View {
   @Environment(PresetLocationSession.self) private var session
   @Binding var activeSheet: RegionPickerRows.Sheet?
 
-  private var selection: RegionSelection? {
+  private var selection: PresetLocation? {
     appState.regionSelection
   }
 

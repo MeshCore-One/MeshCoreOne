@@ -32,7 +32,7 @@ struct MapViewModelDiscoveredTests {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: type.rawValue,
+      nodeType: ContactNodeType(contactType: type),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -66,12 +66,11 @@ struct MapViewModelDiscoveredTests {
     longitude: Double = discoveredLongitude,
     name: String = "Discovered",
     type: ContactType = .chat,
-    typeRawValue: UInt8? = nil
+    nodeType: ContactNodeType? = nil
   ) -> ContactFrame {
     ContactFrame(
       publicKey: publicKey,
-      type: type,
-      typeRawValue: typeRawValue ?? type.rawValue,
+      nodeType: nodeType ?? ContactNodeType(contactType: type),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -163,12 +162,13 @@ struct MapViewModelDiscoveredTests {
   }
 
   @Test
-  func `load with discovered dedupes unlocated contact public key`() async throws {
+  func `load with discovered dedupes unlocated contact public key using freshest merged coordinate`() async throws {
     let radioID = UUID()
     let sharedKey = Data(repeating: 0xDD, count: 32)
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
-    try await dataStore.saveContact(Self.makeUnlocatedContact(radioID: radioID, publicKey: sharedKey))
+    let contact = Self.makeUnlocatedContact(radioID: radioID, publicKey: sharedKey)
+    try await dataStore.saveContact(contact)
     _ = try await dataStore.upsertDiscoveredNode(
       radioID: radioID,
       from: Self.makeDiscoveredFrame(publicKey: sharedKey)
@@ -177,9 +177,12 @@ struct MapViewModelDiscoveredTests {
     let viewModel = Self.makeViewModel(dataStore: dataStore, radioID: radioID)
     await viewModel.loadMapData(filter: MapFilterState(showDiscovered: true))
 
-    #expect(viewModel.visibleContacts.isEmpty)
+    #expect(viewModel.visibleContacts.map(\.id) == [contact.id])
     #expect(viewModel.visibleDiscovered.isEmpty)
-    #expect(viewModel.mapPoints.isEmpty)
+    #expect(viewModel.mapPoints.count == 1)
+    #expect(viewModel.mapPoints.first?.id == contact.id)
+    #expect(viewModel.mapPoints.first?.coordinate.latitude == Self.discoveredLatitude)
+    #expect(viewModel.mapPoints.first?.coordinate.longitude == Self.discoveredLongitude)
   }
 
   @Test
@@ -832,7 +835,7 @@ struct MapViewModelDiscoveredTests {
       radioID: UUID(),
       publicKey: publicKey,
       name: "FrameNode",
-      typeRawValue: customTypeRaw,
+      nodeType: ContactNodeType(rawValue: customTypeRaw),
       lastHeard: Date(timeIntervalSince1970: 100),
       lastAdvertTimestamp: 42,
       latitude: Self.discoveredLatitude,
@@ -847,8 +850,8 @@ struct MapViewModelDiscoveredTests {
     let frame = discovered.makeContactFrame(lastModified: lastModified)
 
     #expect(frame.publicKey == publicKey)
-    #expect(frame.type == discovered.nodeType)
-    #expect(frame.typeRawValue == customTypeRaw)
+    #expect(frame.nodeType == discovered.nodeType)
+    #expect(frame.nodeType.rawValue == customTypeRaw)
     #expect(frame.flags == 0)
     #expect(frame.outPathLength == 3)
     #expect(frame.outPath == outPath)

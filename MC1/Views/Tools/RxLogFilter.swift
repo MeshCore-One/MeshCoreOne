@@ -21,10 +21,11 @@ struct RxLogFilter: Sendable, Equatable, Codable {
     }
 
     func matches(_ entry: RxLogEntryDTO) -> Bool {
-      switch self {
+      let isFlood = entry.packetPath?.isFlood ?? entry.isFlood
+      return switch self {
       case .all: true
-      case .floodOnly: entry.isFlood
-      case .directOnly: !entry.isFlood
+      case .floodOnly: isFlood
+      case .directOnly: !isFlood
       }
     }
   }

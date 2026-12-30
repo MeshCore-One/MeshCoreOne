@@ -195,4 +195,26 @@ struct TranslationTargetPreferenceTests {
       ) == "Danish"
     )
   }
+
+  @Test
+  func `single enum adapts to and from sacred 1.x UserDefaults keys`() {
+    #expect(TranslationTargetPreference(rawValue: "da") == .language("da"))
+    #expect(
+      TranslationTargetPreference.fromUserDefaults(languageRawValue: "da", useDefaultTranslationApp: false)
+        == .language("da")
+    )
+    #expect(
+      TranslationTargetPreference.fromUserDefaults(languageRawValue: "da", useDefaultTranslationApp: true)
+        == .systemOverlay
+    )
+    #expect(
+      TranslationTargetPreference.fromUserDefaults(languageRawValue: nil, useDefaultTranslationApp: nil) == nil
+    )
+    let langRep = TranslationTargetPreference.language("fr").userDefaultsRepresentation
+    #expect(langRep.language == "fr")
+    #expect(langRep.useDefaultTranslationApp == false)
+    let overlayRep = TranslationTargetPreference.systemOverlay.userDefaultsRepresentation
+    #expect(overlayRep.language == "overlay")
+    #expect(overlayRep.useDefaultTranslationApp == true)
+  }
 }

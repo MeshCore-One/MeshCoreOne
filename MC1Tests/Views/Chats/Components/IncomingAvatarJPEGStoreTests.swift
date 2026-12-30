@@ -46,7 +46,7 @@ struct IncomingAvatarJPEGStoreTests {
       radioID: UUID(),
       publicKey: Data(repeating: 0xAA, count: ProtocolLimits.publicKeySize),
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

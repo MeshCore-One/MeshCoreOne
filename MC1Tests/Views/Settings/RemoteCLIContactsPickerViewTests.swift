@@ -17,7 +17,7 @@ struct RemoteCLIContactsPickerViewTests {
       radioID: UUID(),
       publicKey: Data(repeating: 0xAB, count: 32),
       name: name,
-      typeRawValue: type.rawValue,
+      nodeType: ContactNodeType(contactType: type),
       flags: flags,
       outPathLength: 0,
       outPath: Data(),

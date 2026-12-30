@@ -2736,8 +2736,7 @@ struct LegacySwiftDataMigratorTests {
     let ch = try #require(channels.first)
     #expect(ch.id == fixture.channelID.ffiBytes)
     #expect(ch.notificationLevel == 0)
-    #expect(ch.floodScopeModeRawValue == "specific")
-    #expect(ch.regionScope == "BayArea")
+    #expect(ch.floodScope == .named("BayArea"))
     #expect(ch.isPinned == true)
 
     // 5. Messages (contact_id remapped to canonical survivor, sortDate reset to createdAt, incoming nil dedup key backfilled while outgoing stays nil).
@@ -2795,7 +2794,7 @@ struct LegacySwiftDataMigratorTests {
     #expect(tracePaths.count == 1)
     let tracePath = try #require(tracePaths.first)
     #expect(tracePath.id == fixture.savedTracePathID.ffiBytes)
-    #expect(tracePath.hashSize == 2)
+    #expect(tracePath.hashWidth == .twoByte)
     #expect(tracePath.runs.count == 1)
     #expect(tracePath.runs.first?.id == fixture.validTraceRunID.ffiBytes)
     #expect(tracePath.runs.first?.hopsSnr == [6.5, -2.25, 4.0])
@@ -3466,8 +3465,7 @@ struct LegacySwiftDataMigratorTests {
     #expect(gotOps.unreadCount == 7)
     #expect(gotOps.unreadMentionCount == 4)
     #expect(gotOps.notificationLevel == 0)
-    #expect(gotOps.floodScopeModeRawValue == "specific")
-    #expect(gotOps.regionScope == "NorCal")
+    #expect(gotOps.floodScope == .named("NorCal"))
 
     let slots = try Dictionary(uniqueKeysWithValues: runtime.fetchRadioChannelSlots(radioId: ffiRadioID).map {
       ($0.slotIndex, $0.channelId)

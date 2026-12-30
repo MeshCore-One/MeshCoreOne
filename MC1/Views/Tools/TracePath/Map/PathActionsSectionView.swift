@@ -43,17 +43,17 @@ struct PathActionsSectionView: View {
         if appState.connectedDevice?.supportsTraceHashSizeOverride == true {
           VStack(alignment: .leading, spacing: 4) {
             Picker(L10n.Contacts.Contacts.Trace.List.hashSize, selection: Binding(
-              get: { viewModel.effectiveTraceMode },
-              set: { viewModel.setTraceHashMode($0) }
+              get: { viewModel.effectiveTraceHashWidth },
+              set: { viewModel.setTraceHashWidth($0) }
             )) {
-              Text(L10n.Contacts.Contacts.Trace.List.hashSizeOneByte).tag(UInt8(0))
-              Text(L10n.Contacts.Contacts.Trace.List.hashSizeTwoBytes).tag(UInt8(1))
-              Text(L10n.Contacts.Contacts.Trace.List.hashSizeFourBytes).tag(UInt8(2))
+              Text(L10n.Contacts.Contacts.Trace.List.hashSizeOneByte).tag(TraceHashWidth.oneByte)
+              Text(L10n.Contacts.Contacts.Trace.List.hashSizeTwoBytes).tag(TraceHashWidth.twoByte)
+              Text(L10n.Contacts.Contacts.Trace.List.hashSizeFourBytes).tag(TraceHashWidth.fourByte)
             }
             .pickerStyle(.menu)
             .tint(.primary)
 
-            if viewModel.effectiveTraceMode > 0 {
+            if viewModel.effectiveTraceHashWidth != .oneByte {
               Text(L10n.Contacts.Contacts.Trace.List.hashSizeFooter)
                 .font(.caption)
                 .foregroundStyle(.secondary)

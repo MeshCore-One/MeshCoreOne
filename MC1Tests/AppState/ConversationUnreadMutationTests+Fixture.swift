@@ -50,7 +50,7 @@ extension ConversationUnreadMutationTests {
       let store = harness.manager.persistenceStore
       let contact = ContactDTO(
         id: UUID(), radioID: radioID, publicKey: Data(repeating: 0xAB, count: 32), name: "Ada",
-        typeRawValue: ContactType.chat.rawValue, flags: 0, outPathLength: 0, outPath: Data(),
+        nodeType: .chat, flags: 0, outPathLength: 0, outPath: Data(),
         lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
         nickname: nil, isBlocked: false, isMuted: level == .muted, isFavorite: false,
         lastMessageDate: Date(timeIntervalSince1970: 1000), unreadCount: 3

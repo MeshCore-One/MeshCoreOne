@@ -55,6 +55,54 @@ enum RepeaterResolver {
     return resolve(for: hop.hashBytes, in: nodes, userLocation: userLocation)
   }
 
+  /// Match using hash bytes (1-3 byte prefix) against merged directory entries.
+  static func resolve(
+    for hashBytes: Data,
+    in directory: MeshNodeDirectory,
+    userLocation: CLLocation?
+  ) -> (entry: MeshNodeEntry, matchKind: NodeNameMatchKind)? {
+    guard !hashBytes.isEmpty else { return nil }
+    let prefixLen = hashBytes.count
+    let candidates = directory.entries.compactMap { entry -> (MeshNodeEntry, Double?)? in
+      guard entry.publicKey.prefix(prefixLen) == hashBytes else { return nil }
+      let distance: Double?
+      if let userLocation, let coordinate = entry.coordinate, entry.hasLocation {
+        let nodeLocation = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        distance = userLocation.distance(from: nodeLocation)
+      } else {
+        distance = nil
+      }
+      return (entry, distance)
+    }
+    guard !candidates.isEmpty else { return nil }
+    let sorted = candidates.sorted { lhs, rhs in
+      switch (lhs.1, rhs.1) {
+      case let (left?, right?):
+        if left != right { return left < right }
+      case (.some, .none):
+        return true
+      case (.none, .some):
+        return false
+      case (.none, .none):
+        break
+      }
+      if lhs.0.lastAdvertTimestamp != rhs.0.lastAdvertTimestamp {
+        return lhs.0.lastAdvertTimestamp > rhs.0.lastAdvertTimestamp
+      }
+      let lhsRecency = lhs.0.lastHeard ?? .distantPast
+      let rhsRecency = rhs.0.lastHeard ?? .distantPast
+      if lhsRecency != rhsRecency {
+        return lhsRecency > rhsRecency
+      }
+      return lhs.0.displayName.localizedStandardCompare(rhs.0.displayName) == .orderedAscending
+    }
+    guard let entry = sorted.first?.0 else { return nil }
+    let matchKind: NodeNameMatchKind = prefixLen >= exactPrefixLength || candidates.count == 1
+      ? .exact
+      : .fallback
+    return (entry, matchKind)
+  }
+
   /// Match using hash bytes (1-3 byte prefix)
   static func bestMatch<T: RepeaterResolvable>(
     for hashBytes: Data,
@@ -246,7 +294,7 @@ enum NeighborNameResolver {
     discoveredNodes: [DiscoveredNodeDTO],
     userLocation: CLLocation?
   ) -> [ResolvedPathHop] {
-    let repeaters = contacts.filter { $0.type == .repeater }
+    let repeaters = contacts.filter { $0.nodeType == .repeater }
     let discoveredRepeaters = discoveredNodes.filter { $0.nodeType == .repeater }
 
     return hops.enumerated().map { index, hop in

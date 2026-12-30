@@ -67,7 +67,7 @@ struct TelemetrySharingStateTests {
       radioID: radioID,
       publicKey: Data(repeating: 0xA3, count: ProtocolLimits.publicKeySize),
       name: "Mara Chen",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: flags,
       outPathLength: 0,
       outPath: Data(),

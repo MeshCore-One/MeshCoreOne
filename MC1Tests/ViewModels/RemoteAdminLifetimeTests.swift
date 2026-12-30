@@ -60,7 +60,7 @@ struct RemoteAdminLifetimeTests {
       radioID: UUID(),
       publicKey: publicKey,
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

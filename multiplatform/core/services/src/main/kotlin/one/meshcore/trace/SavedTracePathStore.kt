@@ -21,6 +21,15 @@ interface SavedTracePathStore {
         initialRun: TracePathRunDto?,
     ): SavedTracePathDto
 
+    suspend fun createSavedTracePath(
+        radioID: Uuid,
+        name: String,
+        pathBytes: ByteArray,
+        hashWidth: TraceHashWidth,
+        isAutoReturn: Boolean = false,
+        initialRun: TracePathRunDto? = null,
+    ): SavedTracePathDto = createSavedTracePath(radioID, name, pathBytes, hashWidth.byteCount, initialRun)
+
     suspend fun updateSavedTracePathName(id: Uuid, name: String)
 
     suspend fun deleteSavedTracePath(id: Uuid)
@@ -59,6 +68,28 @@ class InMemorySavedTracePathStore(
             hashSize = hashSize,
             createdDate = now(),
             runs = initialRun?.let { listOf(it) } ?: emptyList(),
+        )
+        paths += dto
+        dto
+    }
+
+    override suspend fun createSavedTracePath(
+        radioID: Uuid,
+        name: String,
+        pathBytes: ByteArray,
+        hashWidth: TraceHashWidth,
+        isAutoReturn: Boolean,
+        initialRun: TracePathRunDto?,
+    ): SavedTracePathDto = mutex.withLock {
+        val dto = SavedTracePathDto(
+            id = newId(),
+            radioID = radioID,
+            name = name,
+            pathBytes = pathBytes,
+            hashSize = hashWidth.byteCount,
+            createdDate = now(),
+            runs = initialRun?.let { listOf(it) } ?: emptyList(),
+            isAutoReturn = isAutoReturn,
         )
         paths += dto
         dto

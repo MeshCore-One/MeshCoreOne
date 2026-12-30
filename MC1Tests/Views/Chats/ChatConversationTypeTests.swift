@@ -18,7 +18,7 @@ struct ChatConversationTypeTests {
       radioID: UUID(),
       publicKey: Data(),
       name: name,
-      typeRawValue: 0,
+      nodeType: .unknown(0),
       flags: 0,
       outPathLength: outPathLength,
       outPath: Data(),
@@ -44,7 +44,7 @@ struct ChatConversationTypeTests {
     kind: ChannelKind? = nil,
     name: String = "General",
     secret: Data = Data(repeating: 0, count: 16),
-    floodScope: ChannelFloodScope = .inherit
+    floodScope: FloodScope = .inherit
   ) -> ChannelDTO {
     ChannelDTO(
       id: id,
@@ -136,7 +136,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle shows Region label for explicit region`() {
-    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .region("Germany"))
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .named("Germany"))
     let sut = ChatConversationType.channel(channel)
     let expected = L10n.Chats.Chats.Channel.headerRegion("Germany")
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: nil) == expected)
@@ -155,7 +155,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle shows Region label with (default) when explicit region matches device default`() {
-    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .region("Spain"))
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .named("Spain"))
     let sut = ChatConversationType.channel(channel)
     let expected = L10n.Chats.Chats.Channel.headerRegion(
       L10n.Chats.Chats.ChannelInfo.Region.scopedDefault("Spain")
@@ -173,7 +173,7 @@ struct ChatConversationTypeTests {
 
   @Test
   func `Channel subtitle empty for allRegions scope`() {
-    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .allRegions)
+    let channel = makeChannel(slotIndex: 3, name: "Ops", floodScope: .unscoped)
     let sut = ChatConversationType.channel(channel)
     #expect(sut.navigationSubtitle(deviceDefaultFloodScopeName: "Spain") == "")
   }
@@ -286,7 +286,7 @@ struct ChatConversationTypeTests {
       radioID: radio,
       publicKey: Data(),
       name: "Alice",
-      typeRawValue: 0,
+      nodeType: .unknown(0),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

@@ -1,27 +1,37 @@
 package one.meshcore.chat.translation
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.chat.text.MentionUtilities
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
 import one.meshcore.map.startsWithIgnoringCaseAndDiacritics
 import java.util.Locale
 
-data class TranslationTargetPreference(val rawValue: String) {
-    fun resolvedLanguageCode(appLocaleIdentifier: String): String {
-        val trimmed = rawValue.trim()
-        if (trimmed.isEmpty() || trimmed == MATCH_APP_LANGUAGE || trimmed == SYSTEM_OVERLAY) {
-            return collapsedAppLanguage(appLocaleIdentifier)
+@Immutable
+sealed interface TranslationTargetPreference {
+    data object MatchAppLanguage : TranslationTargetPreference
+
+    data object SystemOverlay : TranslationTargetPreference
+
+    data class Language(val languageCode: String) : TranslationTargetPreference
+
+    val rawValue: String
+        get() = when (this) {
+            MatchAppLanguage -> MATCH_APP_LANGUAGE
+            SystemOverlay -> SYSTEM_OVERLAY
+            is Language -> languageCode
         }
-        return MessageLanguageDetector.collapsedLanguageCode(trimmed)
+
+    fun resolvedLanguageCode(appLocaleIdentifier: String): String = when (this) {
+        MatchAppLanguage, SystemOverlay -> collapsedAppLanguage(appLocaleIdentifier)
+        is Language -> MessageLanguageDetector.collapsedLanguageCode(languageCode)
+            .ifEmpty { collapsedAppLanguage(appLocaleIdentifier) }
     }
 
     val isMatchAppLanguage: Boolean
-        get() {
-            val trimmed = rawValue.trim()
-            return trimmed.isEmpty() || trimmed == MATCH_APP_LANGUAGE
-        }
+        get() = this is MatchAppLanguage
 
     val isSystemOverlay: Boolean
-        get() = rawValue.trim() == SYSTEM_OVERLAY
+        get() = this is SystemOverlay
 
     fun detailLabel(appLocaleIdentifier: String, displayLocale: String): String {
         val code = resolvedLanguageCode(appLocaleIdentifier)
@@ -39,11 +49,34 @@ data class TranslationTargetPreference(val rawValue: String) {
         const val DEFAULT_APP_LANGUAGE = "en"
         private const val UNAVAILABLE_SEARCH_QUERY_MINIMUM_LENGTH = 2
 
-        val matchAppLanguage = TranslationTargetPreference(MATCH_APP_LANGUAGE)
-        val systemOverlay = TranslationTargetPreference(SYSTEM_OVERLAY)
+        val matchAppLanguage: TranslationTargetPreference = MatchAppLanguage
+        val systemOverlay: TranslationTargetPreference = SystemOverlay
+
+        operator fun invoke(rawValue: String): TranslationTargetPreference = fromRawValue(rawValue)
+
+        fun fromRawValue(rawValue: String): TranslationTargetPreference {
+            val trimmed = rawValue.trim()
+            return when (trimmed) {
+                "", MATCH_APP_LANGUAGE -> MatchAppLanguage
+                SYSTEM_OVERLAY -> SystemOverlay
+                else -> Language(trimmed)
+            }
+        }
+
+        fun fromLegacy(languageRawValue: String?, useDefaultTranslationApp: Boolean?): TranslationTargetPreference? {
+            if (useDefaultTranslationApp == true) return SystemOverlay
+            val trimmed = languageRawValue?.trim()
+            return when {
+                trimmed == SYSTEM_OVERLAY -> SystemOverlay
+                trimmed == "" || trimmed == MATCH_APP_LANGUAGE -> MatchAppLanguage
+                trimmed != null -> Language(trimmed)
+                useDefaultTranslationApp == false -> MatchAppLanguage
+                else -> null
+            }
+        }
 
         fun usesSystemOverlay(languageRawValue: String, useDefaultTranslationApp: Boolean): Boolean =
-            useDefaultTranslationApp || TranslationTargetPreference(languageRawValue).isSystemOverlay
+            useDefaultTranslationApp || fromRawValue(languageRawValue).isSystemOverlay
 
         fun suggestedLanguageCodes(
             preferredLanguages: List<String>,

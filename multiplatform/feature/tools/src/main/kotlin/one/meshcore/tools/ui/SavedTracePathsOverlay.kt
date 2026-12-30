@@ -90,7 +90,7 @@ fun SavedPathsListOverlayHost(onDismiss: () -> Unit, viewModel: SavedTracePathsO
         nowSeconds = nowSeconds,
         onDismiss = onDismiss,
         onSelect = { path ->
-            model?.loadSavedPath(path.pathBytes, path.hashSize)
+            model?.loadSavedPath(path)
             onDismiss()
         },
         onRename = { path ->
@@ -193,7 +193,7 @@ fun SavedPathDetailOverlayHost(
         path = path,
         onDismiss = onDismiss,
         onLoad = {
-            model?.loadSavedPath(path.pathBytes, path.hashSize)
+            model?.loadSavedPath(path)
             onDismiss()
         },
         onRename = {

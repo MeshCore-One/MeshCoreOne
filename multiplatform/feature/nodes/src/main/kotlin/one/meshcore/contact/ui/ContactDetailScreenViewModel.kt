@@ -56,6 +56,8 @@ import one.meshcore.pathedit.RecentHopsStore
 import one.meshcore.pathedit.discoverPath
 import one.meshcore.pathedit.resetPath
 import one.meshcore.pathedit.toPathEditDiscoveredNode
+import one.meshcore.runExceptionFallback
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import one.meshcore.settings.ActiveDeviceSettings
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.PersistentLogger
@@ -95,6 +97,7 @@ internal data class ContactDetailErrors(
 @Immutable
 internal data class ContactDetailUiState(
     val contact: ContactDto? = null,
+    val inboundHopCount: Int? = null,
     val loadFailed: Boolean = false,
     val isRadioReady: Boolean = false,
     val isRadioConnected: Boolean = false,
@@ -134,6 +137,7 @@ class ContactDetailScreenViewModel(
     private val pingHandler: (suspend (ContactDto) -> ContactPingResult)? = null,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val contactStoreProvider: () -> ContactStore? = { contactService()?.store },
+    private val meshNodeDirectoryStoreProvider: () -> RustMeshNodeDirectoryStore? = { null },
 ) : ViewModel() {
     @AssistedInject
     constructor(
@@ -148,6 +152,7 @@ class ContactDetailScreenViewModel(
         activeDeviceSettings: ActiveDeviceSettings,
         recentHopsStore: RecentHopsStore,
         discoveredNodeStore: DiscoveredNodeStore,
+        meshNodeDirectoryStore: RustMeshNodeDirectoryStore,
         platformPorts: HostTransportCapabilities,
         listInvalidationBus: ListInvalidationBus,
     ) : this(
@@ -197,6 +202,7 @@ class ContactDetailScreenViewModel(
             }
         },
         contactStoreProvider = { contactStore },
+        meshNodeDirectoryStoreProvider = { meshNodeDirectoryStore },
     )
 
     val pathViewModel: PathManagementViewModel? = buildPathViewModel?.invoke(viewModelScope)
@@ -289,9 +295,17 @@ class ContactDetailScreenViewModel(
             }
         }
         val selfKey = selfPublicKeyFlow.value
+        val inboundHopCount = next.contact?.let { loaded ->
+            meshNodeDirectoryStoreProvider()?.let { directoryStore ->
+                runExceptionFallback({ null }) {
+                    directoryStore.fetchMeshNodeByPublicKey(loaded.radioID, loaded.publicKey)?.inboundHopCount?.toInt()
+                }
+            }
+        }
         mutableUiState.update {
             it.copy(
                 contact = next.contact,
+                inboundHopCount = inboundHopCount,
                 loadFailed = next.loadFailed,
                 allowDelete = next.contact?.let { loaded ->
                     allowDeleteContact(selfKey, loaded.publicKey, loaded.isVirtualLocalCli)

@@ -167,7 +167,7 @@ struct CLISessionSelectionTests {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       outPathLength: outPathLength,
       outPath: Data(repeating: 0x10, count: Int(outPathLength)),
       lastHeardTimestamp: 0

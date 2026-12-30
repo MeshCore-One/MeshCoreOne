@@ -69,7 +69,7 @@ struct RepeaterStatusViewModelTests {
           radioID: radioID,
           publicKey: testPublicKey,
           name: "Test Repeater",
-          typeRawValue: ContactType.repeater.rawValue,
+          nodeType: .repeater,
           outPathLength: 1,
           outPath: Data([0x10])
         )

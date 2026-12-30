@@ -264,19 +264,20 @@ private struct DiscoveryNodeRow: View {
 
         HStack(spacing: 4) {
           Image(systemName: "arrowshape.bounce.right")
-          if !node.isFloodRouted, node.pathHopCount == 0 {
+          switch node.outboundRoute {
+          case let .direct(_, hops) where hops.isEmpty:
             Text(L10n.Contacts.Contacts.Route.direct)
-          } else if let hops = node.displayedHopCount {
-            Text("\(hops)")
-
-            let pathNodes = node.pathNodesHex
-            if !node.isFloodRouted, !pathNodes.isEmpty {
-              Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-              Text(formattedPath(pathNodes))
-                .monospaced()
+          case let .direct(_, hops):
+            Text("\(hops.count)")
+            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+            Text(formattedPath(hops.map { $0.uppercaseHexString() }))
+              .monospaced()
+          case .flood:
+            if let hops = node.inboundHopCount {
+              Text("\(hops)")
+            } else {
+              Text(L10n.Contacts.Contacts.Route.flood)
             }
-          } else {
-            Text(L10n.Contacts.Contacts.Route.flood)
           }
         }
         .font(.caption2)
@@ -324,6 +325,8 @@ private struct DiscoveryNodeRow: View {
       NodeAvatar(publicKey: node.publicKey, role: .roomServer, size: Self.avatarSize)
     case .sensor:
       NodeAvatar(publicKey: node.publicKey, role: .sensor, size: Self.avatarSize)
+    case .unknown:
+      ContactAvatar(name: node.name, size: Self.avatarSize)
     }
   }
 
@@ -333,6 +336,7 @@ private struct DiscoveryNodeRow: View {
     case .repeater: L10n.Contacts.Contacts.NodeKind.repeater
     case .room: L10n.Contacts.Contacts.NodeKind.room
     case .sensor: L10n.Contacts.Contacts.NodeKind.sensor
+    case let .unknown(raw): "Unknown (\(raw))"
     }
   }
 

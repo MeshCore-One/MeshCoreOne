@@ -95,11 +95,11 @@ struct ContactDetailManagementTests {
   func `virtual local CLI contact disables block and delete while keeping DM chat and clear history`() async {
     let normal = ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA2, count: ProtocolLimits.publicKeySize),
-      name: "Alice", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
+      name: "Alice", nodeType: .chat, lastHeardTimestamp: 0
     )
     let vContact = ContactDTO.testFixture(
       radioID: normal.radioID, publicKey: Data(repeating: 0xA3, count: ProtocolLimits.publicKeySize),
-      name: "Local CLI", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0,
+      name: "Local CLI", nodeType: .chat, lastHeardTimestamp: 0,
       isVirtualLocalCli: true
     )
 
@@ -132,7 +132,7 @@ struct ContactDetailManagementTests {
   private func makeContact(type: ContactType = .repeater) -> ContactDTO {
     ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
-      name: "Relay", typeRawValue: type.rawValue, lastHeardTimestamp: 0
+      name: "Relay", nodeType: ContactNodeType(contactType: type), lastHeardTimestamp: 0
     )
   }
 

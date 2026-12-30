@@ -117,6 +117,7 @@ final class PathManagementViewModel {
   var availableRooms: [ContactDTO] = [] // Known rooms (may act as repeaters)
   var allContacts: [ContactDTO] = [] // All contacts for name resolution
   var discoveredNodes: [DiscoveredNodeDTO] = []
+  private var nodeDirectory: MeshNodeDirectory?
 
   /// Combined repeaters and rooms for resolution
   var availableNodes: [ContactDTO] {
@@ -192,18 +193,21 @@ final class PathManagementViewModel {
   /// Resolve path hash bytes to a contact name if possible
   /// Returns the contact name if exactly one contact matches, otherwise falls back to discovered nodes
   func resolveHashToName(_ hashBytes: Data) -> String? {
+    if let nodeDirectory {
+      let matches = nodeDirectory.entries.filter { $0.publicKey.prefix(hashBytes.count) == hashBytes }
+      return matches.count == 1 ? matches[0].displayName : nil
+    }
     let matches = allContacts.filter { $0.publicKey.prefix(hashBytes.count) == hashBytes }
     if matches.count == 1 {
       return matches[0].resolvableName
     }
-    // Fall back to discovered nodes with same single-match rule
     if matches.isEmpty {
       let discoveredMatches = discoveredNodes.filter { $0.publicKey.prefix(hashBytes.count) == hashBytes }
       if discoveredMatches.count == 1 {
         return discoveredMatches[0].resolvableName
       }
     }
-    return nil // Ambiguous (multiple matches) or unknown
+    return nil
   }
 
   /// Resolve path hash bytes to a node's full 32-byte public key if exactly one
@@ -211,6 +215,10 @@ final class PathManagementViewModel {
   /// `saveEditedPath` re-encode the path at the device's current `hashSize`
   /// even if the stored path used a smaller size.
   func resolveHashToPublicKey(_ hashBytes: Data) -> Data? {
+    if let nodeDirectory {
+      let matches = nodeDirectory.entries.filter { $0.publicKey.prefix(hashBytes.count) == hashBytes }
+      return matches.count == 1 ? matches[0].publicKey : nil
+    }
     let matches = allContacts.filter { $0.publicKey.prefix(hashBytes.count) == hashBytes }
     if matches.count == 1 {
       return matches[0].publicKey
@@ -249,16 +257,35 @@ final class PathManagementViewModel {
     }
 
     do {
+      let directory = try await dataStore.fetchMeshNodeDirectory(radioID: radioID)
+      guard !Task.isCancelled else { return }
       let contacts = try await dataStore.fetchContacts(radioID: radioID)
       guard !Task.isCancelled else { return }
+      nodeDirectory = directory
       allContacts = contacts
-      availableRepeaters = contacts.filter { $0.type == .repeater }
-      availableRooms = contacts.filter { $0.type == .room }
-      let nodes = try await dataStore.fetchDiscoveredNodes(radioID: radioID)
-      guard !Task.isCancelled else { return }
-      discoveredNodes = nodes
+      availableRepeaters = contacts.filter { $0.nodeType == .repeater }
+      availableRooms = contacts.filter { $0.nodeType == .room }
+      discoveredNodes = directory.entries.compactMap { entry -> DiscoveredNodeDTO? in
+        guard let discoveredID = entry.discoveredNodeID else { return nil }
+        return DiscoveredNodeDTO(
+          id: discoveredID,
+          radioID: entry.radioID,
+          publicKey: entry.publicKey,
+          name: entry.name,
+          nodeType: entry.nodeType,
+          lastHeard: entry.lastHeard ?? .distantPast,
+          lastAdvertTimestamp: entry.lastAdvertTimestamp,
+          latitude: entry.coordinate?.latitude ?? 0,
+          longitude: entry.coordinate?.longitude ?? 0,
+          outPathLength: entry.outPathLength,
+          outPath: entry.outPath,
+          inboundHopCount: entry.inboundHopCount,
+          inboundHopAdvertTimestamp: entry.inboundHopAdvertTimestamp
+        )
+      }
     } catch {
       guard !Task.isCancelled else { return }
+      nodeDirectory = nil
       allContacts = []
       availableRepeaters = []
       availableRooms = []

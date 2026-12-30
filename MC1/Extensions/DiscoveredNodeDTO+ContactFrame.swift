@@ -5,8 +5,7 @@ extension DiscoveredNodeDTO {
   func makeContactFrame(lastModified: UInt32 = UInt32(Date().timeIntervalSince1970)) -> ContactFrame {
     ContactFrame(
       publicKey: publicKey,
-      type: nodeType,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: 0,
       outPathLength: outPathLength,
       outPath: outPath,

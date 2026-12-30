@@ -12,7 +12,7 @@ struct RegionPickerRows: View {
     }
   }
 
-  @Binding var selection: RegionSelection?
+  @Binding var selection: PresetLocation?
   @Binding var activeSheet: Sheet?
 
   private var country: String? {
@@ -56,13 +56,13 @@ struct RegionPickerRows: View {
 extension View {
   func regionPickerSheet(
     _ activeSheet: Binding<RegionPickerRows.Sheet?>,
-    selection: Binding<RegionSelection?>
+    selection: Binding<PresetLocation?>
   ) -> some View {
     sheet(item: activeSheet) { sheet in
       switch sheet {
       case .country:
         CountryPickerSheet(selectedCountry: selection.wrappedValue?.countryCode) { newCountry in
-          if let next = RegionSelection.afterChoosingCountry(
+          if let next = PresetLocation.afterChoosingCountry(
             newCountry,
             current: selection.wrappedValue
           ) {
@@ -74,7 +74,7 @@ extension View {
           country: selection.wrappedValue?.countryCode,
           selectedSubdivision: selection.wrappedValue?.administrativeAreaCode
         ) { newSubdivision in
-          if let next = RegionSelection.afterChoosingSubdivision(
+          if let next = PresetLocation.afterChoosingSubdivision(
             newSubdivision,
             current: selection.wrappedValue
           ) {

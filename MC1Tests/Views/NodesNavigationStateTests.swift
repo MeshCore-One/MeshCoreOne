@@ -297,14 +297,14 @@ struct NodesNavigationStateTests {
   private func makeRepeater(radioID: UUID, name: String) -> ContactDTO {
     ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
-      name: name, typeRawValue: ContactType.repeater.rawValue, lastHeardTimestamp: 0, isMyNode: true
+      name: name, nodeType: .repeater, lastHeardTimestamp: 0, isMyNode: true
     )
   }
 
   private func makeContact() -> ContactDTO {
     ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xAB, count: ProtocolLimits.publicKeySize),
-      name: "Alex", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
+      name: "Alex", nodeType: .chat, lastHeardTimestamp: 0
     )
   }
 }

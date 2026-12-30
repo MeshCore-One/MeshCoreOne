@@ -17,7 +17,7 @@ struct MessageBubbleConfigurationTests {
       radioID: UUID(),
       publicKey: Data(prefix + Array(repeating: UInt8(0), count: 32 - prefix.count)),
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

@@ -10,8 +10,6 @@ public actor SettingsService {
 
   private static let gpsCustomVarKey = "gps"
   private static let gpsEnabledValue = "1"
-  private static let hzPerKHz: UInt32 = 1000
-  private static let kHzPerMHz = 1000.0
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
@@ -115,12 +113,14 @@ public actor SettingsService {
   }
 
   @discardableResult
-  public func setPathHashModeVerified(_ mode: UInt8) async throws -> UInt8 {
+  public func setPathHashModeVerified(_ width: RoutingHashWidth) async throws -> RoutingHashWidth {
+    let ffiWidth = width.ffiValue
     let updated = try await runCancellableSettingsOp { runtime, clock, cancel in
-      try await runtime.setPathHashMode(mode: mode, clock: clock, cancel: cancel)
+      try await runtime.setPathHashMode(width: ffiWidth, clock: clock, cancel: cancel)
     }
-    eventHub.publish(.pathHashModeUpdated(updated))
-    return updated
+    let result = RoutingHashWidth(ffi: updated)
+    eventHub.publish(.pathHashModeUpdated(result.pathHashMode))
+    return result
   }
 
   public func getAutoAddConfig() async throws -> MC1Services.AutoAddConfig {
@@ -165,15 +165,14 @@ public actor SettingsService {
     return DeviceGPSState(isSupported: state.isSupported, isEnabled: state.isEnabled)
   }
 
-  @discardableResult
-  public func applyRadioPresetVerified(_ preset: RadioPreset) async throws -> MC1Services.SelfInfo {
+  public func applyRadioPresetVerified(_ preset: RadioPreset) async throws {
     let isCatalogPreset = RadioPresets.all.contains { $0.id == preset.id }
       || RadioPresets.repeatPresets.contains { $0.id == preset.id }
     if isCatalogPreset {
       try await applyRadioWrite(.applyRadioPreset(presetId: preset.id))
     } else {
       let current = try await requireCurrentDevice()
-      let clientRepeat: Bool? = current.supportsClientRepeat ? (preset.repeatSectionHeader != nil) : nil
+      let clientRepeat: Bool? = current.supportsClientRepeat ? preset.isRepeatPreset : nil
       try await applyRadioWrite(
         .setRadioParams(
           frequencyKhz: preset.frequencyKHz,
@@ -186,9 +185,9 @@ public actor SettingsService {
         )
       )
       if let pathHashSize = preset.pathHashSize,
-         (1...3).contains(pathHashSize),
+         let width = RoutingHashWidth(rawValue: UInt8(clamping: pathHashSize)),
          current.supportsPathHashMode {
-        _ = try await setPathHashModeVerified(UInt8(pathHashSize - 1))
+        _ = try await setPathHashModeVerified(width)
       }
     }
     let device = try await requireCurrentDevice()
@@ -204,14 +203,12 @@ public actor SettingsService {
       )
     )
     eventHub.publish(.clientRepeatUpdated(device.clientRepeat))
-    return Self.makeSelfInfo(from: device)
   }
 
   public func applyRadioPreset(_ preset: RadioPreset) async throws {
-    _ = try await applyRadioPresetVerified(preset)
+    try await applyRadioPresetVerified(preset)
   }
 
-  @discardableResult
   public func setRadioParamsVerified(
     frequencyKHz: UInt32,
     bandwidthHz: UInt32,
@@ -220,7 +217,7 @@ public actor SettingsService {
     clientRepeat: Bool? = nil,
     appliedRadioPresetID: String? = nil,
     preserveLiveRepeat: Bool = false
-  ) async throws -> MC1Services.SelfInfo {
+  ) async throws {
     try await applyRadioWrite(
       .setRadioParams(
         frequencyKhz: frequencyKHz,
@@ -252,14 +249,12 @@ public actor SettingsService {
     if clientRepeat != nil {
       eventHub.publish(.clientRepeatUpdated(device.clientRepeat))
     }
-    return Self.makeSelfInfo(from: device)
   }
 
-  @discardableResult
   public func setRadioFrequencyVerified(
     frequencyKHz: UInt32,
     clientRepeat: Bool? = nil
-  ) async throws -> MC1Services.SelfInfo {
+  ) async throws {
     try await applyRadioWrite(
       .setRadioParams(
         frequencyKhz: frequencyKHz,
@@ -286,7 +281,6 @@ public actor SettingsService {
     if clientRepeat != nil {
       eventHub.publish(.clientRepeatUpdated(device.clientRepeat))
     }
-    return Self.makeSelfInfo(from: device)
   }
 
   @discardableResult
@@ -301,47 +295,41 @@ public actor SettingsService {
   }
 
   @discardableResult
-  public func setNodeNameVerified(_ name: String) async throws -> MC1Services.SelfInfo {
+  public func setNodeNameVerified(_ name: String) async throws -> String {
     try await applyRadioWrite(.setNodeName(name: name))
     let device = try await requireCurrentDevice()
     eventHub.publish(.nameUpdated(device.nodeName))
-    return Self.makeSelfInfo(from: device)
+    return device.nodeName
   }
 
-  @discardableResult
-  public func setLocationVerified(latitude: Double, longitude: Double) async throws -> MC1Services.SelfInfo {
+  public func setLocationVerified(latitude: Double, longitude: Double) async throws {
     try await applyLocationWrite(.setLocation(latitude: latitude, longitude: longitude, manual: false))
   }
 
-  @discardableResult
-  public func setManualLocationVerified(latitude: Double, longitude: Double) async throws -> MC1Services.SelfInfo {
+  public func setManualLocationVerified(latitude: Double, longitude: Double) async throws {
     try await applyLocationWrite(.setLocation(latitude: latitude, longitude: longitude, manual: true))
   }
 
-  @discardableResult
-  public func setLatitudeVerified(_ latitude: Double) async throws -> MC1Services.SelfInfo {
+  public func setLatitudeVerified(_ latitude: Double) async throws {
     try await applyLocationWrite(.setLocation(latitude: latitude, longitude: nil, manual: true))
   }
 
-  @discardableResult
-  public func setLongitudeVerified(_ longitude: Double) async throws -> MC1Services.SelfInfo {
+  public func setLongitudeVerified(_ longitude: Double) async throws {
     try await applyLocationWrite(.setLocation(latitude: nil, longitude: longitude, manual: true))
   }
 
-  private func applyLocationWrite(_ write: FfiRadioWrite) async throws -> MC1Services.SelfInfo {
+  private func applyLocationWrite(_ write: FfiRadioWrite) async throws {
     try await applyRadioWrite(write)
     let device = try await requireCurrentDevice()
     eventHub.publish(.coordinatesUpdated(latitude: device.latitude, longitude: device.longitude))
-    return Self.makeSelfInfo(from: device)
   }
 
-  @discardableResult
   public func setOtherParamsVerified(
     autoAddContacts: Bool,
     telemetryModes: TelemetryModes,
     advertLocationPolicy: AdvertLocationPolicy,
     multiAcks: UInt8
-  ) async throws -> MC1Services.SelfInfo {
+  ) async throws {
     let intent = MC1Services.OtherParamsIntent(
       manualAddContacts: !autoAddContacts,
       telemetryModeBase: telemetryModes.base,
@@ -352,20 +340,18 @@ public actor SettingsService {
     )
     let normalized = intent.normalized()
     try await applyRadioWrite(.applyOtherParams(intent: normalized.ffiValue))
-    let device = try await requireCurrentDevice()
+    _ = try await requireCurrentDevice()
     eventHub.publish(.otherParamsUpdated(normalized))
-    return Self.makeSelfInfo(from: device)
   }
 
-  @discardableResult
   public func setOtherParamsVerified(
     autoAddContacts: Bool,
     telemetryModes: TelemetryModes,
     shareLocationPublicly: Bool,
     multiAcks: UInt8
-  ) async throws -> MC1Services.SelfInfo {
+  ) async throws {
     let policy: AdvertLocationPolicy = shareLocationPublicly ? .share : .none
-    return try await setOtherParamsVerified(
+    try await setOtherParamsVerified(
       autoAddContacts: autoAddContacts,
       telemetryModes: telemetryModes,
       advertLocationPolicy: policy,
@@ -590,28 +576,6 @@ public actor SettingsService {
       throw SettingsServiceError.notConnected
     }
     return device
-  }
-
-  private static func makeSelfInfo(from device: DeviceDTO) -> MC1Services.SelfInfo {
-    MC1Services.SelfInfo(
-      advertisementType: ContactType.chat.rawValue,
-      txPower: device.txPower,
-      maxTxPower: device.maxTxPower,
-      publicKey: device.publicKey,
-      latitude: device.latitude,
-      longitude: device.longitude,
-      multiAcks: device.multiAcks,
-      advertisementLocationPolicy: device.advertLocationPolicy,
-      telemetryModeEnvironment: device.telemetryModeEnv,
-      telemetryModeLocation: device.telemetryModeLoc,
-      telemetryModeBase: device.telemetryModeBase,
-      manualAddContacts: device.manualAddContacts,
-      radioFrequency: Double(device.frequency) / kHzPerMHz,
-      radioBandwidth: Double(device.bandwidth) / Double(hzPerKHz),
-      radioSpreadingFactor: device.spreadingFactor,
-      radioCodingRate: device.codingRate,
-      name: device.nodeName
-    )
   }
 }
 

@@ -341,17 +341,31 @@ public final class ServiceContainer {
     try await settingsService.getStatsRadio()
   }
 
+  public func sendTrace(
+    tag: UInt32? = nil,
+    authCode: UInt32 = 0,
+    hashWidth: TraceHashWidth = .oneByte,
+    path: Data = Data()
+  ) async throws -> MessageSentInfo {
+    try await binaryProtocolService.sendTrace(
+      tag: tag,
+      authCode: authCode,
+      hashWidth: hashWidth,
+      path: path
+    )
+  }
+
   public func executeTrace(
     tag: UInt32? = nil,
     authCode: UInt32 = 0,
-    flags: UInt8 = 0,
+    hashWidth: TraceHashWidth = .oneByte,
     path: Data = Data(),
     mode: TraceExecutionMode
   ) async throws -> TraceExecutionResult {
     try await binaryProtocolService.executeTrace(
       tag: tag,
       authCode: authCode,
-      flags: flags,
+      hashWidth: hashWidth,
       path: path,
       mode: mode
     )

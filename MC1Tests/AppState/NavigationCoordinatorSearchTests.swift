@@ -12,7 +12,7 @@ struct NavigationCoordinatorSearchTests {
       radioID: UUID(),
       publicKey: Data(repeating: 0xAA, count: 32),
       name: "Alice",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

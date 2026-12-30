@@ -14,9 +14,14 @@ enum PingHelper {
       }
 
       let device = appState.connectedDevice
-      let pathData = Data(contact.publicKey.prefix(device?.traceHashSize ?? 1))
+      let traceWidth: TraceHashWidth = switch device.flatMap({ RoutingHashWidth(pathHashMode: $0.pathHashMode) }) {
+      case .oneByte: .oneByte
+      case .twoByte: .twoByte
+      case .threeByte, nil: .oneByte
+      }
+      let pathData = Data(contact.publicKey.prefix(traceWidth.byteCount))
       let output = try await services.executeTrace(
-        flags: device?.pathHashMode ?? 0,
+        hashWidth: traceWidth,
         path: pathData,
         mode: .zeroHopPing
       )

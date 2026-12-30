@@ -303,7 +303,7 @@ struct NodesSidebarStateTests {
     let store = fixture.appState.connectionManager.persistenceStore
     let saved = try await store.saveContact(radioID: fixture.radioID, from: ContactFrame(
       publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
-      type: .repeater,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -368,7 +368,7 @@ struct NodesSidebarStateTests {
   private func frame(name: String, byte: UInt8) -> ContactFrame {
     ContactFrame(
       publicKey: Data(repeating: byte, count: ProtocolLimits.publicKeySize),
-      type: .chat,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -383,7 +383,7 @@ struct NodesSidebarStateTests {
   private func makeContact(isFavorite: Bool) -> ContactDTO {
     ContactDTO(
       id: UUID(), radioID: UUID(), publicKey: Data(repeating: 0xAB, count: ProtocolLimits.publicKeySize),
-      name: "Alex", typeRawValue: ContactType.chat.rawValue, flags: 0,
+      name: "Alex", nodeType: .chat, flags: 0,
       outPathLength: 0, outPath: Data(), lastAdvertTimestamp: 0,
       latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil, nickname: nil,
       isBlocked: false, isMuted: false, isFavorite: isFavorite, lastMessageDate: nil, unreadCount: 0

@@ -14,6 +14,9 @@ import one.meshcore.map.LocationService
 import one.meshcore.map.isAuthorized
 import one.meshcore.meshcore.OtherParamsIntent
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.stores.toDomain
+import one.meshcore.rust.stores.toFfi
+import one.meshcore.trace.RoutingHashWidth
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.meshcore.AutoAddConfig
@@ -131,8 +134,14 @@ suspend fun SettingsService.setMultiAcks(value: Int) {
     applyRustOtherParams(OtherParamsIntent(multiAcks = value))
 }
 
+suspend fun SettingsService.setPathHashMode(width: RoutingHashWidth): RoutingHashWidth =
+    host.execOp { rt, c -> rt.setPathHashMode(width.toFfi(), c) }.toDomain()
+
 suspend fun SettingsService.setPathHashMode(mode: Int) {
-    host.execOp { rt, c -> rt.setPathHashMode(mode.toUByte(), c) }
+    val width = requireNotNull(RoutingHashWidth.fromWireMode(mode)) {
+        "Unsupported routing hash mode: $mode"
+    }
+    setPathHashMode(width)
 }
 
 private suspend fun SettingsService.applyRustOtherParams(intent: OtherParamsIntent) {

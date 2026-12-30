@@ -211,7 +211,7 @@ private enum Constants {
         radioID: UUID(),
         publicKey: Data(repeating: 0xAA, count: 32),
         name: "Saved Repeater",
-        typeRawValue: ContactType.repeater.rawValue,
+        nodeType: .repeater,
         flags: 0,
         outPathLength: 0,
         outPath: Data(),

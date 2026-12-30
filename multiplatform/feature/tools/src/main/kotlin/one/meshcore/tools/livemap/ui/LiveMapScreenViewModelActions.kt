@@ -35,11 +35,16 @@ suspend fun LiveMapScreenViewModel.rebuildIndex(radioId: Uuid?, contactsVersion:
         }
         return
     }
+    val directory = meshNodeDirectoryStore().fetchMeshNodeDirectory(radioId)
     val contacts = contactStore().fetchContacts(radioId)
     val discovered = discoveredNodeStore().list(radioId)
     if (requestedIndexKey != key) return
     installedIndexRadioId = radioId
-    val rebuilt = LiveMapNodeIndex.build(contacts = contacts, discoveredNodes = discovered)
+    val rebuilt = LiveMapNodeIndex.build(
+        directory = directory,
+        contacts = contacts,
+        discoveredNodes = discovered,
+    )
     routeCache.clear()
     mutableState.update {
         it.copy(nodeIndex = rebuilt, indexVersion = it.indexVersion + 1)

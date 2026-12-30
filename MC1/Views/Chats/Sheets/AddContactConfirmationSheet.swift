@@ -100,7 +100,7 @@ struct AddContactConfirmationSheet: View {
     do {
       let contact = ContactFrame(
         publicKey: contactResult.publicKey,
-        type: contactResult.contactType,
+        nodeType: ContactNodeType(contactType: contactResult.contactType),
         flags: 0,
         outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),

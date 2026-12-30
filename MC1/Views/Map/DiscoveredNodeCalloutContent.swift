@@ -67,6 +67,8 @@ struct DiscoveredNodeCalloutContent: View {
       L10n.Map.Map.Callout.NodeKind.room
     case .sensor:
       L10n.Map.Map.Callout.NodeKind.sensor
+    case let .unknown(raw):
+      node.nodeType.displayName.isEmpty ? "Unknown (\(raw))" : node.nodeType.displayName
     }
   }
 }

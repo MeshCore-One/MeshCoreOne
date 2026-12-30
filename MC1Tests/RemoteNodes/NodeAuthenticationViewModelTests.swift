@@ -197,7 +197,7 @@ struct NodeAuthenticationViewModelTests {
       radioID: radioID,
       publicKey: key,
       name: "Dual Role",
-      typeRawValue: ContactType.room.rawValue,
+      nodeType: .room,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

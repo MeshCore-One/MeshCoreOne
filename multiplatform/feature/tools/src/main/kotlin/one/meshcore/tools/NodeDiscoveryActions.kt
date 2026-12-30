@@ -21,7 +21,7 @@ internal suspend fun performNodeDiscoveryAdd(
     val (service, radioID, owns) = owner
     if (!owns()) return
     val caller = currentCoroutineContext()
-    val type = discoveryContactType(result.nodeType)
+    val type = discoveryContactType(result.nodeType) ?: return
     val hex = result.publicKeyHex
     state.update { it.copy(addingPublicKeyHex = hex, addError = null) }
     runDiscoveredNodeAdd(

@@ -322,7 +322,7 @@ private struct ConnectButton: View {
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
       name: "Test Room",
-      typeRawValue: ContactType.room.rawValue,
+      nodeType: .room,
       flags: 0,
       outPathLength: ProtocolLimits.floodPathSentinel,
       outPath: Data(),

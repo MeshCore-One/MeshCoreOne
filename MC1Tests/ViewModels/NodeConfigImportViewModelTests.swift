@@ -76,7 +76,7 @@ struct NodeConfigImportViewModelTests {
       let store = env.manager.persistenceStore
       let radioID = env.device.radioID
 
-      _ = try await services.settingsService.applyRadioPresetVerified(usa)
+      try await services.settingsService.applyRadioPresetVerified(usa)
       try await waitUntil("the preset event should reach the live device before import continues") {
         env.appState.connectedDevice?.frequency == usa.frequencyKHz
           && env.appState.connectedDevice?.appliedRadioPresetID == usa.id

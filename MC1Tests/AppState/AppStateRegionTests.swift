@@ -17,12 +17,12 @@ struct AppStateRegionTests {
   func `regionSelection persists to UserDefaults on set`() throws {
     let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
-    let region = RegionSelection(countryCode: "US", administrativeAreaCode: "US-CA",
-                                 countyKey: "los angeles", source: .location)
+    let region = PresetLocation(countryCode: "US", administrativeAreaCode: "US-CA",
+                                countyKey: "los angeles", source: .location)
     appState.regionSelection = region
 
     let data = try #require(defaults.data(forKey: Self.regionKey))
-    let decoded = try JSONDecoder().decode(RegionSelection.self, from: data)
+    let decoded = try JSONDecoder().decode(PresetLocation.self, from: data)
     #expect(decoded == region)
   }
 
@@ -30,14 +30,14 @@ struct AppStateRegionTests {
   func `regionSelection clears UserDefaults on nil`() {
     let appState = AppState(defaults: defaults)
     defer { appState.shutdown() }
-    appState.regionSelection = RegionSelection(countryCode: "US", source: .manual)
+    appState.regionSelection = PresetLocation(countryCode: "US", source: .manual)
     appState.regionSelection = nil
     #expect(defaults.data(forKey: Self.regionKey) == nil)
   }
 
   @Test
   func `AppState loads persisted regionSelection on init`() throws {
-    let region = RegionSelection(countryCode: "PT", source: .manual)
+    let region = PresetLocation(countryCode: "PT", source: .manual)
     let data = try JSONEncoder().encode(region)
     defaults.set(data, forKey: Self.regionKey)
 
@@ -49,10 +49,10 @@ struct AppStateRegionTests {
   @Test
   func `separate AppState preferences keep regions isolated`() {
     let otherPreferences = IsolatedUserDefaults()
-    let region = RegionSelection(countryCode: "US", source: .manual)
-    let otherRegion = RegionSelection(countryCode: "PT", source: .manual)
-    BackupUserDefaults.persistRegionSelection(region, to: defaults)
-    BackupUserDefaults.persistRegionSelection(otherRegion, to: otherPreferences.defaults)
+    let region = PresetLocation(countryCode: "US", source: .manual)
+    let otherRegion = PresetLocation(countryCode: "PT", source: .manual)
+    BackupUserDefaults.persistPresetLocation(region, to: defaults)
+    BackupUserDefaults.persistPresetLocation(otherRegion, to: otherPreferences.defaults)
     let appState = AppState(defaults: defaults)
     let otherAppState = AppState(defaults: otherPreferences.defaults)
     defer {
@@ -65,6 +65,6 @@ struct AppStateRegionTests {
     appState.regionSelection = nil
     #expect(defaults.data(forKey: Self.regionKey) == nil)
     #expect(otherAppState.regionSelection == otherRegion)
-    #expect(BackupUserDefaults.loadRegionSelection(from: otherPreferences.defaults) == otherRegion)
+    #expect(BackupUserDefaults.loadPresetLocation(from: otherPreferences.defaults) == otherRegion)
   }
 }

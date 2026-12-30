@@ -167,7 +167,7 @@ struct ContactDetailWatchlistStateTests {
     room.requestWatchlistMembership(true)
     #expect(room.actionTasks[.watchlistMembership(true)] == nil)
 
-    let unknown = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, typeRawValue: 0x7F)
+    let unknown = makeState(appState: harness.appState, radioID: radioID, isMyNode: false, nodeType: .unknown(0x7F))
     defer { unknown.end() }
     unknown.requestWatchlistMembership(true)
     #expect(unknown.actionTasks[.watchlistMembership(true)] == nil)
@@ -243,14 +243,14 @@ struct ContactDetailWatchlistStateTests {
     radioID: UUID,
     isMyNode: Bool,
     type: ContactType = .repeater,
-    typeRawValue: UInt8? = nil,
+    nodeType: ContactNodeType? = nil,
     publicKey: Data = Data(repeating: 0x44, count: ProtocolLimits.publicKeySize)
   ) -> ContactDetailState {
     let state = ContactDetailState(contact: ContactDTO.testFixture(
       radioID: radioID,
       publicKey: publicKey,
       name: "Ridge",
-      typeRawValue: typeRawValue ?? type.rawValue,
+      nodeType: nodeType ?? ContactNodeType(contactType: type),
       lastHeardTimestamp: 0,
       isMyNode: isMyNode
     ))

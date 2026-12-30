@@ -1,7 +1,10 @@
 package one.meshcore.backup
 
 import one.meshcore.chat.reactions.RecentEmojisStore
+import one.meshcore.chat.translation.TranslationTargetPreference
 import one.meshcore.contact.NodeSortOrder
+import one.meshcore.model.PresetLocation
+import one.meshcore.model.PresetLocationSource
 import one.meshcore.model.Uuid
 import one.meshcore.notification.NotificationPreferenceKeys
 import one.meshcore.prefs.PersistenceKeys
@@ -25,12 +28,13 @@ import uniffi.mc1_store.QuickRepliesPreferencesDto
 import uniffi.mc1_store.QuickReplyPathFormatDto
 import uniffi.mc1_store.QuickReplySegmentDto
 import uniffi.mc1_store.QuickReplyTemplateDto
-import uniffi.mc1_store.RegionSelectionDto
-import uniffi.mc1_store.RegionSelectionSourceDto
+import uniffi.mc1_store.PresetLocation as RustPresetLocation
+import uniffi.mc1_store.PresetLocationSource as RustPresetLocationSource
 import uniffi.mc1_store.QuickReplyPathSeparator as RustQuickReplyPathSeparator
 import uniffi.mc1_store.QuickReplyTemplateKind as RustQuickReplyTemplateKind
 import uniffi.mc1_store.QuickReplyToken as RustQuickReplyToken
 import uniffi.mc1_store.QuickReplyZeroHopStyle as RustQuickReplyZeroHopStyle
+import uniffi.mc1_store.TranslationTargetPreference as RustTranslationTargetPreference
 
 fun formatBackupByteCount(byteCount: Int): String {
     val bytes = byteCount.toLong().coerceAtLeast(0L)
@@ -172,10 +176,9 @@ fun backupUserDefaultsDto(
     frequentEmojis: List<String>? = null,
     recentEmojis: List<String>? = null,
     hasSeenRepeaterDragHint: Boolean? = null,
-    translationTargetLanguage: String? = null,
+    translationTargetPreference: RustTranslationTargetPreference? = null,
     translationOffersEnabled: Boolean? = null,
-    useDefaultTranslationApp: Boolean? = null,
-    regionSelection: RegionSelectionDto? = null,
+    presetLocation: RustPresetLocation? = null,
     quickRepliesPreferences: QuickRepliesPreferencesDto? = null,
     notifyContactMessages: Boolean? = null,
     notifyChannelMessages: Boolean? = null,
@@ -225,9 +228,9 @@ fun backupUserDefaultsDto(
     notifyNewContactsRoom = notifyNewContactsRoom,
     notifyReactions = notifyReactions,
     notifyRoomMessages = notifyRoomMessages,
+    presetLocation = presetLocation,
     quickRepliesPreferences = quickRepliesPreferences,
     recentEmojis = recentEmojis,
-    regionSelection = regionSelection,
     remoteFloodFallback = remoteFloodFallback,
     replyWithQuote = replyWithQuote,
     rxLogFilter = rxLogFilter,
@@ -242,8 +245,7 @@ fun backupUserDefaultsDto(
     showMapPreviewThumbnails = showMapPreviewThumbnails,
     tracePathViewMode = tracePathViewMode,
     translationOffersEnabled = translationOffersEnabled,
-    translationTargetLanguage = translationTargetLanguage,
-    useDefaultTranslationApp = useDefaultTranslationApp,
+    translationTargetPreference = translationTargetPreference,
 )
 
 suspend fun PreferencesStore.backupUserDefaultsSnapshot(): BackupUserDefaultsDto = snapshot().toBackupUserDefaultsDto()
@@ -252,8 +254,30 @@ suspend fun BackupUserDefaultsDto.restoreInto(store: PreferencesStore, warning: 
     val entries = LinkedHashMap<String, PreferenceWrite>()
     collectAbsentBooleans(entries)
     collectAbsentStrings(entries)
-    regionSelection?.let {
-        entries.putText(PersistenceKeys.REGION_SELECTION, RegionSelectionStore.encoded(it.toDomain()))
+    translationTargetPreference?.let { pref ->
+        when (pref) {
+            RustTranslationTargetPreference.MatchAppLanguage -> {
+                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
+                entries.putText(
+                    PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
+                    TranslationTargetPreference.MATCH_APP_LANGUAGE,
+                )
+            }
+            RustTranslationTargetPreference.SystemOverlay -> {
+                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, true)
+                entries.putText(
+                    PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
+                    TranslationTargetPreference.MATCH_APP_LANGUAGE,
+                )
+            }
+            is RustTranslationTargetPreference.Language -> {
+                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
+                entries.putText(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE, pref.v1)
+            }
+        }
+    }
+    presetLocation?.let {
+        entries.putText(PersistenceKeys.REGION_SELECTION, RegionSelectionStore.encoded(it.toDomainRegionSelection()))
     }
     quickRepliesPreferences?.let {
         entries.putText(PersistenceKeys.QUICK_REPLIES_PREFERENCES, it.toDomain().encodeJson())
@@ -288,7 +312,6 @@ private fun BackupUserDefaultsDto.collectAbsentBooleans(target: MutableMap<Strin
     target.putBool(LinkPreviewScope.AUTO_RESOLVE_CHANNELS_KEY, linkPreviewsAutoResolveChannels)
     target.putBool(PersistenceKeys.SHOW_MAP_PREVIEW_THUMBNAILS, showMapPreviewThumbnails)
     target.putBool(PersistenceKeys.HAS_SEEN_REPEATER_DRAG_HINT, hasSeenRepeaterDragHint)
-    target.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, useDefaultTranslationApp)
     target.putBool(PersistenceKeys.TRANSLATION_OFFERS_ENABLED, translationOffersEnabled)
     target.putBool(PersistenceKeys.REMOTE_FLOOD_FALLBACK, remoteFloodFallback)
     target.putBool(NotificationPreferenceKeys.CONTACT_MESSAGES, notifyContactMessages)
@@ -318,7 +341,6 @@ private fun BackupUserDefaultsDto.collectAbsentStrings(target: MutableMap<String
     target.putText(RecentEmojisStore.PREFS_KEY, recentEmojis?.let(RecentEmojisStore::encode))
     target.putText(RecentEmojisStore.FREQUENT_PREFS_KEY, frequentEmojis?.let(RecentEmojisStore::encode))
     target.putText(PersistenceKeys.TRACE_PATH_VIEW_MODE, tracePathViewMode)
-    target.putText(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE, translationTargetLanguage)
 }
 
 private fun MutableMap<String, PreferenceWrite>.putBool(key: String, value: Boolean?) {
@@ -371,11 +393,13 @@ internal fun Map<String, Any>.toBackupUserDefaultsDto(): BackupUserDefaultsDto =
         RecentEmojisStore.decode(it, RecentEmojisStore.MAX_FREQUENT)
     },
     hasSeenRepeaterDragHint = bool(PersistenceKeys.HAS_SEEN_REPEATER_DRAG_HINT),
-    translationTargetLanguage = text(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE),
+    translationTargetPreference = TranslationTargetPreference.fromLegacy(
+        text(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE),
+        bool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP),
+    )?.toFfi(),
     translationOffersEnabled = bool(PersistenceKeys.TRANSLATION_OFFERS_ENABLED),
-    useDefaultTranslationApp = bool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP),
     tracePathViewMode = text(PersistenceKeys.TRACE_PATH_VIEW_MODE),
-    regionSelection = text(PersistenceKeys.REGION_SELECTION)?.let(RegionSelectionStore::decodeStored)?.toFfi(),
+    presetLocation = text(PersistenceKeys.REGION_SELECTION)?.let(RegionSelectionStore::decodeStored)?.toFfi(),
     quickRepliesPreferences = text(PersistenceKeys.QUICK_REPLIES_PREFERENCES)
         ?.let(QuickRepliesPreferences::decodeJsonOrNull)
         ?.toFfi(),
@@ -401,25 +425,61 @@ private fun Map<String, Any>.count(key: String): Int? = this[key] as? Int
 
 private fun Long.toClampedInt(): Int = coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 
-fun RegionSelection.toFfi(): RegionSelectionDto = RegionSelectionDto(
-    administrativeAreaCode = administrativeAreaCode,
+fun RegionSelection.toPresetLocation(): PresetLocation = PresetLocation(
     countryCode = countryCode,
+    administrativeAreaCode = administrativeAreaCode,
     countyKey = countyKey,
     source = when (source) {
-        RegionSource.LOCATION -> RegionSelectionSourceDto.LOCATION
-        RegionSource.MANUAL -> RegionSelectionSourceDto.MANUAL
+        RegionSource.LOCATION -> PresetLocationSource.LOCATION
+        RegionSource.MANUAL -> PresetLocationSource.MANUAL
     },
 )
 
-fun RegionSelectionDto.toDomain(): RegionSelection = RegionSelection(
+fun PresetLocation.toRegionSelection(): RegionSelection = RegionSelection(
     countryCode = countryCode,
     administrativeAreaCode = administrativeAreaCode,
     countyKey = countyKey,
     source = when (source) {
-        RegionSelectionSourceDto.LOCATION -> RegionSource.LOCATION
-        RegionSelectionSourceDto.MANUAL -> RegionSource.MANUAL
+        PresetLocationSource.LOCATION -> RegionSource.LOCATION
+        PresetLocationSource.MANUAL -> RegionSource.MANUAL
     },
 )
+
+fun PresetLocation.toFfi(): RustPresetLocation = RustPresetLocation(
+    administrativeAreaCode = administrativeAreaCode,
+    countryCode = countryCode,
+    countyKey = countyKey,
+    source = when (source) {
+        PresetLocationSource.LOCATION -> RustPresetLocationSource.LOCATION
+        PresetLocationSource.MANUAL -> RustPresetLocationSource.MANUAL
+    },
+)
+
+fun RustPresetLocation.toDomain(): PresetLocation = PresetLocation(
+    countryCode = countryCode,
+    administrativeAreaCode = administrativeAreaCode,
+    countyKey = countyKey,
+    source = when (source) {
+        RustPresetLocationSource.LOCATION -> PresetLocationSource.LOCATION
+        RustPresetLocationSource.MANUAL -> PresetLocationSource.MANUAL
+    },
+)
+
+fun RegionSelection.toFfi(): RustPresetLocation = toPresetLocation().toFfi()
+
+fun RustPresetLocation.toDomainRegionSelection(): RegionSelection = toDomain().toRegionSelection()
+
+fun TranslationTargetPreference.toFfi(): RustTranslationTargetPreference = when (this) {
+    TranslationTargetPreference.MatchAppLanguage -> RustTranslationTargetPreference.MatchAppLanguage
+    TranslationTargetPreference.SystemOverlay -> RustTranslationTargetPreference.SystemOverlay
+    is TranslationTargetPreference.Language -> RustTranslationTargetPreference.Language(languageCode)
+}
+
+fun RustTranslationTargetPreference.toDomain(): TranslationTargetPreference = when (this) {
+    RustTranslationTargetPreference.MatchAppLanguage -> TranslationTargetPreference.MatchAppLanguage
+    RustTranslationTargetPreference.SystemOverlay -> TranslationTargetPreference.SystemOverlay
+    is RustTranslationTargetPreference.Language -> TranslationTargetPreference.Language(v1)
+}
 
 fun QuickRepliesPreferences.toFfi(): QuickRepliesPreferencesDto = QuickRepliesPreferencesDto(
     pathFormat = QuickReplyPathFormatDto(

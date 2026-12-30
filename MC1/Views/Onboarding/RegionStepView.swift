@@ -6,10 +6,10 @@ import SwiftUI
 struct RegionStepView: View {
   @Environment(\.appState) private var appState
 
-  @State private var resolved: RegionSelection?
+  @State private var resolved: PresetLocation?
   @State private var isResolving = true
   @State private var showManualPicker = false
-  @State private var manualSelection: RegionSelection?
+  @State private var manualSelection: PresetLocation?
   @State private var commitTrigger = false
   @State private var resolveAttempt = 0
   @State private var pendingUserRetry = false
@@ -72,7 +72,7 @@ struct RegionStepView: View {
     }
   }
 
-  private func detectedState(region: RegionSelection) -> some View {
+  private func detectedState(region: PresetLocation) -> some View {
     VStack(spacing: OnboardingMetrics.cardSpacing) {
       VStack(spacing: OnboardingMetrics.titleStackSpacing) {
         Text(L10n.Onboarding.Region.title)

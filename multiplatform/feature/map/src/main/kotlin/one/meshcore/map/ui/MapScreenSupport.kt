@@ -67,6 +67,7 @@ import one.meshcore.map.centerAllFit
 import one.meshcore.map.clear
 import one.meshcore.map.formatCoordinatePair
 import one.meshcore.map.mapContactLoadError
+import one.meshcore.model.MeshNodeDirectory
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.MapFocusRequest
@@ -279,6 +280,10 @@ internal fun mapInboundHops(snapshot: List<DiscoveredNodeRecord>, radio: Uuid?):
     snapshot.filter { it.radioID == radio }.mapNotNull { node ->
         node.inboundHopCount?.let { node.publicKey.toUppercaseHex() to it }
     }.toMap()
+
+internal fun mapInboundHops(directory: MeshNodeDirectory): Map<String, Int> = directory.entries.mapNotNull { entry ->
+    entry.inboundHopCount?.let { entry.publicKey.toUppercaseHex() to it.toInt() }
+}.toMap()
 
 internal fun mapStyleDisabledReasons(
     isNetworkAvailable: Boolean,

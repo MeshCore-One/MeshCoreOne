@@ -115,7 +115,7 @@ struct ChatLinkRouterTests {
       isEnabled: true,
       lastMessageDate: nil,
       unreadCount: 0,
-      floodScope: .region("Germany")
+      floodScope: .named("Germany")
     )
 
     appState.connectionManager.persistConnection(
@@ -139,11 +139,11 @@ struct ChatLinkRouterTests {
     #expect(appState.navigation.pendingChannelLink == nil)
     #expect(appState.navigation.chatsSelectedRoute == .channel(saved))
     if case let .channel(opened) = appState.navigation.chatsSelectedRoute {
-      #expect(opened.floodScope == .region("Germany"))
+      #expect(opened.floodScope == .named("Germany"))
     }
 
     let fetched = try await store.fetchChannel(id: existing.id)
-    #expect(fetched?.floodScope == .region("Germany"))
+    #expect(fetched?.floodScope == .named("Germany"))
   }
 
   @Test
@@ -291,7 +291,7 @@ struct ChatLinkRouterTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
       name: "Alice",
-      typeRawValue: 1,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0xFF,
       outPath: Data(),
@@ -349,7 +349,7 @@ struct ChatLinkRouterTests {
       radioID: otherRadioID,
       publicKey: Data(repeating: 0x24, count: ProtocolLimits.publicKeySize),
       name: "Bob",
-      typeRawValue: 1,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0xFF,
       outPath: Data(),
@@ -370,7 +370,7 @@ struct ChatLinkRouterTests {
       radioID: activeRadioID,
       publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
       name: "Alice",
-      typeRawValue: 1,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0xFF,
       outPath: Data(),

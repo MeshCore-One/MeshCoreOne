@@ -181,7 +181,7 @@ struct AddContactSheet: View {
 
       let contactFrame = ContactFrame(
         publicKey: publicKeyData,
-        type: selectedType,
+        nodeType: ContactNodeType(contactType: selectedType),
         flags: 0,
         outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),

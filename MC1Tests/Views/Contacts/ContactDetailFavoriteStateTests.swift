@@ -83,7 +83,7 @@ struct ContactDetailFavoriteStateTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x42, count: ProtocolLimits.publicKeySize),
       name: "Test Contact",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: isFavorite ? ContactFlags.favorite.rawValue : 0,
       lastHeardTimestamp: 0,
       isFavorite: isFavorite

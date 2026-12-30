@@ -229,9 +229,11 @@ class SavedTracePathStoreTest {
         fixture.store.newPath("Different", byteArrayOf(0x00))
 
         val all = fixture.store.fetchSavedTracePaths(radio)
-        val match = findMatchingSavedPath(all, bytes)
+        val match = findMatchingSavedPath(all, radio, bytes, TraceHashWidth.ONE_BYTE)
         assertEquals(newer.id, match!!.id)
-        assertNull(findMatchingSavedPath(all, byteArrayOf(0x77)))
+        assertNull(findMatchingSavedPath(all, radio, byteArrayOf(0x77), TraceHashWidth.ONE_BYTE))
+        assertNull(findMatchingSavedPath(all, radio, bytes, TraceHashWidth.TWO_BYTE))
+        assertNull(findMatchingSavedPath(all, Uuid.random(), bytes, TraceHashWidth.ONE_BYTE))
     }
 
     @Test

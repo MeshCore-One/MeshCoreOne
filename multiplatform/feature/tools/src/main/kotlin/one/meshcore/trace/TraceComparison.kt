@@ -4,6 +4,7 @@ import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.backup.TracePathRunDto
 import one.meshcore.map.LatLng
 import one.meshcore.map.haversineMeters
+import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.pathedit.PathHop
 
@@ -188,25 +189,14 @@ data class HopSnrStats(val avg: Double, val min: Double, val max: Double)
 
 data class SavedPathLoad(val outbound: List<ByteArray>, val autoReturn: Boolean?)
 
-fun savedPathLoad(fullPath: ByteArray, hashSize: Int): SavedPathLoad {
+fun savedPathLoad(fullPath: ByteArray, hashSize: Int, isAutoReturn: Boolean): SavedPathLoad {
     if (fullPath.isEmpty() || hashSize <= 0) return SavedPathLoad(emptyList(), autoReturn = null)
     val hops = hashSlices(fullPath, hashSize)
-    val outboundCount = autoReturnOutboundCount(hops)
-    return if (outboundCount == null) {
-        SavedPathLoad(hops, autoReturn = false)
-    } else {
-        SavedPathLoad(hops.take(outboundCount), autoReturn = true)
+    if (isAutoReturn && hops.size % 2 == 1) {
+        val outboundCount = (hops.size + 1) / 2
+        return SavedPathLoad(hops.take(outboundCount), autoReturn = true)
     }
-}
-
-private fun autoReturnOutboundCount(hops: List<ByteArray>): Int? {
-    if (hops.isEmpty() || hops.size % 2 == 0) return null
-    val outboundCount = (hops.size + 1) / 2
-    val mirrored = hops.subList(0, outboundCount).asReversed().drop(1)
-    val remainder = hops.subList(outboundCount, hops.size)
-    val matches = remainder.size == mirrored.size &&
-        remainder.indices.all { index -> remainder[index].contentEquals(mirrored[index]) }
-    return if (matches) outboundCount else null
+    return SavedPathLoad(hops, autoReturn = isAutoReturn)
 }
 
 private fun hashSlices(fullPath: ByteArray, hashSize: Int): List<ByteArray> {
@@ -274,9 +264,16 @@ val SavedTracePathDto.previousSuccessfulRun: TracePathRunDto?
         return if (successful.size >= 2) successful[1] else null
     }
 
-fun findMatchingSavedPath(paths: List<SavedTracePathDto>, fullPathBytes: ByteArray): SavedTracePathDto? =
-    paths.filter { it.pathBytes.contentEquals(fullPathBytes) }
-        .maxByOrNull { it.lastRunDate ?: it.createdDate }
+fun findMatchingSavedPath(
+    paths: List<SavedTracePathDto>,
+    radioId: Uuid,
+    fullPathBytes: ByteArray,
+    hashWidth: TraceHashWidth,
+): SavedTracePathDto? = paths.filter {
+    it.radioID == radioId &&
+        it.traceHashWidth == hashWidth &&
+        it.pathBytes.contentEquals(fullPathBytes)
+}.maxByOrNull { it.lastRunDate ?: it.createdDate }
 
 fun savedPathDedupeKey(path: SavedTracePathDto): SavedPathDedupeKey =
     SavedPathDedupeKey(path.radioID.value, path.pathBytes.toList(), path.hashSize)

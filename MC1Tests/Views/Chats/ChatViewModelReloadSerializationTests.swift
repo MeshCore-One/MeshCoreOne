@@ -27,7 +27,7 @@ struct ChatViewModelReloadSerializationTests {
       radioID: radioID,
       publicKey: withUnsafeBytes(of: id.uuid) { Data($0) + Data($0) },
       name: name,
-      typeRawValue: type.rawValue,
+      nodeType: ContactNodeType(contactType: type),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

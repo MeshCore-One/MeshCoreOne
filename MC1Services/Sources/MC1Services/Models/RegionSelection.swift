@@ -1,15 +1,15 @@
 import Foundation
 
-/// User's geographic region, used to recommend community-curated radio presets.
-/// Distinct from the firmware-mesh-region concept in `RegionDiscoveryService`.
-public struct RegionSelection: Codable, Sendable, Equatable {
-  public let countryCode: String // ISO-3166 α-2 (e.g. "US")
-  public let administrativeAreaCode: String? // ISO 3166-2 (e.g. "US-CA")
-  public let countyKey: String? // normalized US county key (e.g. "los angeles")
+/// User's geographic location used to recommend community-curated radio presets.
+/// Distinct from firmware mesh flood-scope regions in `RegionDiscoveryService`.
+public struct PresetLocation: Codable, Sendable, Equatable, Hashable {
+  public let countryCode: String
+  public let administrativeAreaCode: String?
+  public let countyKey: String?
   public let source: Source
 
-  public enum Source: String, Codable, Sendable {
-    // Raw values pinned per backup contract: a future case rename must not silently change the on-disk format.
+  public enum Source: String, Codable, Sendable, Hashable {
+    // Raw values are pinned to match the persisted 1.x JSON format under "userPrefs.region".
     case location
     case manual
   }
@@ -29,24 +29,24 @@ public struct RegionSelection: Codable, Sendable, Equatable {
   /// `nil` means do not write: the tapped country is already selected.
   public static func afterChoosingCountry(
     _ newCountry: String,
-    current: RegionSelection?
-  ) -> RegionSelection? {
+    current: PresetLocation?
+  ) -> PresetLocation? {
     if let current, current.countryCode == newCountry {
       return nil
     }
-    return RegionSelection(countryCode: newCountry, source: .manual)
+    return PresetLocation(countryCode: newCountry, source: .manual)
   }
 
   /// `nil` means do not write: the tapped subdivision is already selected.
   public static func afterChoosingSubdivision(
     _ newSubdivision: String,
-    current: RegionSelection?
-  ) -> RegionSelection? {
+    current: PresetLocation?
+  ) -> PresetLocation? {
     guard let current else { return nil }
     if current.administrativeAreaCode == newSubdivision {
       return nil
     }
-    return RegionSelection(
+    return PresetLocation(
       countryCode: current.countryCode,
       administrativeAreaCode: newSubdivision,
       source: .manual

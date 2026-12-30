@@ -209,7 +209,7 @@ struct AdvancedRadioSection: View {
 
         // Firmware treats an omitted repeat byte as Repeat Mode off. The service reads the
         // live repeat flag, and the live frequency while repeat is on, after it owns the write.
-        _ = try await settingsService.setRadioParamsVerified(
+        try await settingsService.setRadioParamsVerified(
           frequencyKHz: frequencyKHz,
           bandwidthHz: bandwidthHz,
           spreadingFactor: spreadFactorByte,

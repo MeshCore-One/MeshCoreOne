@@ -122,10 +122,10 @@ extension CLIToolViewModel {
   private func runSetName(_ name: String) async {
     guard let settingsService else { return notConnected() }
     do {
-      let selfInfo = try await settingsService.setNodeNameVerified(name)
-      localDeviceName = selfInfo.name
+      let updatedName = try await settingsService.setNodeNameVerified(name)
+      localDeviceName = updatedName
       if activeSession?.isLocal == true {
-        activeSession = .local(deviceName: selfInfo.name)
+        activeSession = .local(deviceName: updatedName)
       }
       output(LocalCommandOutput.ok)
     } catch { renderError(error) }
@@ -134,7 +134,7 @@ extension CLIToolViewModel {
   private func runSetLatitude(_ latitude: Double) async {
     guard let settingsService else { return notConnected() }
     do {
-      _ = try await settingsService.setLatitudeVerified(latitude)
+      try await settingsService.setLatitudeVerified(latitude)
       output(LocalCommandOutput.ok)
     } catch { renderError(error) }
   }
@@ -142,7 +142,7 @@ extension CLIToolViewModel {
   private func runSetLongitude(_ longitude: Double) async {
     guard let settingsService else { return notConnected() }
     do {
-      _ = try await settingsService.setLongitudeVerified(longitude)
+      try await settingsService.setLongitudeVerified(longitude)
       output(LocalCommandOutput.ok)
     } catch { renderError(error) }
   }
@@ -158,7 +158,7 @@ extension CLIToolViewModel {
   private func runSetRadio(frequencyMHz: Double, bandwidthKHz: Double, spreadingFactor: UInt8, codingRate: UInt8) async {
     guard let settingsService else { return notConnected() }
     do {
-      _ = try await settingsService.setRadioParamsVerified(
+      try await settingsService.setRadioParamsVerified(
         frequencyKHz: LocalCommandOutput.freqKHz(frequencyMHz),
         bandwidthHz: LocalCommandOutput.bandwidthHz(bandwidthKHz),
         spreadingFactor: spreadingFactor,
@@ -171,7 +171,7 @@ extension CLIToolViewModel {
   private func runSetFrequency(_ frequencyMHz: Double) async {
     guard let settingsService else { return notConnected() }
     do {
-      _ = try await settingsService.setRadioFrequencyVerified(
+      try await settingsService.setRadioFrequencyVerified(
         frequencyKHz: LocalCommandOutput.freqKHz(frequencyMHz)
       )
       output(LocalCommandOutput.ok)
@@ -186,10 +186,10 @@ extension CLIToolViewModel {
     } catch { renderError(error) }
   }
 
-  private func runSetPathHashMode(_ mode: UInt8) async {
+  private func runSetPathHashMode(_ width: RoutingHashWidth) async {
     guard let settingsService else { return notConnected() }
     do {
-      _ = try await settingsService.setPathHashModeVerified(mode)
+      _ = try await settingsService.setPathHashModeVerified(width)
       output(LocalCommandOutput.ok)
     } catch { renderError(error) }
   }

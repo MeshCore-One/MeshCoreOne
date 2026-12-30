@@ -655,7 +655,7 @@ class ToolsCliTerminalIdentityTest {
     @Test
     fun remoteBridgesOverOneConnectionAreTheSameTerminalIdentity() = runTest {
         val runtime = newRuntime()
-        val store = runtime.remoteNodeStore { RADIO_ID }
+        val store = runtime.remoteAdminTargetStore
         val passwords = InMemoryNodePasswordStore()
         val service = RemoteNodeService(store, passwords, backgroundScope, runtime.host)
         val coordinator = NodeCliCoordinator(store, runtime.host)

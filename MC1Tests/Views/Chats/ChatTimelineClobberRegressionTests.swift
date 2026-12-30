@@ -190,7 +190,7 @@ struct ChatTimelineClobberRegressionTests {
       radioID: radioID,
       publicKey: Data(repeating: 0xAB, count: ProtocolLimits.publicKeySize),
       name: "Fixture",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       outPathLength: 0,
       lastHeardTimestamp: 0
     )
@@ -208,7 +208,7 @@ struct ChatTimelineClobberRegressionTests {
       radioID: radioID,
       publicKey: Data(repeating: 0xCD, count: ProtocolLimits.publicKeySize),
       name: "Other",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       outPathLength: 0,
       lastHeardTimestamp: 0
     )

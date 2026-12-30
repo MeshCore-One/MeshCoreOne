@@ -26,7 +26,7 @@ struct ChatViewModelDeleteSequencingTests {
       radioID: radioID,
       publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

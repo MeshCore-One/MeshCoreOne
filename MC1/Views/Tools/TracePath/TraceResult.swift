@@ -1,4 +1,5 @@
 import Foundation
+import MC1Services
 
 /// Result of a trace operation
 struct TraceResult: Identifiable {
@@ -9,6 +10,29 @@ struct TraceResult: Identifiable {
   let errorMessage: String?
   let tracedPathBytes: [UInt8] // Path that was actually traced
   let hashSize: Int // Bytes per hop (1, 2, or 4)
+  let isAutoReturn: Bool
+
+  init(
+    hops: [TraceHop],
+    durationMs: Int,
+    success: Bool,
+    errorMessage: String?,
+    tracedPathBytes: [UInt8],
+    hashSize: Int,
+    isAutoReturn: Bool = false
+  ) {
+    self.hops = hops
+    self.durationMs = durationMs
+    self.success = success
+    self.errorMessage = errorMessage
+    self.tracedPathBytes = tracedPathBytes
+    self.hashSize = hashSize
+    self.isAutoReturn = isAutoReturn
+  }
+
+  var hashWidth: TraceHashWidth {
+    TraceHashWidth(rawValue: UInt8(clamping: hashSize)) ?? .oneByte
+  }
 
   /// Comma-separated path string for display/copy, chunked by hash size
   var tracedPathString: String {
@@ -19,13 +43,27 @@ struct TraceResult: Identifiable {
     }.joined(separator: ",")
   }
 
-  static func timeout(attemptedPath: [UInt8], hashSize: Int) -> TraceResult {
-    TraceResult(hops: [], durationMs: 0, success: false,
-                errorMessage: L10n.Contacts.Contacts.Trace.Error.noResponse, tracedPathBytes: attemptedPath, hashSize: hashSize)
+  static func timeout(attemptedPath: [UInt8], hashSize: Int, isAutoReturn: Bool = false) -> TraceResult {
+    TraceResult(
+      hops: [],
+      durationMs: 0,
+      success: false,
+      errorMessage: L10n.Contacts.Contacts.Trace.Error.noResponse,
+      tracedPathBytes: attemptedPath,
+      hashSize: hashSize,
+      isAutoReturn: isAutoReturn
+    )
   }
 
-  static func sendFailed(_ message: String, attemptedPath: [UInt8], hashSize: Int) -> TraceResult {
-    TraceResult(hops: [], durationMs: 0, success: false,
-                errorMessage: message, tracedPathBytes: attemptedPath, hashSize: hashSize)
+  static func sendFailed(_ message: String, attemptedPath: [UInt8], hashSize: Int, isAutoReturn: Bool = false) -> TraceResult {
+    TraceResult(
+      hops: [],
+      durationMs: 0,
+      success: false,
+      errorMessage: message,
+      tracedPathBytes: attemptedPath,
+      hashSize: hashSize,
+      isAutoReturn: isAutoReturn
+    )
   }
 }

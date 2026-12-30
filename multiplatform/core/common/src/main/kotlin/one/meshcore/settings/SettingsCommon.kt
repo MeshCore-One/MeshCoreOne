@@ -526,8 +526,15 @@ data class TranslationTargetPreferences(
     val usesSystemOverlay: Boolean
         get() = TranslationTargetPreference.usesSystemOverlay(languageRawValue, useDefaultTranslationApp)
 
+    val targetPreference: TranslationTargetPreference
+        get() = if (usesSystemOverlay) {
+            TranslationTargetPreference.SystemOverlay
+        } else {
+            TranslationTargetPreference.fromRawValue(languageRawValue)
+        }
+
     fun resolvedLanguageCode(appLocaleIdentifier: String): String =
-        TranslationTargetPreference(rawValue = languageRawValue).resolvedLanguageCode(appLocaleIdentifier)
+        targetPreference.resolvedLanguageCode(appLocaleIdentifier)
 }
 
 class TranslationTargetPreferencesStore(private val preferences: PreferencesStore, scope: CoroutineScope) {

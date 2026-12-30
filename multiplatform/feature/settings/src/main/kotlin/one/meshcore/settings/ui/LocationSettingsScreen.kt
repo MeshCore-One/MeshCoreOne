@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import one.meshcore.backup.RegionSelection
+import one.meshcore.backup.toPresetLocation
+import one.meshcore.backup.toRegionSelection
 import one.meshcore.chat.translation.platformPreferredLanguage
 import one.meshcore.chat.ui.ThreadErrorDialog
 import one.meshcore.core.resources.R
@@ -48,6 +50,7 @@ import one.meshcore.map.countryDisplayName
 import one.meshcore.map.regionDisplayName
 import one.meshcore.map.subdivisionDisplayName
 import one.meshcore.map.ui.LocationPickerScreen
+import one.meshcore.model.PresetLocation
 import one.meshcore.settings.DeviceGpsState
 import one.meshcore.settings.GpsSource
 import one.meshcore.settings.LocationSettingsSnapshot
@@ -422,6 +425,21 @@ internal fun PresetLocationSection(
 
 @Composable
 fun PresetLocationScreen(
+    location: PresetLocation?,
+    isResolving: Boolean,
+    onLocationChange: (PresetLocation?) -> Unit,
+    onUseMyLocation: () -> Unit,
+    modifier: Modifier = Modifier,
+) = PresetLocationScreen(
+    selection = location?.toRegionSelection(),
+    isResolving = isResolving,
+    onSelectionChange = { onLocationChange(it?.toPresetLocation()) },
+    onUseMyLocation = onUseMyLocation,
+    modifier = modifier,
+)
+
+@Composable
+fun PresetLocationScreen(
     selection: RegionSelection?,
     isResolving: Boolean,
     onSelectionChange: (RegionSelection?) -> Unit,
@@ -505,19 +523,20 @@ internal fun PresetLocationDestination(
         )
     }
 
-    LaunchedEffect(locationService, localRegion?.source) {
+    LaunchedEffect(locationService, localRegion?.toPresetLocation()?.source) {
         locationService?.refreshAuthorization()
         val host = locationHost() ?: return@LaunchedEffect
         session.resolveOnAppear(host)
     }
 
     PresetLocationScreen(
-        selection = localRegion,
+        location = localRegion?.toPresetLocation(),
         isResolving = isResolving,
-        onSelectionChange = { next ->
-            if (next != null) {
-                localRegion = next
-                scope.launch { onSetRegionSelection(next) }
+        onLocationChange = { next ->
+            val converted = next?.toRegionSelection()
+            if (converted != null) {
+                localRegion = converted
+                scope.launch { onSetRegionSelection(converted) }
             }
         },
         onUseMyLocation = {

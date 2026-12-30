@@ -59,6 +59,7 @@ import one.meshcore.rust.stores.RustDebugLogStore
 import one.meshcore.rust.stores.RustDeviceStore
 import one.meshcore.rust.stores.RustDiscoveredNodeStore
 import one.meshcore.rust.stores.RustLinkPreviewStore
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustReactionStore
 import one.meshcore.rust.stores.RustRemoteAdminTargetStore
@@ -255,6 +256,11 @@ interface JvmAppBindings {
 
     @Binds
     fun bindDiscoveredNodeStore(store: RustDiscoveredNodeStore): DiscoveredNodeStore
+
+    @Provides
+    @SingleIn(AppScope::class)
+    fun provideMeshNodeDirectoryStore(rustHostProvider: RustRuntimeHostProvider): RustMeshNodeDirectoryStore =
+        RustMeshNodeDirectoryStore(rustHostProvider)
 
     @Provides
     @SingleIn(AppScope::class)

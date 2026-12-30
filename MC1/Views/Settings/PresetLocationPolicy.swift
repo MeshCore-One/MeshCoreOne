@@ -19,32 +19,32 @@ enum PresetLocationPolicy {
     case none
   }
 
-  static func isIncomplete(_ selection: RegionSelection?) -> Bool {
+  static func isIncomplete(_ selection: PresetLocation?) -> Bool {
     guard let selection else { return true }
     return RegionalAreas.showsSubdivisionPicker(for: selection.countryCode)
       && selection.administrativeAreaCode == nil
   }
 
-  static func shouldExpandOnRadio(authorized: Bool, selection: RegionSelection?) -> Bool {
+  static func shouldExpandOnRadio(authorized: Bool, selection: PresetLocation?) -> Bool {
     !authorized && isIncomplete(selection)
   }
 
   static func shouldResolveOnAppear(
     authorized: Bool,
-    source: RegionSelection.Source?
+    source: PresetLocation.Source?
   ) -> Bool {
     authorized && source != .manual
   }
 
-  static func shouldCommitAppearResult(currentSource: RegionSelection.Source?) -> Bool {
+  static func shouldCommitAppearResult(currentSource: PresetLocation.Source?) -> Bool {
     currentSource != .manual
   }
 
   static func committedSelection(
-    current: RegionSelection?,
-    result: RegionSelection?,
+    current: PresetLocation?,
+    result: PresetLocation?,
     kind: ResolveKind
-  ) -> RegionSelection? {
+  ) -> PresetLocation? {
     guard let result else { return current }
     switch kind {
     case .appear:

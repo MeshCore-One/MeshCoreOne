@@ -225,7 +225,7 @@ struct ScanContactQRView: View {
 
       let contactFrame = ContactFrame(
         publicKey: contact.publicKey,
-        type: contact.contactType,
+        nodeType: ContactNodeType(contactType: contact.contactType),
         flags: 0,
         outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),

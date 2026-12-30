@@ -6,12 +6,12 @@ import Testing
 
 @Suite("PresetLocationPolicy")
 struct PresetLocationPolicyTests {
-  private func usCA() -> RegionSelection {
-    RegionSelection(countryCode: "US", administrativeAreaCode: "US-CA", source: .location)
+  private func usCA() -> PresetLocation {
+    PresetLocation(countryCode: "US", administrativeAreaCode: "US-CA", source: .location)
   }
 
-  private func makePortugal(source: RegionSelection.Source) -> RegionSelection {
-    RegionSelection(countryCode: "PT", source: source)
+  private func makePortugal(source: PresetLocation.Source) -> PresetLocation {
+    PresetLocation(countryCode: "PT", source: source)
   }
 
   @Test
@@ -22,7 +22,7 @@ struct PresetLocationPolicyTests {
     #expect(
       !PresetLocationPolicy.shouldExpandOnRadio(authorized: true, selection: nil)
     )
-    let usNoAdmin = RegionSelection(countryCode: "US", source: .manual)
+    let usNoAdmin = PresetLocation(countryCode: "US", source: .manual)
     #expect(
       PresetLocationPolicy.shouldExpandOnRadio(authorized: false, selection: usNoAdmin)
     )
@@ -39,23 +39,23 @@ struct PresetLocationPolicyTests {
     #expect(PresetLocationPolicy.isIncomplete(nil))
     #expect(
       PresetLocationPolicy.isIncomplete(
-        RegionSelection(countryCode: "US", source: .manual)
+        PresetLocation(countryCode: "US", source: .manual)
       )
     )
     #expect(!PresetLocationPolicy.isIncomplete(usCA()))
     #expect(
       !PresetLocationPolicy.isIncomplete(
-        RegionSelection(countryCode: "US", administrativeAreaCode: "US-TX", source: .manual)
+        PresetLocation(countryCode: "US", administrativeAreaCode: "US-TX", source: .manual)
       )
     )
     #expect(
       PresetLocationPolicy.isIncomplete(
-        RegionSelection(countryCode: "AU", source: .manual)
+        PresetLocation(countryCode: "AU", source: .manual)
       )
     )
     #expect(
       PresetLocationPolicy.isIncomplete(
-        RegionSelection(countryCode: "CA", source: .manual)
+        PresetLocation(countryCode: "CA", source: .manual)
       )
     )
     #expect(!PresetLocationPolicy.isIncomplete(makePortugal(source: .manual)))
@@ -102,7 +102,7 @@ struct PresetLocationPolicyTests {
   @Test
   func `appear commit keeps manual Portugal over California GPS`() {
     let portugal = makePortugal(source: .manual)
-    let california = RegionSelection(
+    let california = PresetLocation(
       countryCode: "US",
       administrativeAreaCode: "US-CA",
       source: .location
@@ -119,7 +119,7 @@ struct PresetLocationPolicyTests {
   @Test
   func `user-initiated commit replaces manual Portugal with California GPS`() {
     let portugal = makePortugal(source: .manual)
-    let california = RegionSelection(
+    let california = PresetLocation(
       countryCode: "US",
       administrativeAreaCode: "US-CA",
       source: .location

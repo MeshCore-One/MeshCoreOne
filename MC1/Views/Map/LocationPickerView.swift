@@ -254,7 +254,7 @@ extension LocationPickerView {
         throw SettingsServiceError.notConnected
       }
       let previousDevice = appState.connectedDevice
-      _ = try await settingsService.setManualLocationVerified(
+      try await settingsService.setManualLocationVerified(
         latitude: coordinate.latitude,
         longitude: coordinate.longitude
       )

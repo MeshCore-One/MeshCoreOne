@@ -324,7 +324,7 @@ actor SimulatorMockTransport: MeshTransport, RustMeshLink {
   private func buildContactFrame(_ contact: ContactDTO) -> Data {
     var frame = Data([Self.respContact])
     frame.append(Self.paddedBytes(contact.publicKey, length: Self.publicKeyLength))
-    frame.append(contact.typeRawValue)
+    frame.append(contact.nodeType.rawValue)
     frame.append(contact.flags)
     frame.append(contact.outPathLength)
     frame.append(Self.paddedBytes(contact.outPath, length: Self.maxPathBytes))

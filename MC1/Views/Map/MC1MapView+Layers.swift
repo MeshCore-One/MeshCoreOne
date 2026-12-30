@@ -562,7 +562,7 @@ extension MC1MapView.Coordinator {
     case .crosshair: "pin-crosshair"
     case .obstruction: "pin-obstruction"
     case .droppedPin: "pin-dropped"
-    case .locationFix: PinSpriteRenderer.locationDotSpriteName(bucket: point.hopIndex ?? 0)
+    case .locationFix: PinSpriteRenderer.locationDotSpriteName(bucket: point.trailRecencyBucket ?? 0)
     case .locationFixLatest: "pin-location-latest"
     case .repeaterDot: PinSpriteRenderer.repeaterDotSpriteName
     case .repeaterDotSelected: PinSpriteRenderer.selectedRepeaterDotSpriteName

@@ -38,12 +38,6 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
     Int(pathHashMode) + 1
   }
 
-  /// Hash size per hop in trace packets (1, 2, or 4 bytes), derived from ``pathHashMode``.
-  /// Trace protocol uses power-of-2 encoding: `1 << pathHashMode`.
-  public var traceHashSize: Int {
-    1 << Int(pathHashMode)
-  }
-
   public var hasLocation: Bool {
     let hasNonZero = latitude != 0 || longitude != 0
     guard hasNonZero else { return false }

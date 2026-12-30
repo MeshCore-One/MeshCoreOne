@@ -65,7 +65,7 @@ struct ScanContactQRFeedbackTests {
     let store = PersistenceStore(modelContainer: container)
     let saved = try await store.saveContact(radioID: radioA, from: ContactFrame(
       publicKey: Self.samplePublicKey,
-      type: .repeater,
+      nodeType: .repeater,
       flags: 1,
       outPathLength: 2,
       outPath: Data([0x10, 0x20]),
@@ -127,7 +127,7 @@ private func sampleContact(name: String) -> ContactDTO {
     radioID: UUID(),
     publicKey: ScanContactQRFeedbackTests.samplePublicKey,
     name: name,
-    typeRawValue: ContactType.repeater.rawValue,
+    nodeType: .repeater,
     flags: 0,
     outPathLength: 0,
     outPath: Data(),

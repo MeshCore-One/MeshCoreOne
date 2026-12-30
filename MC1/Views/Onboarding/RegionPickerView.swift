@@ -4,7 +4,7 @@ import SwiftUI
 /// Country + state picker used in onboarding step 4 and Settings → Radio → Location.
 /// Hides the state row for countries with no subdivision catalog.
 struct RegionPickerView: View {
-  @Binding var selection: RegionSelection?
+  @Binding var selection: PresetLocation?
   @State private var activeSheet: RegionPickerRows.Sheet?
 
   var body: some View {

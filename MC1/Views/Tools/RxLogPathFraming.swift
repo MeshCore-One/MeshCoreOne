@@ -15,8 +15,18 @@ enum RxLogPathFraming: Equatable {
   init(entry: RxLogEntryDTO) {
     if entry.payloadType == .trace {
       self = .trace
-    } else if entry.isFlood || entry.payloadType == .advert {
-      // Adverts go out flood or zero-hop direct; both are a real sender-to-you path.
+    } else if entry.payloadType == .advert {
+      self = .traversed
+    } else if let packetPath = entry.packetPath {
+      switch packetPath {
+      case .traversedFloodHops:
+        self = .traversed
+      case .remainingDirectHops:
+        self = .remaining
+      case let .outboundRoute(route):
+        self = route.isFlood ? .traversed : .remaining
+      }
+    } else if entry.isFlood {
       self = .traversed
     } else {
       self = .remaining

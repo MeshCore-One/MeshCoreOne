@@ -128,6 +128,7 @@ import one.meshcore.rust.stores.RustRemoteAdminTargetStore
 import one.meshcore.rust.stores.RustRoomMembershipStore
 import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.stores.toDomainDto
+import one.meshcore.rust.stores.toFfi
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.DebugLogRetention
@@ -140,6 +141,7 @@ import one.meshcore.textrules.TextRulesStore
 import one.meshcore.tools.NoiseFloorReading
 import one.meshcore.tools.RxLogEntry
 import one.meshcore.tools.newNoiseFloorReadingId
+import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.SyncPhaseStatus
@@ -148,6 +150,7 @@ import uniffi.mc1_app.TraceExecutionOutput
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.meshcore.ContactType as RustContactType
+import uniffi.meshcore.TraceHopEntry as RustTraceHopEntry
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val SNR_QUARTER_DB_SCALE = 4.0
@@ -527,7 +530,7 @@ class RustHostServices(
     suspend fun executeTrace(
         radioId: Uuid,
         tag: UInt?,
-        flags: Int,
+        hashWidth: TraceHashWidth,
         path: ByteArray,
         mode: TraceExecutionMode,
         authCode: Long = 0L,
@@ -535,7 +538,7 @@ class RustHostServices(
         rt.executeTrace(
             radioId = radioId.toFfiRadioId(),
             tag = tag ?: host.nextTraceTag(),
-            flags = flags.toUByte(),
+            hashWidth = hashWidth.toFfi(),
             path = path,
             mode = mode,
             clock = c,
@@ -543,17 +546,45 @@ class RustHostServices(
         )
     }
 
-    suspend fun sendTrace(tag: Long?, authCode: Long?, flags: Int, path: ByteArray?): TraceSentInfo {
+    suspend fun executeTrace(
+        radioId: Uuid,
+        tag: UInt?,
+        flags: Int,
+        path: ByteArray,
+        mode: TraceExecutionMode,
+        authCode: Long = 0L,
+    ): TraceExecutionOutput {
+        val hashWidth = requireNotNull(TraceHashWidth.fromWireFlags(flags)) {
+            "Unsupported trace hash flags: $flags"
+        }
+        return executeTrace(
+            radioId = radioId,
+            tag = tag,
+            hashWidth = hashWidth,
+            path = path,
+            mode = mode,
+            authCode = authCode,
+        )
+    }
+
+    suspend fun sendTrace(tag: Long?, authCode: Long?, hashWidth: TraceHashWidth, path: ByteArray?): TraceSentInfo {
         val q = host.execOp { rt, c ->
             rt.sendTrace(
                 tag?.toUInt() ?: host.nextTraceTag(),
                 (authCode ?: 0L).toUInt(),
-                flags.toUByte(),
+                hashWidth.toFfi(),
                 path ?: ByteArray(0),
                 c,
             )
         }
         return TraceSentInfo(q.expectedAck, q.suggestedTimeoutMs.toLong())
+    }
+
+    suspend fun sendTrace(tag: Long?, authCode: Long?, flags: Int, path: ByteArray?): TraceSentInfo {
+        val hashWidth = requireNotNull(TraceHashWidth.fromWireFlags(flags)) {
+            "Unsupported trace hash flags: $flags"
+        }
+        return sendTrace(tag = tag, authCode = authCode, hashWidth = hashWidth, path = path)
     }
 
     suspend fun sendNodeDiscoverRequest(
@@ -929,12 +960,17 @@ internal fun RustContactType.toRawInt(): Int = when (this) {
     is RustContactType.Unknown -> v1.toInt()
 }
 
+private fun RustTraceHopEntry.toTraceNode(): TraceNode = when (this) {
+    is RustTraceHopEntry.Intermediate -> TraceNode(hopHash, snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+    is RustTraceHopEntry.LocalReceiverSnr -> TraceNode(null, snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+}
+
 private fun uniffi.meshcore.TraceInfo.toDomain(): TraceInfo = TraceInfo(
     tag.toLong(),
     authCode.toLong(),
     flags.toInt(),
     pathLength.toInt(),
-    path.map { TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE) },
+    path.map(RustTraceHopEntry::toTraceNode),
 )
 
 private suspend fun runConnectPrune(prune: suspend () -> Unit) {

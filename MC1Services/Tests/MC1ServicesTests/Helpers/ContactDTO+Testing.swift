@@ -7,14 +7,14 @@ extension ContactDTO {
   /// Usage:
   /// ```
   /// let contact = ContactDTO.testContact(radioID: myRadioID)
-  /// let repeater = ContactDTO.testContact(radioID: myRadioID, typeRawValue: ContactType.repeater.rawValue)
+  /// let repeater = ContactDTO.testContact(radioID: myRadioID, nodeType: .repeater)
   /// ```
   static func testContact(
     id: UUID = UUID(),
     radioID: UUID = UUID(),
     publicKey: Data = Data(repeating: 0xAB, count: 32),
     name: String = "TestContact",
-    typeRawValue: UInt8 = ContactType.chat.rawValue,
+    nodeType: ContactNodeType = .chat,
     flags: UInt8 = 0,
     outPathLength: UInt8 = 0xFF,
     outPath: Data = Data(),
@@ -40,7 +40,7 @@ extension ContactDTO {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: flags,
       outPathLength: outPathLength,
       outPath: outPath,

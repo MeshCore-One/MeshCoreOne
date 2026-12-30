@@ -901,7 +901,7 @@ struct RustDataStoreTests {
 
     let peerFrame = ContactFrame(
       publicKey: peerKey,
-      type: .chat,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 1,
       outPath: Data([0x11]),
@@ -1402,5 +1402,186 @@ struct RustDataStoreTests {
     #expect(manifest.count(for: .roomMemberships) == 11)
     #expect(BackupModelKind(ffi: .remoteAdminTargets) == .remoteAdminTargets)
     #expect(BackupModelKind(ffi: .roomMemberships) == .roomMemberships)
+  }
+
+  @Test
+  func `MeshNodeDirectory, ContactNodeType.unknown, SavedTracePathDTO, and FloodScope round-trip`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+    let store = RustDataStore(host: fixture.host)
+
+    let radioID = UUID()
+    let deviceID = UUID()
+    let contactKey = Data([0xAA, 0xBB] + Array(repeating: 0x11, count: 30))
+    let discoveredKey = Data([0xAA, 0xCC] + Array(repeating: 0x22, count: 30))
+    let unknownKey = Data([0x77, 0x88] + Array(repeating: 0x33, count: 30))
+    let channelID = UUID()
+    let savedPathID = UUID()
+
+    try await store.saveDevice(
+      DeviceDTO.testFixture(radioID: radioID, publicKey: Data(repeating: 0x01, count: 32), nodeName: "DirRadio")
+    )
+    try await store.saveContact(
+      ContactDTO(
+        id: deviceID,
+        radioID: radioID,
+        publicKey: contactKey,
+        name: "SavedAlpha",
+        nodeType: .repeater,
+        flags: 0,
+        outPathLength: ProtocolLimits.floodPathSentinel,
+        outPath: Data(),
+        lastAdvertTimestamp: 1_700_000_000,
+        latitude: 37.7,
+        longitude: -122.4,
+        lastModified: 1_700_000_000,
+        lastHeardTimestamp: 1_700_000_010,
+        nickname: nil,
+        isBlocked: false,
+        isMuted: false,
+        isFavorite: true,
+        lastMessageDate: nil,
+        unreadCount: 0
+      )
+    )
+    try await store.saveContact(
+      ContactDTO(
+        id: UUID(),
+        radioID: radioID,
+        publicKey: unknownKey,
+        name: "FutureType",
+        nodeType: .unknown(0x7F),
+        flags: 0,
+        outPathLength: ProtocolLimits.floodPathSentinel,
+        outPath: Data(),
+        lastAdvertTimestamp: 1_700_000_000,
+        latitude: 0,
+        longitude: 0,
+        lastModified: 1_700_000_000,
+        lastHeardTimestamp: nil,
+        nickname: nil,
+        isBlocked: false,
+        isMuted: false,
+        isFavorite: false,
+        lastMessageDate: nil,
+        unreadCount: 0
+      )
+    )
+    let unknownContact = try #require(try await store.fetchContact(radioID: radioID, publicKey: unknownKey))
+    #expect(unknownContact.nodeType == .unknown(0x7F))
+    #expect(!unknownContact.supportsWatchlist)
+    #expect(!unknownContact.showsRemoteCLI(localRadioSupportsCLI: true))
+
+    let discoveredFrame = ContactFrame(
+      publicKey: discoveredKey,
+      nodeType: .unknown(0x42),
+      flags: 0,
+      outPathLength: ProtocolLimits.floodPathSentinel,
+      outPath: Data(),
+      name: "DiscoveredBeta",
+      lastAdvertTimestamp: 1_700_000_005,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 1_700_000_005
+    )
+    _ = try await store.upsertDiscoveredNode(radioID: radioID, from: discoveredFrame)
+
+    let directory = try await store.fetchMeshNodeDirectory(radioID: radioID)
+    #expect(directory.radioID == radioID)
+    #expect(directory.entries.count == 3)
+
+    let fetched = try #require(try await store.fetchMeshNodeByPublicKey(radioID: radioID, publicKey: discoveredKey))
+    #expect(fetched.source == .discoveredOnly)
+    #expect(fetched.nodeType == .unknown(0x42))
+    #expect(fetched.outboundRoute == .flood)
+
+    let noneMatch = try await store.fetchMeshNodeByPrefix(radioID: radioID, publicKeyPrefix: Data([0xEE]))
+    #expect(noneMatch == .none)
+    let uniqueMatch = try await store.fetchMeshNodeByPrefix(radioID: radioID, publicKeyPrefix: Data([0xAA, 0xBB]))
+    if case let .unique(entry) = uniqueMatch {
+      #expect(entry.publicKey == contactKey)
+      #expect(entry.source == .savedContact)
+      #expect(entry.nodeType == .repeater)
+    } else {
+      Issue.record("Expected unique MeshNodePrefixMatch")
+    }
+    let ambiguousMatch = try await store.fetchMeshNodeByPrefix(radioID: radioID, publicKeyPrefix: Data([0xAA]))
+    if case let .ambiguous(entries) = ambiguousMatch {
+      #expect(entries.count == 2)
+    } else {
+      Issue.record("Expected ambiguous MeshNodePrefixMatch")
+    }
+
+    try await store.saveChannel(
+      ChannelDTO(
+        id: channelID,
+        radioID: radioID,
+        slotIndex: 0,
+        name: "Public",
+        secret: Data(repeating: 0x10, count: 16),
+        isEnabled: true,
+        lastMessageDate: nil,
+        unreadCount: 0,
+        floodScope: .unscoped
+      )
+    )
+    let initialChannel = try #require(try await store.fetchChannel(id: channelID))
+    #expect(initialChannel.floodScope == .unscoped)
+    try await store.setChannelFloodScope(channelID, floodScope: .named("us-west"))
+    #expect(try await store.fetchChannel(id: channelID)?.floodScope == .named("us-west"))
+    try await store.setChannelFloodScope(channelID, floodScope: .unscoped)
+    #expect(try await store.fetchChannel(id: channelID)?.floodScope == .unscoped)
+
+    let createdPath = try await store.createSavedTracePath(
+      id: savedPathID,
+      radioID: radioID,
+      name: "FourByteAuto",
+      pathBytes: Data([0x01, 0x02, 0x03, 0x04]),
+      hashWidth: .fourByte,
+      isAutoReturn: true
+    )
+    #expect(createdPath.hashWidth == .fourByte)
+    #expect(createdPath.hashSize == 4)
+    #expect(createdPath.isAutoReturn == true)
+    let reloadedPath = try #require(try await store.fetchSavedTracePath(id: savedPathID))
+    #expect(reloadedPath.hashWidth == .fourByte)
+    #expect(reloadedPath.isAutoReturn == true)
+  }
+
+  @Test
+  func `BackupUserDefaults preserves sacred 1.x UserDefaults keys across PresetLocation and TranslationTargetPreference`() throws {
+    let suiteName = "mc1.backup.prefs.\(UUID().uuidString)"
+    let sourceDefaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { sourceDefaults.removePersistentDomain(forName: suiteName) }
+
+    let location = PresetLocation(
+      countryCode: "US",
+      administrativeAreaCode: "US-CA",
+      countyKey: "los angeles",
+      source: .manual
+    )
+    BackupUserDefaults.persistPresetLocation(location, to: sourceDefaults)
+    sourceDefaults.set("da", forKey: "translationTargetLanguage")
+    sourceDefaults.set(false, forKey: "useDefaultTranslationApp")
+
+    let snapshot = BackupUserDefaults.snapshot(from: sourceDefaults)
+    #expect(snapshot.presetLocation == location)
+    #expect(snapshot.translationTargetPreference == .language("da"))
+
+    let roundTripped = BackupUserDefaults(ffi: snapshot.ffiValue)
+    #expect(roundTripped.presetLocation == location)
+    #expect(roundTripped.translationTargetPreference == .language("da"))
+
+    let targetSuiteName = "mc1.backup.prefs.restore.\(UUID().uuidString)"
+    let targetDefaults = try #require(UserDefaults(suiteName: targetSuiteName))
+    defer { targetDefaults.removePersistentDomain(forName: targetSuiteName) }
+
+    let written = roundTripped.restore(to: targetDefaults)
+    #expect(written.contains("userPrefs.region"))
+    #expect(written.contains("translationTargetLanguage"))
+    #expect(written.contains("useDefaultTranslationApp"))
+    #expect(BackupUserDefaults.loadPresetLocation(from: targetDefaults) == location)
+    #expect(targetDefaults.string(forKey: "translationTargetLanguage") == "da")
+    #expect(targetDefaults.bool(forKey: "useDefaultTranslationApp") == false)
   }
 }

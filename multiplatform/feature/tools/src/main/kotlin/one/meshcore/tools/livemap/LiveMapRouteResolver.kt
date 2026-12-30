@@ -6,7 +6,10 @@ import one.meshcore.contact.displayName
 import one.meshcore.contact.hasLocation
 import one.meshcore.map.LatLng
 import one.meshcore.map.haversineMeters
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.ContactType
+import one.meshcore.model.MeshNodeDirectory
+import one.meshcore.model.MeshNodeSource
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.tools.RxLogEntry
@@ -557,6 +560,86 @@ class LiveMapNodeIndex private constructor(
         const val MAX_INDEXED_PREFIX_LENGTH = 3
 
         val EMPTY: LiveMapNodeIndex = build(contacts = emptyList(), discoveredNodes = emptyList())
+
+        fun build(
+            directory: MeshNodeDirectory,
+            contacts: List<ContactDto> = emptyList(),
+            discoveredNodes: List<DiscoveredNodeRecord> = emptyList(),
+        ): LiveMapNodeIndex {
+            val pins = mutableListOf<RepeaterPin>()
+            val pinsById = mutableMapOf<String, RepeaterPin>()
+            val repeaters = mutableMapOf<String, MutableList<Node>>()
+            val nodes = mutableMapOf<String, MutableList<Node>>()
+            val byKey = mutableMapOf<String, Node>()
+            val seenKeys = mutableSetOf<String>()
+            val contactsByKey = contacts.associateBy { it.publicKey.toUppercaseHex() }
+            val discoveredByKey = discoveredNodes.associateBy { it.publicKey.toUppercaseHex() }
+
+            fun record(node: Node, isRepeater: Boolean, pinFactory: (LatLng) -> RepeaterPin) {
+                if (!seenKeys.add(node.publicKeyHex)) return
+                byKey[node.publicKeyHex] = node
+                indexPrefixes(node, nodes)
+                if (isRepeater) {
+                    indexPrefixes(node, repeaters)
+                    node.coordinate?.let { coord ->
+                        val pin = pinFactory(coord)
+                        if (pinsById[pin.id] == null) {
+                            pinsById[pin.id] = pin
+                            pins += pin
+                        }
+                    }
+                }
+            }
+
+            for (entry in directory.entries) {
+                val coordinate = entry.coordinate?.let { LatLng(it.latitude, it.longitude) }
+                val keyHex = entry.publicKey.toUppercaseHex()
+                val contact = contactsByKey[keyHex]
+                val discovered = discoveredByKey[keyHex]
+                val node = Node(
+                    publicKey = entry.publicKey,
+                    publicKeyHex = keyHex,
+                    name = entry.displayName,
+                    coordinate = coordinate,
+                    lastAdvertTimestamp = entry.lastAdvertTimestamp,
+                )
+                val isRepeater = entry.nodeType == ContactNodeType.Repeater
+                val pinId = when (entry.source) {
+                    MeshNodeSource.SAVED_CONTACT, MeshNodeSource.MERGED ->
+                        "contact:${entry.contactID?.value ?: contact?.id?.value ?: keyHex}"
+                    MeshNodeSource.DISCOVERED_ONLY ->
+                        "discovered:${entry.discoveredNodeID?.value ?: discovered?.id?.value ?: keyHex}"
+                }
+                record(node, isRepeater = isRepeater) { coord ->
+                    RepeaterPin(
+                        id = pinId,
+                        publicKey = entry.publicKey,
+                        publicKeyHex = keyHex,
+                        name = entry.displayName,
+                        coordinate = coord,
+                        contact = contact,
+                        discoveredNode = discovered,
+                    )
+                }
+            }
+
+            val uniqueNames = buildMap {
+                for ((prefix, bucket) in nodes) {
+                    if (bucket.size == 1) {
+                        put(prefix, bucket.first().name)
+                    }
+                }
+            }
+
+            return LiveMapNodeIndex(
+                repeaterPins = pins,
+                repeaterSelectionsById = pinsById,
+                repeatersByPrefix = repeaters,
+                nodesByPrefix = nodes,
+                nodesByPublicKeyHex = byKey,
+                uniqueNodeNames = uniqueNames,
+            )
+        }
 
         fun build(contacts: List<ContactDto>, discoveredNodes: List<DiscoveredNodeRecord>): LiveMapNodeIndex {
             val pins = mutableListOf<RepeaterPin>()

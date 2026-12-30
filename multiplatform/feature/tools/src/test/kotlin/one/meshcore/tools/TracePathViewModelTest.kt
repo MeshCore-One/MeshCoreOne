@@ -28,6 +28,7 @@ import one.meshcore.testing.testDeviceDto
 import one.meshcore.tools.ui.canSaveTracePath
 import one.meshcore.trace.InMemorySavedTracePathStore
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TracePathBuilder
 import one.meshcore.trace.TraceResult
 import one.meshcore.trace.buildTraceResultHops
@@ -470,10 +471,24 @@ class TracePathViewModelTest {
     fun loadSavedPathRestoresAMirroredPathAndTurnsAutoReturnOn() = runTest {
         val model = model { _, _, _ -> success() }
         model.setAutoReturn(false)
-        model.loadSavedPath(byteArrayOf(0x0A, 0x0B, 0x0A), HASH_SIZE)
+        model.loadSavedPath(byteArrayOf(0x0A, 0x0B, 0x0A), HASH_SIZE, isAutoReturn = true)
 
         assertEquals(listOf("0A", "0B"), model.builder.outboundPath.map { it.hashHex })
         assertTrue(model.state.value.autoReturn)
+        assertContentEquals(
+            byteArrayOf(0x0A, 0x0B, 0x0A),
+            model.builder.fullPathBytes(model.state.value.autoReturn),
+        )
+    }
+
+    @Test
+    fun loadSavedPathKeepsSymmetricPathWhenAutoReturnIsFalse() = runTest {
+        val model = model { _, _, _ -> success() }
+        model.setAutoReturn(true)
+        model.loadSavedPath(byteArrayOf(0x0A, 0x0B, 0x0A), HASH_SIZE, isAutoReturn = false)
+
+        assertEquals(listOf("0A", "0B", "0A"), model.builder.outboundPath.map { it.hashHex })
+        assertFalse(model.state.value.autoReturn)
         assertContentEquals(
             byteArrayOf(0x0A, 0x0B, 0x0A),
             model.builder.fullPathBytes(model.state.value.autoReturn),
@@ -549,7 +564,7 @@ class TracePathViewModelTest {
     fun loadSavedPathKeepsOneHopAndTurnsAutoReturnOn() = runTest {
         val model = model { _, _, _ -> success() }
         model.setAutoReturn(false)
-        model.loadSavedPath(byteArrayOf(0x11), HASH_SIZE)
+        model.loadSavedPath(byteArrayOf(0x11), HASH_SIZE, isAutoReturn = true)
 
         assertEquals(listOf("11"), model.builder.outboundPath.map { it.hashHex })
         assertTrue(model.state.value.autoReturn)
@@ -686,13 +701,16 @@ class TracePathViewModelTest {
         model.reloadSaved()
         model.loadSavedPath(PATH, HASH_SIZE)
         val before = model.builder.fullPathBytes(model.state.value.autoReturn)
-        assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, before)?.id)
+        assertEquals(
+            saved.id,
+            findMatchingSavedPath(model.state.value.savedPaths, RADIO, before, TraceHashWidth.ONE_BYTE)?.id,
+        )
 
         model.builder.appendHop(PickerNode.Contact(PathEditFixtures.contact(name = "Tower")))
 
         val after = model.builder.fullPathBytes(model.state.value.autoReturn)
         assertFalse(before.contentEquals(after))
-        assertNull(findMatchingSavedPath(model.state.value.savedPaths, after))
+        assertNull(findMatchingSavedPath(model.state.value.savedPaths, RADIO, after, TraceHashWidth.ONE_BYTE))
         assertEquals(saved.id, model.state.value.savedPaths.single().id)
     }
 
@@ -711,14 +729,17 @@ class TracePathViewModelTest {
             model.reloadSaved()
             model.loadSavedPath(PATH, HASH_SIZE)
             val before = model.builder.fullPathBytes(model.state.value.autoReturn)
-            assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, before)?.id)
+            assertEquals(
+                saved.id,
+                findMatchingSavedPath(model.state.value.savedPaths, RADIO, before, TraceHashWidth.ONE_BYTE)?.id,
+            )
 
             val added = model.builder.addCodes("A3")
 
             val after = model.builder.fullPathBytes(model.state.value.autoReturn)
             assertEquals(listOf("A3"), added.added)
             assertFalse(before.contentEquals(after))
-            assertNull(findMatchingSavedPath(model.state.value.savedPaths, after))
+            assertNull(findMatchingSavedPath(model.state.value.savedPaths, RADIO, after, TraceHashWidth.ONE_BYTE))
             assertEquals(saved.id, model.state.value.savedPaths.single().id)
         }
     }
@@ -731,14 +752,17 @@ class TracePathViewModelTest {
         model.reloadSaved()
         model.loadSavedPath(PATH, HASH_SIZE)
         val before = model.builder.fullPathBytes(model.state.value.autoReturn)
-        assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, before)?.id)
+        assertEquals(
+            saved.id,
+            findMatchingSavedPath(model.state.value.savedPaths, RADIO, before, TraceHashWidth.ONE_BYTE)?.id,
+        )
 
         model.builder.removeHop(0)
 
         val after = model.builder.fullPathBytes(model.state.value.autoReturn)
         assertTrue(model.builder.outboundPath.isEmpty())
         assertFalse(before.contentEquals(after))
-        assertNull(findMatchingSavedPath(model.state.value.savedPaths, after))
+        assertNull(findMatchingSavedPath(model.state.value.savedPaths, RADIO, after, TraceHashWidth.ONE_BYTE))
         assertEquals(saved.id, model.state.value.savedPaths.single().id)
     }
 
@@ -751,7 +775,10 @@ class TracePathViewModelTest {
         model.reloadSaved()
         model.loadSavedPath(twoHops, HASH_SIZE)
         val before = model.builder.fullPathBytes(model.state.value.autoReturn)
-        assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, before)?.id)
+        assertEquals(
+            saved.id,
+            findMatchingSavedPath(model.state.value.savedPaths, RADIO, before, TraceHashWidth.ONE_BYTE)?.id,
+        )
         assertEquals(listOf("11", "22"), model.builder.outboundPath.map { it.hashHex })
 
         model.builder.moveHop(0, 2)
@@ -759,7 +786,7 @@ class TracePathViewModelTest {
         val after = model.builder.fullPathBytes(model.state.value.autoReturn)
         assertEquals(listOf("22", "11"), model.builder.outboundPath.map { it.hashHex })
         assertFalse(before.contentEquals(after))
-        assertNull(findMatchingSavedPath(model.state.value.savedPaths, after))
+        assertNull(findMatchingSavedPath(model.state.value.savedPaths, RADIO, after, TraceHashWidth.ONE_BYTE))
         assertEquals(saved.id, model.state.value.savedPaths.single().id)
     }
 
@@ -1151,7 +1178,15 @@ class TracePathViewModelTest {
         model.setError(STALE_TRACE_ERROR)
         val stale = assertNotNull(model.state.value.result)
 
-        assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, stale.tracedPathBytes)?.id)
+        assertEquals(
+            saved.id,
+            findMatchingSavedPath(
+                model.state.value.savedPaths,
+                RADIO,
+                stale.tracedPathBytes,
+                TraceHashWidth.ONE_BYTE,
+            )?.id,
+        )
         assertEquals(STALE_TRACE_ERROR, model.state.value.errorMessage)
 
         model.builder.setTraceHashMode(FOUR_BYTE_TRACE_MODE)
@@ -1162,7 +1197,12 @@ class TracePathViewModelTest {
         assertEquals(saved.id, model.state.value.savedPaths.single().id)
         assertNull(
             model.state.value.result?.takeIf { it.success }?.let { result ->
-                findMatchingSavedPath(model.state.value.savedPaths, result.tracedPathBytes)
+                findMatchingSavedPath(
+                    model.state.value.savedPaths,
+                    RADIO,
+                    result.tracedPathBytes,
+                    TraceHashWidth.FOUR_BYTE,
+                )
             },
         )
     }
@@ -1170,7 +1210,14 @@ class TracePathViewModelTest {
     @Test
     fun pastingTheActiveWidthLeavesTheSavedPathInPlace() = runTest {
         val store = InMemorySavedTracePathStore()
-        val saved = store.createSavedTracePath(RADIO, "Test Path", PATH, HASH_SIZE, null)
+        val saved = store.createSavedTracePath(
+            RADIO,
+            "Test Path",
+            PATH,
+            TraceHashWidth.TWO_BYTE,
+            isAutoReturn = false,
+            initialRun = null,
+        )
         val model = TracePathViewModel(
             backgroundScope,
             TracePathViewModel.Dependencies(
@@ -1201,21 +1248,34 @@ class TracePathViewModelTest {
 
         assertEquals(TWO_BYTE_HASH_SIZE, model.builder.hashSize)
         assertEquals(TWO_BYTE_TRACE_MODE, model.builder.effectiveTraceMode)
-        assertEquals(saved.id, findMatchingSavedPath(model.state.value.savedPaths, stale.tracedPathBytes)?.id)
+        assertEquals(
+            saved.id,
+            findMatchingSavedPath(
+                model.state.value.savedPaths,
+                RADIO,
+                stale.tracedPathBytes,
+                TraceHashWidth.TWO_BYTE,
+            )?.id,
+        )
 
         model.builder.adoptHashSize("1A2B,3C4D")
 
         assertEquals(TWO_BYTE_TRACE_MODE, model.builder.effectiveTraceMode)
         assertEquals(TWO_BYTE_HASH_SIZE, model.builder.hashSize)
         val kept = assertNotNull(model.state.value.result)
-        val linked = findMatchingSavedPath(model.state.value.savedPaths, kept.tracedPathBytes)
+        val linked = findMatchingSavedPath(
+            model.state.value.savedPaths,
+            RADIO,
+            kept.tracedPathBytes,
+            TraceHashWidth.TWO_BYTE,
+        )
         assertEquals(saved.id, linked?.id)
     }
 
     @Test
     fun `widening zero pads a key-less hop so the wire stays one width`() = runTest {
         val model = model { _, _, _ -> success() }
-        model.loadSavedPath(byteArrayOf(0x01, 0x02, 0x01), HASH_SIZE)
+        model.loadSavedPath(byteArrayOf(0x01, 0x02, 0x01), HASH_SIZE, isAutoReturn = true)
         val outbound = model.builder.outboundPath
 
         assertEquals(TWO_OUTBOUND_HOPS, outbound.size)
@@ -1258,7 +1318,7 @@ class TracePathViewModelTest {
     @Test
     fun `loadSavedPath sets no override when the radio cannot honor it`() = runTest {
         val model = model { _, _, _ -> success() }
-        model.loadSavedPath(byteArrayOf(0x01, 0x02, 0x01), HASH_SIZE)
+        model.loadSavedPath(byteArrayOf(0x01, 0x02, 0x01), HASH_SIZE, isAutoReturn = true)
 
         assertEquals(TWO_OUTBOUND_HOPS, model.builder.outboundPath.size)
         assertNull(model.builder.traceHashMode.value)

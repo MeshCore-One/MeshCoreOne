@@ -17,6 +17,8 @@ final class MapViewModel {
   /// Inbound advert hop counts by public key, used as the hop fallback for flood-routed contacts.
   private(set) var inboundHopByKey: [Data: Int] = [:]
 
+  private var directoryCoordinatesByKey: [Data: CLLocationCoordinate2D] = [:]
+
   /// Filter-visible contacts shown as pins (callout lookup + Center All).
   private(set) var visibleContacts: [ContactDTO] = []
 
@@ -129,27 +131,54 @@ final class MapViewModel {
     isLoading = showsLoadingChrome
     errorMessage = nil
     do {
+      let directory = try await dataStore.fetchMeshNodeDirectory(radioID: radioID)
+      guard generation == loadGeneration else { return }
+
       let allContacts = try await dataStore.fetchContacts(radioID: radioID)
       guard generation == loadGeneration else { return }
+      let contactsByKey = Dictionary(uniqueKeysWithValues: allContacts.map { ($0.publicKey, $0) })
 
-      let locatedContacts = allContacts.filter(\.hasLocation)
+      var locatedContacts: [ContactDTO] = []
+      var locatedDiscovered: [DiscoveredNodeDTO] = []
+      var inboundHops: [Data: Int] = [:]
+      var resolvedCoordinates: [Data: CLLocationCoordinate2D] = [:]
 
-      // Always load discovered into the unfiltered cache so type/favorites re-filter is free.
-      let allDiscovered = try await dataStore.fetchDiscoveredNodes(radioID: radioID)
-      guard generation == loadGeneration else { return }
-      let contactKeys = Set(allContacts.map(\.publicKey))
-      let locatedDiscovered = allDiscovered.filter { node in
-        node.coordinate.isValidFix && !contactKeys.contains(node.publicKey)
-      }
-
-      let inboundHops: [Data: Int] = allDiscovered.reduce(into: [:]) { map, node in
-        if let inbound = node.inboundHopCount { map[node.publicKey] = inbound }
+      for entry in directory.entries {
+        if let inbound = entry.inboundHopCount {
+          inboundHops[entry.publicKey] = inbound
+        }
+        guard entry.hasLocation, let coordinate = entry.coordinate?.clCoordinate else { continue }
+        resolvedCoordinates[entry.publicKey] = coordinate
+        switch entry.source {
+        case .savedContact, .merged:
+          if let contact = contactsByKey[entry.publicKey] {
+            locatedContacts.append(contact)
+          }
+        case .discoveredOnly:
+          guard let discoveredID = entry.discoveredNodeID else { continue }
+          locatedDiscovered.append(DiscoveredNodeDTO(
+            id: discoveredID,
+            radioID: entry.radioID,
+            publicKey: entry.publicKey,
+            name: entry.name,
+            nodeType: entry.nodeType,
+            lastHeard: entry.lastHeard ?? .distantPast,
+            lastAdvertTimestamp: entry.lastAdvertTimestamp,
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            outPathLength: entry.outPathLength,
+            outPath: entry.outPath,
+            inboundHopCount: entry.inboundHopCount,
+            inboundHopAdvertTimestamp: entry.inboundHopAdvertTimestamp
+          ))
+        }
       }
 
       guard generation == loadGeneration else { return }
       allLocatedContacts = locatedContacts
       allLocatedDiscovered = locatedDiscovered
       inboundHopByKey = inboundHops
+      directoryCoordinatesByKey = resolvedCoordinates
       hasCompletedInitialLoad = true
       currentFilter = pendingFilter
       rebuildDisplayPins()
@@ -222,6 +251,7 @@ final class MapViewModel {
     allLocatedContacts = []
     allLocatedDiscovered = []
     inboundHopByKey = [:]
+    directoryCoordinatesByKey = [:]
     visibleContacts = []
     visibleDiscovered = []
     hasCompletedInitialLoad = false
@@ -253,7 +283,7 @@ final class MapViewModel {
     now: Date
   ) -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO]) {
     let visibleContacts = contacts.filter { contact in
-      let allowedByWho = filter.favoritesOnly ? contact.isFavorite : filter.allowsContactType(contact.type)
+      let allowedByWho = filter.favoritesOnly ? contact.isFavorite : filter.allowsNodeType(contact.nodeType)
       guard allowedByWho else { return false }
       return filter.allowsAdvanced(
         heardAt: contact.recencyTimestamp > 0 ? contact.recencyDate : nil,
@@ -264,7 +294,7 @@ final class MapViewModel {
 
     let visibleDiscovered: [DiscoveredNodeDTO] = if filter.effectiveShowDiscovered {
       discovered.filter { node in
-        filter.allowsContactType(node.nodeType)
+        filter.allowsNodeType(node.nodeType)
           && filter.allowsAdvanced(heardAt: node.lastHeard, hops: node.displayedHopCount, now: now)
       }
     } else {
@@ -280,7 +310,7 @@ final class MapViewModel {
     var points: [MapPoint] = visibleContacts.map { contact in
       MapPoint(
         id: contact.id,
-        coordinate: contact.coordinate,
+        coordinate: directoryCoordinatesByKey[contact.publicKey] ?? contact.coordinate,
         pinStyle: contact.type.pinStyle,
         label: contact.displayName,
         isClusterable: true,
@@ -291,7 +321,7 @@ final class MapViewModel {
     points += visibleDiscovered.map { node in
       MapPoint(
         id: node.id,
-        coordinate: node.coordinate,
+        coordinate: directoryCoordinatesByKey[node.publicKey] ?? node.coordinate,
         pinStyle: node.nodeType.pinStyle,
         label: node.name,
         isClusterable: true,
@@ -364,8 +394,8 @@ final class MapViewModel {
   }
 
   func centerOnAllContacts() {
-    var coordinates = visibleContacts.map(\.coordinate)
-    coordinates += visibleDiscovered.map(\.coordinate)
+    var coordinates = visibleContacts.map { directoryCoordinatesByKey[$0.publicKey] ?? $0.coordinate }
+    coordinates += visibleDiscovered.map { directoryCoordinatesByKey[$0.publicKey] ?? $0.coordinate }
     let anchor: MapCameraFit.AnchorMode = radioLocation.map { .soft($0, includeInRegion: false) } ?? .none
     guard let fit = MapCameraFit.fit(coordinates, anchor: anchor) else {
       cameraRegion = nil

@@ -426,15 +426,15 @@ extension RustImportedDeviceSummary {
   }
 }
 
-extension RegionSelection.Source {
-  init(ffi: MC1FFIBindings.RegionSelectionSourceDto) {
+extension PresetLocation.Source {
+  init(ffi: MC1FFIBindings.PresetLocationSource) {
     switch ffi {
     case .location: self = .location
     case .manual: self = .manual
     }
   }
 
-  var ffiValue: MC1FFIBindings.RegionSelectionSourceDto {
+  var ffiValue: MC1FFIBindings.PresetLocationSource {
     switch self {
     case .location: .location
     case .manual: .manual
@@ -442,8 +442,8 @@ extension RegionSelection.Source {
   }
 }
 
-extension RegionSelection {
-  init(ffi: MC1FFIBindings.RegionSelectionDto) {
+extension PresetLocation {
+  init(ffi: MC1FFIBindings.PresetLocation) {
     self.init(
       countryCode: ffi.countryCode,
       administrativeAreaCode: ffi.administrativeAreaCode,
@@ -452,13 +452,31 @@ extension RegionSelection {
     )
   }
 
-  var ffiValue: MC1FFIBindings.RegionSelectionDto {
-    MC1FFIBindings.RegionSelectionDto(
+  var ffiValue: MC1FFIBindings.PresetLocation {
+    MC1FFIBindings.PresetLocation(
       administrativeAreaCode: administrativeAreaCode,
       countryCode: countryCode,
       countyKey: countyKey,
       source: source.ffiValue
     )
+  }
+}
+
+extension TranslationTargetPreference {
+  init(ffi: MC1FFIBindings.TranslationTargetPreference) {
+    switch ffi {
+    case .matchAppLanguage: self = .matchAppLanguage
+    case .systemOverlay: self = .systemOverlay
+    case let .language(code): self = .language(code)
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.TranslationTargetPreference {
+    switch self {
+    case .matchAppLanguage: .matchAppLanguage
+    case .systemOverlay: .systemOverlay
+    case let .language(code): .language(code)
+    }
   }
 }
 
@@ -683,9 +701,9 @@ extension BackupUserDefaults {
     snapshot.notifyNewContactsRoom = ffi.notifyNewContactsRoom
     snapshot.notifyReactions = ffi.notifyReactions
     snapshot.notifyRoomMessages = ffi.notifyRoomMessages
+    snapshot.presetLocation = ffi.presetLocation.map(PresetLocation.init(ffi:))
     snapshot.quickRepliesPreferences = ffi.quickRepliesPreferences.map(QuickRepliesPreferences.init(ffi:))
     snapshot.recentEmojis = ffi.recentEmojis
-    snapshot.regionSelection = ffi.regionSelection.map(RegionSelection.init(ffi:))
     snapshot.remoteFloodFallback = ffi.remoteFloodFallback
     snapshot.replyWithQuote = ffi.replyWithQuote
     snapshot.rxLogFilter = ffi.rxLogFilter
@@ -700,8 +718,7 @@ extension BackupUserDefaults {
     snapshot.showMapPreviewThumbnails = ffi.showMapPreviewThumbnails
     snapshot.tracePathViewMode = ffi.tracePathViewMode
     snapshot.translationOffersEnabled = ffi.translationOffersEnabled
-    snapshot.translationTargetLanguage = ffi.translationTargetLanguage
-    snapshot.useDefaultTranslationApp = ffi.useDefaultTranslationApp
+    snapshot.translationTargetPreference = ffi.translationTargetPreference.map(TranslationTargetPreference.init(ffi:))
     self = snapshot
   }
 
@@ -742,9 +759,9 @@ extension BackupUserDefaults {
       notifyNewContactsRoom: notifyNewContactsRoom,
       notifyReactions: notifyReactions,
       notifyRoomMessages: notifyRoomMessages,
+      presetLocation: presetLocation?.ffiValue,
       quickRepliesPreferences: quickRepliesPreferences?.ffiValue,
       recentEmojis: recentEmojis,
-      regionSelection: regionSelection?.ffiValue,
       remoteFloodFallback: remoteFloodFallback,
       replyWithQuote: replyWithQuote,
       rxLogFilter: rxLogFilter,
@@ -759,8 +776,7 @@ extension BackupUserDefaults {
       showMapPreviewThumbnails: showMapPreviewThumbnails,
       tracePathViewMode: tracePathViewMode,
       translationOffersEnabled: translationOffersEnabled,
-      translationTargetLanguage: translationTargetLanguage,
-      useDefaultTranslationApp: useDefaultTranslationApp
+      translationTargetPreference: translationTargetPreference?.ffiValue
     )
   }
 }

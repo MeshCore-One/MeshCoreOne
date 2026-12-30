@@ -214,7 +214,7 @@ extension AppState {
           guard let cached = locationService.currentLocation else { return }
           location = cached
         }
-        _ = try await settingsService?.setLocationVerified(
+        try await settingsService?.setLocationVerified(
           latitude: location.coordinate.latitude,
           longitude: location.coordinate.longitude
         )

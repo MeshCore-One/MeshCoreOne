@@ -214,12 +214,12 @@ struct RadioPresetSection: View {
         if isRepeatEnabled {
           // Repeat Mode changes only the frequency. Bandwidth, spreading factor, and coding rate
           // are read inside the RF operation so a newer radio write is not replaced by this device row.
-          _ = try await settingsService.setRadioFrequencyVerified(
+          try await settingsService.setRadioFrequencyVerified(
             frequencyKHz: preset.frequencyKHz,
             clientRepeat: true
           )
         } else {
-          _ = try await settingsService.applyRadioPresetVerified(preset)
+          try await settingsService.applyRadioPresetVerified(preset)
         }
         retryAlert.reset()
       } catch {
@@ -281,7 +281,7 @@ struct RadioPresetSection: View {
         let sf = device.preRepeatSpreadingFactor ?? device.spreadingFactor
         let cr = device.preRepeatCodingRate ?? device.codingRate
 
-        _ = try await settingsService.setRadioParamsVerified(
+        try await settingsService.setRadioParamsVerified(
           frequencyKHz: freq,
           bandwidthHz: bw,
           spreadingFactor: sf,

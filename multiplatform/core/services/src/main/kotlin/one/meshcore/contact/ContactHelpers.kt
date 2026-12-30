@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import one.meshcore.backup.ContactDto
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.ffi.toFfiBytes
@@ -55,6 +56,11 @@ interface ContactBookkeeping {
 
 fun interface ContactDiscoveryNotifier {
     suspend fun notifyNewContact(contactID: Uuid, contactName: String?, contactType: ContactType)
+
+    suspend fun notifyNewContact(contactID: Uuid, contactName: String?, nodeType: ContactNodeType) {
+        val known = nodeType.toKnownContactType() ?: return
+        notifyNewContact(contactID, contactName, known)
+    }
 }
 
 data class ContactLocalFieldsPatch(

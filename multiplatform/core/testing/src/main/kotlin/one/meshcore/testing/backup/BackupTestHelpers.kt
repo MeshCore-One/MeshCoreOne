@@ -24,9 +24,11 @@ import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.DmDeliveryStatus
+import one.meshcore.model.FloodScope
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
+import one.meshcore.trace.TraceHashWidth
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.Deflater
@@ -136,14 +138,42 @@ fun ContactDto.toBackupJsonObject(): JsonObject = backupJsonObject(
     "myNodeFirmwareVersion" to myNodeFirmwareVersion,
 )
 
-private fun ChannelDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "kind" to kind.wireName, "name" to name, "secret" to secret,
-    "isEnabled" to isEnabled, "unreadCount" to unreadCount, "unreadMentionCount" to unreadMentionCount,
-    "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
-    "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
-    "floodScopeModeRawValue" to floodScopeModeRawValue, "regionScope" to regionScope,
-    "lastMessageDate" to lastMessageDate,
-)
+private fun FloodScope.toBackupJson(): JsonElement = buildJsonObject {
+    when (this@toBackupJson) {
+        FloodScope.Inherit -> put("mode", "inherit")
+        FloodScope.Unscoped -> put("mode", "unscoped")
+        is FloodScope.Named -> {
+            put("mode", "named")
+            put("name", name)
+        }
+    }
+}
+
+private fun TraceHashWidth.toBackupWireName(): String = when (this) {
+    TraceHashWidth.ONE_BYTE -> "oneByte"
+    TraceHashWidth.TWO_BYTE -> "twoByte"
+    TraceHashWidth.FOUR_BYTE -> "fourByte"
+}
+
+private fun ChannelDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "id" to id, "radioID" to radioID, "kind" to kind.wireName, "name" to name, "secret" to secret,
+        "isEnabled" to isEnabled, "unreadCount" to unreadCount, "unreadMentionCount" to unreadMentionCount,
+        "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
+        "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
+        "floodScope" to resolvedFloodScope.toBackupJson(),
+        "lastMessageDate" to lastMessageDate,
+    )
+} else {
+    backupJsonObject(
+        "id" to id, "radioID" to radioID, "kind" to kind.wireName, "name" to name, "secret" to secret,
+        "isEnabled" to isEnabled, "unreadCount" to unreadCount, "unreadMentionCount" to unreadMentionCount,
+        "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
+        "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
+        "floodScopeModeRawValue" to floodScopeModeRawValue, "regionScope" to regionScope,
+        "lastMessageDate" to lastMessageDate,
+    )
+}
 
 private fun MessageDto.toJson(): JsonObject = backupJsonObject(
     "id" to id, "radioID" to radioID, "text" to text, "timestamp" to timestamp, "createdAt" to createdAt,
@@ -220,14 +250,8 @@ private fun RemoteAdminTargetDto.toJson(): JsonObject = backupJsonObject(
     "permissionLevel" to permissionLevel.raw, "lastConnectedDate" to lastConnectedDate,
 )
 
-private fun SavedTracePathDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id,
-    "radioID" to radioID,
-    "name" to name,
-    "pathBytes" to pathBytes,
-    "hashSize" to hashSize,
-    "createdDate" to createdDate,
-    "runs" to runs.map {
+private fun SavedTracePathDto.toJson(version: Int): JsonObject {
+    val encodedRuns = runs.map {
         backupJsonObject(
             "id" to it.id,
             "date" to it.date,
@@ -236,8 +260,31 @@ private fun SavedTracePathDto.toJson(): JsonObject = backupJsonObject(
             "hopsSNR" to it.hopsSNR,
             "endSNR" to it.endSnr,
         )
-    },
-)
+    }
+    return if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+        val width = traceHashWidth ?: TraceHashWidth.ONE_BYTE
+        backupJsonObject(
+            "id" to id,
+            "radioID" to radioID,
+            "name" to name,
+            "pathBytes" to pathBytes,
+            "hashWidth" to width.toBackupWireName(),
+            "isAutoReturn" to isAutoReturn,
+            "createdDate" to createdDate,
+            "runs" to encodedRuns,
+        )
+    } else {
+        backupJsonObject(
+            "id" to id,
+            "radioID" to radioID,
+            "name" to name,
+            "pathBytes" to pathBytes,
+            "hashSize" to hashSize,
+            "createdDate" to createdDate,
+            "runs" to encodedRuns,
+        )
+    }
+}
 
 private fun BlockedChannelSenderDto.toJson(): JsonObject =
     backupJsonObject("id" to id, "name" to name, "radioID" to radioID, "dateBlocked" to dateBlocked)
@@ -369,7 +416,7 @@ fun buildBackupFixtureJson(
         add("manifest" to manifest)
         add("devices" to devices.map { it.toJson() })
         add("contacts" to contacts.map { it.toBackupJsonObject() })
-        add("channels" to channels.map { it.toJson() })
+        add("channels" to channels.map { it.toJson(version) })
         add("messages" to messages.map { it.toJson() })
         add("messageRepeats" to messageRepeats.map { it.toJson() })
         add("reactions" to reactions.map { it.toJson() })
@@ -380,7 +427,7 @@ fun buildBackupFixtureJson(
         } else {
             add("remoteNodeSessions" to emptyList<JsonObject>())
         }
-        add("savedTracePaths" to savedTracePaths.map { it.toJson() })
+        add("savedTracePaths" to savedTracePaths.map { it.toJson(version) })
         add("blockedChannelSenders" to blockedChannelSenders.map { it.toJson() })
         add("nodeStatusSnapshots" to nodeStatusSnapshots.map { it.toJson(version) })
         add("discoveredNodes" to discoveredNodes.map { it.toJson() })

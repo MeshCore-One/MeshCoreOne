@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import one.meshcore.backup.RegionSelection
+import one.meshcore.backup.toPresetLocation
 import one.meshcore.core.resources.R
 import one.meshcore.map.LocationAuthorizationStatus
 import one.meshcore.map.LocationService
@@ -57,6 +58,7 @@ import one.meshcore.settings.detailLine
 import one.meshcore.settings.formatThousandths
 import one.meshcore.settings.parseManualRadioParams
 import one.meshcore.settings.toFormTexts
+import one.meshcore.trace.RoutingHashWidth
 import one.meshcore.ui.ActivityUiHost
 import one.meshcore.ui.AppOutlinedTextField
 import one.meshcore.ui.ConfirmAlertDialog
@@ -98,7 +100,7 @@ internal fun RadioSettingsScreen(
     val isDeviceConnected = connectionState.isReady
     val otherParams = hubSnapshot.otherParams
     val otherParamsProvider = { viewModel.deviceSnapshots.value.otherParams }
-    val onSetPathHashMode = viewModel.setPathHashMode
+    val onSetPathHashWidth = viewModel.setPathHashWidth
     val onApplyManualParams = viewModel.applyManualRadioParams
     val locationService = viewModel.locationService
     val onSetRegionSelection = viewModel.setRegionSelection
@@ -124,7 +126,7 @@ internal fun RadioSettingsScreen(
         regionPreset
     }
     val selectable = remember(localRegion, regionPreset?.id) {
-        RadioPresets.visiblePresets(localRegion, regionPreset?.id)
+        RadioPresets.visiblePresets(localRegion?.toPresetLocation(), regionPreset?.id)
     }
     val byRegion = remember(selectable) { selectable.groupBy { it.region } }
     val byRepeatSection = remember { RadioPresets.repeatPresets.groupBy { it.repeatSectionHeader } }
@@ -230,7 +232,7 @@ internal fun RadioSettingsScreen(
             PathHashModeSection(
                 snapshot = pathHashParams,
                 enabled = isDeviceConnected && !radioWriteInFlight,
-                onSetPathHashMode = onSetPathHashMode,
+                onSetPathHashWidth = onSetPathHashWidth,
                 onMaxRetriesExceeded = onMaxRetriesExceeded,
                 onWriteInFlight = { radioWriteInFlight = it },
                 modifier = Modifier.padding(top = PreferenceHubSectionGap),
@@ -647,7 +649,7 @@ internal fun launchRadioPresetApply(scope: CoroutineScope, request: RadioPresetW
 internal fun PathHashModeSection(
     snapshot: DeviceOtherParamsSnapshot,
     enabled: Boolean,
-    onSetPathHashMode: suspend (mode: Int) -> Unit,
+    onSetPathHashWidth: suspend (width: RoutingHashWidth) -> Unit,
     onMaxRetriesExceeded: () -> Unit,
     onWriteInFlight: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -657,23 +659,25 @@ internal fun PathHashModeSection(
     val scope = rememberCoroutineScope()
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    var localMode by remember(snapshot.pathHashMode) { mutableStateOf(snapshot.pathHashMode) }
+    var localWidth by remember(snapshot.pathHashMode) {
+        mutableStateOf(RoutingHashWidth.fromWireMode(snapshot.pathHashMode) ?: RoutingHashWidth.ONE_BYTE)
+    }
 
     val writeHost = remember(retryAlert, settingsErrorText, onMaxRetriesExceeded) {
         SettingsWriteHost(retryAlert, { errorMessage = it }, settingsErrorText, onMaxRetriesExceeded)
     }
 
-    fun save(mode: Int) {
+    fun save(width: RoutingHashWidth) {
         scope.launchSettingsWrite(
             callbacks = writeHost,
             onBusy = { busy ->
                 isSaving = busy
                 onWriteInFlight(busy)
             },
-            onRetry = { save(mode) },
+            onRetry = { save(width) },
         ) {
-            onSetPathHashMode(mode)
-            localMode = mode
+            onSetPathHashWidth(width)
+            localWidth = width
         }
     }
 
@@ -691,15 +695,15 @@ internal fun PathHashModeSection(
                     modifier = Modifier.padding(PreferenceHubCardPadding),
                 )
             }
-            PATH_HASH_OPTIONS.forEach { option ->
+            RoutingHashWidth.entries.forEach { option ->
                 item { shapes ->
                     PreferenceHubSegmentedRadioRow(
                         label = pathHashModeLabel(option),
-                        selected = localMode == option,
+                        selected = localWidth == option,
                         shapes = shapes,
                         enabled = choicesEnabled,
                         modifier = Modifier.radioConnectionHint(enabled),
-                        onSelect = { if (localMode != option) save(option) },
+                        onSelect = { if (localWidth != option) save(option) },
                     )
                 }
             }
@@ -719,13 +723,11 @@ private fun hashChoiceColor(enabled: Boolean) = if (enabled) {
 }
 
 @Composable
-private fun pathHashModeLabel(mode: Int): String = when (mode) {
-    0 -> stringResource(R.string.settings_path_hash_mode_one_byte)
-    1 -> stringResource(R.string.settings_path_hash_mode_two_bytes)
-    else -> stringResource(R.string.settings_path_hash_mode_three_bytes)
+private fun pathHashModeLabel(width: RoutingHashWidth): String = when (width) {
+    RoutingHashWidth.ONE_BYTE -> stringResource(R.string.settings_path_hash_mode_one_byte)
+    RoutingHashWidth.TWO_BYTE -> stringResource(R.string.settings_path_hash_mode_two_bytes)
+    RoutingHashWidth.THREE_BYTE -> stringResource(R.string.settings_path_hash_mode_three_bytes)
 }
-
-private val PATH_HASH_OPTIONS = listOf(0, 1, 2)
 
 @Composable
 internal fun AdvancedRadioSection(

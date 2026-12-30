@@ -57,7 +57,28 @@ struct MapPoint: Identifiable, Equatable {
   }
 
   let hopIndex: Int?
+  let trailRecencyBucket: Int?
   let badgeText: String?
+
+  init(
+    id: UUID,
+    coordinate: CLLocationCoordinate2D,
+    pinStyle: PinStyle,
+    label: String?,
+    isClusterable: Bool,
+    hopIndex: Int?,
+    trailRecencyBucket: Int? = nil,
+    badgeText: String?
+  ) {
+    self.id = id
+    self.coordinate = coordinate
+    self.pinStyle = pinStyle
+    self.label = label
+    self.isClusterable = isClusterable
+    self.hopIndex = hopIndex
+    self.trailRecencyBucket = trailRecencyBucket
+    self.badgeText = badgeText
+  }
 
   static func == (lhs: MapPoint, rhs: MapPoint) -> Bool {
     lhs.id == rhs.id
@@ -67,6 +88,7 @@ struct MapPoint: Identifiable, Equatable {
       && lhs.label == rhs.label
       && lhs.isClusterable == rhs.isClusterable
       && lhs.hopIndex == rhs.hopIndex
+      && lhs.trailRecencyBucket == rhs.trailRecencyBucket
       && lhs.badgeText == rhs.badgeText
   }
 }

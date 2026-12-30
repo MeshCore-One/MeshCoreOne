@@ -526,7 +526,7 @@ final class TestRustRuntime: Sendable {
     var notificationLevel: UInt8 = 2
     var unreadCount: Int64 = 0
     var unreadMentionCount: Int64 = 0
-    var floodScopeModeRawValue = "none"
+    var floodScopeModeRawValue = "inherit"
 
     init(
       id: UUID = UUID(),
@@ -945,6 +945,7 @@ public extension DeviceDTO {
     latitude: Double = 0,
     longitude: Double = 0,
     advertLocationPolicy: UInt8 = 0,
+    pathHashMode: UInt8 = 0,
     pairingState: MC1Services.PairingState = .paired,
     connectionMethods: [ConnectionMethod] = []
   ) -> DeviceDTO {
@@ -967,6 +968,7 @@ public extension DeviceDTO {
       latitude: latitude,
       longitude: longitude,
       blePin: 123_456,
+      pathHashMode: pathHashMode,
       manualAddContacts: false,
       multiAcks: 2,
       telemetryModeBase: 2,
@@ -989,7 +991,7 @@ public extension ContactDTO {
     radioID: UUID = UUID(),
     publicKey: Data = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize),
     name: String = "",
-    typeRawValue: UInt8 = ContactType.chat.rawValue,
+    nodeType: MC1Services.ContactNodeType = .chat,
     flags: UInt8 = 0,
     outPathLength: UInt8 = ProtocolLimits.floodPathSentinel,
     outPath: Data = Data(),
@@ -1019,7 +1021,7 @@ public extension ContactDTO {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: resolvedFlags,
       outPathLength: outPathLength,
       outPath: outPath,
@@ -1051,7 +1053,7 @@ public extension ContactDTO {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: flags,
       outPathLength: outPathLength,
       outPath: outPath,
@@ -1085,7 +1087,7 @@ public extension ContactDTO {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: flags,
       outPathLength: outPathLength,
       outPath: outPath,

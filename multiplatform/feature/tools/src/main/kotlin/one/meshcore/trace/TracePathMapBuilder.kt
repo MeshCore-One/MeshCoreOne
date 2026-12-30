@@ -17,6 +17,7 @@ import one.meshcore.map.snrBadge
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.model.TraceHopEntry
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.pathedit.DiscoveredNode
@@ -364,8 +365,9 @@ fun generateTracePathName(
     else -> multipleEndpoints(resolvedNames[0], resolvedNames[resolvedNames.size - 1])
 }
 
+@JvmName("buildTraceResultHopsFromEntries")
 fun buildTraceResultHops(
-    path: List<TraceNode>,
+    entries: List<TraceHopEntry>,
     deviceName: String,
     nameForHash: (ByteArray) -> String? = { null },
 ): List<TraceHop> {
@@ -377,17 +379,25 @@ fun buildTraceResultHops(
         isStartNode = true,
         isEndNode = false,
     )
-    for (node in path) {
-        val hash = node.hashBytes ?: continue
-        hops += TraceHop(
-            hashBytes = hash,
-            resolvedName = nameForHash(hash),
-            snr = node.snr,
-            isStartNode = false,
-            isEndNode = false,
-        )
+    var endSnr = 0.0
+    for (entry in entries) {
+        when (entry) {
+            is TraceHopEntry.Intermediate -> {
+                val hash = entry.hopHash
+                endSnr = entry.snr
+                hops += TraceHop(
+                    hashBytes = hash,
+                    resolvedName = hash?.let(nameForHash),
+                    snr = entry.snr,
+                    isStartNode = false,
+                    isEndNode = false,
+                )
+            }
+            is TraceHopEntry.LocalReceiverSnr -> {
+                endSnr = entry.snr
+            }
+        }
     }
-    val endSnr = path.lastOrNull()?.snr ?: 0.0
     hops += TraceHop(
         hashBytes = null,
         resolvedName = deviceName,
@@ -397,6 +407,23 @@ fun buildTraceResultHops(
     )
     return hops
 }
+
+fun buildTraceResultHops(
+    path: List<TraceNode>,
+    deviceName: String,
+    nameForHash: (ByteArray) -> String? = { null },
+): List<TraceHop> = buildTraceResultHops(
+    entries = path.map { node ->
+        val hash = node.hashBytes
+        if (hash != null) {
+            TraceHopEntry.Intermediate(hash, node.snr)
+        } else {
+            TraceHopEntry.LocalReceiverSnr(node.snr)
+        }
+    },
+    deviceName = deviceName,
+    nameForHash = nameForHash,
+)
 
 private const val FLOOD_MIN_MS = 5_000L
 private const val FLOOD_DEFAULT_MS = 30_000L

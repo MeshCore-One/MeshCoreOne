@@ -313,7 +313,7 @@ struct DeviceInfoView: View {
     isSaving = true
     Task {
       do {
-        _ = try await settingsService.setNodeNameVerified(name)
+        try await settingsService.setNodeNameVerified(name)
         retryAlert.reset()
       } catch let error as SettingsServiceError where error.isRetryable {
         retryAlert.show(

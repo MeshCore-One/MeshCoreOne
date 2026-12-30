@@ -228,7 +228,7 @@ struct NodesContactInvalidationTests {
       radioID: radioID,
       publicKey: Data(repeating: byte, count: ProtocolLimits.publicKeySize),
       name: "Alex",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

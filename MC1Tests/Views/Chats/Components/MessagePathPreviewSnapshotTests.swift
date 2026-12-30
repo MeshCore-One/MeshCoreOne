@@ -195,7 +195,7 @@ struct MessagePathViewModelPreviewTests {
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: UInt8(0), count: 31)),
       name: "HopA",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

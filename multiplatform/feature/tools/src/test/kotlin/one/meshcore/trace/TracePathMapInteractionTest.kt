@@ -240,7 +240,7 @@ class TracePathCodecTest {
 
     @Test
     fun savedPathLoadKeepsALoopThatIsNotAMirror() {
-        val loaded = savedPathLoad(byteArrayOf(0x0A, 0x0B, 0x0C, 0x0A), hashSize = 1)
+        val loaded = savedPathLoad(byteArrayOf(0x0A, 0x0B, 0x0C, 0x0A), hashSize = 1, isAutoReturn = false)
         assertEquals(false, loaded.autoReturn)
         assertEquals(4, loaded.outbound.size)
         assertContentEquals(byteArrayOf(0x0C), loaded.outbound[2])
@@ -249,7 +249,7 @@ class TracePathCodecTest {
 
     @Test
     fun savedPathLoadRestoresTheOutboundHalfOfAPalindrome() {
-        val loaded = savedPathLoad(byteArrayOf(0x0A, 0x0B, 0x0A), hashSize = 1)
+        val loaded = savedPathLoad(byteArrayOf(0x0A, 0x0B, 0x0A), hashSize = 1, isAutoReturn = true)
         assertEquals(true, loaded.autoReturn)
         assertEquals(2, loaded.outbound.size)
         assertContentEquals(byteArrayOf(0x0A), loaded.outbound[0])
@@ -258,15 +258,15 @@ class TracePathCodecTest {
 
     @Test
     fun savedPathLoadLeavesTheToggleUnsetWhenThePathIsEmpty() {
-        assertNull(savedPathLoad(ByteArray(0), hashSize = 1).autoReturn)
-        assertNull(savedPathLoad(byteArrayOf(0x0A), hashSize = 0).autoReturn)
+        assertNull(savedPathLoad(ByteArray(0), hashSize = 1, isAutoReturn = false).autoReturn)
+        assertNull(savedPathLoad(byteArrayOf(0x0A), hashSize = 0, isAutoReturn = true).autoReturn)
     }
 
     @Test
     fun outboundReconstructionRoundTripsThroughSavedFullPath() {
         val outbound = listOf(hop(0x31, 0xA7), hop(0x4F, 0x09), hop(0x11, 0x22))
         val full = buildFullPathBytes(outbound, autoReturnPath = true)
-        val slices = savedPathLoad(full, hashSize = 2).outbound
+        val slices = savedPathLoad(full, hashSize = 2, isAutoReturn = true).outbound
         assertEquals(outbound.size, slices.size)
         slices.forEachIndexed { index, slice ->
             assertTrue(slice.contentEquals(outbound[index].hashBytes))

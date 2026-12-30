@@ -31,7 +31,6 @@ import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.RoomMembershipDto
-import one.meshcore.chat.translation.TranslationTargetPreference
 import one.meshcore.chat.translation.platformPreferredLanguage
 import one.meshcore.chat.translation.presentMessageTranslation
 import one.meshcore.chat.ui.TranslationOfferConfig
@@ -143,9 +142,8 @@ internal fun RoomConversationSheetHost(
                         ?: remember { MutableStateFlow(TranslationTargetPreferences()) }
                     ).collectAsStateWithLifecycle()
                 val mecpLanguage = currentMecpLanguage()
-                val preferredLanguageCode = remember(translationPrefs.languageRawValue) {
-                    TranslationTargetPreference(translationPrefs.languageRawValue)
-                        .resolvedLanguageCode(platformPreferredLanguage())
+                val preferredLanguageCode = remember(translationPrefs) {
+                    translationPrefs.targetPreference.resolvedLanguageCode(platformPreferredLanguage())
                 }
                 val translationOffer = remember(
                     translationPrefs.translationOffersEnabled,

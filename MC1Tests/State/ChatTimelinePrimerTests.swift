@@ -45,7 +45,7 @@ struct ChatTimelinePrimerTests {
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

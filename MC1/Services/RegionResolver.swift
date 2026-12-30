@@ -3,7 +3,7 @@ import Foundation
 import MC1Services
 import OSLog
 
-/// Resolves a `RegionSelection` from the device's current location.
+/// Resolves a `PresetLocation` from the device's current location.
 ///
 /// Lives in MC1 (next to `LocationService`) because MC1Services is intentionally
 /// CoreLocation-free. The resolver is a one-shot orchestrator — views observe
@@ -27,10 +27,10 @@ final class RegionResolver {
     self.geocoder = geocoder
   }
 
-  /// Returns a `RegionSelection` derived from the device's current location, or
+  /// Returns a `PresetLocation` derived from the device's current location, or
   /// nil for any failure (denied, timeout, no network, nil isoCountryCode).
   /// Failure modes are silent — callers fall through to manual picker.
-  func resolve() async -> RegionSelection? {
+  func resolve() async -> PresetLocation? {
     guard location.isAuthorized else { return nil }
     do {
       let loc = try await location.requestCurrentLocation(timeout: Self.locationTimeout)
@@ -58,7 +58,7 @@ final class RegionResolver {
         country: countryCode, state: adminCode, normalized: normalizedCounty
       )
 
-      let selection = RegionSelection(
+      let selection = PresetLocation(
         countryCode: countryCode,
         administrativeAreaCode: adminCode,
         countyKey: countyKey,
@@ -98,7 +98,7 @@ final class RegionResolver {
   }
 
   private struct CachedResult {
-    let value: RegionSelection
+    let value: PresetLocation
     let expiresAt: Date
     var isFresh: Bool {
       Date() < expiresAt

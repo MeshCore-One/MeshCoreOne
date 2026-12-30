@@ -443,7 +443,7 @@ struct CLIToolViewModelLocalCommandsTests {
       radioID: UUID(),
       publicKey: Data(repeating: 0x11, count: 32),
       name: "Peer",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0xFF,
       outPath: Data(),

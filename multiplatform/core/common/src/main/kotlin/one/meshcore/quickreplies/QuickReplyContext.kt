@@ -1,6 +1,7 @@
 package one.meshcore.quickreplies
 
 import androidx.compose.runtime.Immutable
+import one.meshcore.model.PacketPath
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -81,6 +82,38 @@ data class QuickReplyContext(
                 arrivalCount = routing.arrivalCount,
                 firstHopName = if (hasResolvedHops) routing.firstHopName else null,
                 lastHopName = if (hasResolvedHops) routing.lastHopName else null,
+                environment = environment,
+            )
+        }
+
+        fun fromPacketPath(
+            senderName: String? = null,
+            packetPath: PacketPath?,
+            formattedHops: List<String> = emptyList(),
+            snr: Double? = null,
+            rssi: Int? = null,
+            messageReceivedAt: Instant? = null,
+            arrivalCount: Int? = null,
+            firstHopName: String? = null,
+            lastHopName: String? = null,
+            environment: QuickReplyEnvironment = QuickReplyEnvironment(),
+        ): QuickReplyContext {
+            val flood = packetPath as? PacketPath.TraversedFloodHops
+            val isZeroHop = flood != null && flood.hopCount == 0
+            return fromRouting(
+                routing = QuickReplyRouting(
+                    senderName = senderName,
+                    isFloodRouted = flood != null,
+                    pathHops = if (flood != null && !isZeroHop) formattedHops else emptyList(),
+                    isZeroHop = isZeroHop,
+                    isPathUnavailable = flood == null,
+                    snr = snr,
+                    rssi = rssi,
+                    messageReceivedAt = messageReceivedAt,
+                    arrivalCount = arrivalCount,
+                    firstHopName = firstHopName,
+                    lastHopName = lastHopName,
+                ),
                 environment = environment,
             )
         }

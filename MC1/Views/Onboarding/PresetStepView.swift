@@ -12,7 +12,7 @@ struct PresetStepView: View {
   @State private var retryAlert = RetryAlertState()
   @State private var commitTrigger = false
 
-  private var region: RegionSelection? {
+  private var region: PresetLocation? {
     appState.regionSelection
   }
 
@@ -172,7 +172,7 @@ struct PresetStepView: View {
     isApplying = true
     Task {
       do {
-        _ = try await settingsService.applyRadioPresetVerified(preset)
+        try await settingsService.applyRadioPresetVerified(preset)
         retryAlert.reset()
         commitTrigger.toggle()
         appState.completeOnboarding()

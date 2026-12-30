@@ -36,6 +36,7 @@ import one.meshcore.map.bestAvailableLocation
 import one.meshcore.map.ui.MapOutlierNotice
 import one.meshcore.model.Uuid
 import one.meshcore.prefs.PreferencesStore
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import one.meshcore.settings.ActiveDeviceSettings
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.tools.RxLogEntry
@@ -111,6 +112,7 @@ class LiveMapScreenViewModel(
     private val contactStore: ContactStore,
     val rxLogStore: RxLogStore,
     private val discoveredNodeStore: DiscoveredNodeStore,
+    private val meshNodeDirectoryStore: RustMeshNodeDirectoryStore,
     private val runtimeChannels: AppRuntimeChannels,
     private val activeDeviceSettings: ActiveDeviceSettings,
     private val platformPorts: HostTransportCapabilities,
@@ -175,6 +177,8 @@ class LiveMapScreenViewModel(
     fun contactStore(): ContactStore = contactStore
 
     fun discoveredNodeStore(): DiscoveredNodeStore = discoveredNodeStore
+
+    fun meshNodeDirectoryStore(): RustMeshNodeDirectoryStore = meshNodeDirectoryStore
 
     fun rxLogEvents(): SharedFlow<RxLogEntry>? = activeSession.services?.rxLogEvents
 

@@ -344,12 +344,14 @@ extension MC1Services.TelemetryResponse {
   }
 }
 
-extension MC1Services.TraceNode {
-  init(ffi: MC1FFIBindings.TraceNode) {
-    self.init(
-      hashBytes: ffi.hashBytes,
-      snr: Double(ffi.snrQuarterDb) / 4.0
-    )
+extension MC1Services.TraceHopEntry {
+  init(ffi: MC1FFIBindings.TraceHopEntry) {
+    switch ffi {
+    case let .intermediate(hopHash, snrQuarterDb):
+      self = .intermediate(hopHash: hopHash, snr: Double(snrQuarterDb) / 4.0)
+    case let .localReceiverSnr(snrQuarterDb):
+      self = .localReceiverSnr(snr: Double(snrQuarterDb) / 4.0)
+    }
   }
 }
 
@@ -360,7 +362,7 @@ extension MC1Services.TraceInfo {
       authCode: ffi.authCode,
       flags: ffi.flags,
       pathLength: ffi.pathLength,
-      path: ffi.path.map(MC1Services.TraceNode.init(ffi:))
+      path: ffi.path.map(MC1Services.TraceHopEntry.init(ffi:))
     )
   }
 }
@@ -488,7 +490,7 @@ extension ContactFrame {
   var ffiMeshContact: MC1FFIBindings.MeshContact {
     MC1FFIBindings.MeshContact(
       publicKey: publicKey,
-      contactType: MC1FFIBindings.ContactType(wireRawValue: typeRawValue),
+      contactType: MC1FFIBindings.ContactType(wireRawValue: nodeType.rawValue),
       flags: flags,
       outPath: MC1FFIBindings.MeshPath(wirePathLength: outPathLength, wireBytes: outPath),
       advertisedName: name,
@@ -504,7 +506,7 @@ extension ContactDTO {
   var ffiMeshContact: MC1FFIBindings.MeshContact {
     MC1FFIBindings.MeshContact(
       publicKey: publicKey,
-      contactType: MC1FFIBindings.ContactType(wireRawValue: typeRawValue),
+      contactType: MC1FFIBindings.ContactType(wireRawValue: nodeType.rawValue),
       flags: flags,
       outPath: MC1FFIBindings.MeshPath(wirePathLength: outPathLength, wireBytes: outPath),
       advertisedName: name,

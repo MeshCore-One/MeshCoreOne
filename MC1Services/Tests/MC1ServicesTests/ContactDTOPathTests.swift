@@ -88,6 +88,21 @@ struct ContactDTOPathTests {
   func `Flood-routed with no inbound reception has no displayed hops`() {
     let contact = ContactDTO.testContact(outPathLength: ProtocolLimits.floodPathSentinel)
 
+    #expect(contact.outboundRoute == .flood)
+    #expect(contact.packetPath == .outboundRoute(route: .flood))
     #expect(contact.displayedHopCount(inboundHopCount: nil) == nil)
+  }
+
+  @Test
+  func `RoutingHashWidth and TraceHashWidth model distinct 1-2-3 vs 1-2-4 byte sets`() {
+    #expect(RoutingHashWidth.allCases.map(\.byteCount) == [1, 2, 3])
+    #expect(TraceHashWidth.allCases.map(\.byteCount) == [1, 2, 4])
+    #expect(RoutingHashWidth(pathHashMode: 0) == .oneByte)
+    #expect(RoutingHashWidth(pathHashMode: 2) == .threeByte)
+    #expect(RoutingHashWidth(pathHashMode: 3) == nil)
+    #expect(TraceHashWidth(flags: 0) == .oneByte)
+    #expect(TraceHashWidth(flags: 1) == .twoByte)
+    #expect(TraceHashWidth(flags: 2) == .fourByte)
+    #expect(TraceHashWidth(flags: 3) == nil)
   }
 }

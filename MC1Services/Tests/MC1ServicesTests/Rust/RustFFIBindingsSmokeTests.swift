@@ -77,7 +77,7 @@ struct RustFFIBindingsSmokeTests {
     #expect(parsedContact.contactType == .chat)
 
     let secret = Data(repeating: 0x3C, count: 16)
-    let channelURI = MeshCoreURLCodec.exportChannelURI(name: "#mesh", secret: secret, floodScope: .region("us-west"))
+    let channelURI = MeshCoreURLCodec.exportChannelURI(name: "#mesh", secret: secret, floodScope: .named("us-west"))
     let parsedChannel = try #require(MeshCoreURLCodec.parseChannelURL(channelURI))
     #expect(parsedChannel.name == "#mesh")
     #expect(parsedChannel.secret == secret)

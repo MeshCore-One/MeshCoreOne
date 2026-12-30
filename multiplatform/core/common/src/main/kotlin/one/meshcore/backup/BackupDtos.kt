@@ -7,6 +7,7 @@ import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ChannelFloodScopeStorage
 import one.meshcore.model.ChannelKind
 import one.meshcore.model.ContactType
+import one.meshcore.model.FloodScope
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
@@ -16,8 +17,10 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
+import one.meshcore.model.toFloodScope
 import one.meshcore.remotenode.LPPSensorType
 import one.meshcore.remotenode.SnapshotSampleKind
+import one.meshcore.trace.TraceHashWidth
 
 const val CHANNEL_DATA_MIN_FIRMWARE_VERSION = 11
 
@@ -281,6 +284,9 @@ data class ChannelDto(
 
     val floodScope: ChannelFloodScope
         get() = ChannelFloodScopeStorage.recompose(resolvedFloodScopeModeRawValue, regionScope)
+
+    val resolvedFloodScope: FloodScope
+        get() = floodScope.toFloodScope()
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -757,13 +763,17 @@ data class SavedTracePathDto(
     val hashSize: Int = 1,
     val createdDate: Double,
     val runs: List<TracePathRunDto> = emptyList(),
+    val isAutoReturn: Boolean = false,
 ) {
+    val traceHashWidth: TraceHashWidth?
+        get() = TraceHashWidth.fromByteCount(hashSize)
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is SavedTracePathDto) return false
         if (id != other.id || radioID != other.radioID || name != other.name) return false
         if (!pathBytes.contentEquals(other.pathBytes) || hashSize != other.hashSize) return false
-        return createdDate == other.createdDate && runs == other.runs
+        return createdDate == other.createdDate && runs == other.runs && isAutoReturn == other.isAutoReturn
     }
 
     override fun hashCode(): Int {
@@ -773,7 +783,8 @@ data class SavedTracePathDto(
         r = 31 * r + pathBytes.contentHashCode()
         r = 31 * r + hashSize
         r = 31 * r + createdDate.hashCode()
-        return 31 * r + runs.hashCode()
+        r = 31 * r + runs.hashCode()
+        return 31 * r + isAutoReturn.hashCode()
     }
 }
 

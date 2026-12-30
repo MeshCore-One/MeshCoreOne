@@ -18,7 +18,7 @@ enum WatchlistDirectory {
 
   static func isEligible(_ contact: ContactDTO, selfPublicKey: Data?) -> Bool {
     guard contact.supportsWatchlist else { return false }
-    if contact.typeRawValue == ContactType.chat.rawValue,
+    if contact.nodeType == .chat,
        let vContactKey = selfPublicKey.flatMap(VContactIdentity.publicKey(forSelfPublicKey:)) {
       return contact.publicKey != vContactKey
     }
@@ -40,17 +40,17 @@ enum WatchlistDirectory {
             contact.isMyNode,
             !pendingRemovalIDs.contains(contact.id),
             contact.supportsWatchlist else { continue }
-      switch contact.typeRawValue {
-      case ContactType.repeater.rawValue:
+      switch contact.nodeType {
+      case .repeater:
         repeaters.append(contact)
-      case ContactType.chat.rawValue:
+      case .chat:
         if !computedVKey {
           computedVKey = true
           vContactKey = selfPublicKey.flatMap(VContactIdentity.publicKey(forSelfPublicKey:))
         }
         if let vContactKey, contact.publicKey == vContactKey { continue }
         companions.append(contact)
-      default:
+      case .room, .sensor, .unknown:
         continue
       }
     }
@@ -73,7 +73,7 @@ enum WatchlistDirectory {
       guard contact.radioID == radioID,
             !pendingRemovalIDs.contains(contact.id),
             contact.supportsWatchlist else { return false }
-      if contact.typeRawValue == ContactType.chat.rawValue {
+      if contact.nodeType == .chat {
         if !computedVKey {
           computedVKey = true
           vContactKey = selfPublicKey.flatMap(VContactIdentity.publicKey(forSelfPublicKey:))
@@ -85,8 +85,8 @@ enum WatchlistDirectory {
   }
 
   static func refreshOrder(_ lhs: ContactDTO, _ rhs: ContactDTO) -> Bool {
-    let lhsIsRepeater = lhs.typeRawValue == ContactType.repeater.rawValue
-    let rhsIsRepeater = rhs.typeRawValue == ContactType.repeater.rawValue
+    let lhsIsRepeater = lhs.nodeType == .repeater
+    let rhsIsRepeater = rhs.nodeType == .repeater
     if lhsIsRepeater != rhsIsRepeater {
       return lhsIsRepeater
     }

@@ -332,14 +332,14 @@ final class WatchlistRefreshCoordinator {
           let contact = trackedContacts.first(where: { $0.radioID == radioID && $0.id == contactID }) else { return }
     let repeaterSnapshots: [Data: NodeStatusSnapshotDTO]
     let companionSnapshots: [Data: NodeStatusSnapshotDTO]
-    switch contact.typeRawValue {
-    case ContactType.repeater.rawValue:
+    switch contact.nodeType {
+    case .repeater:
       repeaterSnapshots = await (try? store.fetchLatestBatterySnapshots(nodePublicKeys: [contact.publicKey])) ?? [:]
       companionSnapshots = [:]
-    case ContactType.chat.rawValue:
+    case .chat:
       repeaterSnapshots = [:]
       companionSnapshots = await (try? store.fetchLatestTelemetryBatterySnapshots(nodePublicKeys: [contact.publicKey])) ?? [:]
-    default:
+    case .room, .sensor, .unknown:
       return
     }
     guard loadedRadioID == radioID else { return }
@@ -366,10 +366,10 @@ final class WatchlistRefreshCoordinator {
     store: DataStore
   ) async -> (repeaters: [Data: NodeStatusSnapshotDTO], companions: [Data: NodeStatusSnapshotDTO]) {
     let repeaterKeys = contacts.compactMap {
-      $0.typeRawValue == ContactType.repeater.rawValue ? $0.publicKey : nil
+      $0.nodeType == .repeater ? $0.publicKey : nil
     }
     let companionKeys = contacts.compactMap {
-      $0.typeRawValue == ContactType.chat.rawValue ? $0.publicKey : nil
+      $0.nodeType == .chat ? $0.publicKey : nil
     }
     let repeaters = await repeaterKeys.isEmpty
       ? [:]
@@ -389,12 +389,12 @@ final class WatchlistRefreshCoordinator {
     var nextReadings = resetExisting ? [:] : batteryReadings
     var nextWarnings = partialWarnings
     for contact in contacts {
-      let reading: BatteryReading? = switch contact.typeRawValue {
-      case ContactType.repeater.rawValue:
+      let reading: BatteryReading? = switch contact.nodeType {
+      case .repeater:
         repeaterSnapshots[contact.publicKey].flatMap(BatteryReading.init(snapshot:))
-      case ContactType.chat.rawValue:
+      case .chat:
         companionSnapshots[contact.publicKey].flatMap(BatteryReading.init(telemetrySnapshot:))
-      default:
+      case .room, .sensor, .unknown:
         nil
       }
       nextReadings[contact.id] = reading

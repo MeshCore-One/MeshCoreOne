@@ -66,9 +66,25 @@ struct SettingsRefreshPropagationTests {
       ($0["radioID"] as? String).flatMap(UUID.init(uuidString:)) == original.radioID
     })
     let backedUpKey = try #require((backedUp["publicKey"] as? String).flatMap { Data(base64Encoded: $0) })
-    let backedUpID = try #require((backedUp["id"] as? String).flatMap(UUID.init(uuidString:)))
+    let backedUpEndpoints = try #require(backedUp["endpoints"] as? [[String: Any]])
+    let backedUpBluetoothUUIDs = backedUpEndpoints.compactMap { entry -> UUID? in
+      guard let bluetooth = entry["bluetooth"] as? [String: Any],
+            let address = bluetooth["address"] as? [String: Any],
+            let raw = address["coreBluetoothUuid"] as? String else { return nil }
+      return UUID(uuidString: raw)
+    }
+    let backedUpWiFi = backedUpEndpoints.compactMap { entry -> (String, Int)? in
+      guard let wifi = entry["wifi"] as? [String: Any],
+            let host = wifi["host"] as? String,
+            let port = wifi["port"] as? Int else { return nil }
+      return (host, port)
+    }
+    #expect(backedUp["id"] == nil)
     #expect(backedUpKey == original.publicKey)
-    #expect(backedUpID != original.id)
+    #expect(backedUpBluetoothUUIDs.isEmpty)
+    #expect(backedUpWiFi.count == 1)
+    #expect(backedUpWiFi.first?.0 == "10.0.0.8")
+    #expect(backedUpWiFi.first?.1 == 5000)
   }
 
   @Test
@@ -376,7 +392,7 @@ struct SettingsRefreshPropagationTests {
     modes.base = raw
     modes.location = raw
     modes.environment = raw
-    _ = try await fixture.services.settingsService.setOtherParamsVerified(
+    try await fixture.services.settingsService.setOtherParamsVerified(
       autoAddContacts: true,
       telemetryModes: modes,
       advertLocationPolicy: .none,
@@ -582,7 +598,7 @@ private struct RefreshFixture {
       injectedConnectionManager: manager
     )
     do {
-      _ = try await manager.connect(to: device.id)
+      _ = try await manager.connect(to: device.bluetoothPeripheralID ?? device.id)
       let services = try #require(manager.services)
       let snapshot = try #require(manager.currentConnection)
       await appState.wireSettingsEventStream(snapshot: snapshot)

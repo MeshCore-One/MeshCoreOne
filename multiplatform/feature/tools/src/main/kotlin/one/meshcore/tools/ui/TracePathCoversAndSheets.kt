@@ -164,6 +164,7 @@ internal fun TracePathCovers(
         batchEnabled = ui.batchEnabled,
         batchResults = ui.batchResults,
         result = ui.result,
+        isAutoReturn = ui.autoReturn,
         haptics = haptics,
         onReloadSaved = { ui.model.reloadSaved(owner) },
         onSaveSucceeded = { ui.showingSaveSuccess = true },
@@ -192,7 +193,7 @@ internal fun TracePathCovers(
         nowSeconds = context.nowSeconds,
         onDismissSavedPaths = { ui.showingSavedPaths = false },
         onSelectSavedPath = { path ->
-            ui.model.loadSavedPath(path.pathBytes, path.hashSize)
+            ui.model.loadSavedPath(path)
             ui.errorMessage = null
             ui.showingSavedPaths = false
         },
@@ -204,7 +205,7 @@ internal fun TracePathCovers(
         detailPath = ui.detailPath,
         onDismissDetail = { ui.detailPath = null },
         onLoadDetail = { path ->
-            ui.model.loadSavedPath(path.pathBytes, path.hashSize)
+            ui.model.loadSavedPath(path)
             ui.errorMessage = null
             ui.detailPath = null
         },
@@ -967,6 +968,7 @@ internal fun TracePathSaveNameCover(
     batchEnabled: Boolean,
     batchResults: List<TraceResult>,
     result: TraceResult?,
+    isAutoReturn: Boolean = false,
     haptics: AppHaptics,
     onReloadSaved: suspend () -> Unit,
     onSaveSucceeded: () -> Unit,
@@ -991,6 +993,7 @@ internal fun TracePathSaveNameCover(
                                     hashSize = hashSize,
                                     batchResults = if (batchEnabled) batchResults else emptyList(),
                                     result = result,
+                                    isAutoReturn = isAutoReturn,
                                 ),
                                 isCurrentOwner = isCurrentOwner,
                             )

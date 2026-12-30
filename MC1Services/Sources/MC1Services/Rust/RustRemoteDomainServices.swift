@@ -1114,10 +1114,36 @@ public actor BinaryProtocolService {
     }
   }
 
+  public func sendTrace(
+    tag: UInt32? = nil,
+    authCode: UInt32 = 0,
+    hashWidth: TraceHashWidth = .oneByte,
+    path: Data = Data()
+  ) async throws -> MC1Services.MessageSentInfo {
+    _ = try requireActiveRadio()
+    let resolvedTag = tag ?? host.nextTraceTag()
+    let ffiHashWidth = hashWidth.ffiValue
+    do {
+      let info = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.sendTrace(
+          tag: resolvedTag,
+          authCode: authCode,
+          hashWidth: ffiHashWidth,
+          path: path,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return MC1Services.MessageSentInfo(ffi: info)
+    } catch {
+      throw RustErrorBridge.mapMeshCoreError(error)
+    }
+  }
+
   public func executeTrace(
     tag: UInt32? = nil,
     authCode: UInt32 = 0,
-    flags: UInt8 = 0,
+    hashWidth: TraceHashWidth = .oneByte,
     path: Data = Data(),
     mode: MC1Services.TraceExecutionMode
   ) async throws -> MC1Services.TraceExecutionResult {
@@ -1125,12 +1151,13 @@ public actor BinaryProtocolService {
     let resolvedTag = tag ?? host.nextTraceTag()
     let ffiRadioID = RadioId(activeRadioID)
     let ffiMode = mode.ffiValue
+    let ffiHashWidth = hashWidth.ffiValue
     do {
       let output = try await host.runCancellableAsyncOp { runtime, clock, cancel in
         try await runtime.executeTrace(
           radioId: ffiRadioID,
           tag: resolvedTag,
-          flags: flags,
+          hashWidth: ffiHashWidth,
           path: path,
           mode: ffiMode,
           clock: clock,

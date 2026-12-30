@@ -89,7 +89,7 @@ extension ContactCleanupTests {
     for byte: UInt8 in [2, 3, 4] {
       let contactFrame = ContactFrame(
         publicKey: Data(repeating: byte, count: ProtocolLimits.publicKeySize),
-        type: .chat, flags: 0, outPathLength: 0, outPath: Data(),
+        nodeType: .chat, flags: 0, outPathLength: 0, outPath: Data(),
         name: "Contact \(byte)", lastAdvertTimestamp: 0,
         latitude: 0, longitude: 0, lastModified: 0
       )

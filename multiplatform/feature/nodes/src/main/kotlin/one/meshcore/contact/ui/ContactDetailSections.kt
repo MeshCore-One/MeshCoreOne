@@ -369,6 +369,7 @@ internal fun ContactDetailPathSection(
     onEditPath: () -> Unit,
     radioHint: String?,
     pathStatus: String?,
+    inboundHopCount: Int? = null,
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -377,7 +378,7 @@ internal fun ContactDetailPathSection(
     } else {
         stringResource(R.string.contacts_detail_path_footer)
     }
-    val routeLabel = contact.routeKind(inboundHopCount = null).label()
+    val routeLabel = contact.routeKind(inboundHopCount = inboundHopCount).label()
     DetailSection(
         title = stringResource(R.string.contacts_detail_outbound_path),
         footer = pathFooter,

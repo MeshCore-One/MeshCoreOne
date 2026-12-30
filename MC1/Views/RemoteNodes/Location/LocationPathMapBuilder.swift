@@ -144,8 +144,6 @@ enum LocationPathMapBuilder {
     return lines
   }
 
-  /// `recencyBucket` rides in `hopIndex` (the point's generic integer channel, as the
-  /// repeater-hop styles use it) and drives the dot's per-bucket sprite name.
   private static func pin(at coordinate: CLLocationCoordinate2D, style: MapPoint.PinStyle, recencyBucket: Int? = nil) -> MapPoint {
     MapPoint(
       id: UUID(),
@@ -153,7 +151,8 @@ enum LocationPathMapBuilder {
       pinStyle: style,
       label: nil,
       isClusterable: false,
-      hopIndex: recencyBucket,
+      hopIndex: nil,
+      trailRecencyBucket: recencyBucket,
       badgeText: nil
     )
   }

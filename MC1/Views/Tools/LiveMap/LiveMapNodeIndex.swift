@@ -45,6 +45,71 @@ struct LiveMapNodeIndex {
   private let nodesByPublicKey: [Data: Node]
   private let repeaterSelectionsByID: [UUID: MapCalloutSelection]
 
+  /// Builds the index directly from the Rust-merged `MeshNodeDirectory`.
+  init(directory: MeshNodeDirectory, contactsByKey: [Data: ContactDTO] = [:]) {
+    var nodesByKey: [Data: Node] = [:]
+    var allKeys: [Data] = []
+    var repeaterKeys: [Data] = []
+    var pins: [RepeaterPin] = []
+    var selectionsByID: [UUID: MapCalloutSelection] = [:]
+
+    for entry in directory.entries {
+      let coordinate = entry.hasLocation ? entry.coordinate?.clCoordinate : nil
+      nodesByKey[entry.publicKey] = Node(
+        publicKey: entry.publicKey,
+        name: entry.displayName,
+        coordinate: coordinate,
+        lastAdvertTimestamp: entry.lastAdvertTimestamp
+      )
+      allKeys.append(entry.publicKey)
+      if entry.nodeType == .repeater {
+        repeaterKeys.append(entry.publicKey)
+        if let coordinate {
+          let selection: MapCalloutSelection? = switch entry.source {
+          case .savedContact, .merged:
+            contactsByKey[entry.publicKey].map(MapCalloutSelection.contact)
+          case .discoveredOnly:
+            entry.discoveredNodeID.map { id in
+              MapCalloutSelection.discovered(DiscoveredNodeDTO(
+                id: id,
+                radioID: entry.radioID,
+                publicKey: entry.publicKey,
+                name: entry.name,
+                nodeType: entry.nodeType,
+                lastHeard: entry.lastHeard ?? .distantPast,
+                lastAdvertTimestamp: entry.lastAdvertTimestamp,
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                outPathLength: entry.outPathLength,
+                outPath: entry.outPath,
+                inboundHopCount: entry.inboundHopCount,
+                inboundHopAdvertTimestamp: entry.inboundHopAdvertTimestamp
+              ))
+            }
+          }
+          if let selection {
+            pins.append(RepeaterPin(selection: selection, coordinate: coordinate))
+            if selectionsByID[selection.id] == nil {
+              selectionsByID[selection.id] = selection
+            }
+          }
+        }
+      }
+    }
+
+    let allBuckets = Self.bucket(allKeys.compactMap { nodesByKey[$0] })
+    nodesByPublicKey = nodesByKey
+    repeatersByPrefix = Self.bucket(repeaterKeys.compactMap { nodesByKey[$0] })
+    nodesByPrefix = allBuckets
+    repeaterPins = pins
+    repeaterSelectionsByID = selectionsByID
+    uniqueNodeNames = allBuckets.reduce(into: [:]) { map, entry in
+      if entry.value.count == 1 {
+        map[entry.key] = entry.value[0].name
+      }
+    }
+  }
+
   /// Contacts win over discovered nodes that share a public key.
   init(contacts: [ContactDTO], discoveredNodes: [DiscoveredNodeDTO]) {
     var nodesByKey: [Data: Node] = [:]

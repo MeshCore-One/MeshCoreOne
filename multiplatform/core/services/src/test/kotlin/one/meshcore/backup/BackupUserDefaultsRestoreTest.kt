@@ -190,22 +190,28 @@ class BackupUserDefaultsRestoreTest {
     fun restoreWritesTranslationTargetKeysWhenAbsent() = runTest {
         val store = InMemoryPreferencesStore()
         val written = backupUserDefaultsDto(
-            translationTargetLanguage = "da",
-            useDefaultTranslationApp = true,
+            translationTargetPreference = uniffi.mc1_store.TranslationTargetPreference.SystemOverlay,
             translationOffersEnabled = false,
         ).restoreInto(store) {}
 
-        assertEquals("da", store.getString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE))
+        assertEquals("app", store.getString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE))
         assertEquals(true, store.getBoolean(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP))
         assertEquals(false, store.getBoolean(PersistenceKeys.TRANSLATION_OFFERS_ENABLED))
         assertEquals(
             listOf(
-                PersistenceKeys.USE_DEFAULT_TRANSLATION_APP,
                 PersistenceKeys.TRANSLATION_OFFERS_ENABLED,
+                PersistenceKeys.USE_DEFAULT_TRANSLATION_APP,
                 PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
             ),
             written,
         )
+
+        val languageStore = InMemoryPreferencesStore()
+        backupUserDefaultsDto(
+            translationTargetPreference = uniffi.mc1_store.TranslationTargetPreference.Language("da"),
+        ).restoreInto(languageStore) {}
+        assertEquals("da", languageStore.getString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE))
+        assertEquals(false, languageStore.getBoolean(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP))
     }
 
     @Test
@@ -301,7 +307,7 @@ class BackupPreferenceRestoreRaceTest {
         val backing = InMemoryPreferencesStore()
         val store = gatingStore(backing, PersistenceKeys.REGION_SELECTION)
         val restore = async {
-            backupUserDefaultsDto(regionSelection = BACKUP_REGION.toFfi()).restoreInto(store) {}
+            backupUserDefaultsDto(presetLocation = BACKUP_REGION.toFfi()).restoreInto(store) {}
         }
         store.entered.await()
         RegionSelectionStore.save(backing, CHOSEN_REGION)
@@ -313,7 +319,7 @@ class BackupPreferenceRestoreRaceTest {
     @Test
     fun restoreWritesARegionThatIsStillAbsent() = runTest {
         val store = InMemoryPreferencesStore()
-        val written = backupUserDefaultsDto(regionSelection = BACKUP_REGION.toFfi()).restoreInto(store) {}
+        val written = backupUserDefaultsDto(presetLocation = BACKUP_REGION.toFfi()).restoreInto(store) {}
         assertEquals(BACKUP_REGION, RegionSelectionStore.load(store))
         assertEquals(listOf(PersistenceKeys.REGION_SELECTION), written)
     }
@@ -389,6 +395,7 @@ class BackupUserDefaultsTest {
         assertFalse("dmDirectAttempts" in restored)
         assertFalse("dmFloodAttempts" in restored)
         assertFalse("remoteFloodFallback" in restored)
+        assertFalse("translationTargetPreference" in restored)
         assertFalse("translationTargetLanguage" in restored)
         assertFalse("useDefaultTranslationApp" in restored)
         assertFalse("translationOffersEnabled" in restored)
@@ -412,8 +419,8 @@ class BackupUserDefaultsTest {
             source,
             localUserDefaults = backupUserDefaultsDto(),
         ).getValue("userDefaults").jsonObject
-        assertEquals("da", restored["translationTargetLanguage"]?.jsonPrimitive?.contentOrNull)
-        assertEquals(true, restored["useDefaultTranslationApp"]?.jsonPrimitive?.booleanOrNull)
+        val pref = restored["translationTargetPreference"]?.jsonObject
+        assertEquals("systemOverlay", pref?.get("kind")?.jsonPrimitive?.contentOrNull)
         assertEquals(false, restored["translationOffersEnabled"]?.jsonPrimitive?.booleanOrNull)
     }
 }

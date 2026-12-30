@@ -333,7 +333,7 @@ private struct ChannelEmptyMessagesView: View {
         radioID: UUID(),
         publicKey: Data(repeating: 0x42, count: 32),
         name: "Alice",
-        typeRawValue: 0,
+        nodeType: .chat,
         flags: 0,
         outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),

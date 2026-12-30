@@ -35,7 +35,7 @@ struct WatchlistNavigationLifetimeTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x44, count: ProtocolLimits.publicKeySize),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

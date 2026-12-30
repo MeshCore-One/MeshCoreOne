@@ -51,7 +51,14 @@ import one.meshcore.contact.BlockedChannelSenderStore
 import one.meshcore.contact.DiscoveredNodeRecord
 import one.meshcore.contact.DiscoveredNodeStore
 import one.meshcore.contact.PrefixMatch
+import one.meshcore.model.MeshNodeCoordinate
+import one.meshcore.model.MeshNodeDirectory
+import one.meshcore.model.MeshNodeEntry
+import one.meshcore.model.MeshNodePrefixMatch
+import one.meshcore.model.MeshNodeSource
 import one.meshcore.model.NotificationLevel
+import one.meshcore.model.OutboundRoute
+import one.meshcore.model.PacketPath
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
@@ -93,7 +100,9 @@ import one.meshcore.tools.PacketRate
 import one.meshcore.tools.RxLogEntry
 import one.meshcore.tools.RxLogPacketSummary
 import one.meshcore.tools.RxLogStore
+import one.meshcore.trace.RoutingHashWidth
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiContactQuery
 import uniffi.mc1_ffi.FfiConversationMutationKey
@@ -108,6 +117,8 @@ import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.RemoteAdminTargetView
 import uniffi.mc1_ffi.RoomMembershipView
+import uniffi.mc1_ffi.decodeMessagePacketPath
+import uniffi.mc1_ffi.decodeOutboundRoute
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.time.Clock
@@ -116,6 +127,11 @@ import uniffi.mc1_store.BluetoothAddress as RustBluetoothAddress
 import uniffi.mc1_store.DebugLogEntryDto as RustDebugLogRow
 import uniffi.mc1_store.DeviceDto as RustDeviceRow
 import uniffi.mc1_store.LinkPreviewDataDto as RustLinkPreviewRow
+import uniffi.mc1_store.MeshNodeCoordinate as RustMeshNodeCoordinate
+import uniffi.mc1_store.MeshNodeDirectory as RustMeshNodeDirectory
+import uniffi.mc1_store.MeshNodeEntry as RustMeshNodeEntry
+import uniffi.mc1_store.MeshNodePrefixMatch as RustMeshNodePrefixMatch
+import uniffi.mc1_store.MeshNodeSource as RustMeshNodeSource
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.NodeStatusSnapshotDto as RustNodeSnapshotRow
 import uniffi.mc1_store.PairingState as RustPairingState
@@ -131,6 +147,10 @@ import uniffi.mc1_store.SnapshotSampleKind as RustSnapshotSampleKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
 import uniffi.mc1_store.WifiEndpoint as RustWifiEndpoint
+import uniffi.meshcore.OutboundRoute as RustOutboundRoute
+import uniffi.meshcore.PacketPath as RustPacketPath
+import uniffi.meshcore.RoutingHashWidth as RustRoutingHashWidth
+import uniffi.meshcore.TraceHashWidth as RustTraceHashWidth
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val FLOOD_PATH_LENGTH = 0xFF
@@ -286,6 +306,109 @@ fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     hasInlineMedia = hasInlineMedia,
 )
 
+fun RustRoutingHashWidth.toDomain(): RoutingHashWidth = when (this) {
+    RustRoutingHashWidth.ONE_BYTE -> RoutingHashWidth.ONE_BYTE
+    RustRoutingHashWidth.TWO_BYTE -> RoutingHashWidth.TWO_BYTE
+    RustRoutingHashWidth.THREE_BYTE -> RoutingHashWidth.THREE_BYTE
+}
+
+fun RoutingHashWidth.toFfi(): RustRoutingHashWidth = when (this) {
+    RoutingHashWidth.ONE_BYTE -> RustRoutingHashWidth.ONE_BYTE
+    RoutingHashWidth.TWO_BYTE -> RustRoutingHashWidth.TWO_BYTE
+    RoutingHashWidth.THREE_BYTE -> RustRoutingHashWidth.THREE_BYTE
+}
+
+fun RustTraceHashWidth.toDomain(): TraceHashWidth = when (this) {
+    RustTraceHashWidth.ONE_BYTE -> TraceHashWidth.ONE_BYTE
+    RustTraceHashWidth.TWO_BYTE -> TraceHashWidth.TWO_BYTE
+    RustTraceHashWidth.FOUR_BYTE -> TraceHashWidth.FOUR_BYTE
+}
+
+fun TraceHashWidth.toFfi(): RustTraceHashWidth = when (this) {
+    TraceHashWidth.ONE_BYTE -> RustTraceHashWidth.ONE_BYTE
+    TraceHashWidth.TWO_BYTE -> RustTraceHashWidth.TWO_BYTE
+    TraceHashWidth.FOUR_BYTE -> RustTraceHashWidth.FOUR_BYTE
+}
+
+fun RustOutboundRoute.toDomain(): OutboundRoute = when (this) {
+    RustOutboundRoute.Flood -> OutboundRoute.Flood
+    is RustOutboundRoute.Direct -> OutboundRoute.Direct(hashWidth.toDomain(), hops)
+}
+
+fun RustPacketPath.toDomain(): PacketPath = when (this) {
+    is RustPacketPath.TraversedFloodHops ->
+        PacketPath.TraversedFloodHops(hashWidth.toDomain(), hopCount.toInt(), hops)
+    is RustPacketPath.RemainingDirectHops ->
+        PacketPath.RemainingDirectHops(hashWidth.toDomain(), hopCount.toInt(), hops)
+    is RustPacketPath.OutboundRoute -> PacketPath.Outbound(route.toDomain())
+}
+
+fun decodeOutboundRouteDomain(outPathLength: Int, outPath: ByteArray): OutboundRoute =
+    decodeOutboundRoute(outPathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUByte(), outPath).toDomain()
+
+fun decodeMessagePacketPathDomain(pathLength: Int, pathNodes: ByteArray, routeType: Int?): PacketPath? =
+    decodeMessagePacketPath(
+        pathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUByte(),
+        pathNodes,
+        routeType?.takeIf { it in 0..UByte.MAX_VALUE.toInt() }?.toUByte(),
+    )?.toDomain()
+
+fun RustMeshNodeSource.toDomain(): MeshNodeSource = when (this) {
+    RustMeshNodeSource.SAVED_CONTACT -> MeshNodeSource.SAVED_CONTACT
+    RustMeshNodeSource.DISCOVERED_ONLY -> MeshNodeSource.DISCOVERED_ONLY
+    RustMeshNodeSource.MERGED -> MeshNodeSource.MERGED
+}
+
+fun RustMeshNodeCoordinate.toDomain(): MeshNodeCoordinate = MeshNodeCoordinate(latitude, longitude)
+
+fun RustMeshNodeEntry.toDomain(): MeshNodeEntry = MeshNodeEntry(
+    radioID = radioId.toMc1Uuid(),
+    publicKey = publicKey,
+    source = source.toDomain(),
+    contactID = contactId?.toMc1Uuid(),
+    discoveredNodeID = discoveredNodeId?.toMc1Uuid(),
+    name = name,
+    nickname = nickname,
+    displayName = displayName,
+    nodeType = nodeType.toDomain(),
+    coordinate = coordinate?.toDomain(),
+    lastAdvertTimestamp = lastAdvertTimestamp.toLong(),
+    lastHeard = lastHeard,
+    outPathLength = outPathLength.toInt(),
+    outPath = outPath,
+    inboundHopCount = inboundHopCount,
+    inboundHopAdvertTimestamp = inboundHopAdvertTimestamp?.toLong(),
+    isFavorite = isFavorite,
+    isBlocked = isBlocked,
+    isMyNode = isMyNode,
+)
+
+fun RustMeshNodeDirectory.toDomain(): MeshNodeDirectory = MeshNodeDirectory(
+    radioID = radioId.toMc1Uuid(),
+    entries = entries.map(RustMeshNodeEntry::toDomain),
+)
+
+fun RustMeshNodePrefixMatch.toDomain(): MeshNodePrefixMatch = when (this) {
+    RustMeshNodePrefixMatch.None -> MeshNodePrefixMatch.None
+    is RustMeshNodePrefixMatch.Unique -> MeshNodePrefixMatch.Unique(v1.toDomain())
+    is RustMeshNodePrefixMatch.Ambiguous -> MeshNodePrefixMatch.Ambiguous(v1.map(RustMeshNodeEntry::toDomain))
+}
+
+class RustMeshNodeDirectoryStore(private val hostProvider: RustRuntimeHostProvider) {
+    suspend fun fetchMeshNodeDirectory(radioID: Uuid): MeshNodeDirectory = hostProvider.io { rt ->
+        rt.fetchMeshNodeDirectory(radioID.toFfiRadioId()).toDomain()
+    }
+
+    suspend fun fetchMeshNodeByPublicKey(radioID: Uuid, publicKey: ByteArray): MeshNodeEntry? = hostProvider.io { rt ->
+        rt.fetchMeshNodeByPublicKey(radioID.toFfiRadioId(), publicKey)?.toDomain()
+    }
+
+    suspend fun fetchMeshNodeByPrefix(radioID: Uuid, publicKeyPrefix: ByteArray): MeshNodePrefixMatch =
+        hostProvider.io { rt ->
+            rt.fetchMeshNodeByPrefix(radioID.toFfiRadioId(), publicKeyPrefix).toDomain()
+        }
+}
+
 fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
@@ -319,6 +442,8 @@ fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
         recipientPrefix = summary.recipientPrefix,
         advertPublicKey = summary.advertPublicKey,
         traceTargetHashes = summary.traceTargetHashes,
+        traceHashWidth = summary.traceHashWidth?.toDomain(),
+        packetPath = summary.packetPath?.toDomain(),
     ),
 )
 
@@ -367,7 +492,7 @@ private fun TracePathRunDto.toFfiRow() =
 
 class RustDiscoveredNodeStore(private val hostProvider: RustRuntimeHostProvider) : DiscoveredNodeStore {
     private fun uniffi.mc1_store.DiscoveredNodeDto.toRecord() = DiscoveredNodeRecord(
-        id.toMc1Uuid(), radioId.toMc1Uuid(), publicKey, name, typeRawValue.toInt(), lastHeard.toLong(),
+        id.toMc1Uuid(), radioId.toMc1Uuid(), publicKey, name, nodeType.toRawInt(), lastHeard.toLong(),
         lastAdvertTimestamp.toLong(), latitude, longitude, outPathLength.toInt(), outPath,
         inboundHopCount?.toInt(), inboundHopAdvertTimestamp?.toLong(),
     )
@@ -1147,11 +1272,12 @@ class RustSavedTracePathStore(
         radioId.toMc1Uuid(),
         name,
         pathBytes,
-        hashSize.toInt(),
+        hashWidth.value.toInt(),
         createdDate,
         runs.map {
             TracePathRunDto(it.id.toMc1Uuid(), it.date, it.success, it.roundTripMs.toInt(), it.hopsSnr, it.endSnr)
         },
+        isAutoReturn = isAutoReturn,
     )
 
     override suspend fun fetchSavedTracePaths(radioID: Uuid): List<SavedTracePathDto> = hostProvider.io { rt ->
@@ -1169,20 +1295,44 @@ class RustSavedTracePathStore(
         hashSize: Int,
         initialRun: TracePathRunDto?,
     ): SavedTracePathDto {
+        val width = requireNotNull(TraceHashWidth.fromByteCount(hashSize)) {
+            "Unsupported trace hash width: $hashSize"
+        }
+        return createSavedTracePath(radioID, name, pathBytes, width, isAutoReturn = false, initialRun = initialRun)
+    }
+
+    override suspend fun createSavedTracePath(
+        radioID: Uuid,
+        name: String,
+        pathBytes: ByteArray,
+        hashWidth: TraceHashWidth,
+        isAutoReturn: Boolean,
+        initialRun: TracePathRunDto?,
+    ): SavedTracePathDto {
         val pathId = newId()
         val createdDate = now()
         hostProvider.pureMutate(
             PureStoreMutation.CreateSavedTracePath(
-                pathId.toFfiBytes(),
-                radioID.toFfiRadioId(),
-                name,
-                pathBytes,
-                hashSize.toLong(),
-                createdDate,
-                initialRun?.toFfiRow(),
+                id = pathId.toFfiBytes(),
+                radioId = radioID.toFfiRadioId(),
+                name = name,
+                pathBytes = pathBytes,
+                hashWidth = hashWidth.toFfi(),
+                isAutoReturn = isAutoReturn,
+                createdDate = createdDate,
+                initialRun = initialRun?.toFfiRow(),
             ),
         )
-        return SavedTracePathDto(pathId, radioID, name, pathBytes, hashSize, createdDate, listOfNotNull(initialRun))
+        return SavedTracePathDto(
+            id = pathId,
+            radioID = radioID,
+            name = name,
+            pathBytes = pathBytes,
+            hashSize = hashWidth.byteCount,
+            createdDate = createdDate,
+            runs = listOfNotNull(initialRun),
+            isAutoReturn = isAutoReturn,
+        )
     }
 
     override suspend fun updateSavedTracePathName(id: Uuid, name: String) =

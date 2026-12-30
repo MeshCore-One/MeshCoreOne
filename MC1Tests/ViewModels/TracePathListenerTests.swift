@@ -76,7 +76,7 @@ struct TracePathListenerTests {
       radioID: UUID(),
       publicKey: Data([0xAB] + Array(repeating: 0, count: 31)),
       name: "Tower",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     )
   }
 

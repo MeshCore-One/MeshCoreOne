@@ -729,7 +729,7 @@ struct RxLogViewModelTests {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: 0,
+      nodeType: .unknown(0),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

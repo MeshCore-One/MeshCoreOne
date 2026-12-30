@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactPingResult
+import one.meshcore.contact.FieldPatch
 import one.meshcore.contact.VContactIdentity
 import one.meshcore.contact.displayName
 import one.meshcore.model.Uuid
@@ -77,7 +78,7 @@ class ContactDetailScreenViewModelBehaviorTest {
 
                 store.updateContactLocalFields(
                     contactId,
-                    ContactLocalFieldsPatch(updateNickname = true, nickname = "Alpha-Updated"),
+                    ContactLocalFieldsPatch(nickname = FieldPatch.Set("Alpha-Updated")),
                 )
                 val invalidationJob = launch {
                     invalidations.collect {

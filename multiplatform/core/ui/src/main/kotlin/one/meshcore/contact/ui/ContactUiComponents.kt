@@ -75,6 +75,7 @@ import one.meshcore.contact.relativeAgeLabel
 import one.meshcore.contact.routeKind
 import one.meshcore.core.resources.R
 import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.ContactType
 import one.meshcore.model.toLowercaseHex
 import one.meshcore.remotenode.FixedRoundingMode
@@ -297,6 +298,17 @@ fun ContactType.kindLabel(): String = stringResource(
         ContactType.REPEATER -> R.string.contacts_node_kind_repeater
         ContactType.ROOM -> R.string.contacts_node_kind_room
         ContactType.SENSOR -> R.string.contacts_node_kind_sensor
+    },
+)
+
+@Composable
+fun ContactNodeType.kindLabel(): String = stringResource(
+    when (this) {
+        ContactNodeType.Chat -> R.string.contacts_node_kind_chat
+        ContactNodeType.Repeater -> R.string.contacts_node_kind_repeater
+        ContactNodeType.Room -> R.string.contacts_node_kind_room
+        ContactNodeType.Sensor -> R.string.contacts_node_kind_sensor
+        is ContactNodeType.Unknown -> R.string.settings_device_info_unknown
     },
 )
 

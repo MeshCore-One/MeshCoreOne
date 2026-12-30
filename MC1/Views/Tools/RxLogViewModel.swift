@@ -275,29 +275,37 @@ final class RxLogViewModel {
   func loadNodeNames() async {
     guard let dataStore, let radioID else { return }
     do {
-      let contacts = try await dataStore.fetchContacts(radioID: radioID)
-      nodeNames = Self.buildNodeNameMap(from: contacts)
+      let directory = try await dataStore.fetchMeshNodeDirectory(radioID: radioID)
+      nodeNames = Self.buildNodeNameMap(from: directory)
     } catch {
       nodeNames = [:]
     }
   }
 
+  static func buildNodeNameMap(from directory: MeshNodeDirectory) -> [Data: String] {
+    buildNodeNameMap(items: directory.entries.map { ($0.publicKey, $0.displayName) })
+  }
+
   /// Build a map from public key prefixes (1, 2, 3 bytes) to display names.
   /// Only stores entries where the prefix uniquely identifies a single contact.
   static func buildNodeNameMap(from contacts: [ContactDTO]) -> [Data: String] {
+    buildNodeNameMap(items: contacts.map { ($0.publicKey, $0.displayName) })
+  }
+
+  private static func buildNodeNameMap(items: [(publicKey: Data, name: String)]) -> [Data: String] {
     var map: [Data: String] = [:]
 
     for prefixLength in 1...RxLogSearch.maxIndexedPrefixLength {
       var prefixCounts: [Data: (name: String, count: Int)] = [:]
 
-      for contact in contacts {
-        guard contact.publicKey.count >= prefixLength else { continue }
-        let prefix = contact.publicKey.prefix(prefixLength)
+      for item in items {
+        guard item.publicKey.count >= prefixLength else { continue }
+        let prefix = item.publicKey.prefix(prefixLength)
 
         if let existing = prefixCounts[prefix] {
           prefixCounts[prefix] = (existing.name, existing.count + 1)
         } else {
-          prefixCounts[prefix] = (contact.displayName, 1)
+          prefixCounts[prefix] = (item.name, 1)
         }
       }
 

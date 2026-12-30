@@ -76,6 +76,10 @@ public struct DeviceCapabilities: Sendable, Equatable {
     Int(pathHashMode) + 1
   }
 
+  public var routingHashWidth: RoutingHashWidth? {
+    RoutingHashWidth(pathHashMode: pathHashMode)
+  }
+
   public var supportsPathHashMode: Bool {
     firmwareVersion >= Self.minPathHashModeFirmwareVersion
   }
@@ -283,14 +287,41 @@ public struct DiscoverResponse: Sendable, Equatable {
   }
 }
 
+public enum TraceHopEntry: Sendable, Equatable, Hashable {
+  case intermediate(hopHash: Data?, snr: Double)
+  case localReceiverSnr(snr: Double)
+
+  public var hashBytes: Data? {
+    switch self {
+    case let .intermediate(hopHash, _): hopHash
+    case .localReceiverSnr: nil
+    }
+  }
+
+  public var hash: UInt8? {
+    guard let bytes = hashBytes, !bytes.isEmpty else { return nil }
+    return bytes[0]
+  }
+
+  public var snr: Double {
+    switch self {
+    case let .intermediate(_, snr), let .localReceiverSnr(snr): snr
+    }
+  }
+}
+
 public struct TraceInfo: Sendable, Equatable {
   public let tag: UInt32
   public let authCode: UInt32
   public let flags: UInt8
   public let pathLength: UInt8
-  public let path: [TraceNode]
+  public let path: [TraceHopEntry]
 
-  public init(tag: UInt32, authCode: UInt32, flags: UInt8, pathLength: UInt8, path: [TraceNode]) {
+  public var hashWidth: TraceHashWidth? {
+    TraceHashWidth(flags: flags)
+  }
+
+  public init(tag: UInt32, authCode: UInt32, flags: UInt8, pathLength: UInt8, path: [TraceHopEntry]) {
     self.tag = tag
     self.authCode = authCode
     self.flags = flags
@@ -307,30 +338,6 @@ public enum TraceExecutionMode: Sendable, Equatable {
 public enum TraceExecutionResult: Sendable, Equatable {
   case traceData(trace: TraceInfo, roundTripMs: Int)
   case snrObserved(tag: UInt32, localSnr: Double, remoteSnr: Double?, roundTripMs: Int)
-}
-
-public struct TraceNode: Sendable, Equatable {
-  public let hashBytes: Data?
-  public let snr: Double
-
-  public var hash: UInt8? {
-    guard let bytes = hashBytes, !bytes.isEmpty else { return nil }
-    return bytes[0]
-  }
-
-  public init(hashBytes: Data?, snr: Double) {
-    self.hashBytes = hashBytes
-    self.snr = snr
-  }
-
-  public init(hash: UInt8?, snr: Double) {
-    if let h = hash {
-      hashBytes = Data([h])
-    } else {
-      hashBytes = nil
-    }
-    self.snr = snr
-  }
 }
 
 public struct PathInfo: Sendable, Equatable {

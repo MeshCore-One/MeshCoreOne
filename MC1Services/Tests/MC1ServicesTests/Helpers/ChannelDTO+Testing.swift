@@ -22,7 +22,7 @@ extension ChannelDTO {
     unreadMentionCount: Int = 0,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false,
-    floodScope: ChannelFloodScope = .inherit
+    floodScope: FloodScope = .inherit
   ) -> ChannelDTO {
     ChannelDTO(
       id: id,

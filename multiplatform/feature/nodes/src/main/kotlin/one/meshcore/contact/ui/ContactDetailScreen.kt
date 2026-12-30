@@ -441,6 +441,7 @@ internal fun ContactDetailBody(
         )
         ContactDetailPathSection(
             contact = contact,
+            inboundHopCount = uiState.inboundHopCount,
             resolveHopName = { hash -> resolvedHopName(pathState, hash) },
             isDiscoveringPath = pathState?.isDiscovering == true,
             discoverySecondsRemaining = pathState?.discoverySecondsRemaining,

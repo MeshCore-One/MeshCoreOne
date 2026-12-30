@@ -18,10 +18,10 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import one.meshcore.backup.ContactDto
 import one.meshcore.contact.DiscoveredNodeRecord
-import one.meshcore.contact.contactType
 import one.meshcore.contact.displayedHopCount
 import one.meshcore.contact.recencyTimestamp
 import one.meshcore.di.AppCoroutineScope
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.ContactType
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.prefs.ObservedPref
@@ -70,12 +70,15 @@ data class MapFilterState(
 
     fun setShowRoom(value: Boolean, host: MapFilterHost): MapFilterState = setType(value, host) { copy(showRoom = it) }
 
-    fun allowsContactType(type: ContactType): Boolean {
+    fun allowsContactType(type: ContactType): Boolean = allowsContactNodeType(ContactNodeType.fromRaw(type.raw))
+
+    fun allowsContactNodeType(type: ContactNodeType): Boolean {
         if (favoritesOnly) return true
         return when (type) {
-            ContactType.CHAT, ContactType.SENSOR -> showChat
-            ContactType.REPEATER -> showRepeater
-            ContactType.ROOM -> showRoom
+            ContactNodeType.Chat, ContactNodeType.Sensor -> showChat
+            ContactNodeType.Repeater -> showRepeater
+            ContactNodeType.Room -> showRoom
+            is ContactNodeType.Unknown -> false
         }
     }
 
@@ -399,7 +402,11 @@ object MapPinFilter {
         now: Long,
         inboundHopByKey: Map<String, Int> = emptyMap(),
     ): List<ContactDto> = contacts.filter {
-        val allowedByWho = if (filter.favoritesOnly) it.isFavorite else filter.allowsContactType(it.contactType)
+        val allowedByWho = if (filter.favoritesOnly) {
+            it.isFavorite
+        } else {
+            filter.allowsContactNodeType(ContactNodeType.fromRaw(it.typeRawValue))
+        }
         allowedByWho &&
             filter.allowsAdvanced(
                 heardAt = it.recencyTimestamp.takeIf { timestamp -> timestamp > 0L },
@@ -411,7 +418,7 @@ object MapPinFilter {
     fun discovered(nodes: List<DiscoveredNodeRecord>, filter: MapFilterState, now: Long): List<DiscoveredNodeRecord> {
         if (!filter.effectiveShowDiscovered) return emptyList()
         return nodes.filter {
-            filter.allowsContactType(it.contactType) &&
+            filter.allowsContactNodeType(ContactNodeType.fromRaw(it.typeRawValue)) &&
                 filter.allowsAdvanced(
                     heardAt = it.lastHeardEpochSeconds,
                     hops = it.displayedHopCount,

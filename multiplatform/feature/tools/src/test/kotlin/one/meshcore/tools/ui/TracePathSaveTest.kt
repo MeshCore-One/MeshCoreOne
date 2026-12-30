@@ -7,6 +7,7 @@ import one.meshcore.backup.TracePathRunDto
 import one.meshcore.model.Uuid
 import one.meshcore.trace.InMemorySavedTracePathStore
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TraceHop
 import one.meshcore.trace.TraceResult
 import kotlin.test.Test
@@ -111,7 +112,9 @@ class TracePathSaveTest {
         val recorded = recordRunsOnMatchingSavedPath(
             store = store,
             savedPaths = store.fetchSavedTracePaths(radio),
+            radioId = radio,
             pathBytes = path,
+            hashWidth = TraceHashWidth.ONE_BYTE,
             outcomes = listOf(result(false, 0)),
         )
 
@@ -129,7 +132,9 @@ class TracePathSaveTest {
         recordRunsOnMatchingSavedPath(
             store = store,
             savedPaths = store.fetchSavedTracePaths(radio),
+            radioId = radio,
             pathBytes = path,
+            hashWidth = TraceHashWidth.ONE_BYTE,
             outcomes = listOf(result(true, 100), result(false, 0), result(true, 120)),
         )
 
@@ -152,7 +157,9 @@ class TracePathSaveTest {
         val recorded = recordRunsOnMatchingSavedPath(
             store = store,
             savedPaths = backing.fetchSavedTracePaths(radio),
+            radioId = radio,
             pathBytes = path,
+            hashWidth = TraceHashWidth.ONE_BYTE,
             outcomes = listOf(result(false, 0)),
         )
 
@@ -199,7 +206,9 @@ class TracePathSaveTest {
         val recorded = recordRunsOnMatchingSavedPath(
             store = store,
             savedPaths = store.fetchSavedTracePaths(radio),
+            radioId = radio,
             pathBytes = byteArrayOf(1, 2),
+            hashWidth = TraceHashWidth.ONE_BYTE,
             outcomes = listOf(result(false, 0)),
         )
 

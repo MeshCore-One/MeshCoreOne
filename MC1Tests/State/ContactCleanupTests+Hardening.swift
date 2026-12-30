@@ -379,7 +379,7 @@ private extension ContactCleanupTests {
       timestamps.append(ts)
       frames.append(ContactFrame(
         publicKey: key,
-        type: .chat,
+        nodeType: .chat,
         flags: 0,
         outPathLength: 0,
         outPath: Data(),
@@ -395,7 +395,7 @@ private extension ContactCleanupTests {
     if includeVContact {
       frames.append(ContactFrame(
         publicKey: vKey,
-        type: .chat,
+        nodeType: .chat,
         flags: 0,
         outPathLength: 0,
         outPath: Data(),

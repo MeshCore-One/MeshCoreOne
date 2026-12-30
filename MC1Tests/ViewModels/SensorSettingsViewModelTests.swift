@@ -71,7 +71,7 @@ struct SensorSettingsViewModelTests {
             radioID: radioID,
             publicKey: sensorKey,
             name: "Sensor",
-            typeRawValue: ContactType.sensor.rawValue,
+            nodeType: .sensor,
             flags: 0,
             outPathLength: 0,
             outPath: Data(),

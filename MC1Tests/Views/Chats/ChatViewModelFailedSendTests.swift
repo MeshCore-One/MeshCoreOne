@@ -21,7 +21,7 @@ struct ChatViewModelFailedSendTests {
       radioID: radioID,
       publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
       name: "Test",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

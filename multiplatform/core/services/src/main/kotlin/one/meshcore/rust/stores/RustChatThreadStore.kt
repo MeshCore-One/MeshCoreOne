@@ -50,8 +50,12 @@ import one.meshcore.contact.FieldPatch
 import one.meshcore.contact.PrefixMatch
 import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.ChannelFloodScope
+import one.meshcore.model.ChannelFloodScopeStorage
 import one.meshcore.model.ChannelKind
+import one.meshcore.model.ContactNodeType
+import one.meshcore.model.ContactType
 import one.meshcore.model.DmDeliveryStatus
+import one.meshcore.model.FloodScope
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
@@ -87,11 +91,12 @@ import uniffi.mc1_ffi.FfiStringPatch
 import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_store.BroadcastDeliveryStatus as RustBroadcastDeliveryStatus
 import uniffi.mc1_store.ChannelDto as RustChannelRow
-import uniffi.mc1_store.ChannelFloodScope as RustChannelFloodScope
 import uniffi.mc1_store.ChannelKind as RustChannelKind
 import uniffi.mc1_store.ContactDto as RustContactRow
+import uniffi.mc1_store.ContactNodeType as RustContactNodeType
 import uniffi.mc1_store.ConversationSearchHit as RustConversationSearchHit
 import uniffi.mc1_store.DmDeliveryStatus as RustDmDeliveryStatus
+import uniffi.mc1_store.FloodScope as RustFloodScope
 import uniffi.mc1_store.MessageDto as RustMessageRow
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.MessagePayloadKind as RustMessagePayloadKind
@@ -129,12 +134,28 @@ internal fun ChatConversationID.toDirectOrChannelTarget(): DirectOrChannelTarget
         DirectOrChannelTarget.Channel(radioID.toFfiRadioId(), k.channelID.toFfiChannelId())
 }
 
+fun RustContactNodeType.toDomain(): ContactNodeType = when (this) {
+    RustContactNodeType.Chat -> ContactNodeType.Chat
+    RustContactNodeType.Repeater -> ContactNodeType.Repeater
+    RustContactNodeType.Room -> ContactNodeType.Room
+    RustContactNodeType.Sensor -> ContactNodeType.Sensor
+    is RustContactNodeType.Unknown -> ContactNodeType.Unknown(v1.toInt())
+}
+
+fun RustContactNodeType.toRawInt(): Int = when (this) {
+    RustContactNodeType.Chat -> ContactType.CHAT.raw
+    RustContactNodeType.Repeater -> ContactType.REPEATER.raw
+    RustContactNodeType.Room -> ContactType.ROOM.raw
+    RustContactNodeType.Sensor -> ContactType.SENSOR.raw
+    is RustContactNodeType.Unknown -> v1.toInt()
+}
+
 fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto = ContactDto(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
     publicKey = publicKey,
     name = name,
-    typeRawValue = typeRawValue.toInt(),
+    typeRawValue = nodeType.toRawInt(),
     flags = flags.toInt(),
     outPathLength = outPathLength.toInt(),
     outPath = outPath,
@@ -170,25 +191,32 @@ private fun RustChannelKind.toDomainKind(): ChannelKind = when (this) {
     RustChannelKind.PRIVATE -> ChannelKind.PRIVATE
 }
 
-fun RustChannelRow.toDomainDto(): ChannelDto = ChannelDto(
-    id = id.toMc1Uuid(),
-    radioID = radioId.toMc1Uuid(),
-    name = name,
-    secret = secret,
-    isEnabled = isEnabled,
-    unreadCount = unreadCount.toInt(),
-    unreadMentionCount = unreadMentionCount.toInt(),
-    lastReadWatermark = lastReadWatermark,
-    hasUnreadReminder = hasUnreadReminder,
-    notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
-    isPinned = isPinned,
-    floodScopeModeRawValue = floodScopeModeRawValue,
-    regionScope = regionScope,
-    lastMessageDate = lastMessageDate,
-    textRulesId = id.toMc1Uuid(),
-    slotIndex = slotIndex?.toInt(),
-    kind = kind.toDomainKind(),
-)
+fun RustChannelRow.toDomainDto(): ChannelDto {
+    val (modeRaw, region) = when (val scope = floodScope) {
+        RustFloodScope.Inherit -> ChannelFloodScopeStorage.MODE_INHERIT to null
+        RustFloodScope.Unscoped -> ChannelFloodScopeStorage.MODE_ALL_REGIONS to null
+        is RustFloodScope.Named -> ChannelFloodScopeStorage.MODE_SPECIFIC to scope.v1
+    }
+    return ChannelDto(
+        id = id.toMc1Uuid(),
+        radioID = radioId.toMc1Uuid(),
+        name = name,
+        secret = secret,
+        isEnabled = isEnabled,
+        unreadCount = unreadCount.toInt(),
+        unreadMentionCount = unreadMentionCount.toInt(),
+        lastReadWatermark = lastReadWatermark,
+        hasUnreadReminder = hasUnreadReminder,
+        notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
+        isPinned = isPinned,
+        floodScopeModeRawValue = modeRaw,
+        regionScope = region,
+        lastMessageDate = lastMessageDate,
+        textRulesId = id.toMc1Uuid(),
+        slotIndex = slotIndex?.toInt(),
+        kind = kind.toDomainKind(),
+    )
+}
 
 fun RustDmDeliveryStatus.toDomain(): DmDeliveryStatus = when (this) {
     RustDmDeliveryStatus.PENDING -> DmDeliveryStatus.PENDING
@@ -307,10 +335,22 @@ fun RustMessageRow.toDomainDto(
     reactionSummaries = reactionSummaries,
 )
 
-private fun ChannelFloodScope.toFfiScope(): RustChannelFloodScope = when (this) {
-    ChannelFloodScope.Inherit -> RustChannelFloodScope.Inherit
-    ChannelFloodScope.AllRegions -> RustChannelFloodScope.AllRegions
-    is ChannelFloodScope.Region -> RustChannelFloodScope.Region(name)
+fun RustFloodScope.toDomain(): FloodScope = when (this) {
+    RustFloodScope.Inherit -> FloodScope.Inherit
+    RustFloodScope.Unscoped -> FloodScope.Unscoped
+    is RustFloodScope.Named -> FloodScope.Named(v1)
+}
+
+fun FloodScope.toFfi(): RustFloodScope = when (this) {
+    FloodScope.Inherit -> RustFloodScope.Inherit
+    FloodScope.Unscoped -> RustFloodScope.Unscoped
+    is FloodScope.Named -> RustFloodScope.Named(name)
+}
+
+private fun ChannelFloodScope.toFfiScope(): RustFloodScope = when (this) {
+    ChannelFloodScope.Inherit -> RustFloodScope.Inherit
+    ChannelFloodScope.AllRegions -> RustFloodScope.Unscoped
+    is ChannelFloodScope.Region -> RustFloodScope.Named(name)
 }
 
 private fun MessagePageCursor.toFfiCursor() =
@@ -820,6 +860,9 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
 
     override suspend fun fetchChannelById(id: Uuid): ChannelDto? =
         hostProvider.io { it.fetchChannel(FfiChannelQuery.ById(id.toFfiChannelId()))?.toDomainDto() }
+
+    suspend fun setChannelFloodScope(channelID: Uuid, scope: FloodScope) =
+        hostProvider.pureMutate(PureStoreMutation.SetChannelFloodScope(channelID.toFfiChannelId(), scope.toFfi()))
 
     override suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) =
         hostProvider.pureMutate(PureStoreMutation.SetChannelFloodScope(channelID.toFfiChannelId(), scope.toFfiScope()))

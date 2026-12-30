@@ -4,13 +4,13 @@ import OSLog
 
 /// Saves the flood-scope preference from a join link for later channel sends.
 enum ChannelJoinFloodScopeApplier {
-  /// Persists `.region(name)` when `regionScope` is non-empty after normalization.
+  /// Persists `.named(name)` when `regionScope` is non-empty after normalization.
   /// On store failure, logs and returns the original channel so the radio join
   /// still completes (local preference stays `.inherit` if the write failed).
   static func applyIfNeeded(
     channel: ChannelDTO,
     regionScope: String?,
-    setFloodScope: @Sendable (UUID, ChannelFloodScope) async throws -> Void,
+    setFloodScope: @Sendable (UUID, FloodScope) async throws -> Void,
     logger: Logger
   ) async -> ChannelDTO {
     guard let regionScope,
@@ -28,11 +28,11 @@ enum ChannelJoinFloodScopeApplier {
   }
 
   /// Resolves a URL `region_scope` value to a local flood preference.
-  /// - Returns: `.region(name)` for non-empty normalized scopes; otherwise `nil` (no write).
-  static func preferredFloodScope(from regionScope: String?) -> ChannelFloodScope? {
+  /// - Returns: `.named(name)` for non-empty normalized scopes; otherwise `nil` (no write).
+  static func preferredFloodScope(from regionScope: String?) -> FloodScope? {
     guard let name = MeshCoreURLCodec.normalizedRegionScope(regionScope) else {
       return nil
     }
-    return .region(name)
+    return .named(name)
   }
 }

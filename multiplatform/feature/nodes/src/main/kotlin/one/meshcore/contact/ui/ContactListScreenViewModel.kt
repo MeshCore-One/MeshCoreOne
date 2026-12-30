@@ -37,7 +37,6 @@ import one.meshcore.contact.ContactListState
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactServiceEventBinding
 import one.meshcore.contact.ContactStore
-import one.meshcore.contact.DiscoveredNodeStore
 import one.meshcore.contact.NodeSegment
 import one.meshcore.contact.NodeSortOrder
 import one.meshcore.contact.UserLocation
@@ -54,6 +53,7 @@ import one.meshcore.navigation.NavigationCoordinator
 import one.meshcore.navigation.clearSelectedContactIfMatching
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.rust.RustHostServices
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import one.meshcore.settings.ActiveDeviceSettings
 import one.meshcore.settings.ActivePartitionTracker
 import kotlin.time.Clock
@@ -99,7 +99,7 @@ class ContactListScreenViewModel(
         appState: AppSessionCoordinator,
         runtimeChannels: AppRuntimeChannels,
         activeDeviceSettings: ActiveDeviceSettings,
-        discoveredNodeStore: DiscoveredNodeStore,
+        meshNodeDirectoryStore: RustMeshNodeDirectoryStore,
         preferencesStore: PreferencesStore,
         platformPorts: HostTransportCapabilities,
         listInvalidationBus: ListInvalidationBus,
@@ -123,8 +123,8 @@ class ContactListScreenViewModel(
             bestAvailableLocation(phone, node)?.let { UserLocation(it.latitude, it.longitude) }
         },
         inboundHops = { radio ->
-            discoveredNodeStore.list(radio).mapNotNull { record ->
-                record.inboundHopCount?.let { record.publicKey.toUppercaseHex() to it }
+            meshNodeDirectoryStore.fetchMeshNodeDirectory(radio).entries.mapNotNull { entry ->
+                entry.inboundHopCount?.let { entry.publicKey.toUppercaseHex() to it.toInt() }
             }.toMap()
         },
         sortOrderStore = preferencesStore,

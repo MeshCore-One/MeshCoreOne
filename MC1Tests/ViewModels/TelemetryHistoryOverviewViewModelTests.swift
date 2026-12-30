@@ -26,7 +26,7 @@ struct TelemetryHistoryOverviewViewModelTests {
       radioID: testDeviceID,
       publicKey: publicKey ?? testPublicKey,
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

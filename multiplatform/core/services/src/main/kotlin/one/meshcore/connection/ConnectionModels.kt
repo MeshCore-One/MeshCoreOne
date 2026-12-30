@@ -448,8 +448,8 @@ suspend fun contactZeroHopPing(
             )
             is TraceExecutionOutput.TraceData -> {
                 val hops = output.trace.path
-                val snrThere = hops.firstOrNull()?.snrQuarterDb?.toDouble()?.div(SNR_QUARTER_DB_SCALE) ?: 0.0
-                val snrBack = hops.lastOrNull()?.snrQuarterDb?.toDouble()?.div(SNR_QUARTER_DB_SCALE) ?: snrThere
+                val snrThere = hops.firstOrNull()?.snrDb() ?: 0.0
+                val snrBack = hops.lastOrNull()?.snrDb() ?: snrThere
                 ContactPingResult.Success(
                     latencyMs = output.roundTripMs.toInt(),
                     snrThere = snrThere,
@@ -471,6 +471,11 @@ suspend fun contactZeroHopPing(
     } catch (_: Exception) {
         ContactPingResult.SendFailed
     }
+}
+
+private fun uniffi.meshcore.TraceHopEntry.snrDb(): Double = when (this) {
+    is uniffi.meshcore.TraceHopEntry.Intermediate -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
+    is uniffi.meshcore.TraceHopEntry.LocalReceiverSnr -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
 }
 
 private const val SNR_QUARTER_DB_SCALE = 4.0

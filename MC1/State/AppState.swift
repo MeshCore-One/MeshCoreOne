@@ -129,7 +129,7 @@ final class AppState {
   /// the same bytes to UserDefaults on every launch.
   @ObservationIgnored private var suppressRegionPersist = false
 
-  var regionSelection: RegionSelection? {
+  var regionSelection: PresetLocation? {
     didSet {
       guard !suppressRegionPersist else { return }
       persistRegionSelection()
@@ -137,12 +137,12 @@ final class AppState {
   }
 
   private func persistRegionSelection() {
-    BackupUserDefaults.persistRegionSelection(regionSelection, to: defaults)
+    BackupUserDefaults.persistPresetLocation(regionSelection, to: defaults)
   }
 
   private func loadPersistedRegionSelection() {
     guard defaults.data(forKey: BackupUserDefaults.regionSelectionKey) != nil else { return }
-    guard let decoded = BackupUserDefaults.loadRegionSelection(from: defaults) else {
+    guard let decoded = BackupUserDefaults.loadPresetLocation(from: defaults) else {
       logger.warning("Failed to decode persisted region selection — clearing key")
       defaults.removeObject(forKey: BackupUserDefaults.regionSelectionKey)
       return

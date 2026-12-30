@@ -40,7 +40,7 @@ struct ChannelInfoSheet: View {
   @State private var discoveryTask: Task<Void, Never>?
   @State private var discoveredNewRegions: [String] = []
   @State private var showingDiscoveryResults = false
-  @State private var selectedFloodScope: ChannelFloodScope
+  @State private var selectedFloodScope: FloodScope
   @State private var headerHeight: CGFloat = 150
 
   init(channel: ChannelDTO, onClearMessages: @escaping () -> Void, onDelete: @escaping () -> Void) {
@@ -310,7 +310,7 @@ struct ChannelInfoSheet: View {
     }
   }
 
-  private func selectFloodScope(_ scope: ChannelFloodScope) async {
+  private func selectFloodScope(_ scope: FloodScope) async {
     let previous = selectedFloodScope
     selectedFloodScope = scope
     do {
@@ -420,7 +420,7 @@ private struct ChannelInfoHeaderSection: View {
 private struct ChannelInfoQRCodeSection: View {
   @Environment(\.appTheme) private var theme
   let channel: ChannelDTO
-  let floodScope: ChannelFloodScope
+  let floodScope: FloodScope
 
   @State private var qrImage: UIImage?
 
@@ -561,10 +561,10 @@ private struct ChannelInfoActionsSection: View {
 private struct ChannelInfoRegionSection: View {
   @Environment(\.appTheme) private var theme
   let knownRegions: [String]
-  let selectedFloodScope: ChannelFloodScope
+  let selectedFloodScope: FloodScope
   let deviceDefaultFloodScopeName: String?
   @Binding var isExpanded: Bool
-  let onFloodScopeSelected: (ChannelFloodScope) -> Void
+  let onFloodScopeSelected: (FloodScope) -> Void
   let onManageTapped: () -> Void
 
   private var sortedPartitioned: (public: [String], private: [String]) {
@@ -582,9 +582,9 @@ private struct ChannelInfoRegionSection: View {
         return L10n.Chats.Chats.ChannelInfo.Region.useDefaultFormat(name)
       }
       return L10n.Chats.Chats.ChannelInfo.Region.allRegions
-    case .allRegions:
+    case .unscoped:
       return L10n.Chats.Chats.ChannelInfo.Region.allRegions
-    case let .region(name):
+    case let .named(name):
       return name
     }
   }
@@ -648,11 +648,11 @@ private struct ChannelInfoRegionEmptyContent: View {
 }
 
 private struct ChannelInfoRegionPickerContent: View {
-  let selectedFloodScope: ChannelFloodScope
+  let selectedFloodScope: FloodScope
   let deviceDefaultFloodScopeName: String?
   let publicRegions: [String]
   let privateRegions: [String]
-  let onFloodScopeSelected: (ChannelFloodScope) -> Void
+  let onFloodScopeSelected: (FloodScope) -> Void
   let onManageTapped: () -> Void
 
   private var effectiveDefault: String? {
@@ -678,8 +678,8 @@ private struct ChannelInfoRegionPickerContent: View {
     ForEach(publicRegions, id: \.self) { region in
       pickerRow(
         title: region,
-        isSelected: selectedFloodScope == .region(region),
-        scope: .region(region)
+        isSelected: selectedFloodScope == .named(region),
+        scope: .named(region)
       )
     }
 
@@ -698,14 +698,14 @@ private struct ChannelInfoRegionPickerContent: View {
     ChannelInfoRegionActions(onManageTapped: onManageTapped)
   }
 
-  /// When no device default is set, `.inherit` and `.allRegions` collapse into a
+  /// When no device default is set, `.inherit` and `.unscoped` collapse into a
   /// single row — writing `.inherit` is the conservative choice so a later default
   /// change flows through naturally.
-  private var allRegionsSelection: ChannelFloodScope {
-    effectiveDefault != nil ? .allRegions : .inherit
+  private var allRegionsSelection: FloodScope {
+    effectiveDefault != nil ? .unscoped : .inherit
   }
 
-  private func pickerRow(title: String, isSelected: Bool, scope: ChannelFloodScope) -> some View {
+  private func pickerRow(title: String, isSelected: Bool, scope: FloodScope) -> some View {
     Button {
       onFloodScopeSelected(scope)
     } label: {

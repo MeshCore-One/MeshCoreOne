@@ -30,13 +30,26 @@ struct MessageDTOPathTests {
   }
 
   @Test
-  func `A trailing partial hop is kept as a short final chunk`() {
+  func `A trailing byte beyond the encoded hop count is ignored`() {
     let message = MessageDTO.testDirectMessage(
       pathLength: encodePathLen(hashSize: 2, hopCount: 1),
       pathNodes: Data([0x1A, 0x2B, 0x3C])
     )
 
-    #expect(message.pathHops.map(\.hex) == ["1A2B", "3C"])
+    #expect(message.pathHops.map(\.hex) == ["1A2B"])
+  }
+
+  @Test
+  func `Inbound 0xFF decodes as remaining direct hops with zero hops, never flood`() {
+    let message = MessageDTO.testDirectMessage(
+      pathLength: ProtocolLimits.floodPathSentinel,
+      pathNodes: Data()
+    )
+
+    #expect(message.packetPath == .remainingDirectHops(hashWidth: .oneByte, hopCount: 0, hops: []))
+    #expect(!message.isFloodRouted)
+    #expect(message.isDirectRouted)
+    #expect(message.hopCount == 0)
   }
 
   @Test

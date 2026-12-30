@@ -74,6 +74,8 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
 
     val effectiveTraceMode: Int get() = parts.picker.effectiveTraceMode
 
+    val effectiveTraceHashWidth: TraceHashWidth get() = parts.picker.effectiveTraceHashWidth
+
     val hashSize: Int get() = parts.picker.hashSize
 
     fun fullPathBytes(autoReturnPath: Boolean): ByteArray = buildFullPathBytes(outboundPath, autoReturnPath)
@@ -169,12 +171,13 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
         parts.editState.value = one.meshcore.pathedit.PathEditState()
     }
 
-    fun loadSavedPath(fullPath: ByteArray, savedHashSize: Int): Boolean? {
+    fun loadSavedPath(fullPath: ByteArray, savedHashSize: Int, isAutoReturn: Boolean = false): Boolean? {
         // Leave per-trace override unset on firmware that ignores it, otherwise the flags byte width
         // disagrees with the radio's configured pathHashMode and the trace resolves nothing.
-        val honorsOverride = parts.dependencies.supportsHashSizeOverride() && savedHashSize in VALID_TRACE_HASH_SIZES
-        parts.traceHashMode.value = if (honorsOverride) traceHashModeForSize(savedHashSize) else null
-        val loaded = savedPathLoad(fullPath, savedHashSize)
+        val width = TraceHashWidth.fromByteCount(savedHashSize)
+        val honorsOverride = parts.dependencies.supportsHashSizeOverride() && width != null
+        parts.traceHashMode.value = if (honorsOverride) width.wireFlags else null
+        val loaded = savedPathLoad(fullPath, savedHashSize, isAutoReturn)
         val snapshot = parts.editState.value
         val contacts = snapshot.allContacts.map { it.asPrefixCandidate() }
         val discovered = snapshot.discoveredNodes.map { it.asPrefixCandidate() }
@@ -187,6 +190,8 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
     }
 
     fun setTraceHashMode(mode: Int) = parts.picker.setTraceHashMode(mode)
+
+    fun setTraceHashWidth(width: TraceHashWidth) = parts.picker.setTraceHashMode(width.wireFlags)
 }
 
 internal const val TRACE_PATH_LOG = "TracePath"
@@ -230,11 +235,17 @@ internal class TracePathPicker(private val parts: TracePathParts) : HopPickerSou
 
     override val hopLimit: Int? = null
 
+    val effectiveTraceHashWidth: TraceHashWidth
+        get() = effectiveTraceHashWidth(
+            override = parts.traceHashMode.value?.let(TraceHashWidth::fromWireFlags),
+            deviceRoutingWidth = parts.dependencies.devicePathHashMode()?.let(RoutingHashWidth::fromWireMode),
+        )
+
     val effectiveTraceMode: Int
-        get() = parts.traceHashMode.value ?: parts.dependencies.devicePathHashMode() ?: MIN_TRACE_HASH_MODE
+        get() = effectiveTraceHashWidth.wireFlags
 
     val hashSize: Int
-        get() = traceHashSize(effectiveTraceMode.coerceIn(MIN_TRACE_HASH_MODE, MAX_TRACE_HASH_MODE))
+        get() = effectiveTraceHashWidth.byteCount
 
     override fun appendHop(node: PickerNode) {
         parts.onHopEdited()
@@ -269,20 +280,20 @@ internal class TracePathPicker(private val parts: TracePathParts) : HopPickerSou
 
     override fun adoptHashSize(pastedCodes: String) {
         if (!parts.dependencies.supportsHashSizeOverride()) return
-        val mode = inferredTraceHashMode(pastedCodes) ?: return
-        if (mode == effectiveTraceMode) return
-        setTraceHashMode(mode)
+        val width = inferredTraceHashWidth(pastedCodes) ?: return
+        if (width == effectiveTraceHashWidth) return
+        setTraceHashMode(width.wireFlags)
     }
 
     fun setTraceHashMode(mode: Int) {
-        val clamped = mode.coerceIn(MIN_TRACE_HASH_MODE, MAX_TRACE_HASH_MODE)
-        parts.traceHashMode.value = clamped
-        val width = traceHashSize(clamped)
+        val width = TraceHashWidth.fromWireFlags(mode) ?: return
+        parts.traceHashMode.value = width.wireFlags
+        val byteWidth = width.byteCount
         parts.editState.update { snapshot ->
             snapshot.copy(
                 editablePath = snapshot.editablePath.map { hop ->
                     val source = hop.publicKey ?: hop.hashBytes
-                    PathHop(widenedHashBytes(source, width), hop.publicKey, hop.resolvedName)
+                    PathHop(widenedHashBytes(source, byteWidth), hop.publicKey, hop.resolvedName)
                 },
             )
         }
@@ -421,7 +432,7 @@ class TracePathWaiter(private val dependencies: Dependencies) {
             TraceResult.failure(request.failureMessages.noResponse, request.pathBytes, request.hashSize)
         } else {
             TraceResult(
-                hops = buildTraceResultHops(trace.path, request.deviceName, request.nameForHash),
+                hops = buildTraceResultHops(trace.hopEntries, request.deviceName, request.nameForHash),
                 durationMs = (request.nowMs() - wait.startMs).toInt().coerceAtLeast(0),
                 success = true,
                 errorMessage = null,

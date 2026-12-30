@@ -370,7 +370,7 @@ class NodeDiscoveryViewModelTest {
     }
 
     @Test
-    fun addNodeFallsBackUnknownTypeToRepeater() = runTest {
+    fun addNodeIgnoresUnknownType() = runTest {
         NodeDiscoveryRadioFixture().use { radio ->
             val vm = NodeDiscoveryViewModel(
                 dependencies = NodeDiscoveryViewModel.Dependencies(
@@ -398,12 +398,9 @@ class NodeDiscoveryViewModelTest {
                 receivedAtEpochSeconds = NOW,
             )
             vm.addNode(result)
-            assertEquals(ContactType.REPEATER.raw, radio.addedContacts.single().typeRawValue)
-            assertEquals(
-                ContactType.REPEATER.raw,
-                radio.contactStore.fetchContacts(radio.radioId).single().typeRawValue,
-            )
-            assertTrue(vm.state.value.isAdded(result))
+            assertTrue(radio.addedContacts.isEmpty())
+            assertTrue(radio.contactStore.fetchContacts(radio.radioId).isEmpty())
+            assertFalse(vm.state.value.isAdded(result))
         }
     }
 

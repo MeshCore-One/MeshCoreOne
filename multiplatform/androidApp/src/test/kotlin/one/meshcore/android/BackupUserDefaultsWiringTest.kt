@@ -30,6 +30,7 @@ import one.meshcore.backup.backupUserDefaultsDto
 import one.meshcore.backup.backupUserDefaultsSnapshot
 import one.meshcore.backup.restoreInto
 import one.meshcore.backup.toDomain
+import one.meshcore.backup.toDomainRegionSelection
 import one.meshcore.backup.toFfi
 import one.meshcore.billing.BillingClient
 import one.meshcore.billing.EntitlementCache
@@ -213,7 +214,10 @@ class BackupUserDefaultsWiringTest {
         val snapshot = store.backupUserDefaultsSnapshot()
 
         assertEquals(true, snapshot.hasCompletedOnboarding)
-        assertEquals(RegionSelection(COUNTRY_CODE, source = RegionSource.MANUAL), snapshot.regionSelection?.toDomain())
+        assertEquals(
+            RegionSelection(COUNTRY_CODE, source = RegionSource.MANUAL),
+            snapshot.presetLocation?.toDomainRegionSelection(),
+        )
         assertEquals(STALE_DAYS.toLong(), snapshot.autoDeleteStaleNodesDays)
         assertEquals(THEME_ID, snapshot.selectedThemeId)
         assertEquals(SORT_ORDER, snapshot.nodesSortOrder)
@@ -226,7 +230,7 @@ class BackupUserDefaultsWiringTest {
 
         val emptySnapshot = InMemoryPreferencesStore().backupUserDefaultsSnapshot()
         assertNull(emptySnapshot.hasCompletedOnboarding)
-        assertNull(emptySnapshot.regionSelection)
+        assertNull(emptySnapshot.presetLocation)
         assertNull(emptySnapshot.recentEmojis)
         assertNull(emptySnapshot.notifyContactMessages)
         assertNull(emptySnapshot.autoDeleteStaleNodesDays)
@@ -290,7 +294,7 @@ class BackupUserDefaultsWiringTest {
             selectedThemeId = "foreign",
             notifyContactMessages = true,
             autoDeleteStaleNodesDays = (STALE_DAYS + 1).toLong(),
-            regionSelection = RegionSelection("US", source = RegionSource.LOCATION).toFfi(),
+            presetLocation = RegionSelection("US", source = RegionSource.LOCATION).toFfi(),
         )
 
         val written = envelope.restoreInto(store) {}

@@ -11,7 +11,7 @@ struct ContactDetailStateTests {
   func `nonadmin sensor cannot handoff to repeater or management`() {
     let contact = ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA4, count: 32),
-      name: "Sensor", typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 0
+      name: "Sensor", nodeType: .sensor, lastHeardTimestamp: 0
     )
     let state = ContactDetailState(contact: contact)
     state.configure(appState: AppState(), onClose: {})
@@ -246,7 +246,7 @@ struct ContactDetailStateTests {
   private func makeContact() -> ContactDTO {
     ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
-      name: "Alex", typeRawValue: ContactType.chat.rawValue, lastHeardTimestamp: 0
+      name: "Alex", nodeType: .chat, lastHeardTimestamp: 0
     )
   }
 
@@ -275,7 +275,7 @@ struct ContactDetailStateTests {
       radioID: fixture.radioID,
       publicKey: Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize),
       name: "Alex",
-      typeRawValue: ContactType.chat.rawValue
+      nodeType: .chat
     )
     try await store.saveContact(contact)
 
@@ -315,7 +315,7 @@ struct ContactDetailStateTests {
       radioID: fixture.radioID,
       publicKey: Data(repeating: 0xB2, count: ProtocolLimits.publicKeySize),
       name: "Blair",
-      typeRawValue: ContactType.chat.rawValue
+      nodeType: .chat
     )
     try await store.saveContact(contact)
 
@@ -351,7 +351,7 @@ struct ContactDetailStateTests {
       radioID: fixture.radioID,
       publicKey: Data(repeating: 0xB3, count: ProtocolLimits.publicKeySize),
       name: "Casey",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       unreadCount: 3,
       unreadMentionCount: 2
     )

@@ -225,11 +225,16 @@ struct MapFilterState: Sendable, Equatable, Codable {
 
   /// Main Map type-axis gate. Favorites bypasses type filtering.
   func allowsContactType(_ type: ContactType) -> Bool {
+    allowsNodeType(ContactNodeType(contactType: type))
+  }
+
+  func allowsNodeType(_ nodeType: ContactNodeType) -> Bool {
     if favoritesOnly { return true }
-    switch type {
+    switch nodeType {
     case .chat, .sensor: return showChat
     case .repeater: return showRepeater
     case .room: return showRoom
+    case .unknown: return false
     }
   }
 

@@ -617,7 +617,7 @@ public actor ChannelService {
   public static func exportChannelURI(
     name: String,
     secret: Data,
-    floodScope: ChannelFloodScope = .inherit
+    floodScope: FloodScope = .inherit
   ) -> String {
     MeshCoreURLCodec.exportChannelURI(name: name, secret: secret, floodScope: floodScope)
   }

@@ -13,7 +13,8 @@ extension SavedTracePathDTO {
     radioID: UUID,
     name: String = "Test Path",
     pathBytes: Data = Data([0x31, 0xA7]),
-    hashSize: Int = 1,
+    hashWidth: TraceHashWidth = .oneByte,
+    isAutoReturn: Bool = false,
     createdDate: Date = Date(),
     runs: [TracePathRunDTO] = []
   ) -> SavedTracePathDTO {
@@ -22,7 +23,8 @@ extension SavedTracePathDTO {
       radioID: radioID,
       name: name,
       pathBytes: pathBytes,
-      hashSize: hashSize,
+      hashWidth: hashWidth,
+      isAutoReturn: isAutoReturn,
       createdDate: createdDate,
       runs: runs
     )

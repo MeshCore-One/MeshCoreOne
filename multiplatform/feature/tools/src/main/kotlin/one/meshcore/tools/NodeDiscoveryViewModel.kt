@@ -21,10 +21,13 @@ import one.meshcore.contact.DiscoveredNodeStore
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.DiscoverResponse
 import one.meshcore.meshcore.MeshBridgeException
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.ContactType
+import one.meshcore.model.MeshNodeSource
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.runReportingException
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
@@ -48,6 +51,7 @@ class NodeDiscoveryViewModel(
         val unknownNodeLabel: () -> String,
         val errorText: (Throwable) -> String,
         val contactStore: () -> ContactStore? = { contactService()?.store },
+        val meshNodeDirectoryStore: () -> RustMeshNodeDirectoryStore? = { null },
     )
 
     private val _state = MutableStateFlow(NodeDiscoveryState())
@@ -221,22 +225,34 @@ class NodeDiscoveryViewModel(
         val baseline = namesByKeyHex.toMap()
         val baselineAdded = _state.value.addedPublicKeyHexes
         val names = mutableMapOf<String, String>()
-        val nodes = loadDiscoveredNodes(radioID) { id ->
-            dependencies.discoveredNodeStore()?.list(id).orEmpty()
-        }
-        currentCoroutineContext().ensureActive()
-        if (!owns()) return
-        nodes.forEach { node ->
-            storedDiscoveryName(node.name)?.let { names[node.publicKey.toUppercaseHex()] = it }
-        }
-        val contacts = loadContacts(dependencies.contactStore(), radioID)
-        currentCoroutineContext().ensureActive()
-        if (!owns()) return
         val added = mutableSetOf<String>()
-        for (contact in contacts) {
-            val hex = contact.publicKey.toUppercaseHex()
-            storedDiscoveryName(contact.name)?.let { names[hex] = it }
-            added += hex
+        val directoryStore = dependencies.meshNodeDirectoryStore()
+        if (directoryStore != null) {
+            val directory = directoryStore.fetchMeshNodeDirectory(radioID)
+            currentCoroutineContext().ensureActive()
+            if (!owns()) return
+            for (entry in directory.entries) {
+                val hex = entry.publicKey.toUppercaseHex()
+                storedDiscoveryName(entry.name)?.let { names[hex] = it }
+                if (entry.source != MeshNodeSource.DISCOVERED_ONLY) added += hex
+            }
+        } else {
+            val nodes = loadDiscoveredNodes(radioID) { id ->
+                dependencies.discoveredNodeStore()?.list(id).orEmpty()
+            }
+            currentCoroutineContext().ensureActive()
+            if (!owns()) return
+            nodes.forEach { node ->
+                storedDiscoveryName(node.name)?.let { names[node.publicKey.toUppercaseHex()] = it }
+            }
+            val contacts = loadContacts(dependencies.contactStore(), radioID)
+            currentCoroutineContext().ensureActive()
+            if (!owns()) return
+            for (contact in contacts) {
+                val hex = contact.publicKey.toUppercaseHex()
+                storedDiscoveryName(contact.name)?.let { names[hex] = it }
+                added += hex
+            }
         }
         val localUpdates = namesByKeyHex.filter { (key, value) -> baseline[key] != value }
         namesByKeyHex.clear()
@@ -255,7 +271,13 @@ class NodeDiscoveryViewModel(
     }
 }
 
-internal fun discoveryContactType(nodeType: Int): ContactType = ContactType.fromRaw(nodeType) ?: ContactType.REPEATER
+internal fun discoveryContactType(nodeType: Int): ContactType? = when (ContactNodeType.fromRaw(nodeType)) {
+    ContactNodeType.Chat -> ContactType.CHAT
+    ContactNodeType.Repeater -> ContactType.REPEATER
+    ContactNodeType.Room -> ContactType.ROOM
+    ContactNodeType.Sensor -> ContactType.SENSOR
+    is ContactNodeType.Unknown -> null
+}
 
 internal data class NodeDiscoveryAddOwner(val service: ContactService, val radioID: Uuid, val owns: () -> Boolean)
 
@@ -406,6 +428,7 @@ class NodeDiscoveryWorkspace(
         val isRadioConnected: () -> Boolean,
         val maxContacts: () -> Int?,
         val contactStore: () -> ContactStore? = { contactService()?.store },
+        val meshNodeDirectoryStore: () -> RustMeshNodeDirectoryStore? = { null },
     )
 
     data class Messages(
@@ -434,6 +457,7 @@ class NodeDiscoveryWorkspace(
                 unknownNodeLabel = { requireNotNull(this.messages).unknownNode },
                 errorText = { requireNotNull(this.messages).contactError(it) },
                 contactStore = dependencies.contactStore,
+                meshNodeDirectoryStore = dependencies.meshNodeDirectoryStore,
             ),
             scanDurationMs = scanDurationMs,
             nowEpochSeconds = { nowEpochMillis() / MILLIS_PER_SECOND },

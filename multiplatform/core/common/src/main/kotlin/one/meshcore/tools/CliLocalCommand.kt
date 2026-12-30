@@ -1,8 +1,10 @@
 package one.meshcore.tools
 
+import one.meshcore.model.PacketPath
 import one.meshcore.model.RouteType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
+import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_ffi.parseCliLocalCommand
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -112,7 +114,14 @@ object CliLocalCommandParser {
         )
         is RustCliLocalCommand.SetFrequency -> CliLocalCommand.SetFrequency(command.frequencyMhz)
         is RustCliLocalCommand.SetMultiAcks -> CliLocalCommand.SetMultiAcks(command.value.toInt())
-        is RustCliLocalCommand.SetPathHashMode -> CliLocalCommand.SetPathHashMode(command.mode.toInt())
+        is RustCliLocalCommand.SetPathHashMode -> {
+            val mode = when (command.width) {
+                uniffi.meshcore.RoutingHashWidth.ONE_BYTE -> 0
+                uniffi.meshcore.RoutingHashWidth.TWO_BYTE -> 1
+                uniffi.meshcore.RoutingHashWidth.THREE_BYTE -> 2
+            }
+            CliLocalCommand.SetPathHashMode(mode)
+        }
         RustCliLocalCommand.GetCustomVars -> CliLocalCommand.GetCustomVars
         is RustCliLocalCommand.GetCustomVar -> CliLocalCommand.GetCustomVar(command.key)
         is RustCliLocalCommand.SetCustomVar -> CliLocalCommand.SetCustomVar(command.key, command.value)
@@ -182,6 +191,8 @@ data class RxLogPacketSummary(
     val recipientPrefix: ByteArray? = null,
     val advertPublicKey: ByteArray? = null,
     val traceTargetHashes: List<ByteArray>? = null,
+    val traceHashWidth: TraceHashWidth? = null,
+    val packetPath: PacketPath? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -191,6 +202,8 @@ data class RxLogPacketSummary(
             senderPrefix.contentEquals(other.senderPrefix) &&
             recipientPrefix.contentEquals(other.recipientPrefix) &&
             advertPublicKey.contentEquals(other.advertPublicKey) &&
+            traceHashWidth == other.traceHashWidth &&
+            packetPath == other.packetPath &&
             traceTargetHashes?.size == other.traceTargetHashes?.size &&
             (
                 traceTargetHashes == null ||
@@ -206,6 +219,8 @@ data class RxLogPacketSummary(
         result = 31 * result + (recipientPrefix?.contentHashCode() ?: 0)
         result = 31 * result + (advertPublicKey?.contentHashCode() ?: 0)
         result = 31 * result + (traceTargetHashes?.fold(0) { acc, b -> 31 * acc + b.contentHashCode() } ?: 0)
+        result = 31 * result + (traceHashWidth?.hashCode() ?: 0)
+        result = 31 * result + (packetPath?.hashCode() ?: 0)
         return result
     }
 }

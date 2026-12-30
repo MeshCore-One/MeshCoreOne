@@ -18,7 +18,7 @@ struct ChatViewModelDetachedWindowTests {
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: "Alice",
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 1,
       outPath: Data([0x01]),

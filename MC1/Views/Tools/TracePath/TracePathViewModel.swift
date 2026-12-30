@@ -24,6 +24,7 @@ final class TracePathViewModel {
 
   private var allContacts: [ContactDTO] = []
   var discoveredRepeaters: [DiscoveredNodeDTO] = []
+  private var nodeDirectory: MeshNodeDirectory?
 
   /// Recently added hop public keys, newest first. Source for the shared
   /// picker's "Recent" section; persisted per radio via ``RecentHopsStore``.
@@ -208,7 +209,7 @@ final class TracePathViewModel {
     var services: @MainActor () -> ServiceContainer?
     var connectedDevice: @MainActor () -> DeviceDTO?
     var bestAvailableLocation: @MainActor () -> CLLocation?
-    var executeTrace: (@MainActor (_ flags: UInt8, _ path: Data) async throws -> TraceExecutionResult)?
+    var executeTrace: (@MainActor (_ hashWidth: TraceHashWidth, _ path: Data) async throws -> TraceExecutionResult)?
   }
 
   private var deps = Dependencies(
@@ -253,21 +254,25 @@ final class TracePathViewModel {
     Array(fullPathData)
   }
 
-  /// Per-trace hash size override (path_sz code 0/1/2). `nil` follows the
-  /// radio's configured `pathHashMode`. Honored by firmware v1.11+.
-  var traceHashMode: UInt8?
+  /// Per-trace hash width override. `nil` follows the radio's configured `pathHashMode`.
+  var traceHashWidth: TraceHashWidth?
 
-  /// Path_sz code used for this trace's flags byte and hop widths: the
-  /// override when set, otherwise the radio's configured `pathHashMode`.
-  var effectiveTraceMode: UInt8 {
-    traceHashMode ?? (connectedDevice?.pathHashMode ?? 0)
+  /// Effective trace hash width. A 3-byte routing mode has no trace equivalent, so it falls back to 1 byte.
+  var effectiveTraceHashWidth: TraceHashWidth {
+    if let traceHashWidth { return traceHashWidth }
+    guard let mode = connectedDevice?.pathHashMode,
+          let routingWidth = RoutingHashWidth(pathHashMode: mode) else {
+      return .oneByte
+    }
+    switch routingWidth {
+    case .oneByte: return .oneByte
+    case .twoByte: return .twoByte
+    case .threeByte: return .oneByte
+    }
   }
 
-  /// Trace hash size in bytes per hop (1, 2, or 4), derived from the effective
-  /// mode. Trace uses power-of-2 encoding (`1 << mode`), unlike the linear
-  /// 1/2/3-byte routing hash size.
   var hashSize: Int {
-    1 << Int(effectiveTraceMode)
+    effectiveTraceHashWidth.byteCount
   }
 
   /// Comma-separated path string for display/copy, chunked by hash size
@@ -396,16 +401,57 @@ final class TracePathViewModel {
     resolveNode(for: hashBytes)?.resolvableName
   }
 
-  /// Try contacts first, then discovered nodes. Returns the best match from either source.
+  private struct DirectoryResolvable: RepeaterResolvable {
+    let entry: MeshNodeEntry
+    var publicKey: Data {
+      entry.publicKey
+    }
+
+    var latitude: Double {
+      entry.coordinate?.latitude ?? 0
+    }
+
+    var longitude: Double {
+      entry.coordinate?.longitude ?? 0
+    }
+
+    var hasLocation: Bool {
+      entry.hasLocation
+    }
+
+    var lastAdvertTimestamp: UInt32 {
+      entry.lastAdvertTimestamp
+    }
+
+    var recencyDate: Date {
+      entry.lastHeard ?? .distantPast
+    }
+
+    var resolvableName: String {
+      entry.displayName
+    }
+  }
+
   private func resolveNode(for hashBytes: Data) -> (any RepeaterResolvable)? {
+    if let nodeDirectory,
+       let match = RepeaterResolver.resolve(for: hashBytes, in: nodeDirectory, userLocation: bestAvailableLocation) {
+      return DirectoryResolvable(entry: match.entry)
+    }
     if let contact = RepeaterResolver.bestMatch(for: hashBytes, in: availableNodes, userLocation: bestAvailableLocation) {
       return contact
     }
     return RepeaterResolver.bestMatch(for: hashBytes, in: discoveredRepeaters, userLocation: bestAvailableLocation)
   }
 
-  /// Try contacts first, then discovered nodes, using full PathHop for exact key match.
   private func resolveNode(for hop: PathHop) -> (any RepeaterResolvable)? {
+    if let nodeDirectory {
+      if let key = hop.publicKey, let exact = nodeDirectory.entries.first(where: { $0.publicKey == key }) {
+        return DirectoryResolvable(entry: exact)
+      }
+      if let match = RepeaterResolver.resolve(for: hop.hashBytes, in: nodeDirectory, userLocation: bestAvailableLocation) {
+        return DirectoryResolvable(entry: match.entry)
+      }
+    }
     if let contact = RepeaterResolver.bestMatch(for: hop, in: availableNodes, userLocation: bestAvailableLocation) {
       return contact
     }
@@ -418,22 +464,39 @@ final class TracePathViewModel {
   func loadContacts(radioID: UUID) async {
     currentRadioID = radioID
     recentPublicKeys = recents.load(for: radioID)
-    // Drop an override carried from a prior radio the current one can't
-    // honor, so the trace falls back to its pathHashMode.
     if connectedDevice?.supportsTraceHashSizeOverride != true {
-      traceHashMode = nil
+      traceHashWidth = nil
     }
     clampOutboundPathIfNeeded()
     guard let dataStore else { return }
     do {
+      let directory = try await dataStore.fetchMeshNodeDirectory(radioID: radioID)
       let contacts = try await dataStore.fetchContacts(radioID: radioID)
+      nodeDirectory = directory
       allContacts = contacts
-      availableRepeaters = contacts.filter { $0.type == .repeater }
-      availableRooms = contacts.filter { $0.type == .room }
-      let nodes = try await dataStore.fetchDiscoveredNodes(radioID: radioID)
-      discoveredRepeaters = nodes.filter { $0.nodeType == .repeater }
+      availableRepeaters = contacts.filter { $0.nodeType == .repeater }
+      availableRooms = contacts.filter { $0.nodeType == .room }
+      discoveredRepeaters = directory.entries.compactMap { entry -> DiscoveredNodeDTO? in
+        guard entry.nodeType == .repeater, let discoveredID = entry.discoveredNodeID else { return nil }
+        return DiscoveredNodeDTO(
+          id: discoveredID,
+          radioID: entry.radioID,
+          publicKey: entry.publicKey,
+          name: entry.name,
+          nodeType: entry.nodeType,
+          lastHeard: entry.lastHeard ?? .distantPast,
+          lastAdvertTimestamp: entry.lastAdvertTimestamp,
+          latitude: entry.coordinate?.latitude ?? 0,
+          longitude: entry.coordinate?.longitude ?? 0,
+          outPathLength: entry.outPathLength,
+          outPath: entry.outPath,
+          inboundHopCount: entry.inboundHopCount,
+          inboundHopAdvertTimestamp: entry.inboundHopAdvertTimestamp
+        )
+      }
     } catch {
       logger.error("Failed to load contacts: \(error.localizedDescription)")
+      nodeDirectory = nil
       allContacts = []
       availableRepeaters = []
       availableRooms = []
@@ -459,9 +522,9 @@ final class TracePathViewModel {
   /// saved path with an unresolved hop) have nothing to widen from and are
   /// zero-padded. The width must be uniform because the trace flags byte
   /// declares a single hash size for the whole path.
-  func setTraceHashMode(_ mode: UInt8) {
+  func setTraceHashWidth(_ width: TraceHashWidth) {
     clearError()
-    traceHashMode = mode
+    traceHashWidth = width
     let size = hashSize
     outboundPath = outboundPath.map { hop in
       var hop = hop
@@ -575,7 +638,8 @@ final class TracePathViewModel {
           radioID: radioID,
           name: name,
           pathBytes: Data(firstSuccess.tracedPathBytes),
-          hashSize: firstSuccess.hashSize,
+          hashWidth: firstSuccess.hashWidth,
+          isAutoReturn: firstSuccess.isAutoReturn,
           initialRun: initialRun
         )
 
@@ -622,7 +686,8 @@ final class TracePathViewModel {
         radioID: radioID,
         name: name,
         pathBytes: Data(result.tracedPathBytes),
-        hashSize: result.hashSize,
+        hashWidth: result.hashWidth,
+        isAutoReturn: result.isAutoReturn,
         initialRun: initialRun
       )
       activeSavedPath = savedPath
@@ -634,7 +699,6 @@ final class TracePathViewModel {
     }
   }
 
-  /// Shared with `fullPathData` so load inverts the same auto-return mirror.
   private enum SavedPathCodec {
     static func mirroredReturn(of outbound: [Data]) -> [Data] {
       Array(outbound.reversed().dropFirst())
@@ -646,17 +710,6 @@ final class TracePathViewModel {
         return Data(pathBytes[start..<end])
       }
     }
-
-    /// `nil` unless hops equal outbound plus `mirroredReturn`. Odd length is required (`2n-1`) but not sufficient.
-    static func autoReturnOutboundCount(in hops: [Data]) -> Int? {
-      guard !hops.count.isMultiple(of: 2) else { return nil }
-      let outboundCount = (hops.count + 1) / 2
-      let outbound = Array(hops.prefix(outboundCount))
-      guard Array(hops.dropFirst(outboundCount)) == mirroredReturn(of: outbound) else {
-        return nil
-      }
-      return outboundCount
-    }
   }
 
   /// Load a saved path into the builder
@@ -666,28 +719,22 @@ final class TracePathViewModel {
     result = nil
 
     let fullPath = savedPath.pathBytes
-    let size = savedPath.hashSize
+    let width = savedPath.hashWidth
+    let size = width.byteCount
     guard !fullPath.isEmpty else { return }
 
-    // Match the trace hash mode to the saved width (size is 1/2/4 -> code
-    // 0/1/2), but only on a radio that honors the per-trace override;
-    // otherwise the trace follows the configured pathHashMode.
     if connectedDevice?.supportsTraceHashSizeOverride == true {
-      traceHashMode = UInt8(size.trailingZeroBitCount)
+      traceHashWidth = width
     } else {
-      traceHashMode = nil
+      traceHashWidth = nil
     }
 
-    // Invert `fullPathData`: a mirrored palindrome is outbound plus auto-return;
-    // any other blob is the full hop list with auto-return off.
     let hops = SavedPathCodec.hopHashes(from: fullPath, hashSize: size)
-    let outboundCount: Int
-    if let count = SavedPathCodec.autoReturnOutboundCount(in: hops) {
-      autoReturnPath = true
-      outboundCount = count
+    autoReturnPath = savedPath.isAutoReturn
+    let outboundCount: Int = if savedPath.isAutoReturn, !hops.count.isMultiple(of: 2) {
+      (hops.count + 1) / 2
     } else {
-      autoReturnPath = false
-      outboundCount = hops.count
+      hops.count
     }
 
     for hashBytes in hops.prefix(outboundCount) {
@@ -710,7 +757,7 @@ final class TracePathViewModel {
     activeSavedPath = nil
     outboundPath.removeAll()
     result = nil
-    traceHashMode = nil
+    traceHashWidth = nil
   }
 
   /// Clear active saved path reference if it matches the deleted path
@@ -851,11 +898,12 @@ final class TracePathViewModel {
   private func executeSingleTrace(ticket: Epoch.Ticket, isBatch: Bool) async {
     guard isCurrent(ticket) else { return }
     let path = fullPathBytes
-    let flags = effectiveTraceMode
-    let traceHashSize = 1 << Int(flags)
+    let width = effectiveTraceHashWidth
+    let traceHashSize = width.byteCount
+    let isAutoReturn = autoReturnPath
 
     do {
-      let output = try await performExecuteTrace(flags: flags, path: Data(path))
+      let output = try await performExecuteTrace(hashWidth: width, path: Data(path))
       guard isCurrent(ticket) else { return }
       switch output {
       case let .traceData(traceInfo, roundTripMs):
@@ -864,23 +912,25 @@ final class TracePathViewModel {
           durationMs: roundTripMs,
           tracedPathBytes: path,
           hashSize: traceHashSize,
+          isAutoReturn: isAutoReturn,
           isBatch: isBatch,
           ticket: ticket
         )
       case .snrObserved:
-        applyTraceTimeout(path: path, hashSize: traceHashSize, isBatch: isBatch, ticket: ticket)
+        applyTraceTimeout(path: path, hashSize: traceHashSize, isAutoReturn: isAutoReturn, isBatch: isBatch, ticket: ticket)
       }
     } catch is CancellationError {
       return
     } catch MeshCoreError.timeout {
       guard isCurrent(ticket) else { return }
-      applyTraceTimeout(path: path, hashSize: traceHashSize, isBatch: isBatch, ticket: ticket)
+      applyTraceTimeout(path: path, hashSize: traceHashSize, isAutoReturn: isAutoReturn, isBatch: isBatch, ticket: ticket)
     } catch MeshCoreError.notConnected {
       guard isCurrent(ticket) else { return }
       applyTraceError(
         message: MeshCoreError.notConnected.userFacingMessage,
         path: path,
         hashSize: traceHashSize,
+        isAutoReturn: isAutoReturn,
         isBatch: isBatch,
         ticket: ticket
       )
@@ -891,6 +941,7 @@ final class TracePathViewModel {
         message: L10n.Contacts.Contacts.Trace.Error.sendFailed,
         path: path,
         hashSize: traceHashSize,
+        isAutoReturn: isAutoReturn,
         isBatch: isBatch,
         ticket: ticket
       )
@@ -905,20 +956,20 @@ final class TracePathViewModel {
     ticket.isCurrent(in: executionEpoch) && !Task.isCancelled
   }
 
-  private func performExecuteTrace(flags: UInt8, path: Data) async throws -> TraceExecutionResult {
+  private func performExecuteTrace(hashWidth: TraceHashWidth, path: Data) async throws -> TraceExecutionResult {
     if let executeTrace = deps.executeTrace {
-      return try await executeTrace(flags, path)
+      return try await executeTrace(hashWidth, path)
     }
     guard let services else {
       throw MeshCoreError.notConnected
     }
-    return try await services.executeTrace(flags: flags, path: path, mode: .pathTrace)
+    return try await services.executeTrace(hashWidth: hashWidth, path: path, mode: .pathTrace)
   }
 
-  private func applyTraceTimeout(path: [UInt8], hashSize: Int, isBatch: Bool, ticket: Epoch.Ticket) {
+  private func applyTraceTimeout(path: [UInt8], hashSize: Int, isAutoReturn: Bool, isBatch: Bool, ticket: Epoch.Ticket) {
     if isBatch {
       logger.warning("Batch trace timeout")
-      completedResults.append(TraceResult.timeout(attemptedPath: path, hashSize: hashSize))
+      completedResults.append(TraceResult.timeout(attemptedPath: path, hashSize: hashSize, isAutoReturn: isAutoReturn))
     } else {
       logger.warning("Trace timeout")
       setError(L10n.Contacts.Contacts.Trace.Error.noResponse)
@@ -931,6 +982,7 @@ final class TracePathViewModel {
     message: String,
     path: [UInt8],
     hashSize: Int,
+    isAutoReturn: Bool,
     isBatch: Bool,
     ticket: Epoch.Ticket
   ) {
@@ -939,7 +991,8 @@ final class TracePathViewModel {
         TraceResult.sendFailed(
           L10n.Contacts.Contacts.Trace.Error.sendFailed,
           attemptedPath: path,
-          hashSize: hashSize
+          hashSize: hashSize,
+          isAutoReturn: isAutoReturn
         )
       )
     } else {
@@ -995,7 +1048,8 @@ final class TracePathViewModel {
     from traceInfo: TraceInfo,
     durationMs: Int,
     tracedPathBytes: [UInt8],
-    hashSize: Int
+    hashSize: Int,
+    isAutoReturn: Bool = false
   ) -> TraceResult {
     var hops: [TraceHop] = []
     let deviceName = connectedDevice?.nodeName ?? L10n.Contacts.Contacts.Results.Hop.myDevice
@@ -1015,40 +1069,45 @@ final class TracePathViewModel {
       longitude: deviceLon
     ))
 
-    for node in path where node.hashBytes != nil {
-      let resolvedName: String?
-      var latitude: Double?
-      var longitude: Double?
+    var endSnr: Double = 0
+    for entry in path {
+      switch entry {
+      case let .intermediate(hopHash, snr):
+        let resolvedName: String?
+        var latitude: Double?
+        var longitude: Double?
 
-      if let bytes = node.hashBytes {
-        let matchingHop = outboundPath.first(where: { $0.hashBytes == bytes })
-        let match = matchingHop.flatMap { resolveNode(for: $0) } ?? resolveNode(for: bytes)
+        if let bytes = hopHash, !bytes.isEmpty {
+          let matchingHop = outboundPath.first(where: { $0.hashBytes == bytes })
+          let match = matchingHop.flatMap { resolveNode(for: $0) } ?? resolveNode(for: bytes)
 
-        if let match {
-          resolvedName = match.resolvableName
-          if match.hasLocation {
-            latitude = match.latitude
-            longitude = match.longitude
+          if let match {
+            resolvedName = match.resolvableName
+            if match.hasLocation {
+              latitude = match.latitude
+              longitude = match.longitude
+            }
+          } else {
+            resolvedName = matchingHop?.resolvedName
           }
         } else {
-          resolvedName = matchingHop?.resolvedName
+          resolvedName = nil
         }
-      } else {
-        resolvedName = nil
-      }
 
-      hops.append(TraceHop(
-        hashBytes: node.hashBytes,
-        resolvedName: resolvedName,
-        snr: node.snr,
-        isStartNode: false,
-        isEndNode: false,
-        latitude: latitude,
-        longitude: longitude
-      ))
+        hops.append(TraceHop(
+          hashBytes: hopHash,
+          resolvedName: resolvedName,
+          snr: snr,
+          isStartNode: false,
+          isEndNode: false,
+          latitude: latitude,
+          longitude: longitude
+        ))
+      case let .localReceiverSnr(snr):
+        endSnr = snr
+      }
     }
 
-    let endSnr = path.last?.snr ?? 0
     hops.append(TraceHop(
       hashBytes: nil,
       resolvedName: deviceName,
@@ -1065,7 +1124,8 @@ final class TracePathViewModel {
       success: true,
       errorMessage: nil,
       tracedPathBytes: tracedPathBytes,
-      hashSize: hashSize
+      hashSize: hashSize,
+      isAutoReturn: isAutoReturn
     )
   }
 
@@ -1074,6 +1134,7 @@ final class TracePathViewModel {
     durationMs: Int,
     tracedPathBytes: [UInt8],
     hashSize: Int,
+    isAutoReturn: Bool,
     isBatch: Bool,
     ticket: Epoch.Ticket
   ) {
@@ -1081,7 +1142,8 @@ final class TracePathViewModel {
       from: traceInfo,
       durationMs: durationMs,
       tracedPathBytes: tracedPathBytes,
-      hashSize: hashSize
+      hashSize: hashSize,
+      isAutoReturn: isAutoReturn
     )
     result = traceResult
 
@@ -1159,24 +1221,14 @@ extension TracePathViewModel: HopPickerSource {
     }
   }
 
-  /// Trace hop widths the firmware accepts, in bytes (power-of-2 encoding).
-  private static let validTraceHashSizes = [1, 2, 4]
-
-  /// When a pasted bulk entry's codes all share one valid trace width that the
-  /// radio can honor and differs from the active width, switch to it so the
-  /// codes parse instead of failing as invalid. Skips mixed-width, malformed,
-  /// or already-matching input so it never wipes a result redundantly.
   func adoptHashSize(forPastedCodes input: String) {
     guard connectedDevice?.supportsTraceHashSizeOverride == true,
-          let mode = Self.inferredTraceHashMode(from: input),
-          mode != effectiveTraceMode else { return }
-    setTraceHashMode(mode)
+          let width = Self.inferredTraceHashWidth(from: input),
+          width != effectiveTraceHashWidth else { return }
+    setTraceHashWidth(width)
   }
 
-  /// The single trace hash mode (0/1/2 for 1/2/4 bytes) implied by a
-  /// comma-separated bulk paste, or `nil` when the codes are empty, non-hex,
-  /// odd-length, mixed-width, or not a valid power-of-2 trace width.
-  static func inferredTraceHashMode(from input: String) -> UInt8? {
+  static func inferredTraceHashWidth(from input: String) -> TraceHashWidth? {
     let tokens = input
       .split(separator: ",")
       .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1190,8 +1242,8 @@ extension TracePathViewModel: HopPickerSource {
       if let width, width != bytes { return nil }
       width = bytes
     }
-    guard let width, validTraceHashSizes.contains(width) else { return nil }
-    return UInt8(width.trailingZeroBitCount)
+    guard let bytes = width else { return nil }
+    return TraceHashWidth(rawValue: UInt8(clamping: bytes))
   }
 
   func recordRecent(_ publicKey: Data) {

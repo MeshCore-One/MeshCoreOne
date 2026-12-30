@@ -1,38 +1,76 @@
 import Foundation
 
-/// In-bubble Translate target: `"app"` and empty follow the app locale,
-/// `"overlay"` is the system Translate sheet, anything else is a language subtag.
-public struct TranslationTargetPreference: RawRepresentable, Sendable, Equatable {
-  public static let matchAppLanguage = TranslationTargetPreference(rawValue: "app")
-  public static let systemOverlay = TranslationTargetPreference(rawValue: "overlay")
+/// In-bubble Translate target: follows the app locale, opens the system Translate
+/// overlay, or targets an explicit language subtag.
+public enum TranslationTargetPreference: Sendable, Equatable, Hashable, Codable {
+  case matchAppLanguage
+  case systemOverlay
+  case language(String)
 
-  public let rawValue: String
+  private static let matchAppRawValue = "app"
+  private static let systemOverlayRawValue = "overlay"
+  private static let unavailableSearchQueryMinimumLength = 2
 
   public init(rawValue: String) {
-    self.rawValue = rawValue
+    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || trimmed == Self.matchAppRawValue {
+      self = .matchAppLanguage
+    } else if trimmed == Self.systemOverlayRawValue {
+      self = .systemOverlay
+    } else {
+      self = .language(trimmed)
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .matchAppLanguage: Self.matchAppRawValue
+    case .systemOverlay: Self.systemOverlayRawValue
+    case let .language(code): code
+    }
+  }
+
+  public static func fromUserDefaults(
+    languageRawValue: String?,
+    useDefaultTranslationApp: Bool?
+  ) -> TranslationTargetPreference? {
+    if useDefaultTranslationApp == true {
+      return .systemOverlay
+    }
+    if let languageRawValue {
+      return TranslationTargetPreference(rawValue: languageRawValue)
+    }
+    if useDefaultTranslationApp == false {
+      return .matchAppLanguage
+    }
+    return nil
+  }
+
+  public var userDefaultsRepresentation: (language: String, useDefaultTranslationApp: Bool) {
+    switch self {
+    case .matchAppLanguage: (Self.matchAppRawValue, false)
+    case .systemOverlay: (Self.systemOverlayRawValue, true)
+    case let .language(code): (code, false)
+    }
   }
 
   public func resolvedLanguageCode(appLocale: Locale) -> String {
-    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty
-      || trimmed == Self.matchAppLanguage.rawValue
-      || trimmed == Self.systemOverlay.rawValue {
-      return EnvInputs.preferredLanguageCode(from: appLocale)
+    switch self {
+    case .matchAppLanguage, .systemOverlay:
+      EnvInputs.preferredLanguageCode(from: appLocale)
+    case let .language(code):
+      MessageLanguageDetector.collapsedLanguageCode(code)
     }
-    return MessageLanguageDetector.collapsedLanguageCode(trimmed)
   }
 
   public var isMatchAppLanguage: Bool {
-    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty || trimmed == Self.matchAppLanguage.rawValue
+    self == .matchAppLanguage
   }
 
   public var isSystemOverlay: Bool {
-    rawValue.trimmingCharacters(in: .whitespacesAndNewlines) == Self.systemOverlay.rawValue
+    self == .systemOverlay
   }
 
-  /// True when tap-Translate opens the system sheet: `useDefaultTranslationApp`,
-  /// or `"overlay"` stored as the language.
   public static func usesSystemOverlay(
     languageRawValue: String,
     useDefaultTranslationApp: Bool
@@ -40,7 +78,16 @@ public struct TranslationTargetPreference: RawRepresentable, Sendable, Equatable
     useDefaultTranslationApp || TranslationTargetPreference(rawValue: languageRawValue).isSystemOverlay
   }
 
-  /// `preferredLanguages` ∩ `catalog`, minus the app locale language.
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    try self.init(rawValue: container.decode(String.self))
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+
   public static func suggestedLanguageCodes(
     preferredLanguages: [String],
     appLocale: Locale,
@@ -73,8 +120,6 @@ public struct TranslationTargetPreference: RawRepresentable, Sendable, Equatable
     locale.localizedString(forLanguageCode: code) ?? code
   }
 
-  /// Autonym (name in that language) plus the name in `locale`. Subtitle is
-  /// omitted when they compare equal, so English UI does not subtitle "English".
   public static func displayName(
     forLanguageCode code: String,
     in locale: Locale
@@ -98,8 +143,6 @@ public struct TranslationTargetPreference: RawRepresentable, Sendable, Equatable
       || languageCode.localizedStandardContains(trimmed)
   }
 
-  /// ISO language whose name or code matches `query` and is not in `catalog`.
-  /// Exact name/code wins; a single prefix match is accepted; ambiguous prefixes return nil.
   public static func unavailableLanguageCode(
     matchingSearchQuery query: String,
     locale: Locale,
@@ -132,8 +175,6 @@ public struct TranslationTargetPreference: RawRepresentable, Sendable, Equatable
     if prefixMatches.count == 1 { return prefixMatches[0] }
     return nil
   }
-
-  private static let unavailableSearchQueryMinimumLength = 2
 
   private static func isExactLanguageMatch(_ query: String, code: String, name: DisplayName) -> Bool {
     name.autonym.caseInsensitiveCompare(query) == .orderedSame

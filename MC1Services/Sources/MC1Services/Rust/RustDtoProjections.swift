@@ -447,6 +447,142 @@ extension RecentlyBlockedMessageDTO {
   }
 }
 
+extension RoutingHashWidth {
+  init(ffi: MC1FFIBindings.RoutingHashWidth) {
+    switch ffi {
+    case .oneByte: self = .oneByte
+    case .twoByte: self = .twoByte
+    case .threeByte: self = .threeByte
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.RoutingHashWidth {
+    switch self {
+    case .oneByte: .oneByte
+    case .twoByte: .twoByte
+    case .threeByte: .threeByte
+    }
+  }
+}
+
+extension TraceHashWidth {
+  init(ffi: MC1FFIBindings.TraceHashWidth) {
+    switch ffi {
+    case .oneByte: self = .oneByte
+    case .twoByte: self = .twoByte
+    case .fourByte: self = .fourByte
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.TraceHashWidth {
+    switch self {
+    case .oneByte: .oneByte
+    case .twoByte: .twoByte
+    case .fourByte: .fourByte
+    }
+  }
+}
+
+extension OutboundRoute {
+  init(ffi: MC1FFIBindings.OutboundRoute) {
+    switch ffi {
+    case .flood:
+      self = .flood
+    case let .direct(hashWidth, hops):
+      self = .direct(hashWidth: RoutingHashWidth(ffi: hashWidth), hops: hops)
+    }
+  }
+}
+
+extension PacketPath {
+  init(ffi: MC1FFIBindings.PacketPath) {
+    switch ffi {
+    case let .traversedFloodHops(hashWidth, hopCount, hops):
+      self = .traversedFloodHops(hashWidth: RoutingHashWidth(ffi: hashWidth), hopCount: hopCount, hops: hops)
+    case let .remainingDirectHops(hashWidth, hopCount, hops):
+      self = .remainingDirectHops(hashWidth: RoutingHashWidth(ffi: hashWidth), hopCount: hopCount, hops: hops)
+    case let .outboundRoute(route):
+      self = .outboundRoute(route: OutboundRoute(ffi: route))
+    }
+  }
+}
+
+extension ContactNodeType {
+  init(ffi: MC1FFIBindings.ContactNodeType) {
+    switch ffi {
+    case .chat: self = .chat
+    case .repeater: self = .repeater
+    case .room: self = .room
+    case .sensor: self = .sensor
+    case let .unknown(raw): self = .unknown(raw)
+    }
+  }
+}
+
+extension MeshNodeCoordinate {
+  init(ffi: MC1FFIBindings.MeshNodeCoordinate) {
+    self.init(latitude: ffi.latitude, longitude: ffi.longitude)
+  }
+}
+
+extension MeshNodeSource {
+  init(ffi: MC1FFIBindings.MeshNodeSource) {
+    switch ffi {
+    case .savedContact: self = .savedContact
+    case .discoveredOnly: self = .discoveredOnly
+    case .merged: self = .merged
+    }
+  }
+}
+
+extension MeshNodeEntry {
+  init(ffi: MC1FFIBindings.MeshNodeEntry) throws {
+    try self.init(
+      radioID: decodeRequiredUUID(ffi.radioId),
+      publicKey: ffi.publicKey,
+      source: MeshNodeSource(ffi: ffi.source),
+      contactID: ffi.contactId.flatMap(UUID.init(ffiBytes:)),
+      discoveredNodeID: ffi.discoveredNodeId.flatMap(UUID.init(ffiBytes:)),
+      name: ffi.name,
+      nickname: ffi.nickname,
+      displayName: ffi.displayName,
+      nodeType: ContactNodeType(ffi: ffi.nodeType),
+      coordinate: ffi.coordinate.map(MeshNodeCoordinate.init(ffi:)),
+      lastAdvertTimestamp: ffi.lastAdvertTimestamp,
+      lastHeard: ffi.lastHeard.map(Date.init(timeIntervalSince1970:)),
+      outPathLength: ffi.outPathLength,
+      outPath: ffi.outPath,
+      inboundHopCount: ffi.inboundHopCount.map(Int.init),
+      inboundHopAdvertTimestamp: ffi.inboundHopAdvertTimestamp,
+      isFavorite: ffi.isFavorite,
+      isBlocked: ffi.isBlocked,
+      isMyNode: ffi.isMyNode
+    )
+  }
+}
+
+extension MeshNodePrefixMatch {
+  init(ffi: MC1FFIBindings.MeshNodePrefixMatch) throws {
+    switch ffi {
+    case .none:
+      self = .none
+    case let .unique(entry):
+      self = try .unique(MeshNodeEntry(ffi: entry))
+    case let .ambiguous(entries):
+      self = try .ambiguous(entries.map(MeshNodeEntry.init(ffi:)))
+    }
+  }
+}
+
+extension MeshNodeDirectory {
+  init(ffi: MC1FFIBindings.MeshNodeDirectory) throws {
+    try self.init(
+      radioID: decodeRequiredUUID(ffi.radioId),
+      entries: ffi.entries.map(MeshNodeEntry.init(ffi:))
+    )
+  }
+}
+
 extension ContactDTO {
   init(ffi c: MC1FFIBindings.ContactDto) throws {
     let id = try decodeRequiredUUID(c.id)
@@ -455,7 +591,7 @@ extension ContactDTO {
       radioID: decodeRequiredUUID(c.radioId),
       publicKey: c.publicKey,
       name: c.name,
-      typeRawValue: c.typeRawValue,
+      nodeType: ContactNodeType(ffi: c.nodeType),
       flags: c.flags,
       outPathLength: c.outPathLength,
       outPath: c.outPath,
@@ -486,12 +622,20 @@ extension ContactDTO {
   }
 }
 
-extension ChannelFloodScope {
-  var ffiValue: MC1FFIBindings.ChannelFloodScope {
+extension FloodScope {
+  init(ffi: MC1FFIBindings.FloodScope) {
+    switch ffi {
+    case .inherit: self = .inherit
+    case .unscoped: self = .unscoped
+    case let .named(name): self = .named(name)
+    }
+  }
+
+  var ffiValue: MC1FFIBindings.FloodScope {
     switch self {
     case .inherit: .inherit
-    case .allRegions: .allRegions
-    case let .region(name): .region(name)
+    case .unscoped: .unscoped
+    case let .named(name): .named(name)
     }
   }
 }
@@ -524,8 +668,7 @@ extension ChannelDTO {
       hasUnreadReminder: c.hasUnreadReminder,
       notificationLevel: NotificationLevel(rawValue: Int(c.notificationLevel)) ?? .all,
       isPinned: c.isPinned,
-      floodScopeModeRawValue: c.floodScopeModeRawValue,
-      regionScope: c.regionScope
+      floodScope: FloodScope(ffi: c.floodScope)
     )
   }
 }
@@ -919,7 +1062,9 @@ extension RxLogEntryDTO {
       payloadTypeBits: UInt8(ffi.payloadTypeBits & 0x0F),
       decodedText: ffi.decodedText,
       datagramDataType: ffi.datagramDataType,
-      datagramData: ffi.datagramData
+      datagramData: ffi.datagramData,
+      packetPath: ffi.summary.packetPath.map(PacketPath.init(ffi:)),
+      traceHashWidth: ffi.summary.traceHashWidth.map(TraceHashWidth.init(ffi:))
     )
   }
 }
@@ -1048,7 +1193,8 @@ extension SavedTracePathDTO {
       radioID: decodeRequiredUUID(ffi.radioId),
       name: ffi.name,
       pathBytes: ffi.pathBytes,
-      hashSize: Int(ffi.hashSize),
+      hashWidth: TraceHashWidth(ffi: ffi.hashWidth),
+      isAutoReturn: ffi.isAutoReturn,
       createdDate: Date(timeIntervalSince1970: ffi.createdDate),
       runs: ffi.runs.map(TracePathRunDTO.init(ffi:))
     )
@@ -1073,7 +1219,7 @@ extension DiscoveredNodeDTO {
       radioID: decodeRequiredUUID(ffi.radioId),
       publicKey: ffi.publicKey,
       name: ffi.name,
-      typeRawValue: ffi.typeRawValue,
+      nodeType: ContactNodeType(ffi: ffi.nodeType),
       lastHeard: Date(timeIntervalSince1970: ffi.lastHeard),
       lastAdvertTimestamp: ffi.lastAdvertTimestamp,
       latitude: ffi.latitude,

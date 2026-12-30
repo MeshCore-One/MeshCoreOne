@@ -68,7 +68,7 @@ struct TelemetrySettingsStateTests {
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { UInt8(($0 + name.utf8.count) & 0xFF) }),
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       flags: flags,
       outPathLength: 0,
       outPath: Data(),

@@ -213,7 +213,7 @@ struct NotificationCenterRouterTests {
   ) -> ContactDTO {
     ContactDTO(
       id: UUID(), radioID: radioID, publicKey: Data(repeating: keyByte, count: 32),
-      name: "Contact", typeRawValue: 0x01, flags: 0, outPathLength: 0, outPath: Data(),
+      name: "Contact", nodeType: .chat, flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0,
       lastHeardTimestamp: nil, nickname: nil, isBlocked: false, isMuted: false,
       isFavorite: false, lastMessageDate: nil, unreadCount: unreadCount,

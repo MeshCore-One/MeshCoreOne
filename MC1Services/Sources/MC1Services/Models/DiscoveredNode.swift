@@ -10,7 +10,7 @@ public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, RepeaterReso
   public var radioID: UUID
   public let publicKey: Data
   public let name: String
-  public let typeRawValue: UInt8
+  public let nodeType: ContactNodeType
   public let lastHeard: Date
   public let lastAdvertTimestamp: UInt32
   public let latitude: Double
@@ -20,39 +20,40 @@ public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, RepeaterReso
   public let inboundHopCount: Int?
   public let inboundHopAdvertTimestamp: UInt32?
 
-  public var nodeType: ContactType {
-    ContactType(rawValue: typeRawValue) ?? .chat
-  }
-
   public var hasLocation: Bool {
     CLLocationCoordinate2D(latitude: latitude, longitude: longitude).isValidFix
   }
 
+  public var outboundRoute: OutboundRoute {
+    OutboundRoute.decode(outPathLength: outPathLength, outPath: outPath)
+  }
+
+  public var packetPath: PacketPath {
+    .outboundRoute(route: outboundRoute)
+  }
+
   public var isFloodRouted: Bool {
-    outPathLength == ProtocolLimits.floodPathSentinel
+    outboundRoute.isFlood
   }
 
   public var pathHashSize: Int {
-    decodePathLen(outPathLength)?.hashSize ?? 1
+    outboundRoute.hashWidth?.byteCount ?? 1
   }
 
   public var pathHopCount: Int {
-    decodePathLen(outPathLength)?.hopCount ?? 0
+    outboundRoute.hopCount
   }
 
-  /// The hop count to surface in the UI: the deliberately-set out-path hops when a route exists,
-  /// otherwise the passively-heard inbound advert hops stored on this row. nil when flood-routed
-  /// and no advert hop count is known.
   public var displayedHopCount: Int? {
     isFloodRouted ? inboundHopCount : pathHopCount
   }
 
   public var pathByteLength: Int {
-    decodePathLen(outPathLength)?.byteLength ?? 0
+    pathHopCount * pathHashSize
   }
 
   public var pathNodesHex: [String] {
-    outPath.prefix(pathByteLength).pathHops(hashSize: pathHashSize).map(\.hex)
+    outboundRoute.pathNodesHex
   }
 
   public var recencyDate: Date {
@@ -68,7 +69,7 @@ public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, RepeaterReso
     radioID: UUID,
     publicKey: Data,
     name: String,
-    typeRawValue: UInt8,
+    nodeType: ContactNodeType,
     lastHeard: Date,
     lastAdvertTimestamp: UInt32,
     latitude: Double,
@@ -82,7 +83,7 @@ public struct DiscoveredNodeDTO: Sendable, Equatable, Identifiable, RepeaterReso
     self.radioID = radioID
     self.publicKey = publicKey
     self.name = name
-    self.typeRawValue = typeRawValue
+    self.nodeType = nodeType
     self.lastHeard = lastHeard
     self.lastAdvertTimestamp = lastAdvertTimestamp
     self.latitude = latitude

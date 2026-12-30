@@ -278,6 +278,30 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
+  public func fetchMeshNodeDirectory(radioID: UUID) async throws -> MeshNodeDirectory {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try MeshNodeDirectory(ffi: runtime.fetchMeshNodeDirectory(radioId: ffiRadioID))
+    }
+  }
+
+  public func fetchMeshNodeByPublicKey(radioID: UUID, publicKey: Data) async throws -> MeshNodeEntry? {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try runtime.fetchMeshNodeByPublicKey(radioId: ffiRadioID, publicKey: publicKey)
+        .map(MeshNodeEntry.init(ffi:))
+    }
+  }
+
+  public func fetchMeshNodeByPrefix(radioID: UUID, publicKeyPrefix: Data) async throws -> MeshNodePrefixMatch {
+    let ffiRadioID = RadioId(radioID)
+    return try await runRead { runtime in
+      try MeshNodePrefixMatch(
+        ffi: runtime.fetchMeshNodeByPrefix(radioId: ffiRadioID, publicKeyPrefix: publicKeyPrefix)
+      )
+    }
+  }
+
   public func fetchContactAvatars(publicKeys: [Data]) async throws -> [Data: Data] {
     let uniqueKeys = Array(Set(publicKeys.filter { !$0.isEmpty }))
     guard !uniqueKeys.isEmpty else { return [:] }
@@ -553,7 +577,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     )
   }
 
-  public func setChannelFloodScope(_ channelID: UUID, floodScope: ChannelFloodScope) async throws {
+  public func setChannelFloodScope(_ channelID: UUID, floodScope: FloodScope) async throws {
     try await applyPureMutation(
       .setChannelFloodScope(channelId: ChannelId(channelID), scope: floodScope.ffiValue),
       notFoundError: PersistenceStoreError.channelNotFound
@@ -1300,7 +1324,8 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     radioID: UUID,
     name: String,
     pathBytes: Data,
-    hashSize: Int = 1,
+    hashWidth: TraceHashWidth = .oneByte,
+    isAutoReturn: Bool = false,
     createdDate: Date = .now,
     initialRun: TracePathRunDTO? = nil
   ) async throws -> SavedTracePathDTO {
@@ -1310,7 +1335,8 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
         radioId: RadioId(radioID),
         name: name,
         pathBytes: pathBytes,
-        hashSize: Int64(hashSize),
+        hashWidth: hashWidth.ffiValue,
+        isAutoReturn: isAutoReturn,
         createdDate: createdDate.timeIntervalSince1970,
         initialRun: initialRun?.ffiValue
       )

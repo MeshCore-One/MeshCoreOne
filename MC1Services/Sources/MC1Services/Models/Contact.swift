@@ -16,7 +16,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   public var radioID: UUID
   public let publicKey: Data
   public let name: String
-  public let typeRawValue: UInt8
+  public let nodeType: ContactNodeType
   public let flags: UInt8
   public let outPathLength: UInt8
   public let outPath: Data
@@ -52,7 +52,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     radioID: UUID,
     publicKey: Data,
     name: String,
-    typeRawValue: UInt8,
+    nodeType: ContactNodeType,
     flags: UInt8,
     outPathLength: UInt8,
     outPath: Data,
@@ -84,7 +84,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     self.radioID = radioID
     self.publicKey = publicKey
     self.name = name
-    self.typeRawValue = typeRawValue
+    self.nodeType = nodeType
     self.flags = flags
     self.outPathLength = outPathLength
     self.outPath = outPath
@@ -114,19 +114,16 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   }
 
   public var type: ContactType {
-    ContactType(rawValue: typeRawValue) ?? .chat
+    nodeType.knownContactType ?? .chat
   }
 
-  /// Whether this raw contact type supports Watchlist membership without coercing unknown types.
   public var supportsWatchlist: Bool {
-    ContactType(rawValue: typeRawValue)?.supportsWatchlist == true
+    nodeType.supportsWatchlist
   }
 
-  /// True when this contact can be offered Remote CLI. A sensor stored as raw
-  /// type 4 is coerced to chat by `type` and must stay hidden.
   public func showsRemoteCLI(localRadioSupportsCLI: Bool) -> Bool {
     localRadioSupportsCLI
-      && typeRawValue == ContactType.chat.rawValue
+      && nodeType == .chat
       && !isBlocked
   }
 
@@ -138,18 +135,24 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     publicKey.prefix(ProtocolLimits.publicKeyPrefixSize)
   }
 
+  public var outboundRoute: OutboundRoute {
+    OutboundRoute.decode(outPathLength: outPathLength, outPath: outPath)
+  }
+
+  public var packetPath: PacketPath {
+    .outboundRoute(route: outboundRoute)
+  }
+
   public var isFloodRouted: Bool {
-    outPathLength == ProtocolLimits.floodPathSentinel
+    outboundRoute.isFlood
   }
 
-  /// The hash size per hop in bytes (1, 2, or 3), derived from the upper 2 bits of ``outPathLength``.
   public var pathHashSize: Int {
-    decodePathLen(outPathLength)?.hashSize ?? 1
+    outboundRoute.hashWidth?.byteCount ?? 1
   }
 
-  /// The number of hops in the path, derived from the lower 6 bits of ``outPathLength``.
   public var pathHopCount: Int {
-    decodePathLen(outPathLength)?.hopCount ?? 0
+    outboundRoute.hopCount
   }
 
   /// The hop count to surface in the UI: the deliberately-set out-path hops when a route exists,
@@ -159,20 +162,16 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     isFloodRouted ? inboundHopCount : pathHopCount
   }
 
-  /// The total byte length of the path data (`pathHopCount * pathHashSize`).
   public var pathByteLength: Int {
-    decodePathLen(outPathLength)?.byteLength ?? 0
+    pathHopCount * pathHashSize
   }
 
-  /// Each hop as its raw hash bytes plus uppercase hex, e.g. `[(0xA3, "A3"), (0x7F, "7F")]`.
-  /// The raw bytes are needed to match a hop against a repeater's public-key prefix.
   public var pathHops: [(data: Data, hex: String)] {
-    outPath.prefix(pathByteLength).pathHops(hashSize: pathHashSize)
+    outboundRoute.pathHops
   }
 
-  /// Each hop's hash as a hex string, e.g. `["A3", "7F", "42"]`.
   public var pathNodesHex: [String] {
-    pathHops.map(\.hex)
+    outboundRoute.pathNodesHex
   }
 
   /// Human-readable path string with arrow separators, e.g. `"A3 → 7F → 42"`.

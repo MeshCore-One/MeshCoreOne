@@ -126,12 +126,17 @@ struct ContactRowView: View {
   }
 
   private var routeLabel: String {
-    if !contact.isFloodRouted, contact.pathHopCount == 0 {
+    switch contact.outboundRoute {
+    case let .direct(_, hops) where hops.isEmpty:
       L10n.Contacts.Contacts.Route.direct
-    } else if let hops = contact.displayedHopCount(inboundHopCount: inboundHopCount) {
-      L10n.Contacts.Contacts.Route.hops(hops)
-    } else {
-      L10n.Contacts.Contacts.Route.flood
+    case let .direct(_, hops):
+      L10n.Contacts.Contacts.Route.hops(hops.count)
+    case .flood:
+      if let inboundHopCount {
+        L10n.Contacts.Contacts.Route.hops(inboundHopCount)
+      } else {
+        L10n.Contacts.Contacts.Route.flood
+      }
     }
   }
 

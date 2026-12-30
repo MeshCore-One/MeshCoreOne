@@ -102,6 +102,7 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.trace.HopSnrStats
 import one.meshcore.trace.RttTrend
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TraceHop
 import one.meshcore.trace.TracePathBuilder
 import one.meshcore.trace.TracePathMapBuilder
@@ -1238,6 +1239,7 @@ internal data class CompletedTracePath(
     val hashSize: Int,
     val batchResults: List<TraceResult>,
     val result: TraceResult?,
+    val isAutoReturn: Boolean = false,
 )
 
 internal fun canSaveTracePath(
@@ -1246,6 +1248,8 @@ internal fun canSaveTracePath(
     batchResults: List<TraceResult>,
     batchEnabled: Boolean,
     savedPaths: List<SavedTracePathDto> = emptyList(),
+    radioId: Uuid? = null,
+    hashWidth: TraceHashWidth? = null,
 ): Boolean {
     val reference = if (batchEnabled) {
         batchResults.firstOrNull { it.success }
@@ -1253,16 +1257,20 @@ internal fun canSaveTracePath(
         result?.takeIf { it.success }
     }
     if (currentPathBytes.isEmpty() || !currentPathBytes.contentEquals(reference?.tracedPathBytes)) return false
-    return findMatchingSavedPath(savedPaths, currentPathBytes) == null
+    val resolvedRadio = radioId ?: savedPaths.firstOrNull()?.radioID ?: return true
+    val resolvedWidth = hashWidth ?: reference?.hashSize?.let(TraceHashWidth::fromByteCount) ?: TraceHashWidth.ONE_BYTE
+    return findMatchingSavedPath(savedPaths, resolvedRadio, currentPathBytes, resolvedWidth) == null
 }
 
 internal suspend fun recordRunsOnMatchingSavedPath(
     store: SavedTracePathStore,
     savedPaths: List<SavedTracePathDto>,
+    radioId: Uuid,
     pathBytes: ByteArray,
+    hashWidth: TraceHashWidth,
     outcomes: List<TraceResult>,
 ): Boolean {
-    val match = findMatchingSavedPath(savedPaths, pathBytes) ?: return false
+    val match = findMatchingSavedPath(savedPaths, radioId, pathBytes, hashWidth) ?: return false
     return runExceptionFallback({ false }) {
         outcomes.forEachIndexed { index, outcome ->
             store.appendTracePathRun(match.id, outcome.toRunDto(secondsOffset = index))
@@ -1297,11 +1305,13 @@ private suspend fun persistCompletedTraceBatch(
     isCurrentOwner: () -> Boolean,
 ): Boolean {
     val firstSuccess = path.batchResults.firstOrNull { it.success } ?: return false
+    val hashWidth = TraceHashWidth.fromByteCount(path.hashSize) ?: return false
     val saved = store.createSavedTracePath(
         radioID = path.radioID,
         name = path.name,
         pathBytes = firstSuccess.tracedPathBytes,
-        hashSize = path.hashSize,
+        hashWidth = hashWidth,
+        isAutoReturn = path.isAutoReturn,
         initialRun = firstSuccess.toRunDto(),
     )
     path.batchResults.forEachIndexed { index, outcome ->
@@ -1314,11 +1324,13 @@ private suspend fun persistCompletedTraceBatch(
 
 private suspend fun persistCompletedTraceSingle(store: SavedTracePathStore, path: CompletedTracePath): Boolean {
     val single = path.result?.takeIf { it.success } ?: return false
+    val hashWidth = TraceHashWidth.fromByteCount(path.hashSize) ?: return false
     store.createSavedTracePath(
         radioID = path.radioID,
         name = path.name,
         pathBytes = single.tracedPathBytes,
-        hashSize = path.hashSize,
+        hashWidth = hashWidth,
+        isAutoReturn = path.isAutoReturn,
         initialRun = single.toRunDto(),
     )
     return true

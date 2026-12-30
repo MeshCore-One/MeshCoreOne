@@ -30,7 +30,7 @@ private func makeNode(
     radioID: radioID,
     publicKey: publicKey ?? makePublicKey(),
     name: name,
-    typeRawValue: type.rawValue,
+    nodeType: ContactNodeType(contactType: type),
     lastHeard: lastHeard,
     lastAdvertTimestamp: lastAdvertTimestamp,
     latitude: latitude,

@@ -396,7 +396,7 @@ final class NodeDiscoveryViewModel {
       do {
         let contact = ContactFrame(
           publicKey: result.publicKey,
-          type: type,
+          nodeType: ContactNodeType(contactType: type),
           flags: 0,
           outPathLength: ProtocolLimits.floodPathSentinel,
           outPath: Data(),

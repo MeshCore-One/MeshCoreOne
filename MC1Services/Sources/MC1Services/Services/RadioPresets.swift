@@ -53,6 +53,10 @@ public struct RadioPreset: Identifiable, Sendable, Equatable {
     UInt32((bandwidthKHz * 1000).rounded())
   }
 
+  public var isRepeatPreset: Bool {
+    repeatSectionHeader != nil
+  }
+
   public var pathHashMode: UInt8? {
     guard let pathHashSize else { return nil }
     return UInt8(pathHashSize - 1)
@@ -96,7 +100,7 @@ public struct RadioPreset: Identifiable, Sendable, Equatable {
   }
 }
 
-private extension RegionSelection {
+private extension PresetLocation {
   var ffiFilter: RadioRegionFilter {
     RadioRegionFilter(
       countryCode: countryCode,
@@ -139,7 +143,7 @@ public enum RadioPresets {
     spreadingFactor: UInt8,
     codingRate: UInt8,
     preferredID: String?,
-    region: RegionSelection?
+    region: PresetLocation?
   ) -> RadioPreset? {
     guard let id = resolveRadioPresetId(
       frequencyKhz: frequencyKHz,
@@ -177,21 +181,21 @@ public enum RadioPresets {
     return repeatByID[id]
   }
 
-  public static func recommended(for region: RegionSelection) -> RadioPreset? {
+  public static func recommended(for region: PresetLocation) -> RadioPreset? {
     guard let id = recommendedRadioPresetId(region: region.ffiFilter) else { return nil }
     return byID[id]
   }
 
-  public static func presets(for region: RegionSelection) -> [RadioPreset] {
+  public static func presets(for region: PresetLocation) -> [RadioPreset] {
     radioPresetIdsForRegion(region: region.ffiFilter).compactMap { byID[$0] }
   }
 
-  public static func isSelectable(_ preset: RadioPreset, in region: RegionSelection?) -> Bool {
+  public static func isSelectable(_ preset: RadioPreset, in region: PresetLocation?) -> Bool {
     isRadioPresetSelectable(presetId: preset.id, region: region?.ffiFilter)
   }
 
   public static func visiblePresets(
-    for region: RegionSelection?,
+    for region: PresetLocation?,
     activeID: String?
   ) -> [RadioPreset] {
     visibleRadioPresetIds(region: region?.ffiFilter, activePresetId: activeID).compactMap { byID[$0] }

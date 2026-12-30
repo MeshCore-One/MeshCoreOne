@@ -2,7 +2,7 @@ import Foundation
 internal import MC1FFIBindings
 
 /// Geographic catalog used to translate `CLPlacemark` results into the
-/// `RegionSelection` keys consumed by `RadioPresets.recommended(for:)`.
+/// `PresetLocation` keys consumed by `RadioPresets.recommended(for:)`.
 ///
 /// Vocabulary note: the existing `RegionDiscoveryService` uses "region" to
 /// mean a *firmware mesh region* (named flood-routing scope on a repeater).
@@ -82,7 +82,7 @@ public enum RegionalAreas {
 
   /// Returns a localized display name for Settings detail and Radio footer.
   /// Short form for unambiguous US states; disambiguated "State, Country" for ambiguous regions.
-  public static func displayName(for region: RegionSelection, locale: Locale = .current) -> String {
+  public static func displayName(for region: PresetLocation, locale: Locale = .current) -> String {
     let countryName = locale.localizedString(forRegionCode: region.countryCode) ?? region.countryCode
     guard let admin = region.administrativeAreaCode else { return countryName }
     let stateName = subdivisionDisplayName(admin) ?? admin

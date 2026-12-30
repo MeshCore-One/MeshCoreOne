@@ -11,14 +11,14 @@ extension LiveMapViewModel {
       installIndex(.empty, radioID: nil)
       return
     }
-    let nodes: (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])
+    let index: LiveMapNodeIndex
     do {
-      guard let fetched = try await fetchIndexNodes(radioID: radioID) else {
+      guard let fetched = try await fetchIndex(radioID: radioID) else {
         guard !Task.isCancelled, requestedIndexKey == key else { return }
         installIndex(.empty, radioID: nil)
         return
       }
-      nodes = fetched
+      index = fetched
     } catch is CancellationError {
       return
     } catch {
@@ -26,23 +26,22 @@ extension LiveMapViewModel {
       return
     }
     guard !Task.isCancelled, requestedIndexKey == key else { return }
-    installIndex(
-      LiveMapNodeIndex(contacts: nodes.contacts, discoveredNodes: nodes.discovered),
-      radioID: radioID
-    )
+    installIndex(index, radioID: radioID)
     frameRepeatersIfNeeded()
   }
 
   /// Nil while disconnected.
-  private func fetchIndexNodes(radioID: UUID) async throws -> (contacts: [ContactDTO], discovered: [DiscoveredNodeDTO])? {
+  private func fetchIndex(radioID: UUID) async throws -> LiveMapNodeIndex? {
     if let indexNodeLoader {
-      return try await indexNodeLoader(radioID)
+      guard let nodes = try await indexNodeLoader(radioID) else { return nil }
+      return LiveMapNodeIndex(contacts: nodes.contacts, discoveredNodes: nodes.discovered)
     }
     guard let dataStore else { return nil }
-    let contacts = try await dataStore.fetchContacts(radioID: radioID)
+    let directory = try await dataStore.fetchMeshNodeDirectory(radioID: radioID)
     try Task.checkCancellation()
-    let discovered = try await dataStore.fetchDiscoveredNodes(radioID: radioID)
-    return (contacts, discovered)
+    let contacts = try await dataStore.fetchContacts(radioID: radioID)
+    let contactsByKey = Dictionary(uniqueKeysWithValues: contacts.map { ($0.publicKey, $0) })
+    return LiveMapNodeIndex(directory: directory, contactsByKey: contactsByKey)
   }
 
   func installIndex(_ index: LiveMapNodeIndex, radioID: UUID?) {

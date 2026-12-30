@@ -27,7 +27,7 @@ struct EntityIdentityTests {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: 0x01,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -220,7 +220,7 @@ struct EntityQueryScopingTests {
   private func makeContact(radioID: UUID, publicKey: Data, name: String, type: ContactType = .chat) -> ContactDTO {
     ContactDTO(
       id: UUID(), radioID: radioID, publicKey: publicKey, name: name,
-      typeRawValue: type.rawValue, flags: 0, outPathLength: 0, outPath: Data(),
+      nodeType: ContactNodeType(contactType: type), flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0,
       lastHeardTimestamp: nil,
       nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,

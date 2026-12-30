@@ -8,16 +8,22 @@ public struct SavedTracePathDTO: Sendable, Identifiable, Equatable, Hashable {
   public var radioID: UUID
   public let name: String
   public let pathBytes: Data
-  public let hashSize: Int
+  public let hashWidth: TraceHashWidth
+  public let isAutoReturn: Bool
   public let createdDate: Date
   public let runs: [TracePathRunDTO]
+
+  public var hashSize: Int {
+    hashWidth.byteCount
+  }
 
   public init(
     id: UUID,
     radioID: UUID,
     name: String,
     pathBytes: Data,
-    hashSize: Int = 1,
+    hashWidth: TraceHashWidth = .oneByte,
+    isAutoReturn: Bool = false,
     createdDate: Date,
     runs: [TracePathRunDTO]
   ) {
@@ -25,7 +31,8 @@ public struct SavedTracePathDTO: Sendable, Identifiable, Equatable, Hashable {
     self.radioID = radioID
     self.name = name
     self.pathBytes = pathBytes
-    self.hashSize = hashSize
+    self.hashWidth = hashWidth
+    self.isAutoReturn = isAutoReturn
     self.createdDate = createdDate
     self.runs = runs
   }

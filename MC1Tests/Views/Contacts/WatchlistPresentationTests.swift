@@ -20,11 +20,11 @@ struct WatchlistPresentationTests {
     let vContact = chat(radioID: radioID, publicKey: vKey, name: "CLI", isMyNode: true)
     let sensor = ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x99, count: 32), name: "Temp",
-      typeRawValue: ContactType.sensor.rawValue, lastHeardTimestamp: 40
+      nodeType: .sensor, lastHeardTimestamp: 40
     )
     let unknown = ContactDTO.testFixture(
       radioID: radioID, publicKey: Data(repeating: 0x88, count: 32), name: "FutureType",
-      typeRawValue: 0x7F, lastHeardTimestamp: 40, isMyNode: true
+      nodeType: .unknown(0x7F), lastHeardTimestamp: 40, isMyNode: true
     )
     let contacts = [marked, pending, otherRadio, favorite, companion, vContact]
 
@@ -78,7 +78,7 @@ struct WatchlistPresentationTests {
     let ada = repeater(radioID: radioID, name: "Ada", isMyNode: true)
     var bea = repeater(radioID: radioID, name: "Bea", isMyNode: true)
     bea = ContactDTO.testFixture(
-      radioID: radioID, publicKey: bea.publicKey, name: "Bea", typeRawValue: ContactType.repeater.rawValue,
+      radioID: radioID, publicKey: bea.publicKey, name: "Bea", nodeType: .repeater,
       lastHeardTimestamp: 0, nickname: "Aaron", isMyNode: true
     )
     let zoe = chat(radioID: radioID, name: "Zoe", isMyNode: true)
@@ -143,7 +143,7 @@ struct WatchlistPresentationTests {
     typealias Explanation = WatchlistFavoriteExplanation
     let unknown = ContactDTO.testFixture(
       radioID: UUID(), publicKey: Data(repeating: 0x88, count: 32), name: "Future",
-      typeRawValue: 0x7F, lastHeardTimestamp: 40, isFavorite: true, isMyNode: true
+      nodeType: .unknown(0x7F), lastHeardTimestamp: 40, isFavorite: true, isMyNode: true
     )
 
     #expect(Explanation.locksFavorite(supportsWatchlist: true, isMyNode: true, isFavorite: true))
@@ -180,7 +180,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
       name: "Flood",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       outPathLength: ProtocolLimits.floodPathSentinel,
       lastHeardTimestamp: 0
     )
@@ -188,7 +188,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x12, count: ProtocolLimits.publicKeySize),
       name: "Direct",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       outPathLength: 0,
       lastHeardTimestamp: 0
     )
@@ -196,7 +196,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: Data(repeating: 0x13, count: ProtocolLimits.publicKeySize),
       name: "Hops",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       outPathLength: 2,
       outPath: Data([0xA3, 0x7F]),
       lastHeardTimestamp: 0
@@ -220,7 +220,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: publicKey,
       name: name,
-      typeRawValue: ContactType.chat.rawValue,
+      nodeType: .chat,
       lastHeardTimestamp: 40,
       isMyNode: isMyNode
     )
@@ -241,7 +241,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       lastHeardTimestamp: heard,
       ocvPreset: preset.rawValue,
       isMyNode: true,
@@ -254,7 +254,7 @@ struct WatchlistPresentationTests {
       radioID: radioID,
       publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       lastHeardTimestamp: 40,
       isMyNode: isMyNode
     )

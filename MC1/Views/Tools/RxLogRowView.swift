@@ -42,7 +42,7 @@ struct RxLogRowView: View {
 
       Text(entry.routeTypeSimple)
         .font(.caption.bold())
-        .foregroundStyle(entry.isFlood ? Color.green : Color.blue)
+        .foregroundStyle((entry.packetPath?.isFlood ?? entry.isFlood) ? Color.green : Color.blue)
 
       Spacer(minLength: 4)
 

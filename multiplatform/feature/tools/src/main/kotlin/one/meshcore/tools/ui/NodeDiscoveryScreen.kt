@@ -54,7 +54,7 @@ import one.meshcore.contact.ui.message
 import one.meshcore.contact.ui.rememberContactServiceErrorText
 import one.meshcore.core.resources.R
 import one.meshcore.meshcore.DiscoverResponse
-import one.meshcore.model.ContactType
+import one.meshcore.model.ContactNodeType
 import one.meshcore.model.Uuid
 import one.meshcore.tools.NodeDiscoveryFilter
 import one.meshcore.tools.NodeDiscoveryResult
@@ -311,10 +311,15 @@ internal fun ColumnScope.DiscoveryResults(
                         result = row,
                         isAdded = state.isAdded(row),
                         isAdding = state.addingPublicKeyHex == row.publicKeyHex,
-                        onAdd = if (ContactType.fromRaw(row.nodeType) != null) {
-                            { onAdd(row) }
-                        } else {
-                            null
+                        onAdd = when (ContactNodeType.fromRaw(row.nodeType)) {
+                            ContactNodeType.Chat,
+                            ContactNodeType.Repeater,
+                            ContactNodeType.Room,
+                            ContactNodeType.Sensor,
+                            -> {
+                                { onAdd(row) }
+                            }
+                            is ContactNodeType.Unknown -> null
                         },
                     )
                 }

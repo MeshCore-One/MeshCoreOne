@@ -50,7 +50,7 @@ struct NodeDiscoveryLifetimeTests {
       let saved = try #require(
         try await store.fetchContacts(radioID: radioID).first { $0.publicKey == valid.publicKey }
       )
-      #expect(saved.typeRawValue == 4)
+      #expect(saved.nodeType == .sensor)
       #expect(saved.type == .sensor)
     }
   }
@@ -463,7 +463,7 @@ struct NodeDiscoveryLifetimeTests {
       let capturedContactService = try #require(box.contactService)
       let frame = ContactFrame(
         publicKey: otherKey,
-        type: .repeater,
+        nodeType: .repeater,
         flags: 0,
         outPathLength: ProtocolLimits.floodPathSentinel,
         outPath: Data(),

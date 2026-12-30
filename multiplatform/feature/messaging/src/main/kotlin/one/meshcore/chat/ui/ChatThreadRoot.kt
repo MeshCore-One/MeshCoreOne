@@ -28,7 +28,6 @@ import one.meshcore.chat.cleanup
 import one.meshcore.chat.composerShowsEncryptedLock
 import one.meshcore.chat.notifyConversationsChanged
 import one.meshcore.chat.text.LinkTarget
-import one.meshcore.chat.translation.TranslationTargetPreference
 import one.meshcore.chat.translation.platformPreferredLanguage
 import one.meshcore.chat.translation.presentMessageTranslation
 import one.meshcore.contact.ContactServiceEvent
@@ -109,9 +108,8 @@ fun ChatThreadRoot(
     val battery by viewModel.battery.collectAsStateWithLifecycle()
     val batteryOcvArray by viewModel.batteryOcvArray.collectAsStateWithLifecycle()
     val defaultFloodScopeName by viewModel.defaultFloodScopeNameState.collectAsStateWithLifecycle()
-    val preferredTranslationLanguage = remember(translationPrefs.languageRawValue) {
-        TranslationTargetPreference(translationPrefs.languageRawValue)
-            .resolvedLanguageCode(platformPreferredLanguage())
+    val preferredTranslationLanguage = remember(translationPrefs) {
+        translationPrefs.targetPreference.resolvedLanguageCode(platformPreferredLanguage())
     }
     val translationOffer = remember(
         translationPrefs.translationOffersEnabled,

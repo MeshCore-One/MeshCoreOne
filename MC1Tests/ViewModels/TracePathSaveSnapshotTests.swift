@@ -24,7 +24,7 @@ struct TracePathSaveSnapshotTests {
     let clock = TestClock()
     let viewModel = TracePathViewModel(clock: clock)
     defer { viewModel.reset() }
-    var submissions: [(flags: UInt8, path: Data)] = []
+    var submissions: [(hashWidth: TraceHashWidth, path: Data)] = []
     var traceContinuation: CheckedContinuation<TraceExecutionResult, any Error>?
     let originalTraceResponse = response(tag: 12345)
     viewModel.configure(dependencies: .init(
@@ -32,8 +32,8 @@ struct TracePathSaveSnapshotTests {
       services: { nil },
       connectedDevice: { device },
       bestAvailableLocation: { nil },
-      executeTrace: { flags, path in
-        submissions.append((flags, path))
+      executeTrace: { hashWidth, path in
+        submissions.append((hashWidth, path))
         return try await withCheckedThrowingContinuation { continuation in
           traceContinuation = continuation
         }
@@ -42,7 +42,7 @@ struct TracePathSaveSnapshotTests {
     try await store.saveContact(original)
     try await store.saveContact(additional)
     await viewModel.loadContacts(radioID: radioID)
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
     viewModel.addNode(original)
     viewModel.batchEnabled = isBatch
     viewModel.batchSize = 1
@@ -50,10 +50,10 @@ struct TracePathSaveSnapshotTests {
     viewModel.startTrace()
     try await waitUntil("the original trace should be waiting") { traceContinuation != nil }
     let submitted = try #require(submissions.first)
-    #expect(submitted.flags == 1)
+    #expect(submitted.hashWidth == .twoByte)
     #expect(submitted.path == originalPath)
 
-    viewModel.setTraceHashMode(0)
+    viewModel.setTraceHashWidth(.oneByte)
     viewModel.autoReturnPath = false
     viewModel.addNode(additional)
     #expect(viewModel.fullPathData == originalPath)
@@ -84,7 +84,7 @@ struct TracePathSaveSnapshotTests {
     #expect(viewModel.fullPathData == originalPath)
     #expect(viewModel.outboundPath.map(\.hashBytes) == [originalPath])
     #expect(viewModel.hashSize == 2)
-    #expect(viewModel.effectiveTraceMode == 1)
+    #expect(viewModel.effectiveTraceHashWidth == .twoByte)
   }
 
   private func makeContact(prefix: [UInt8], radioID: UUID) -> ContactDTO {
@@ -93,7 +93,7 @@ struct TracePathSaveSnapshotTests {
       radioID: radioID,
       publicKey: Data(prefix + Array(repeating: 0, count: 32 - prefix.count)),
       name: "Repeater",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -118,8 +118,8 @@ struct TracePathSaveSnapshotTests {
       flags: 1,
       pathLength: 1,
       path: [
-        TraceNode(hashBytes: Data([0xAB, 0xCD]), snr: 5),
-        TraceNode(hashBytes: nil, snr: 3)
+        .intermediate(hopHash: Data([0xAB, 0xCD]), snr: 5),
+        .localReceiverSnr(snr: 3)
       ]
     )
   }

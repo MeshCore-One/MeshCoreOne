@@ -49,7 +49,7 @@ struct RxLogEntryHeaderSection: View {
   private var metadata: String {
     var parts = [
       entry.receivedAt.formatted(date: .abbreviated, time: .standard),
-      entry.isFlood ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct,
+      (entry.packetPath?.isFlood ?? entry.isFlood) ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct,
     ]
     if framing == .traversed, entry.hopCount > 0 {
       parts.append(

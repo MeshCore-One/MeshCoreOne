@@ -64,7 +64,7 @@ struct ChatViewModelReactionDeleteTests {
     } else {
       let contact = ContactDTO(
         id: UUID(), radioID: radioID, publicKey: Data(repeating: 2, count: 32),
-        name: Self.senderName, typeRawValue: ContactType.chat.rawValue, flags: 0,
+        name: Self.senderName, nodeType: .chat, flags: 0,
         outPathLength: 0, outPath: Data(), lastAdvertTimestamp: 0,
         latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
         nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,

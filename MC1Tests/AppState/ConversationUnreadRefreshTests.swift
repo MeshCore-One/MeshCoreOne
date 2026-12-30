@@ -216,7 +216,7 @@ struct ConversationUnreadRefreshTests {
   private func makeContact(radioID: UUID, byte: UInt8 = 0x61, unreadCount: Int) -> ContactDTO {
     ContactDTO(
       id: UUID(), radioID: radioID, publicKey: Data(repeating: byte, count: 32), name: "Test",
-      typeRawValue: ContactType.chat.rawValue, flags: 0, outPathLength: 0, outPath: Data(),
+      nodeType: .chat, flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
       nickname: nil, isBlocked: false, isMuted: false, isFavorite: false, lastMessageDate: Date(), unreadCount: unreadCount
     )

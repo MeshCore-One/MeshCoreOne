@@ -90,11 +90,11 @@ import one.meshcore.tools.setMapMode
 import one.meshcore.trace.RepeaterPathInfo
 import one.meshcore.trace.RepeaterTapOutcome
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TracePathCandidateMapBuilder
 import one.meshcore.trace.TracePathHopSelection
 import one.meshcore.trace.TracePathMapBuilder
 import one.meshcore.trace.TracePathMapPinFilter
-import one.meshcore.trace.VALID_TRACE_HASH_SIZES
 import one.meshcore.trace.effectiveTraceMode
 import one.meshcore.trace.findMatchingSavedPath
 import one.meshcore.trace.generateTracePathName
@@ -184,15 +184,17 @@ fun TracePathScreen(
     val hashOverride by builder.traceHashMode.collectAsStateWithLifecycle()
     val effectiveMode = effectiveTraceMode(hashOverride, ui.deviceHashMode)
     val hashSize = traceHashSize(effectiveMode)
+    val traceHashWidth = TraceHashWidth.fromByteCount(hashSize) ?: TraceHashWidth.ONE_BYTE
     val outboundPath = builderState.editablePath
     val currentPathBytes = remember(outboundPath, ui.autoReturn) { builder.fullPathBytes(ui.autoReturn) }
     val snrFormatter = rememberSnrBadgeFormatter()
     val mapPlot = remember(ui.result, snrFormatter) {
         ui.result?.let { TracePathMapBuilder.buildFromResult(it, formatter = snrFormatter) }
     }
-    val matchingSaved = remember(ui.result, ui.savedPaths) {
+    val matchingSaved = remember(ui.result, ui.savedPaths, currentRadioId, traceHashWidth) {
+        val radio = currentRadioId ?: return@remember null
         val success = ui.result?.takeIf { it.success } ?: return@remember null
-        findMatchingSavedPath(ui.savedPaths, success.tracedPathBytes)
+        findMatchingSavedPath(ui.savedPaths, radio, success.tracedPathBytes, traceHashWidth)
     }
     LaunchedEffect(model, currentRadioId, currentContactService) { model.load() }
     LaunchedEffect(ui.errorMessage) {
@@ -247,8 +249,24 @@ fun TracePathScreen(
     val resultMatchesPath = remember(ui.result, currentPathBytes) {
         ui.result?.tracedPathBytes?.contentEquals(currentPathBytes) == true
     }
-    val canSave = remember(currentPathBytes, ui.result, ui.batchResults, ui.batchEnabled, ui.savedPaths) {
-        canSaveTracePath(currentPathBytes, ui.result, ui.batchResults, ui.batchEnabled, ui.savedPaths)
+    val canSave = remember(
+        currentPathBytes,
+        ui.result,
+        ui.batchResults,
+        ui.batchEnabled,
+        ui.savedPaths,
+        currentRadioId,
+        traceHashWidth,
+    ) {
+        canSaveTracePath(
+            currentPathBytes = currentPathBytes,
+            result = ui.result,
+            batchResults = ui.batchResults,
+            batchEnabled = ui.batchEnabled,
+            savedPaths = ui.savedPaths,
+            radioId = currentRadioId,
+            hashWidth = traceHashWidth,
+        )
     }
     val paneContext = TracePathPaneContext(
         outboundPath = outboundPath,
@@ -471,12 +489,13 @@ internal fun TracePathSaveNameDialog(
 
 @Composable
 internal fun TraceHashSizeRow(hashSize: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
+    val options = remember { TraceHashWidth.entries.map { it.byteCount } }
     PreferenceHubCard(
         title = stringResource(R.string.contacts_trace_list_hash_size),
     ) {
         Column(Modifier.padding(PreferenceHubCardPadding)) {
             ConnectedToggleGroup(
-                items = VALID_TRACE_HASH_SIZES,
+                items = options,
                 selected = hashSize,
                 onSelect = onSelect,
                 enabled = enabled,
@@ -499,7 +518,6 @@ private fun hashSizeLabel(size: Int): String = when (size) {
     HASH_SIZE_ONE -> stringResource(R.string.contacts_trace_list_hash_size_one_byte)
     HASH_SIZE_TWO -> stringResource(R.string.contacts_trace_list_hash_size_two_bytes)
     HASH_SIZE_FOUR -> stringResource(R.string.contacts_trace_list_hash_size_four_bytes)
-    HASH_SIZE_EIGHT -> stringResource(R.string.contacts_trace_list_hash_size_eight_bytes)
     else -> "$size B"
 }
 
@@ -616,7 +634,6 @@ private fun traceRunButtonAccessibility(
 private const val HASH_SIZE_ONE = 1
 private const val HASH_SIZE_TWO = 2
 private const val HASH_SIZE_FOUR = 4
-private const val HASH_SIZE_EIGHT = 8
 internal const val MIN_BATCH_COUNT = 3
 internal const val MAX_BATCH_COUNT = 5
 

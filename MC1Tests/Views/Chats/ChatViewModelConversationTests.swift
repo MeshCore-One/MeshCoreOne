@@ -12,7 +12,7 @@ struct ChatViewModelConversationTests {
   private func makeContact(
     id: UUID = UUID(),
     name: String = "Test",
-    typeRawValue: UInt8 = ContactType.chat.rawValue,
+    nodeType: ContactNodeType = .chat,
     isFavorite: Bool = false,
     isPinned: Bool = false,
     lastMessageDate: Date? = nil
@@ -22,7 +22,7 @@ struct ChatViewModelConversationTests {
       radioID: UUID(),
       publicKey: Data(repeating: 0xAB, count: 32),
       name: name,
-      typeRawValue: typeRawValue,
+      nodeType: nodeType,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -278,7 +278,7 @@ struct ChatViewModelConversationTests {
     viewModel.conversations = [
       makeContact(
         name: "Tower",
-        typeRawValue: ContactType.repeater.rawValue,
+        nodeType: .repeater,
         isFavorite: true,
         isPinned: true,
         lastMessageDate: Date()
@@ -529,7 +529,7 @@ struct ChatViewModelConversationTests {
     let radioID = UUID()
     let contact = ContactDTO(
       id: UUID(), radioID: radioID, publicKey: Data(repeating: 0x12, count: 32),
-      name: "Alice", typeRawValue: ContactType.chat.rawValue, flags: 0,
+      name: "Alice", nodeType: .chat, flags: 0,
       outPathLength: 0, outPath: Data(), lastAdvertTimestamp: 0,
       latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
       nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,

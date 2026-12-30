@@ -253,10 +253,13 @@ fun TracePathViewModel.setAutoReturn(value: Boolean) {
     mutableState.update { it.copy(autoReturn = value) }
 }
 
-fun TracePathViewModel.loadSavedPath(pathBytes: ByteArray, hashSize: Int) {
-    val autoReturn = builder.loadSavedPath(pathBytes, hashSize) ?: return
+fun TracePathViewModel.loadSavedPath(pathBytes: ByteArray, hashSize: Int, isAutoReturn: Boolean = false) {
+    val autoReturn = builder.loadSavedPath(pathBytes, hashSize, isAutoReturn) ?: return
     setAutoReturn(autoReturn)
 }
+
+fun TracePathViewModel.loadSavedPath(saved: SavedTracePathDto) =
+    loadSavedPath(saved.pathBytes, saved.hashSize, saved.isAutoReturn)
 fun TracePathViewModel.setBatchEnabled(value: Boolean) {
     mutableState.update { current ->
         if (value || current.isRunning) {

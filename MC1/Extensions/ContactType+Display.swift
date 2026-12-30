@@ -39,3 +39,45 @@ extension ContactType {
     }
   }
 }
+
+extension ContactNodeType {
+  var localizedName: String {
+    switch self {
+    case .chat: ContactType.chat.localizedName
+    case .repeater: ContactType.repeater.localizedName
+    case .room: ContactType.room.localizedName
+    case .sensor: ContactType.sensor.localizedName
+    case let .unknown(raw): "Unknown (\(raw))"
+    }
+  }
+
+  var iconSystemName: String {
+    switch self {
+    case .chat: ContactType.chat.iconSystemName
+    case .repeater: ContactType.repeater.iconSystemName
+    case .room: ContactType.room.iconSystemName
+    case .sensor: ContactType.sensor.iconSystemName
+    case .unknown: "questionmark.circle"
+    }
+  }
+
+  var displayColor: Color {
+    switch self {
+    case .chat: ContactType.chat.displayColor
+    case .repeater: ContactType.repeater.displayColor
+    case .room: ContactType.room.displayColor
+    case .sensor: ContactType.sensor.displayColor
+    case .unknown: .gray
+    }
+  }
+
+  var pinStyle: MapPoint.PinStyle {
+    switch self {
+    case .chat: .contactChat
+    case .repeater: .contactRepeater
+    case .room: .contactRoom
+    case .sensor: .contactSensor
+    case .unknown: .contactChat
+    }
+  }
+}

@@ -21,10 +21,11 @@ import one.meshcore.map.LatLng
 import one.meshcore.map.bestAvailableLocation
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
-import one.meshcore.meshcore.TraceNode
+import one.meshcore.model.TraceHopEntry
 import one.meshcore.pathedit.RecentHopsStore
 import one.meshcore.pathedit.toPathEditDiscoveredNode
 import one.meshcore.prefs.PreferencesStore
+import one.meshcore.rust.stores.RustMeshNodeDirectoryStore
 import one.meshcore.settings.ActiveDeviceSettings
 import one.meshcore.settings.ActivePartitionTracker
 import one.meshcore.tools.NodeDiscoveryWorkspace
@@ -33,6 +34,7 @@ import one.meshcore.tools.ToolsCliTerminalHost
 import one.meshcore.tools.TracePathWorkspace
 import one.meshcore.trace.SavedTracePathStore
 import one.meshcore.trace.TraceFailureMessages
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TracePathBuilder
 import one.meshcore.trace.TracePathRequest
 import one.meshcore.trace.TracePathWaiter
@@ -55,6 +57,7 @@ interface ToolsRuntimeBindings {
         @AppCoroutineScope scope: CoroutineScope,
         activeSession: ActiveSessionProvider,
         discoveredNodeStore: DiscoveredNodeStore,
+        meshNodeDirectoryStore: RustMeshNodeDirectoryStore,
         clock: AppClock,
     ): NodeDiscoveryWorkspace = NodeDiscoveryWorkspace(
         scope = scope,
@@ -67,6 +70,7 @@ interface ToolsRuntimeBindings {
             events = { activeSession.services?.discoverEvents },
             contactService = { activeSession.services?.contactService },
             discoveredNodeStore = { discoveredNodeStore },
+            meshNodeDirectoryStore = { meshNodeDirectoryStore },
             radioId = { activeSession.radioId },
             isRadioConnected = { activeSession.services != null },
             maxContacts = { activeSession.services?.maxContacts },
@@ -112,27 +116,39 @@ interface ToolsRuntimeBindings {
         try {
             val liveServices = activeSession.services
                 ?: return@runner TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
+            val hashWidth = TraceHashWidth.fromWireFlags(flags)
+                ?: return@runner TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
             when (
                 val output = liveServices.executeTrace(
                     radioId = expectedRadio,
                     tag = null,
-                    flags = flags,
+                    hashWidth = hashWidth,
                     path = pathBytes,
                     mode = TraceExecutionMode.PATH_TRACE,
                     authCode = TRACE_AUTH_CODE,
                 )
             ) {
                 is TraceExecutionOutput.TraceData -> {
-                    val nodes = output.trace.path.map {
-                        TraceNode(it.hashBytes, it.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+                    val entries = output.trace.path.map { hop ->
+                        when (hop) {
+                            is uniffi.meshcore.TraceHopEntry.Intermediate ->
+                                TraceHopEntry.Intermediate(
+                                    hop.hopHash,
+                                    hop.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
+                                )
+                            is uniffi.meshcore.TraceHopEntry.LocalReceiverSnr ->
+                                TraceHopEntry.LocalReceiverSnr(
+                                    hop.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
+                                )
+                        }
                     }
                     TraceResult(
-                        hops = buildTraceResultHops(nodes, deviceName) { null },
+                        hops = buildTraceResultHops(entries, deviceName) { null },
                         durationMs = output.roundTripMs.toInt(),
                         success = true,
                         errorMessage = null,
                         tracedPathBytes = pathBytes,
-                        hashSize = hashSize,
+                        hashSize = hashWidth.byteCount,
                     )
                 }
                 is TraceExecutionOutput.SnrObserved ->

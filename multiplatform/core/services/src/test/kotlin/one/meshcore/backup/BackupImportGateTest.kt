@@ -112,8 +112,9 @@ class BackupFixtureDecodeTest {
 
         val channel = root.getValue("channels").jsonArray.single().jsonObject
         assertEquals(radioId, channel.getValue("radioID").jsonPrimitive.content)
-        assertEquals("specific", channel.getValue("floodScopeModeRawValue").jsonPrimitive.content)
-        assertEquals("US", channel.getValue("regionScope").jsonPrimitive.content)
+        val floodScope = channel.getValue("floodScope").jsonObject
+        assertEquals("named", floodScope.getValue("mode").jsonPrimitive.content)
+        assertEquals("US", floodScope.getValue("name").jsonPrimitive.content)
         assertEquals(NotificationLevel.MENTIONS_ONLY.raw, channel.getValue("notificationLevel").jsonPrimitive.int)
         assertFalse("textRulesOverride" in channel)
 
@@ -132,8 +133,8 @@ class BackupFixtureDecodeTest {
         assertEquals("👍", reaction.getValue("emoji").jsonPrimitive.content)
 
         val userDefaults = root.getValue("userDefaults").jsonObject
-        val regionSelection = userDefaults.getValue("regionSelection").jsonObject
-        assertEquals("US", regionSelection.getValue("countryCode").jsonPrimitive.content)
+        val presetLocation = userDefaults.getValue("presetLocation").jsonObject
+        assertEquals("US", presetLocation.getValue("countryCode").jsonPrimitive.content)
         assertEquals(
             listOf("👍", "❤️"),
             userDefaults.getValue("frequentEmojis").jsonArray.map { it.jsonPrimitive.content },
@@ -170,8 +171,9 @@ class BackupFixtureDecodeTest {
         assertEquals(dmDate, message.getValue("sortDate").jsonPrimitive.double)
 
         val channel = root.getValue("channels").jsonArray.single().jsonObject
-        assertEquals("specific", channel.getValue("floodScopeModeRawValue").jsonPrimitive.content)
-        assertEquals("Germany", channel.getValue("regionScope").jsonPrimitive.content)
+        val floodScope = channel.getValue("floodScope").jsonObject
+        assertEquals("named", floodScope.getValue("mode").jsonPrimitive.content)
+        assertEquals("Germany", floodScope.getValue("name").jsonPrimitive.content)
         assertEquals(0, channel.getValue("unreadMentionCount").jsonPrimitive.int)
         assertEquals(NotificationLevel.ALL.raw, channel.getValue("notificationLevel").jsonPrimitive.int)
         assertFalse(channel.getValue("isPinned").jsonPrimitive.boolean)

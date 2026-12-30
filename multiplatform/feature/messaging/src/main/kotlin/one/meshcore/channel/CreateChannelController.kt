@@ -9,7 +9,10 @@ import one.meshcore.contact.MAX_USABLE_NAME_BYTES
 import one.meshcore.contact.utf8BytePrefix
 import one.meshcore.crypto.secureRandomBytes
 import one.meshcore.model.ChannelFloodScope
+import one.meshcore.model.FloodScope
 import one.meshcore.model.Uuid
+import one.meshcore.model.toChannelFloodScope
+import one.meshcore.model.toFloodScope
 import one.meshcore.remotenode.isPrivateRegion
 import one.meshcore.suspendRunCatching
 
@@ -126,48 +129,55 @@ sealed interface RegionLabelKind {
 
 object ChannelFloodScopePicker {
     fun currentLabel(
-        selected: ChannelFloodScope,
+        selected: FloodScope,
         deviceDefaultFloodScopeName: String?,
         knownRegions: List<String>,
     ): RegionLabelKind? {
         if (knownRegions.isEmpty()) return null
         val defaultName = deviceDefaultFloodScopeName?.takeIf { it.isNotEmpty() }
         return when (selected) {
-            ChannelFloodScope.Inherit ->
+            FloodScope.Inherit ->
                 if (defaultName != null) RegionLabelKind.UseDefault(defaultName) else RegionLabelKind.AllRegions
-            ChannelFloodScope.AllRegions -> RegionLabelKind.AllRegions
-            is ChannelFloodScope.Region -> RegionLabelKind.Named(selected.name)
+            FloodScope.Unscoped -> RegionLabelKind.AllRegions
+            is FloodScope.Named -> RegionLabelKind.Named(selected.name)
         }
     }
 
-    fun items(
+    fun currentLabel(
         selected: ChannelFloodScope,
+        deviceDefaultFloodScopeName: String?,
+        knownRegions: List<String>,
+    ): RegionLabelKind? = currentLabel(selected.toFloodScope(), deviceDefaultFloodScopeName, knownRegions)
+
+    fun items(
+        selected: FloodScope,
         deviceDefaultFloodScopeName: String?,
         knownRegions: List<String>,
     ): List<FloodScopePickerItem> {
         val defaultName = deviceDefaultFloodScopeName?.takeIf { it.isNotEmpty() }
-        val allRegionsScope: ChannelFloodScope =
-            if (defaultName != null) ChannelFloodScope.AllRegions else ChannelFloodScope.Inherit
+        val allRegionsScope: FloodScope =
+            if (defaultName != null) FloodScope.Unscoped else FloodScope.Inherit
 
         val items = mutableListOf<FloodScopePickerItem>()
         if (defaultName != null) {
             items += FloodScopePickerItem(
                 labelKind = RegionLabelKind.UseDefault(defaultName),
                 scope = ChannelFloodScope.Inherit,
-                isSelected = selected == ChannelFloodScope.Inherit,
+                isSelected = selected == FloodScope.Inherit,
             )
         }
         items += FloodScopePickerItem(
             labelKind = RegionLabelKind.AllRegions,
-            scope = allRegionsScope,
+            scope = allRegionsScope.toChannelFloodScope(),
             isSelected = selected == allRegionsScope,
         )
         val (privateRegions, publicRegions) = knownRegions.sorted().partition { it.isPrivateRegion() }
         for (region in publicRegions) {
+            val named = FloodScope.Named(region)
             items += FloodScopePickerItem(
                 labelKind = RegionLabelKind.Named(region),
-                scope = ChannelFloodScope.Region(region),
-                isSelected = selected == ChannelFloodScope.Region(region),
+                scope = named.toChannelFloodScope(),
+                isSelected = selected == named,
             )
         }
         for (region in privateRegions) {
@@ -179,4 +189,10 @@ object ChannelFloodScopePicker {
         }
         return items
     }
+
+    fun items(
+        selected: ChannelFloodScope,
+        deviceDefaultFloodScopeName: String?,
+        knownRegions: List<String>,
+    ): List<FloodScopePickerItem> = items(selected.toFloodScope(), deviceDefaultFloodScopeName, knownRegions)
 }

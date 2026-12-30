@@ -244,7 +244,7 @@ public enum TestRustSeed {
       radio_id = dto.radioID.uuidString
       public_key = Array(dto.publicKey)
       name = dto.name
-      type_raw_value = dto.typeRawValue
+      type_raw_value = dto.nodeType.rawValue
       flags = dto.isFavorite ? (dto.flags | 0x01) : (dto.flags & ~0x01)
       out_path_length = Int64(dto.outPathLength)
       out_path = Array(dto.outPath)
@@ -885,14 +885,33 @@ private struct SeedBackupContact: Encodable {
     outPathLength = dto.outPathLength
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
-    typeRawValue = dto.typeRawValue
+    typeRawValue = dto.nodeType.rawValue
     unreadCount = Int64(dto.unreadCount)
     unreadMentionCount = Int64(dto.unreadMentionCount)
   }
 }
 
+private struct SeedBackupFloodScope: Encodable {
+  let mode: String
+  let name: String?
+
+  init(_ scope: MC1Services.FloodScope) {
+    switch scope {
+    case .inherit:
+      mode = "inherit"
+      name = nil
+    case .unscoped:
+      mode = "unscoped"
+      name = nil
+    case let .named(regionName):
+      mode = "named"
+      name = regionName
+    }
+  }
+}
+
 private struct SeedBackupChannel: Encodable {
-  let floodScopeModeRawValue: String
+  let floodScope: SeedBackupFloodScope
   let id: String
   let isEnabled: Bool
   let isPinned: Bool
@@ -901,14 +920,12 @@ private struct SeedBackupChannel: Encodable {
   let name: String
   let notificationLevel: UInt8
   let radioID: String
-  let regionScope: String?
   let secret: Data
   let unreadCount: Int64
   let unreadMentionCount: Int64
 
   init(_ dto: ChannelDTO) {
-    let (mode, region) = ChannelFloodScopeStorage.decompose(dto.floodScope)
-    floodScopeModeRawValue = mode.rawValue
+    floodScope = SeedBackupFloodScope(dto.floodScope)
     id = dto.id.uuidString
     isEnabled = dto.isEnabled
     isPinned = dto.isPinned
@@ -917,7 +934,6 @@ private struct SeedBackupChannel: Encodable {
     name = dto.name
     notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
     radioID = dto.radioID.uuidString
-    regionScope = region
     secret = dto.secret
     unreadCount = Int64(dto.unreadCount)
     unreadMentionCount = Int64(dto.unreadMentionCount)
@@ -1314,7 +1330,7 @@ private struct SeedBackupDiscoveredNode: Encodable {
     outPathLength = dto.outPathLength
     publicKey = dto.publicKey
     radioID = dto.radioID.uuidString
-    typeRawValue = dto.typeRawValue
+    typeRawValue = dto.nodeType.rawValue
   }
 }
 
@@ -1463,7 +1479,7 @@ public extension RustDataStore {
       radioID: radioID,
       publicKey: frame.publicKey,
       name: frame.name,
-      typeRawValue: frame.type.rawValue,
+      nodeType: frame.nodeType,
       flags: frame.flags,
       outPathLength: frame.outPathLength,
       outPath: frame.outPath,
@@ -1678,7 +1694,7 @@ public extension RustDataStore {
       radioID: radioID,
       publicKey: frame.publicKey,
       name: frame.name,
-      typeRawValue: frame.type.rawValue,
+      nodeType: frame.nodeType,
       lastHeard: receivedAt,
       lastAdvertTimestamp: frame.lastAdvertTimestamp,
       latitude: frame.latitude,
@@ -1706,7 +1722,7 @@ public extension RustDataStore {
         radioID: existing.radioID,
         publicKey: existing.publicKey,
         name: existing.name,
-        typeRawValue: existing.typeRawValue,
+        nodeType: existing.nodeType,
         flags: existing.flags,
         outPathLength: existing.outPathLength,
         outPath: existing.outPath,

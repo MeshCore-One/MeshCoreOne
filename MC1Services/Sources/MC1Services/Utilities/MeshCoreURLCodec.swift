@@ -113,12 +113,12 @@ public enum MeshCoreURLCodec {
   public static func exportChannelURI(
     name: String,
     secret: Data,
-    floodScope: ChannelFloodScope = .inherit
+    floodScope: FloodScope = .inherit
   ) -> String {
     let regionScope: String? = switch floodScope {
-    case let .region(regionName):
+    case let .named(regionName):
       regionName.isEmpty ? nil : regionName
-    case .inherit, .allRegions:
+    case .inherit, .unscoped:
       nil
     }
     return exportMeshcoreChannelUri(

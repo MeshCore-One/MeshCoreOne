@@ -55,7 +55,6 @@ import one.meshcore.chat.SendDMViewModel
 import one.meshcore.chat.launchAfterMessageActionsDismiss
 import one.meshcore.chat.text.LinkTarget
 import one.meshcore.chat.text.MentionUtilities
-import one.meshcore.chat.translation.TranslationTargetPreference
 import one.meshcore.chat.translation.platformPreferredLanguage
 import one.meshcore.chat.translation.presentMessageTranslation
 import one.meshcore.chat.ui.DEFAULT_TRANSLATION_PREFS
@@ -226,9 +225,8 @@ fun RoomDetailPane(
     }
     val translationPrefs by translationPrefsFlow.collectAsStateWithLifecycle()
     val mecpLanguage = currentMecpLanguage()
-    val preferredTranslationLanguage = remember(translationPrefs.languageRawValue) {
-        TranslationTargetPreference(translationPrefs.languageRawValue)
-            .resolvedLanguageCode(platformPreferredLanguage())
+    val preferredTranslationLanguage = remember(translationPrefs) {
+        translationPrefs.targetPreference.resolvedLanguageCode(platformPreferredLanguage())
     }
     val translationOffer = remember(
         translationPrefs.translationOffersEnabled,

@@ -314,7 +314,7 @@ enum SimulatorConnectionMode {
       radioID = dto.radioID
       publicKey = dto.publicKey
       name = dto.name
-      typeRawValue = dto.typeRawValue
+      typeRawValue = dto.nodeType.rawValue
       flags = dto.flags
       outPathLength = dto.outPathLength
       outPath = dto.outPath
@@ -339,6 +339,25 @@ enum SimulatorConnectionMode {
     }
   }
 
+  private struct SeedFloodScope: Encodable {
+    let mode: String
+    let name: String?
+
+    init(_ scope: FloodScope) {
+      switch scope {
+      case .inherit:
+        mode = "inherit"
+        name = nil
+      case .unscoped:
+        mode = "unscoped"
+        name = nil
+      case let .named(regionName):
+        mode = "named"
+        name = regionName
+      }
+    }
+  }
+
   private struct SeedChannel: Encodable {
     let id: UUID
     let radioID: UUID
@@ -351,8 +370,7 @@ enum SimulatorConnectionMode {
     let unreadMentionCount: Int
     let notificationLevel: NotificationLevel
     let isPinned: Bool
-    let floodScopeModeRawValue: String
-    let regionScope: String?
+    let floodScope: SeedFloodScope
 
     init(_ dto: ChannelDTO) {
       id = dto.id
@@ -366,8 +384,7 @@ enum SimulatorConnectionMode {
       unreadMentionCount = dto.unreadMentionCount
       notificationLevel = dto.notificationLevel
       isPinned = dto.isPinned
-      floodScopeModeRawValue = dto.floodScopeModeRawValue
-      regionScope = dto.regionScope
+      floodScope = SeedFloodScope(dto.floodScope)
     }
   }
 

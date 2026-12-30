@@ -2,15 +2,42 @@ package one.meshcore.rust
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import one.meshcore.backup.BackupImportPreview
 import one.meshcore.backup.BackupImportResult
 import one.meshcore.backup.toDomain
-import one.meshcore.settings.RegionSelectionStore
+import one.meshcore.model.PresetLocationSource
 import one.meshcore.testing.backup.backupJson
 import one.meshcore.testing.backup.backupJsonObject
 import uniffi.mc1_store.BackupUserDefaultsDto
+import uniffi.mc1_store.TranslationTargetPreference as RustTranslationTargetPreference
 
 data class RustBackupCommitOutput(val result: BackupImportResult, val restoredUserDefaults: BackupUserDefaultsDto?)
+
+private fun uniffi.mc1_store.PresetLocation.toFixtureJsonObject(): JsonObject {
+    val domain = toDomain()
+    return backupJsonObject(
+        "countryCode" to domain.countryCode,
+        "administrativeAreaCode" to domain.administrativeAreaCode,
+        "countyKey" to domain.countyKey,
+        "source" to when (domain.source) {
+            PresetLocationSource.LOCATION -> "location"
+            PresetLocationSource.MANUAL -> "manual"
+        },
+    )
+}
+
+private fun RustTranslationTargetPreference.toFixtureJsonObject(): JsonObject = buildJsonObject {
+    when (this@toFixtureJsonObject) {
+        RustTranslationTargetPreference.MatchAppLanguage -> put("kind", "matchAppLanguage")
+        RustTranslationTargetPreference.SystemOverlay -> put("kind", "systemOverlay")
+        is RustTranslationTargetPreference.Language -> {
+            put("kind", "language")
+            put("languageCode", v1)
+        }
+    }
+}
 
 fun BackupUserDefaultsDto.toFixtureJsonObject(): JsonObject = backupJsonObject(
     "hasCompletedOnboarding" to hasCompletedOnboarding, "liveActivityEnabled" to liveActivityEnabled,
@@ -32,12 +59,9 @@ fun BackupUserDefaultsDto.toFixtureJsonObject(): JsonObject = backupJsonObject(
     "linkPreviewsAutoResolveChannels" to linkPreviewsAutoResolveChannels,
     "showMapPreviewThumbnails" to showMapPreviewThumbnails, "frequentEmojis" to frequentEmojis,
     "recentEmojis" to recentEmojis, "hasSeenRepeaterDragHint" to hasSeenRepeaterDragHint,
-    "translationTargetLanguage" to translationTargetLanguage,
+    "translationTargetPreference" to translationTargetPreference?.toFixtureJsonObject(),
     "translationOffersEnabled" to translationOffersEnabled,
-    "useDefaultTranslationApp" to useDefaultTranslationApp,
-    "regionSelection" to regionSelection?.let {
-        backupJson.parseToJsonElement(RegionSelectionStore.encoded(it.toDomain()))
-    },
+    "presetLocation" to presetLocation?.toFixtureJsonObject(),
     "quickRepliesPreferences" to quickRepliesPreferences?.let {
         backupJson.parseToJsonElement(it.toDomain().encodeJson())
     },

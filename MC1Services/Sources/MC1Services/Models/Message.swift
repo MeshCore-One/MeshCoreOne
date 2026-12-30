@@ -373,41 +373,41 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     Date(timeIntervalSince1970: TimeInterval(senderTimestamp ?? timestamp))
   }
 
-  /// Hop count from a path-length byte `decodePathLen` accepts. A rejected byte, including 0xFF, has none.
+  public var packetPath: PacketPath? {
+    PacketPath.decodeMessage(
+      pathLength: pathLength,
+      pathNodes: pathNodes ?? Data(),
+      routeType: routeType?.rawValue
+    )
+  }
+
   public var hopCount: Int? {
-    decodePathLen(pathLength)?.hopCount
+    packetPath?.hopCount
   }
 
   public var isFloodRouted: Bool {
     if channelID != nil { return true }
-    if let routeType { return routeType == .flood || routeType == .tcFlood }
-    return pathLength != ProtocolLimits.floodPathSentinel
+    if let packetPath { return packetPath.isFlood ?? false }
+    if let routeType { return routeType.isFlood }
+    return false
   }
 
-  /// Whether this message was direct-routed (pre-built path, hops consumed in transit).
   public var isDirectRouted: Bool {
     !isFloodRouted
   }
 
-  /// Hash size per hop in bytes (1, 2, or 3), derived from pathLength upper 2 bits
   public var pathHashSize: Int {
-    decodePathLen(pathLength)?.hashSize ?? 1
+    pathHashSizeIfKnown ?? 1
   }
 
-  /// Hash size per hop in bytes (1, 2, or 3) when the path length byte encodes a
-  /// valid hash mode; nil for reserved modes or the no-path marker (0xFF).
   public var pathHashSizeIfKnown: Int? {
-    decodePathLen(pathLength)?.hashSize
+    packetPath?.hashWidth?.byteCount
   }
 
-  /// Each hop as its raw hash bytes plus uppercase hex, e.g. `[(0xA3, "A3"), (0x7F, "7F")]`.
-  /// The raw bytes are needed to match a hop against a repeater's public-key prefix.
   public var pathHops: [(data: Data, hex: String)] {
-    guard let pathNodes else { return [] }
-    return pathNodes.pathHops(hashSize: pathHashSize)
+    packetPath?.pathHops ?? []
   }
 
-  /// Path nodes as hex strings for display, chunked by hash size
   public var pathNodesHex: [String] {
     pathHops.map(\.hex)
   }

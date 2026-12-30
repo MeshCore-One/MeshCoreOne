@@ -23,6 +23,7 @@ import one.meshcore.settings.applyManualRadioParams
 import one.meshcore.settings.applyRadioPreset
 import one.meshcore.settings.applyRepeatFrequency
 import one.meshcore.settings.setPathHashMode
+import one.meshcore.trace.RoutingHashWidth
 
 @ContributesIntoMap(AppScope::class)
 @ViewModelKey
@@ -35,6 +36,7 @@ class RadioSettingsViewModel internal constructor(
     val disableClientRepeat: suspend () -> Unit = {},
     val applyRepeatPreset: suspend (RadioPreset) -> Unit = {},
     val setPathHashMode: suspend (Int) -> Unit = {},
+    val setPathHashWidth: suspend (RoutingHashWidth) -> Unit = { width -> setPathHashMode(width.wireMode) },
     val applyManualRadioParams: suspend (ManualRadioParams) -> Unit = {},
     val locationService: LocationService? = null,
     val setRegionSelection: suspend (RegionSelection) -> Unit = {},
@@ -55,6 +57,7 @@ class RadioSettingsViewModel internal constructor(
         disableClientRepeat = radioSettingsController::disableClientRepeat,
         applyRepeatPreset = { radioSettingsController.requireSettingsService().applyRepeatFrequency(it.frequencyKHz) },
         setPathHashMode = { radioSettingsController.requireSettingsService().setPathHashMode(it) },
+        setPathHashWidth = { radioSettingsController.requireSettingsService().setPathHashMode(it) },
         applyManualRadioParams = { radioSettingsController.requireSettingsService().applyManualRadioParams(it) },
         locationService = platformPorts.locationService,
         setRegionSelection = { RegionSelectionStore.save(preferences, it) },

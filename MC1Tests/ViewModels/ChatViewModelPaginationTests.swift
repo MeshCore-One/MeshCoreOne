@@ -16,7 +16,7 @@ private func createTestContact(
     radioID: radioID,
     publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
     name: name,
-    typeRawValue: ContactType.chat.rawValue,
+    nodeType: .chat,
     flags: 0,
     outPathLength: 2,
     outPath: Data([0x01, 0x02]),

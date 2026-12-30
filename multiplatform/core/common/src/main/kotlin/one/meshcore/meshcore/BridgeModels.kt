@@ -1,6 +1,7 @@
 package one.meshcore.meshcore
 
 import androidx.compose.runtime.Immutable
+import one.meshcore.model.TraceHopEntry
 import one.meshcore.remotenode.LPPDataPoint
 
 data class SelfInfo(
@@ -75,7 +76,23 @@ data class TraceNode(val hashBytes: ByteArray? = null, val snr: Double) {
     override fun hashCode(): Int = 31 * (hashBytes?.contentHashCode() ?: 0) + snr.hashCode()
 }
 
-data class TraceInfo(val tag: Long, val authCode: Long, val flags: Int, val pathLength: Int, val path: List<TraceNode>)
+data class TraceInfo(
+    val tag: Long,
+    val authCode: Long,
+    val flags: Int,
+    val pathLength: Int,
+    val path: List<TraceNode>,
+) {
+    val hopEntries: List<TraceHopEntry>
+        get() = path.map { node ->
+            val hash = node.hashBytes
+            if (hash != null) {
+                TraceHopEntry.Intermediate(hash, node.snr)
+            } else {
+                TraceHopEntry.LocalReceiverSnr(node.snr)
+            }
+        }
+}
 
 sealed interface TraceObservation {
     data class Data(val trace: TraceInfo) : TraceObservation

@@ -11,7 +11,7 @@ struct RxLogEntryPacketSection: View {
     Section(L10n.Tools.Tools.RxLog.packetSection) {
       LabeledContent(
         L10n.Tools.Tools.RxLog.routeLabel,
-        value: entry.isFlood ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct
+        value: (entry.packetPath?.isFlood ?? entry.isFlood) ? L10n.Tools.Tools.RxLog.flood : L10n.Tools.Tools.RxLog.direct
       )
       LabeledContent(
         L10n.Tools.Tools.RxLog.sizeLabel,

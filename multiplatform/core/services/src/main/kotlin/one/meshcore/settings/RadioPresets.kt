@@ -1,6 +1,8 @@
 package one.meshcore.settings
 
 import one.meshcore.backup.RegionSelection
+import one.meshcore.backup.toRegionSelection
+import one.meshcore.model.PresetLocation
 import uniffi.mc1_app.RadioPresetEntry
 import uniffi.mc1_app.RadioRegionFilter
 import uniffi.mc1_ffi.isRadioPresetSelectable
@@ -117,14 +119,24 @@ object RadioPresets {
     fun presetsForLocale(countryCode: String? = null): List<RadioPreset> =
         radioPresetIdsForLocale(countryCode).mapNotNull { byId[it] }
 
+    fun recommended(forLocation: PresetLocation): RadioPreset? = recommended(forLocation.toRegionSelection())
+
     fun recommended(forRegion: RegionSelection): RadioPreset? =
         recommendedRadioPresetId(forRegion.toFilter())?.let { byId[it] }
+
+    fun presets(forLocation: PresetLocation): List<RadioPreset> = presets(forLocation.toRegionSelection())
 
     fun presets(forRegion: RegionSelection): List<RadioPreset> =
         radioPresetIdsForRegion(forRegion.toFilter()).mapNotNull { byId[it] }
 
+    fun isSelectable(preset: RadioPreset, location: PresetLocation?): Boolean =
+        isSelectable(preset, location?.toRegionSelection())
+
     fun isSelectable(preset: RadioPreset, region: RegionSelection?): Boolean =
         isRadioPresetSelectable(preset.id, region?.toFilter())
+
+    fun visiblePresets(location: PresetLocation?, activePresetId: String?): List<RadioPreset> =
+        visiblePresets(location?.toRegionSelection(), activePresetId)
 
     fun visiblePresets(region: RegionSelection?, activePresetId: String?): List<RadioPreset> =
         visibleRadioPresetIds(region?.toFilter(), activePresetId).mapNotNull { byId[it] }

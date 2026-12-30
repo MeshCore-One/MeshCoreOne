@@ -20,7 +20,7 @@ struct NavigationCoordinatorNotificationTests {
       radioID: radioID,
       publicKey: Data(repeating: 0xAA, count: 32),
       name: name,
-      typeRawValue: 0x01,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),

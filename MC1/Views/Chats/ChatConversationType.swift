@@ -49,9 +49,9 @@ enum ChatConversationType {
       switch channel.floodScope {
       case .inherit:
         return resolvedDefault
-      case .allRegions:
+      case .unscoped:
         return nil
-      case let .region(name):
+      case let .named(name):
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
       }

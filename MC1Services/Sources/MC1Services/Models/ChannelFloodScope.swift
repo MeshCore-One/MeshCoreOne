@@ -1,25 +1,19 @@
 import Foundation
 
-/// Represents a channel's flood-scope preference. Orthogonal to the device-level
-/// default flood scope — `inherit` means "apply the device default at send time";
-/// `allRegions` means "override the device default and broadcast to all regions";
-/// `region(name)` is a per-channel override to a specific named region.
-public enum ChannelFloodScope: Sendable, Equatable, Hashable {
+/// Channel flood-scope override orthogonal to the device-level default flood scope.
+public enum FloodScope: Sendable, Equatable, Hashable {
   case inherit
-  case allRegions
-  case region(String)
+  case unscoped
+  case named(String)
 }
 
-/// Bridges the two-field on-disk representation (`floodScopeModeRawValue: String` +
-/// `regionScope: String?`) and the public ``ChannelFloodScope`` enum. Invalid storage
-/// combinations are not representable externally: if `.specific` mode is set but
-/// `regionName` is nil, recompose yields `.inherit` defensively.
+/// Bridges legacy two-field backup JSON (`floodScopeModeRawValue` + `regionScope`)
+/// and ``FloodScope``.
 enum ChannelFloodScopeStorage {
   // swiftformat:disable redundantRawValues
   // swiftlint:disable redundant_string_enum_value
   enum Mode: String {
-    // Raw values are pinned so a case rename can't silently change what's
-    // persisted to SwiftData, written into backups, or matched by the migration predicate.
+    // Raw values stay pinned for legacy 1.x backup fixtures.
     case inherit = "inherit"
     case allRegions = "allRegions"
     case specific = "specific"
@@ -28,21 +22,21 @@ enum ChannelFloodScopeStorage {
   // swiftlint:enable redundant_string_enum_value
   // swiftformat:enable redundantRawValues
 
-  static func decompose(_ scope: ChannelFloodScope) -> (mode: Mode, regionName: String?) {
+  static func decompose(_ scope: FloodScope) -> (mode: Mode, regionName: String?) {
     switch scope {
     case .inherit: (.inherit, nil)
-    case .allRegions: (.allRegions, nil)
-    case let .region(name): (.specific, name)
+    case .unscoped: (.allRegions, nil)
+    case let .named(name): (.specific, name)
     }
   }
 
-  static func recompose(modeRawValue: String, regionName: String?) -> ChannelFloodScope {
+  static func recompose(modeRawValue: String, regionName: String?) -> FloodScope {
     switch Mode(rawValue: modeRawValue) ?? .inherit {
     case .inherit: return .inherit
-    case .allRegions: return .allRegions
+    case .allRegions: return .unscoped
     case .specific:
       guard let name = regionName, !name.isEmpty else { return .inherit }
-      return .region(name)
+      return .named(name)
     }
   }
 }

@@ -33,7 +33,7 @@ private func createTestContact() -> ContactDTO {
     radioID: UUID(),
     publicKey: Data([0xAB] + Array(repeating: UInt8(0x00), count: 31)),
     name: "Test Repeater",
-    typeRawValue: ContactType.repeater.rawValue,
+    nodeType: .repeater,
     flags: 0,
     outPathLength: 0,
     outPath: Data(),
@@ -131,8 +131,8 @@ struct TraceResponseHopParsingTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -167,10 +167,10 @@ struct TraceResponseHopParsingTests {
       flags: 0,
       pathLength: 3,
       path: [
-        TraceNode(hash: 0xAA, snr: 6.0),
-        TraceNode(hash: 0xBB, snr: 4.0),
-        TraceNode(hash: 0xCC, snr: 2.0),
-        TraceNode(hash: nil, snr: -1.0)
+        .intermediate(hopHash: Data([0xAA]), snr: 6.0),
+        .intermediate(hopHash: Data([0xBB]), snr: 4.0),
+        .intermediate(hopHash: Data([0xCC]), snr: 2.0),
+        .localReceiverSnr(snr: -1.0)
       ]
     )
 
@@ -211,7 +211,7 @@ struct ResultIDBehaviorTests {
       radioID: UUID(),
       publicKey: Data([0xAB] + Array(repeating: 0, count: 31)),
       name: "Tower",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     ))
     return viewModel
   }
@@ -224,8 +224,8 @@ struct ResultIDBehaviorTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
     let viewModel = makeConfiguredViewModel(response: traceInfo)
@@ -244,8 +244,8 @@ struct ResultIDBehaviorTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
     let viewModel = makeConfiguredViewModel(response: traceInfo)
@@ -344,8 +344,8 @@ struct MultiByteHashTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hashBytes: Data([0xAB, 0xCD]), snr: 5.0),
-        TraceNode(hashBytes: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB, 0xCD]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -371,8 +371,8 @@ struct MultiByteHashTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -401,7 +401,8 @@ struct SavedPathHashSizeTests {
       radioID: UUID(),
       name: "2-byte hash path",
       pathBytes: Data([0xAA, 0xBB, 0xCC, 0xDD]),
-      hashSize: 2,
+      hashWidth: .twoByte,
+      isAutoReturn: false,
       createdDate: Date(),
       runs: []
     )
@@ -425,7 +426,8 @@ struct SavedPathHashSizeTests {
       radioID: UUID(),
       name: "2-byte path",
       pathBytes: Data([0xAA, 0xBB, 0xCC, 0xDD, 0xAA, 0xBB]),
-      hashSize: 2,
+      hashWidth: .twoByte,
+      isAutoReturn: false,
       createdDate: Date(),
       runs: []
     )
@@ -448,7 +450,8 @@ struct SavedPathHashSizeTests {
       radioID: UUID(),
       name: "1-byte hash path",
       pathBytes: Data([0xAA, 0xBB, 0xCC]),
-      hashSize: 1,
+      hashWidth: .oneByte,
+      isAutoReturn: false,
       createdDate: Date(),
       runs: []
     )
@@ -468,13 +471,14 @@ struct SavedPathHashSizeTests {
 @Suite("Saved Path Load")
 @MainActor
 struct SavedPathLoadTests {
-  private func savedPath(bytes: [UInt8], hashSize: Int = 1) -> SavedTracePathDTO {
+  private func savedPath(bytes: [UInt8], hashSize: Int = 1, isAutoReturn: Bool = false) -> SavedTracePathDTO {
     SavedTracePathDTO(
       id: UUID(),
       radioID: UUID(),
       name: "Saved path",
       pathBytes: Data(bytes),
-      hashSize: hashSize,
+      hashWidth: TraceHashWidth(rawValue: UInt8(clamping: hashSize)) ?? .oneByte,
+      isAutoReturn: isAutoReturn,
       createdDate: Date(),
       runs: []
     )
@@ -497,11 +501,68 @@ struct SavedPathLoadTests {
   func `loadSavedPath restores a symmetric path and turns auto-return on`() {
     let vm = TracePathViewModel()
     vm.autoReturnPath = false
-    vm.loadSavedPath(savedPath(bytes: [0x0A, 0x0B, 0x0A]))
+    vm.loadSavedPath(savedPath(bytes: [0x0A, 0x0B, 0x0A], isAutoReturn: true))
 
     #expect(vm.outboundPath.map(\.hashBytes) == [Data([0x0A]), Data([0x0B])])
     #expect(vm.autoReturnPath)
     #expect(Array(vm.fullPathData) == [0x0A, 0x0B, 0x0A])
+  }
+
+  @Test
+  func `loadSavedPath keeps palindrome as non-auto-return when flag is false`() {
+    let vm = TracePathViewModel()
+    vm.autoReturnPath = true
+    vm.loadSavedPath(savedPath(bytes: [0x0A, 0x0B, 0x0A], isAutoReturn: false))
+
+    #expect(vm.outboundPath.map(\.hashBytes) == [Data([0x0A]), Data([0x0B]), Data([0x0A])])
+    #expect(!vm.autoReturnPath)
+    #expect(Array(vm.fullPathData) == [0x0A, 0x0B, 0x0A])
+  }
+
+  @Test
+  func `three-byte routing pathHashMode falls back to one-byte trace hash width`() {
+    let device = DeviceDTO.testFixture(
+      radioID: UUID(),
+      publicKey: Data(repeating: 0x01, count: 32),
+      nodeName: "Local",
+      firmwareVersion: 10,
+      pathHashMode: 2
+    )
+    let vm = TracePathViewModel()
+    vm.configure(dependencies: .init(
+      dataStore: { nil },
+      services: { nil },
+      connectedDevice: { device },
+      bestAvailableLocation: { nil }
+    ))
+
+    #expect(vm.effectiveTraceHashWidth == .oneByte)
+    #expect(vm.hashSize == 1)
+  }
+
+  @Test
+  func `buildTraceResult preserves keyless intermediate hop distinct from local receiver SNR`() {
+    let vm = TracePathViewModel()
+    let traceInfo = TraceInfo(
+      tag: 7,
+      authCode: 0,
+      flags: 0,
+      pathLength: 1,
+      path: [
+        .intermediate(hopHash: nil, snr: 4.5),
+        .localReceiverSnr(snr: -2.0)
+      ]
+    )
+
+    let result = vm.buildTraceResult(from: traceInfo, durationMs: 90, tracedPathBytes: [0xAA], hashSize: 1)
+
+    #expect(result.hops.count == 3)
+    #expect(result.hops[0].isStartNode)
+    #expect(!result.hops[1].isStartNode && !result.hops[1].isEndNode)
+    #expect(result.hops[1].hashBytes == nil)
+    #expect(result.hops[1].snr == 4.5)
+    #expect(result.hops[2].isEndNode)
+    #expect(result.hops[2].snr == -2.0)
   }
 }
 
@@ -519,8 +580,8 @@ struct PathCaptureTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAA, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAA]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
     viewModel.configure(dependencies: .init(
@@ -534,13 +595,13 @@ struct PathCaptureTests {
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
       name: "A",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     ))
     viewModel.addNode(ContactDTO.testFixture(
       radioID: UUID(),
       publicKey: Data([0xBB] + Array(repeating: 0, count: 31)),
       name: "B",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     ))
     let originalPath: [UInt8] = [0xAA, 0xBB, 0xAA]
     #expect(viewModel.fullPathBytes == originalPath)
@@ -565,8 +626,8 @@ struct PathCaptureTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAA, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAA]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
     viewModel.configure(dependencies: .init(
@@ -580,7 +641,7 @@ struct PathCaptureTests {
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
       name: "Initial",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     ))
     let originalPath = viewModel.fullPathBytes
 
@@ -593,7 +654,7 @@ struct PathCaptureTests {
       radioID: UUID(),
       publicKey: Data([0xBB] + Array(repeating: UInt8(0x00), count: 31)),
       name: "Different",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -623,8 +684,8 @@ struct PathCaptureTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAA, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAA]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
     viewModel.configure(dependencies: .init(
@@ -640,7 +701,7 @@ struct PathCaptureTests {
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: UInt8(0x00), count: 31)),
       name: "Repeater",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -820,7 +881,7 @@ struct CodeInputParsingTests {
       radioID: UUID(),
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     )
   }
 
@@ -898,7 +959,7 @@ struct OutboundPathNameResolutionTests {
       radioID: radioID,
       publicKey: Data([prefix] + Array(repeating: UInt8(0), count: 31)),
       name: name,
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -948,7 +1009,7 @@ struct OutboundPathNameResolutionTests {
       radioID: contact1.radioID,
       publicKey: contact1.publicKey,
       name: contact1.name,
-      typeRawValue: contact1.typeRawValue,
+      nodeType: contact1.nodeType,
       flags: contact1.flags,
       outPathLength: contact1.outPathLength,
       outPath: contact1.outPath,
@@ -969,7 +1030,7 @@ struct OutboundPathNameResolutionTests {
       radioID: contact2.radioID,
       publicKey: contact2Key,
       name: "Other Tower",
-      typeRawValue: contact2.typeRawValue,
+      nodeType: contact2.nodeType,
       flags: contact2.flags,
       outPathLength: contact2.outPathLength,
       outPath: contact2.outPath,
@@ -998,8 +1059,8 @@ struct OutboundPathNameResolutionTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0x3F, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0x3F]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -1035,7 +1096,7 @@ struct OutboundPathNameResolutionTests {
       radioID: radioID,
       publicKey: Data([0x3F, 0x01] + Array(repeating: UInt8(0), count: 30)),
       name: "Near Tower",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -1056,7 +1117,7 @@ struct OutboundPathNameResolutionTests {
       radioID: radioID,
       publicKey: Data([0x3F, 0x02] + Array(repeating: UInt8(0), count: 30)),
       name: "Far Tower",
-      typeRawValue: ContactType.repeater.rawValue,
+      nodeType: .repeater,
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -1082,8 +1143,8 @@ struct OutboundPathNameResolutionTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0x3F, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0x3F]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -1111,8 +1172,8 @@ struct OutboundPathNameResolutionTests {
       flags: 0,
       pathLength: 1,
       path: [
-        TraceNode(hash: 0xAB, snr: 5.0),
-        TraceNode(hash: nil, snr: 3.0)
+        .intermediate(hopHash: Data([0xAB]), snr: 5.0),
+        .localReceiverSnr(snr: 3.0)
       ]
     )
 
@@ -1143,7 +1204,7 @@ struct RoomSupportTests {
       radioID: radioID,
       publicKey: Data([prefix] + Array(repeating: UInt8(0x00), count: 31)),
       name: name,
-      typeRawValue: type.rawValue,
+      nodeType: ContactNodeType(contactType: type),
       flags: 0,
       outPathLength: 0,
       outPath: Data(),
@@ -1246,21 +1307,21 @@ struct TraceHashSizeOverrideTests {
     viewModel.addNode(createTestContact())
 
     // Default (no override, no appState) is mode 0 -> 1 byte per hop.
-    #expect(viewModel.effectiveTraceMode == 0)
+    #expect(viewModel.effectiveTraceHashWidth == .oneByte)
     #expect(viewModel.hashSize == 1)
     #expect(viewModel.outboundPath[0].hashBytes == Data([0xAB]))
 
-    viewModel.setTraceHashMode(1)
-    #expect(viewModel.effectiveTraceMode == 1)
+    viewModel.setTraceHashWidth(.twoByte)
+    #expect(viewModel.effectiveTraceHashWidth == .twoByte)
     #expect(viewModel.hashSize == 2)
     #expect(viewModel.outboundPath[0].hashBytes == Data([0xAB, 0x00]))
 
-    viewModel.setTraceHashMode(2)
+    viewModel.setTraceHashWidth(.fourByte)
     #expect(viewModel.hashSize == 4)
     #expect(viewModel.outboundPath[0].hashBytes.count == 4)
     #expect(viewModel.outboundPath[0].hashBytes == Data([0xAB, 0x00, 0x00, 0x00]))
 
-    viewModel.setTraceHashMode(0)
+    viewModel.setTraceHashWidth(.oneByte)
     #expect(viewModel.hashSize == 1)
     #expect(viewModel.outboundPath[0].hashBytes == Data([0xAB]))
   }
@@ -1275,10 +1336,10 @@ struct TraceHashSizeOverrideTests {
     #expect(viewModel.autoReturnPath)
     #expect(viewModel.fullPathData.count == 3 * 1)
 
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
     #expect(viewModel.fullPathData.count == 3 * 2)
 
-    viewModel.setTraceHashMode(2)
+    viewModel.setTraceHashWidth(.fourByte)
     #expect(viewModel.fullPathData.count == 3 * 4)
   }
 
@@ -1288,7 +1349,7 @@ struct TraceHashSizeOverrideTests {
     viewModel.addNode(createTestContact())
     viewModel.activeSavedPath = createTestSavedPath(runs: [])
 
-    viewModel.setTraceHashMode(2)
+    viewModel.setTraceHashWidth(.fourByte)
 
     #expect(viewModel.activeSavedPath == nil)
     #expect(viewModel.result == nil)
@@ -1302,7 +1363,7 @@ struct TraceHashSizeOverrideTests {
     #expect(!viewModel.outboundPath.isEmpty)
     #expect(viewModel.outboundPath.allSatisfy { $0.publicKey == nil })
 
-    viewModel.setTraceHashMode(2)
+    viewModel.setTraceHashWidth(.fourByte)
 
     #expect(viewModel.hashSize == 4)
     #expect(viewModel.outboundPath.allSatisfy { $0.hashBytes.count == 4 })
@@ -1314,12 +1375,12 @@ struct TraceHashSizeOverrideTests {
   func `clearPath resets the per-trace hash mode override`() {
     let viewModel = TracePathViewModel()
     viewModel.addNode(createTestContact())
-    viewModel.setTraceHashMode(2)
-    #expect(viewModel.effectiveTraceMode == 2)
+    viewModel.setTraceHashWidth(.fourByte)
+    #expect(viewModel.effectiveTraceHashWidth == .fourByte)
 
     viewModel.clearPath()
 
-    #expect(viewModel.effectiveTraceMode == 0)
+    #expect(viewModel.effectiveTraceHashWidth == .oneByte)
     #expect(viewModel.outboundPath.isEmpty)
   }
 
@@ -1329,7 +1390,7 @@ struct TraceHashSizeOverrideTests {
     // No appState configured, so supportsTraceHashSizeOverride is not true.
     viewModel.loadSavedPath(createTestSavedPath(runs: []))
 
-    #expect(viewModel.effectiveTraceMode == 0)
+    #expect(viewModel.effectiveTraceHashWidth == .oneByte)
   }
 }
 
@@ -1339,10 +1400,10 @@ struct TraceHashSizeOverrideTests {
 @MainActor
 struct InferredTraceHashModeTests {
   @Test(arguments: [
-    ("1A,2B", UInt8(0) as UInt8?),
-    ("1A2B,3C4D", 1),
-    ("AABBCCDD,11223344", 2),
-    (" 1A , 2B ", 0),
+    ("1A,2B", TraceHashWidth.oneByte as TraceHashWidth?),
+    ("1A2B,3C4D", .twoByte),
+    ("AABBCCDD,11223344", .fourByte),
+    (" 1A , 2B ", .oneByte),
     ("1A,2B3C", nil),
     ("1A,2", nil),
     ("1A,ZZ", nil),
@@ -1350,11 +1411,11 @@ struct InferredTraceHashModeTests {
     ("", nil),
     (",", nil)
   ])
-  func `inferredTraceHashMode infers uniform power-of-two hex widths`(
+  func `inferredTraceHashWidth infers uniform power-of-two hex widths`(
     input: String,
-    expectedMode: UInt8?
+    expectedWidth: TraceHashWidth?
   ) {
-    #expect(TracePathViewModel.inferredTraceHashMode(from: input) == expectedMode)
+    #expect(TracePathViewModel.inferredTraceHashWidth(from: input) == expectedWidth)
   }
 }
 
@@ -1410,12 +1471,12 @@ struct AdoptHashSizeFromPasteTests {
   func `Pasting narrower codes switches the active hash size down`() {
     let viewModel = makeViewModel(supportsOverride: true)
     viewModel.addNode(createTestContact())
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
     #expect(viewModel.hashSize == 2)
 
     viewModel.adoptHashSize(forPastedCodes: "1A,2B")
 
-    #expect(viewModel.effectiveTraceMode == 0)
+    #expect(viewModel.effectiveTraceHashWidth == .oneByte)
     #expect(viewModel.hashSize == 1)
   }
 
@@ -1423,33 +1484,33 @@ struct AdoptHashSizeFromPasteTests {
   func `Pasting the active width leaves a stale saved-path reference intact`() {
     let viewModel = makeViewModel(supportsOverride: true)
     viewModel.addNode(createTestContact())
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
     viewModel.activeSavedPath = createTestSavedPath(runs: [])
 
     viewModel.adoptHashSize(forPastedCodes: "1A2B,3C4D")
 
-    #expect(viewModel.effectiveTraceMode == 1)
+    #expect(viewModel.effectiveTraceHashWidth == .twoByte)
     #expect(viewModel.activeSavedPath != nil)
   }
 
   @Test
   func `Mixed-width paste leaves the active hash size unchanged`() {
     let viewModel = makeViewModel(supportsOverride: true)
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
 
     viewModel.adoptHashSize(forPastedCodes: "1A,2B3C")
 
-    #expect(viewModel.effectiveTraceMode == 1)
+    #expect(viewModel.effectiveTraceHashWidth == .twoByte)
   }
 
   @Test
   func `Unsupported firmware ignores the pasted width`() {
     let viewModel = makeViewModel(supportsOverride: false)
-    viewModel.setTraceHashMode(1)
+    viewModel.setTraceHashWidth(.twoByte)
 
     viewModel.adoptHashSize(forPastedCodes: "1A,2B")
 
-    #expect(viewModel.effectiveTraceMode == 1)
+    #expect(viewModel.effectiveTraceHashWidth == .twoByte)
   }
 }
 
@@ -1529,7 +1590,7 @@ struct TraceHashSizeCapabilityGateTests {
       radioID: UUID(),
       publicKey: Data([0xAA] + Array(repeating: 0, count: 31)),
       name: "Tower",
-      typeRawValue: ContactType.repeater.rawValue
+      nodeType: .repeater
     )
     viewModel.addNode(repeater)
     viewModel.batchEnabled = isBatch
@@ -1550,20 +1611,20 @@ struct TraceHashSizeCapabilityGateTests {
 
   @MainActor
   @Test(arguments: [
-    (UInt8(0), false, 63),
-    (UInt8(1), false, 54),
-    (UInt8(2), false, 32),
-    (UInt8(0), true, 32),
-    (UInt8(1), true, 27),
-    (UInt8(2), true, 16)
+    (TraceHashWidth.oneByte, false, 63),
+    (.twoByte, false, 54),
+    (.fourByte, false, 32),
+    (.oneByte, true, 32),
+    (.twoByte, true, 27),
+    (.fourByte, true, 16)
   ])
   func `hopLimit enforces firmware payload byte and SNR caps`(
-    mode: UInt8,
+    width: TraceHashWidth,
     autoReturnPath: Bool,
     expectedLimit: Int
   ) {
     let viewModel = TracePathViewModel()
-    viewModel.setTraceHashMode(mode)
+    viewModel.setTraceHashWidth(width)
     viewModel.autoReturnPath = autoReturnPath
     #expect(viewModel.hopLimit == expectedLimit)
 
@@ -1578,7 +1639,7 @@ struct TraceHashSizeCapabilityGateTests {
         radioID: radioID,
         publicKey: key,
         name: "R\(index)",
-        typeRawValue: ContactType.repeater.rawValue
+        nodeType: .repeater
       )
     }
     for contact in contacts {
@@ -1596,7 +1657,7 @@ struct TraceHashSizeCapabilityGateTests {
   func `widening trace hash mode and enabling autoReturnPath clamp outboundPath`() {
     let viewModel = TracePathViewModel()
     viewModel.autoReturnPath = false
-    viewModel.setTraceHashMode(0)
+    viewModel.setTraceHashWidth(.oneByte)
     let radioID = UUID()
     for index in 0..<63 {
       var key = Data(repeating: 0, count: 32)
@@ -1606,7 +1667,7 @@ struct TraceHashSizeCapabilityGateTests {
         radioID: radioID,
         publicKey: key,
         name: "R\(index)",
-        typeRawValue: ContactType.repeater.rawValue
+        nodeType: .repeater
       ))
     }
     #expect(viewModel.outboundPath.count == 63)
@@ -1616,14 +1677,15 @@ struct TraceHashSizeCapabilityGateTests {
       radioID: radioID,
       name: "Long",
       pathBytes: viewModel.fullPathData,
-      hashSize: viewModel.hashSize,
+      hashWidth: viewModel.effectiveTraceHashWidth,
+      isAutoReturn: viewModel.autoReturnPath,
       createdDate: Date(),
       runs: []
     )
     viewModel.activeSavedPath = saved
     viewModel.result = TraceResult.timeout(attemptedPath: viewModel.fullPathBytes, hashSize: viewModel.hashSize)
 
-    viewModel.setTraceHashMode(2)
+    viewModel.setTraceHashWidth(.fourByte)
     #expect(viewModel.outboundPath.count == 32)
     #expect(viewModel.activeSavedPath == nil)
     #expect(viewModel.result == nil)

@@ -111,7 +111,7 @@ struct ChatViewModelReactionSendTests {
 
     let peerFrame = ContactFrame(
       publicKey: peerKey,
-      type: .chat,
+      nodeType: .chat,
       flags: 0,
       outPathLength: 1,
       outPath: Data([0x11]),
@@ -289,7 +289,7 @@ struct ChatViewModelReactionSendTests {
     } else {
       let contact = ContactDTO(
         id: UUID(), radioID: radioID, publicKey: Data(repeating: 2, count: 32),
-        name: "Melody", typeRawValue: ContactType.chat.rawValue, flags: 0,
+        name: "Melody", nodeType: .chat, flags: 0,
         outPathLength: 0, outPath: Data(), lastAdvertTimestamp: 0,
         latitude: 0, longitude: 0, lastModified: 0, lastHeardTimestamp: nil,
         nickname: nil, isBlocked: false, isMuted: false, isFavorite: false,

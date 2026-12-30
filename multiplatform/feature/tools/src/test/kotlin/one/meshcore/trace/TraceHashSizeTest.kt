@@ -120,18 +120,41 @@ class TraceHashSizeTest {
     fun effectiveTraceModeFollowsTheRadioUntilOverridden() {
         assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 0))
         assertEquals(1, effectiveTraceMode(override = null, devicePathHashMode = 1))
-        assertEquals(2, effectiveTraceMode(override = null, devicePathHashMode = 2))
+        assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 2))
         assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = null))
         assertEquals(0, effectiveTraceMode(override = 0, devicePathHashMode = 2))
         assertEquals(2, effectiveTraceMode(override = 2, devicePathHashMode = 0))
-        assertEquals(3, effectiveTraceMode(override = null, devicePathHashMode = 3))
-        assertEquals(3, effectiveTraceMode(override = null, devicePathHashMode = 4))
+        assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 3))
+        assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 4))
+    }
+
+    @Test
+    fun effectiveTraceHashWidthFallsBackToOneByteForThreeByteRouting() {
+        assertEquals(
+            TraceHashWidth.ONE_BYTE,
+            effectiveTraceHashWidth(override = null, deviceRoutingWidth = RoutingHashWidth.ONE_BYTE),
+        )
+        assertEquals(
+            TraceHashWidth.TWO_BYTE,
+            effectiveTraceHashWidth(override = null, deviceRoutingWidth = RoutingHashWidth.TWO_BYTE),
+        )
+        assertEquals(
+            TraceHashWidth.ONE_BYTE,
+            effectiveTraceHashWidth(override = null, deviceRoutingWidth = RoutingHashWidth.THREE_BYTE),
+        )
+        assertEquals(
+            TraceHashWidth.FOUR_BYTE,
+            effectiveTraceHashWidth(
+                override = TraceHashWidth.FOUR_BYTE,
+                deviceRoutingWidth = RoutingHashWidth.THREE_BYTE,
+            ),
+        )
     }
 
     @Test
     fun effectiveTraceHashSizeIsPowerOfTwo() {
         assertEquals(2, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 1)))
-        assertEquals(4, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 2)))
-        assertEquals(8, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 3)))
+        assertEquals(1, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 2)))
+        assertEquals(4, traceHashSize(effectiveTraceMode(override = 2, devicePathHashMode = 2)))
     }
 }

@@ -1,29 +1,32 @@
 import MC1Services
 import SwiftUI
 
-/// Picker for configuring the path hash size on firmware v10+ devices.
 struct PathHashModeSection: View {
   @Environment(\.appState) private var appState
   @Environment(\.appTheme) private var theme
   @Environment(\.dismiss) private var dismiss
-  @State private var selectedMode: UInt8?
+  @State private var selectedWidth: RoutingHashWidth?
   @State private var isApplying = false
   @State private var errorMessage: String?
   @State private var retryAlert = RetryAlertState()
 
+  private var deviceWidth: RoutingHashWidth {
+    appState.connectedDevice.flatMap { RoutingHashWidth(pathHashMode: $0.pathHashMode) } ?? .oneByte
+  }
+
   var body: some View {
     Section {
       Picker(L10n.Settings.PathHashMode.label, selection: Binding(
-        get: { selectedMode ?? appState.connectedDevice?.pathHashMode ?? 0 },
-        set: { newMode in
-          guard newMode != selectedMode else { return }
-          selectedMode = newMode
-          applyMode(newMode)
+        get: { selectedWidth ?? deviceWidth },
+        set: { newWidth in
+          guard newWidth != (selectedWidth ?? deviceWidth) else { return }
+          selectedWidth = newWidth
+          applyWidth(newWidth)
         }
       )) {
-        Text(L10n.Settings.PathHashMode.oneByte).tag(UInt8(0))
-        Text(L10n.Settings.PathHashMode.twoBytes).tag(UInt8(1))
-        Text(L10n.Settings.PathHashMode.threeBytes).tag(UInt8(2))
+        ForEach(RoutingHashWidth.allCases, id: \.self) { width in
+          Text(label(for: width)).tag(width)
+        }
       }
       .pickerStyle(.menu)
       .tint(.primary)
@@ -35,36 +38,44 @@ struct PathHashModeSection: View {
     }
     .themedRowBackground(theme)
     .onAppear {
-      selectedMode = appState.connectedDevice?.pathHashMode ?? 0
+      selectedWidth = deviceWidth
     }
     .onChange(of: appState.connectedDevice?.pathHashMode) { _, newValue in
-      if let newValue {
-        selectedMode = newValue
+      if let newValue, let width = RoutingHashWidth(pathHashMode: newValue) {
+        selectedWidth = width
       }
     }
     .errorAlert($errorMessage)
     .retryAlert(retryAlert)
   }
 
-  private func applyMode(_ mode: UInt8) {
+  private func label(for width: RoutingHashWidth) -> String {
+    switch width {
+    case .oneByte: L10n.Settings.PathHashMode.oneByte
+    case .twoByte: L10n.Settings.PathHashMode.twoBytes
+    case .threeByte: L10n.Settings.PathHashMode.threeBytes
+    }
+  }
+
+  private func applyWidth(_ width: RoutingHashWidth) {
     isApplying = true
     Task {
       do {
         guard let settingsService = appState.services?.settingsService else {
           throw ConnectionError.notConnected
         }
-        _ = try await settingsService.setPathHashModeVerified(mode)
+        _ = try await settingsService.setPathHashModeVerified(width)
         retryAlert.reset()
       } catch let error as SettingsServiceError where error.isRetryable {
-        selectedMode = appState.connectedDevice?.pathHashMode ?? 0
+        selectedWidth = deviceWidth
         retryAlert.show(
           message: error.userFacingMessage,
-          onRetry: { applyMode(mode) },
+          onRetry: { applyWidth(width) },
           onMaxRetriesExceeded: { dismiss() }
         )
       } catch {
         errorMessage = error.userFacingMessage
-        selectedMode = appState.connectedDevice?.pathHashMode ?? 0
+        selectedWidth = deviceWidth
       }
       isApplying = false
     }
