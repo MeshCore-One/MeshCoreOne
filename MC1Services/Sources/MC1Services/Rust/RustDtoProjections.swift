@@ -471,6 +471,7 @@ extension TraceHashWidth {
     case .oneByte: self = .oneByte
     case .twoByte: self = .twoByte
     case .fourByte: self = .fourByte
+    case .eightByte: self = .eightByte
     }
   }
 
@@ -479,6 +480,7 @@ extension TraceHashWidth {
     case .oneByte: .oneByte
     case .twoByte: .twoByte
     case .fourByte: .fourByte
+    case .eightByte: .eightByte
     }
   }
 }

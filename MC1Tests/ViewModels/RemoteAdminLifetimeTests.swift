@@ -482,22 +482,105 @@ struct RemoteAdminLifetimeTests {
       #expect(settings.helper.errorMessage == nil)
       #expect(status.helper.statusSectionError == nil)
 
-      let replacement = try ServiceContainer.forTesting(
-        dataStore: services.dataStore,
-        radioID: radioID
+      let replacementClock = TestRustClock()
+      let replacementContainer = try TestRustContainer(clock: replacementClock)
+      let replacementTransport = TestRadioTransport()
+      await replacementTransport.setContact(MeshContact(
+        id: UUID().uuidString,
+        publicKey: key,
+        type: .repeater,
+        flags: [],
+        outPathLength: 0,
+        outPath: Data(),
+        advertisedName: "North",
+        lastAdvertisement: Date(timeIntervalSince1970: 0),
+        latitude: 0,
+        longitude: 0,
+        lastModified: Date(timeIntervalSince1970: 0)
+      ))
+      let replacementPairing = MockAccessorySetupKitService(requiresActiveSession: false)
+      replacementPairing.isSessionActive = false
+      let replacementManager = ConnectionManager(
+        modelContainer: replacementContainer,
+        defaults: defaults,
+        stateMachine: MockBLEStateMachine(),
+        transport: replacementTransport,
+        pairing: replacementPairing
       )
-      await settings.configure(
-        repeaterAdminService: { replacement.repeaterAdminService },
-        session: node
-      )
-      status.configure(
-        repeaterAdminService: { replacement.repeaterAdminService },
-        contactService: { nil },
-        dataStore: { nil },
-        deviceHashSize: { nil }
-      )
-      #expect(settings.repeaterAdminService === replacement.repeaterAdminService)
-      #expect(status.repeaterAdminService === replacement.repeaterAdminService)
+      do {
+        _ = try await replacementManager.connect(to: UUID())
+        let replacement = try #require(replacementManager.services)
+        let replacementRadioID = try #require(replacementManager.connectedDevice?.radioID)
+        let replacementContact = try #require(
+          try await replacement.dataStore.fetchContacts(radioID: replacementRadioID).first { $0.publicKey == key }
+        )
+        await replacementTransport.enqueueResponsePackets(for: .sendLogin, packets: [
+          TestMeshLink.sentFrame(tag: Data([8, 8, 8, 8]), suggestedTimeoutMs: 5000),
+          Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
+        ])
+        let replacementNode = try await replacement.repeaterAdminService.connectAsAdmin(
+          radioID: replacementRadioID,
+          contact: replacementContact,
+          password: "secret",
+          rememberPassword: false
+        )
+
+        await settings.configure(
+          repeaterAdminService: { replacement.repeaterAdminService },
+          session: replacementNode
+        )
+        status.configure(
+          repeaterAdminService: { replacement.repeaterAdminService },
+          contactService: { nil },
+          dataStore: { nil },
+          deviceHashSize: { nil }
+        )
+        status.helper.session = .adminTarget(replacementNode)
+        #expect(settings.repeaterAdminService === replacement.repeaterAdminService)
+        #expect(status.repeaterAdminService === replacement.repeaterAdminService)
+
+        var statusFrame = Data([ResponseCode.statusResponse.rawValue, 0x00])
+        statusFrame.append(key.prefix(ProtocolLimits.publicKeyPrefixSize))
+        func appendLE(_ value: some FixedWidthInteger) {
+          withUnsafeBytes(of: value.littleEndian) { statusFrame.append(contentsOf: $0) }
+        }
+        appendLE(UInt16(3910))
+        appendLE(UInt16(0))
+        appendLE(Int16(-120))
+        appendLE(Int16(-87))
+        appendLE(UInt32(1000))
+        appendLE(UInt32(500))
+        appendLE(UInt32(100))
+        appendLE(UInt32(3600))
+        appendLE(UInt32(0))
+        appendLE(UInt32(0))
+        appendLE(UInt32(0))
+        appendLE(UInt32(0))
+        appendLE(UInt16(0))
+        appendLE(Int16(34))
+        appendLE(UInt16(0))
+        appendLE(UInt16(0))
+        appendLE(UInt32(100))
+        appendLE(UInt32(0))
+        await replacementTransport.enqueueResponsePackets(for: .sendStatusRequest, packets: [
+          TestMeshLink.sentFrame(tag: Data([7, 7, 7, 7]), suggestedTimeoutMs: 5000),
+          statusFrame
+        ])
+        await status.requestStatus(for: replacementNode)
+
+        #expect(status.helper.statusLoaded)
+        #expect(status.helper.statusSectionError == nil)
+        #expect(status.helper.status?.battery == 3910)
+
+        await replacementTransport.releaseAllGates()
+        _ = await replacementManager.disconnect(reason: .userInitiated)
+        replacementContainer.shutdown()
+      } catch {
+        await replacementTransport.releaseAllGates()
+        _ = await replacementManager.disconnect(reason: .userInitiated)
+        replacementContainer.shutdown()
+        throw error
+      }
 
       container.shutdown()
     } catch {

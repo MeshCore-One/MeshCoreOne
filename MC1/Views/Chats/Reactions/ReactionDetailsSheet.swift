@@ -17,6 +17,7 @@ struct ReactionDetailsSheet: View {
   @State private var reactions: [ReactionDTO] = []
   @State private var selectedEmoji: String?
   @State private var isLoading = true
+  @State private var errorMessage: String?
 
   private var emojiGroups: [(emoji: String, reactions: [ReactionDTO])] {
     Dictionary(grouping: reactions, by: \.emoji)
@@ -54,6 +55,7 @@ struct ReactionDetailsSheet: View {
         }
       }
       .navigationTitle(L10n.Chats.Reactions.title)
+      .errorAlert($errorMessage)
       .task {
         await loadReactions()
       }
@@ -116,22 +118,30 @@ struct ReactionDetailsSheet: View {
   }
 
   private func retryReaction(_ reaction: ReactionDTO) async {
-    guard let messageService = appState.services?.messageService else { return }
+    guard let messageService = appState.services?.messageService else {
+      errorMessage = L10n.Chats.Chats.Alert.UnableToSend.message
+      return
+    }
     do {
       try await messageService.retryReaction(id: reaction.id)
       await loadReactions()
     } catch {
       logger.debug("Failed to retry reaction \(reaction.id): \(error)")
+      errorMessage = ChatViewModel.copyForEnqueueFailure(error)
     }
   }
 
   private func deleteReaction(_ reaction: ReactionDTO) async {
-    guard let messageService = appState.services?.messageService else { return }
+    guard let messageService = appState.services?.messageService else {
+      errorMessage = MessageServiceError.notConnected.userFacingMessage
+      return
+    }
     do {
       try await messageService.deleteReaction(id: reaction.id)
       await loadReactions()
     } catch {
       logger.debug("Failed to delete reaction \(reaction.id): \(error)")
+      errorMessage = error.userFacingMessage
     }
   }
 
@@ -144,7 +154,7 @@ struct ReactionDetailsSheet: View {
     do {
       reactions = try await dataStore.fetchReactions(for: messageID)
       selectedEmoji = Self.resolvedSelection(
-        preferred: initialEmoji,
+        preferred: selectedEmoji ?? initialEmoji,
         available: emojiGroups.map(\.emoji)
       )
     } catch {

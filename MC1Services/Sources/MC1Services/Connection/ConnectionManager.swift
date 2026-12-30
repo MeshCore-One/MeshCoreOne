@@ -309,6 +309,7 @@ public final class ConnectionManager {
   public internal(set) var radioCleanup: [UUID: RadioCleanup] = [:]
   @ObservationIgnored var radioEraseTasks: [UUID: Task<ConnectionRemovalResult, Error>] = [:]
   @ObservationIgnored var radioEraseTargets: [UUID: ActiveRadioEraseTarget] = [:]
+  @ObservationIgnored var resumeRadioEraseState: (pairingReady: Bool, task: Task<Void, Never>)?
 
   var radioEraseBlocksReconnect: Bool {
     guard !radioEraseTargets.isEmpty else { return false }
@@ -509,6 +510,7 @@ public final class ConnectionManager {
   }
 
   public func attachRuntime(_ host: RustRuntimeHost, bridge: AppleRustEngineBridge? = nil) {
+    let displacedHost = rustHost !== host ? rustHost : nil
     runtimePushMonitorTask?.cancel()
     runtimePushMonitorTask = nil
     pendingEstablishment?.noteStreamEnded()
@@ -517,6 +519,7 @@ public final class ConnectionManager {
     lastDisconnectedGeneration = nil
     if ownsEngineBridge {
       engineBridge?.close()
+      displacedHost?.shutdown()
     }
     rustHost = host
     persistenceStore.bindHost(host)

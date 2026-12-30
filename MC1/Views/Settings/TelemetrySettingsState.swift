@@ -239,6 +239,9 @@ final class TelemetrySettingsState {
           activeGeneration == generation,
           connectionState == .ready,
           connectedDevice?.radioID == capturedRadioID else {
+      if isActive, activeGeneration == generation {
+        isSaving = false
+      }
       return
     }
     guard targetModes.audience(for: .base) == .contacts else {

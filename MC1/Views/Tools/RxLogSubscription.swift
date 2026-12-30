@@ -6,6 +6,7 @@ import MC1Services
 @MainActor
 final class RxLogSubscription {
   private var streamTask: Task<Void, Never>?
+  private var pendingResume: (generation: UInt, action: @MainActor () -> Void)?
   /// Bumped by every subscribe and unsubscribe so a load that resumes after
   /// hide cannot install a stream for a subscription that already ended.
   private var generation: UInt = 0
@@ -32,34 +33,49 @@ final class RxLogSubscription {
     subscribedService = service
 
     let expectedGeneration = generation
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      var resumed = false
-      let resumeOnce = {
-        guard !resumed else { return }
-        resumed = true
-        continuation.resume()
-      }
-      let task = Task { @MainActor [weak self] in
-        guard self != nil else {
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        var resumed = false
+        let resumeOnce: @MainActor () -> Void = { [weak self] in
+          guard !resumed else { return }
+          resumed = true
+          if self?.pendingResume?.generation == expectedGeneration {
+            self?.pendingResume = nil
+          }
+          continuation.resume()
+        }
+        pendingResume = (generation: expectedGeneration, action: resumeOnce)
+        guard !Task.isCancelled, expectedGeneration == generation else {
           resumeOnce()
           return
         }
-        let stream = service.entryStream()
-        let loaded = await load(service)
-        guard !Task.isCancelled, expectedGeneration == self?.generation else {
+        let task = Task { @MainActor [weak self] in
+          guard self != nil else {
+            resumeOnce()
+            return
+          }
+          let stream = service.entryStream()
+          let loaded = await load(service)
+          guard !Task.isCancelled, expectedGeneration == self?.generation else {
+            resumeOnce()
+            return
+          }
+          let loadedIDs = Set(loaded.map(\.id))
+          onLoaded(loaded)
           resumeOnce()
-          return
+          for await entry in stream {
+            guard !Task.isCancelled, expectedGeneration == self?.generation else { break }
+            guard !loadedIDs.contains(entry.id) else { continue }
+            onEntry(entry)
+          }
         }
-        let loadedIDs = Set(loaded.map(\.id))
-        onLoaded(loaded)
-        resumeOnce()
-        for await entry in stream {
-          guard !Task.isCancelled, expectedGeneration == self?.generation else { break }
-          guard !loadedIDs.contains(entry.id) else { continue }
-          onEntry(entry)
-        }
+        streamTask = task
       }
-      streamTask = task
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == expectedGeneration else { return }
+        self.unsubscribe()
+      }
     }
   }
 
@@ -67,6 +83,9 @@ final class RxLogSubscription {
     generation &+= 1
     streamTask?.cancel()
     streamTask = nil
+    let resume = pendingResume?.action
+    pendingResume = nil
+    resume?()
   }
 
   var isSubscribed: Bool {

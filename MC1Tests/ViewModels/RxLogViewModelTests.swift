@@ -152,6 +152,28 @@ struct RxLogViewModelTests {
   }
 
   @Test
+  func `cancelling the subscribe task while idle immediately terminates the subscription`() async throws {
+    let hang = HangingEntryLoad()
+    try await withListeningHarness(entryLoader: { _ in await hang.load() }) { harness in
+      let viewModel = harness.viewModel
+
+      let subscribeTask = Task { await viewModel.subscribe() }
+      try await waitUntil(timeout: .seconds(1), "load should start") { hang.started }
+      #expect(viewModel.isSubscribed)
+
+      subscribeTask.cancel()
+      await subscribeTask.value
+      #expect(!viewModel.isSubscribed)
+
+      let dropped = Data([0x45])
+      await harness.inject(payload: dropped)
+      hang.complete()
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(viewModel.entries.contains { $0.packetPayload == dropped } == false)
+    }
+  }
+
+  @Test
   func `a second subscribe does not append twice`() async throws {
     try await withListeningHarness { harness in
       let viewModel = harness.viewModel

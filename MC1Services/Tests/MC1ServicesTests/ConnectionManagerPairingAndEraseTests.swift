@@ -302,6 +302,64 @@ struct ConnectionManagerPairingAndEraseTests {
   }
 
   @Test
+  func `concurrent resumePendingRadioErases and retryRadioErase deduplicate pairing removal and do not hang or wedge reconnect`() async throws {
+    try await ConnectionManagerTestHarness.withHarness(requiresActivePairingSession: true) { harness in
+      let manager = harness.manager
+      let ask = harness.accessorySetupKit
+      ask.setPairedAccessories([.init(bluetoothIdentifier: harness.peripheralID, displayName: "ConcurrentResetRadio")])
+      _ = try await ask.activateSession()
+
+      _ = try await harness.connectBLE()
+      let radioID = try #require(manager.connectedDevice?.radioID)
+
+      ask.removeAccessoryError = DevicePairingError.cancelled
+      let resetContext = try #require(manager.captureCurrentRemoval())
+      await #expect(throws: DevicePairingError.cancelled) {
+        _ = try await manager.factoryResetAndEraseRadio(resetContext)
+      }
+      let pendingTarget = try #require(try await manager.persistenceStore.fetchPendingRadioErases().first)
+      #expect(pendingTarget.radioID == radioID)
+
+      ask.removeAccessoryError = nil
+      let removalGate = AsyncStream<Void>.makeStream()
+      ask.removeAccessoryGate = removalGate.stream
+      let callsBeforeResume = ask.removeAccessoryCallCount
+
+      let resumeTask1 = Task { @MainActor in
+        await manager.resumePendingRadioErases(pairingReady: true)
+      }
+      let resumeTask2 = Task { @MainActor in
+        await manager.resumePendingRadioErases(pairingReady: true)
+      }
+      manager.retryRadioErase(pendingTarget)
+
+      try await waitUntil("gated pairing removal should begin once") {
+        ask.removeAccessoryCallCount == callsBeforeResume + 1
+      }
+      #expect(manager.radioEraseBlocksReconnect)
+      manager.retryRadioErase(pendingTarget)
+      let resumeTask3 = Task { @MainActor in
+        await manager.resumePendingRadioErases(pairingReady: true)
+      }
+
+      removalGate.continuation.finish()
+      await resumeTask1.value
+      await resumeTask2.value
+      await resumeTask3.value
+
+      #expect(ask.removeAccessoryCallCount == callsBeforeResume + 1)
+      #expect(!manager.radioEraseBlocksReconnect)
+      #expect(manager.radioEraseTargets.isEmpty)
+      #expect(manager.radioCleanup[radioID]?.state == .completed)
+      #expect(try await manager.persistenceStore.fetchPendingRadioErases().isEmpty)
+
+      await manager.resumePendingRadioErases(pairingReady: true)
+      #expect(!manager.radioEraseBlocksReconnect)
+      #expect(manager.radioEraseTargets.isEmpty)
+    }
+  }
+
+  @Test
   func `contact pruning preserves favorites and virtual local CLI while powerOffCurrentLink handles CLI rejection silence completion and cleanup token revocation`() async throws {
     let radioKey = Data(repeating: 0x33, count: TestMeshLink.publicKeyLength)
     let vContactKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: radioKey))

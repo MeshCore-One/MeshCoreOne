@@ -1356,19 +1356,74 @@ struct TraceHashSizeOverrideTests {
   }
 
   @Test
-  func `widening zero-pads key-less hops so the wire stays a uniform width`() {
+  func `widening slices authentic prefixes for keyed and uniquely resolved hops`() {
+    let viewModel = TracePathViewModel()
+    let fullKey = Data([0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF] + Array(repeating: 0x11, count: 24))
+    let contact = ContactDTO.testFixture(
+      radioID: UUID(),
+      publicKey: fullKey,
+      name: "Unique",
+      nodeType: .repeater
+    )
+    viewModel.availableRepeaters = [contact]
+    viewModel.outboundPath = [PathHop(hashBytes: Data([0x01]), publicKey: nil, resolvedName: nil)]
+
+    viewModel.setTraceHashWidth(.eightByte)
+
+    #expect(viewModel.effectiveTraceHashWidth == .eightByte)
+    #expect(viewModel.hashSize == 8)
+    #expect(viewModel.outboundPath[0].publicKey == fullKey)
+    #expect(viewModel.outboundPath[0].hashBytes == Data(fullKey.prefix(8)))
+    #expect(viewModel.errorMessage == nil)
+  }
+
+  @Test(arguments: [TraceHashWidth.twoByte, .fourByte, .eightByte])
+  func `widening refuses unresolvable key-less hops without zero padding`(targetWidth: TraceHashWidth) {
     let viewModel = TracePathViewModel()
     // Saved path bytes match no known contact, so every hop is key-less.
-    viewModel.loadSavedPath(createTestSavedPath(runs: []))
-    #expect(!viewModel.outboundPath.isEmpty)
-    #expect(viewModel.outboundPath.allSatisfy { $0.publicKey == nil })
+    let saved = createTestSavedPath(runs: [])
+    viewModel.loadSavedPath(saved)
+    let priorPath = viewModel.outboundPath
+    let priorWidth = viewModel.effectiveTraceHashWidth
+    #expect(!priorPath.isEmpty)
+    #expect(priorPath.allSatisfy { $0.publicKey == nil })
 
-    viewModel.setTraceHashWidth(.fourByte)
+    viewModel.setTraceHashWidth(targetWidth)
 
-    #expect(viewModel.hashSize == 4)
-    #expect(viewModel.outboundPath.allSatisfy { $0.hashBytes.count == 4 })
-    // A short hop would break divisibility and misalign the firmware's parse.
-    #expect(viewModel.fullPathData.count % 4 == 0)
+    #expect(viewModel.effectiveTraceHashWidth == priorWidth)
+    #expect(viewModel.hashSize == priorWidth.byteCount)
+    #expect(viewModel.outboundPath == priorPath)
+    #expect(viewModel.outboundPath.allSatisfy { $0.hashBytes.count == 1 })
+    #expect(viewModel.errorMessage == L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired)
+    #expect(viewModel.activeSavedPath != nil)
+  }
+
+  @Test
+  func `widening refuses ambiguous key-less hops without zero padding`() {
+    let viewModel = TracePathViewModel()
+    let radioID = UUID()
+    viewModel.availableRepeaters = [
+      ContactDTO.testFixture(
+        radioID: radioID,
+        publicKey: Data([0x42, 0xAA] + Array(repeating: 0x01, count: 30)),
+        name: "Alpha",
+        nodeType: .repeater
+      ),
+      ContactDTO.testFixture(
+        radioID: radioID,
+        publicKey: Data([0x42, 0xBB] + Array(repeating: 0x02, count: 30)),
+        name: "Bravo",
+        nodeType: .repeater
+      )
+    ]
+    let priorPath = [PathHop(hashBytes: Data([0x42]), publicKey: nil, resolvedName: nil)]
+    viewModel.outboundPath = priorPath
+
+    viewModel.setTraceHashWidth(.twoByte)
+
+    #expect(viewModel.effectiveTraceHashWidth == .oneByte)
+    #expect(viewModel.outboundPath == priorPath)
+    #expect(viewModel.errorMessage == L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired)
   }
 
   @Test
@@ -1403,6 +1458,7 @@ struct InferredTraceHashModeTests {
     ("1A,2B", TraceHashWidth.oneByte as TraceHashWidth?),
     ("1A2B,3C4D", .twoByte),
     ("AABBCCDD,11223344", .fourByte),
+    ("0011223344556677,8899AABBCCDDEEFF", .eightByte),
     (" 1A , 2B ", .oneByte),
     ("1A,2B3C", nil),
     ("1A,2", nil),
@@ -1614,9 +1670,11 @@ struct TraceHashSizeCapabilityGateTests {
     (TraceHashWidth.oneByte, false, 63),
     (.twoByte, false, 54),
     (.fourByte, false, 32),
+    (.eightByte, false, 18),
     (.oneByte, true, 32),
     (.twoByte, true, 27),
-    (.fourByte, true, 16)
+    (.fourByte, true, 16),
+    (.eightByte, true, 9)
   ])
   func `hopLimit enforces firmware payload byte and SNR caps`(
     width: TraceHashWidth,

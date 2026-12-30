@@ -49,6 +49,7 @@ struct PathActionsSectionView: View {
               Text(L10n.Contacts.Contacts.Trace.List.hashSizeOneByte).tag(TraceHashWidth.oneByte)
               Text(L10n.Contacts.Contacts.Trace.List.hashSizeTwoBytes).tag(TraceHashWidth.twoByte)
               Text(L10n.Contacts.Contacts.Trace.List.hashSizeFourBytes).tag(TraceHashWidth.fourByte)
+              Text(L10n.Contacts.Contacts.Trace.List.hashSizeEightBytes).tag(TraceHashWidth.eightByte)
             }
             .pickerStyle(.menu)
             .tint(.primary)

@@ -27,7 +27,8 @@ public extension ConnectionManager {
   }
 
   func retryRadioErase(_ target: PendingRadioEraseDTO) {
-    guard radioEraseTasks[target.radioID] == nil else { return }
+    guard radioEraseTasks[target.radioID] == nil,
+          radioEraseTargets[target.radioID] == nil else { return }
     Task { @MainActor [weak self] in
       await self?.resumePendingRadioErases(pairingReady: true)
     }
@@ -144,6 +145,8 @@ extension ConnectionManager {
   ) async -> [UUID: ResumedRadioEraseEntry] {
     var entries: [UUID: ResumedRadioEraseEntry] = [:]
     for target in targets {
+      guard radioEraseTasks[target.radioID] == nil,
+            radioEraseTargets[target.radioID] == nil else { continue }
       let currentLink = installedLink?.device.radioID == target.radioID ? installedLink : nil
       let storedWiFi = currentLink?.device.wifiConnectionMethod ?? currentLink?.target.method
       let resolvedWiFiMethod = if let storedWiFi {
@@ -151,11 +154,14 @@ extension ConnectionManager {
       } else {
         await (try? persistenceStore.fetchDevice(radioID: target.radioID))?.wifiConnectionMethod
       }
+      guard radioEraseTasks[target.radioID] == nil,
+            radioEraseTargets[target.radioID] == nil else { continue }
+      let liveLink = installedLink?.device.radioID == target.radioID ? installedLink : nil
       let eraseTarget = ActiveRadioEraseTarget(
         radioID: target.radioID,
         bluetoothPeripheralID: target.bluetoothPeripheralID,
         wifiMethod: resolvedWiFiMethod,
-        generation: currentLink?.generation
+        generation: liveLink?.generation
       )
       let context = ConnectionRemovalContext(
         radioID: target.radioID,
@@ -178,6 +184,24 @@ extension ConnectionManager {
   }
 
   func resumePendingRadioErases(pairingReady: Bool) async {
+    while let inFlight = resumeRadioEraseState {
+      let shouldJoinAndReturn = inFlight.pairingReady || !pairingReady
+      await inFlight.task.value
+      if shouldJoinAndReturn { return }
+    }
+    let task = Task { @MainActor [self] in
+      await performResumePendingRadioErases(pairingReady: pairingReady)
+    }
+    resumeRadioEraseState = (pairingReady: pairingReady, task: task)
+    defer {
+      if resumeRadioEraseState?.task == task {
+        resumeRadioEraseState = nil
+      }
+    }
+    await task.value
+  }
+
+  private func performResumePendingRadioErases(pairingReady: Bool) async {
     guard let host = rustHost else { return }
     do {
       let pending = try await persistenceStore.fetchPendingRadioErases()
@@ -188,10 +212,13 @@ extension ConnectionManager {
         return
       }
 
-      let idleTargets = pending.filter { radioEraseTasks[$0.radioID] == nil }
+      let idleTargets = pending.filter {
+        radioEraseTasks[$0.radioID] == nil && radioEraseTargets[$0.radioID] == nil
+      }
       guard !idleTargets.isEmpty else { return }
 
       var activeByRadioID = await prepareResumedRadioEraseEntries(idleTargets)
+      guard !activeByRadioID.isEmpty else { return }
       defer {
         for radioID in activeByRadioID.keys {
           radioEraseTargets[radioID] = nil
@@ -205,6 +232,20 @@ extension ConnectionManager {
 
       let settledUpdates = bridge.pairingRemovalSettledUpdates()
       try await host.dispatch(.resumePendingRadioErases(pairingReady: true))
+
+      let remainingPendingIDs = try await Set(
+        (persistenceStore.fetchPendingRadioErases()).map(\.radioID)
+      )
+      for radioID in Array(activeByRadioID.keys)
+        where !remainingPendingIDs.contains(radioID) && pairingRemovalOutcomes[radioID] == nil {
+        activeByRadioID.removeValue(forKey: radioID)
+        radioEraseTargets[radioID] = nil
+        pairingRemovalErrors[radioID] = nil
+        if radioCleanup[radioID]?.state == .running {
+          radioCleanup[radioID] = nil
+        }
+      }
+      guard !activeByRadioID.isEmpty else { return }
 
       for await settledRadioID in settledUpdates {
         guard let entry = activeByRadioID.removeValue(forKey: settledRadioID) else { continue }

@@ -184,6 +184,7 @@ struct LiveMapView: View {
         viewModel.frameRadioIfNeeded(at: radioLocation)
       }
       .onDisappear {
+        viewModel.unsubscribe()
         viewModel.dismissOutlierNotice()
         dismissSheets()
       }

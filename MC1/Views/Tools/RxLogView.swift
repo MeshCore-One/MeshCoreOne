@@ -59,6 +59,9 @@ struct RxLogView: View {
         viewModel.unsubscribe()
       }
     }
+    .onDisappear {
+      viewModel.unsubscribe()
+    }
   }
 
   @ToolbarContentBuilder

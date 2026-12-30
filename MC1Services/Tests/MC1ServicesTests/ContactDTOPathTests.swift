@@ -1,4 +1,5 @@
 import Foundation
+import MC1FFIBindings
 @testable import MC1Services
 import Testing
 
@@ -94,15 +95,55 @@ struct ContactDTOPathTests {
   }
 
   @Test
-  func `RoutingHashWidth and TraceHashWidth model distinct 1-2-3 vs 1-2-4 byte sets`() {
+  func `RoutingHashWidth and TraceHashWidth model distinct 1-2-3 vs 1-2-4-8 byte sets and FFI round-trip`() {
     #expect(RoutingHashWidth.allCases.map(\.byteCount) == [1, 2, 3])
-    #expect(TraceHashWidth.allCases.map(\.byteCount) == [1, 2, 4])
+    #expect(MC1Services.TraceHashWidth.allCases.map(\.byteCount) == [1, 2, 4, 8])
     #expect(RoutingHashWidth(pathHashMode: 0) == .oneByte)
     #expect(RoutingHashWidth(pathHashMode: 2) == .threeByte)
     #expect(RoutingHashWidth(pathHashMode: 3) == nil)
-    #expect(TraceHashWidth(flags: 0) == .oneByte)
-    #expect(TraceHashWidth(flags: 1) == .twoByte)
-    #expect(TraceHashWidth(flags: 2) == .fourByte)
-    #expect(TraceHashWidth(flags: 3) == nil)
+    #expect(MC1Services.TraceHashWidth(flags: 0) == .oneByte)
+    #expect(MC1Services.TraceHashWidth(flags: 1) == .twoByte)
+    #expect(MC1Services.TraceHashWidth(flags: 2) == .fourByte)
+    #expect(MC1Services.TraceHashWidth(flags: 3) == .eightByte)
+    #expect(MC1Services.TraceHashWidth.eightByte.flagsBits == 3)
+    for width in MC1Services.TraceHashWidth.allCases {
+      #expect(MC1Services.TraceHashWidth(ffi: width.ffiValue) == width)
+      #expect(MC1Services.TraceHashWidth(flags: width.flagsBits) == width)
+    }
+    #expect(MC1Services.TraceHashWidth(ffi: MC1FFIBindings.TraceHashWidth.eightByte) == .eightByte)
+    #expect(MC1Services.TraceHashWidth.eightByte.ffiValue == MC1FFIBindings.TraceHashWidth.eightByte)
+  }
+
+  @Test
+  func `RxLogEntryDTO.traceTargetHashes decodes 8-byte trace target hashes from wire flags and explicit width`() {
+    let header = Data(repeating: 0x00, count: 8)
+    let firstHash = Data([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17])
+    let secondHash = Data([0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27])
+    let payloadWithEightByteFlag = header + Data([0x03]) + firstHash + secondHash
+
+    let inferredEntry = RxLogEntryDTO(
+      radioID: UUID(),
+      routeType: .direct,
+      payloadType: .trace,
+      packetPayload: payloadWithEightByteFlag
+    )
+    #expect(inferredEntry.traceTargetHashes == [firstHash, secondHash])
+
+    let explicitEntry = RxLogEntryDTO(
+      radioID: UUID(),
+      routeType: .direct,
+      payloadType: .trace,
+      packetPayload: header + Data([0x00]) + firstHash + secondHash,
+      traceHashWidth: .eightByte
+    )
+    #expect(explicitEntry.traceTargetHashes == [firstHash, secondHash])
+
+    let misalignedEntry = RxLogEntryDTO(
+      radioID: UUID(),
+      routeType: .direct,
+      payloadType: .trace,
+      packetPayload: header + Data([0x03]) + firstHash + Data([0xAA, 0xBB])
+    )
+    #expect(misalignedEntry.traceTargetHashes == nil)
   }
 }

@@ -667,6 +667,72 @@ public final class RustRuntimeHost: Sendable {
     }
   }
 
+  private final class Core: Sendable {
+    let paths: Paths
+    let runtime: Mc1Runtime
+    let secretStore: KeychainFfiSecretStore
+    let clock: any RustBridgeClock
+    let inlineImageDimensionsStore: InlineImageDimensionsStore
+    let readQueues = (
+      DispatchQueue(label: "com.mc1.rust.read.0", qos: .userInitiated),
+      DispatchQueue(label: "com.mc1.rust.read.1", qos: .userInitiated)
+    )
+    let readLaneToggle = Mutex(false)
+    let writeQueue = DispatchQueue(label: "com.mc1.rust.write", qos: .userInitiated)
+    let backupQueue = DispatchQueue(label: "com.mc1.rust.backup", qos: .userInitiated)
+    let lifecycleQueue = DispatchQueue(
+      label: "com.mc1.rust.lifecycle",
+      qos: .userInitiated,
+      attributes: .concurrent
+    )
+    let protectedDataQueue = DispatchQueue(
+      label: "com.mc1.rust.protected-data",
+      qos: .userInitiated
+    )
+    let transportRelay: TransportRelay
+    let pushEventHub: PushEventBroadcastHub
+    let syncStageHub: ReplayStreamHub<SyncStageState>
+    let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
+    let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
+    let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
+    let connectionStateHub: ReplayStreamHub<EngineConnectionState>
+    let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
+    let backgroundRegistry = BackgroundWorkRegistry()
+    let closedFlag = Mutex(false)
+    let traceTagCounter = Mutex<UInt32>(1)
+    let domainClientsBox = Mutex<DomainClients?>(nil)
+
+    init(
+      paths: Paths,
+      runtime: Mc1Runtime,
+      secretStore: KeychainFfiSecretStore,
+      clock: any RustBridgeClock,
+      inlineImageDimensionsStore: InlineImageDimensionsStore,
+      transportRelay: TransportRelay,
+      pushEventHub: PushEventBroadcastHub,
+      syncStageHub: ReplayStreamHub<SyncStageState>,
+      radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
+      rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
+      rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
+      connectionStateHub: ReplayStreamHub<EngineConnectionState>,
+      dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
+    ) {
+      self.paths = paths
+      self.runtime = runtime
+      self.secretStore = secretStore
+      self.clock = clock
+      self.inlineImageDimensionsStore = inlineImageDimensionsStore
+      self.transportRelay = transportRelay
+      self.pushEventHub = pushEventHub
+      self.syncStageHub = syncStageHub
+      self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
+      self.rxLogHub = rxLogHub
+      self.rxPulseHub = rxPulseHub
+      self.connectionStateHub = connectionStateHub
+      self.dirtyEpochHub = dirtyEpochHub
+    }
+  }
+
   public let paths: Paths
   let runtime: Mc1Runtime
   let secretStore: KeychainFfiSecretStore
@@ -674,70 +740,39 @@ public final class RustRuntimeHost: Sendable {
   public let inlineImageDimensionsStore: InlineImageDimensionsStore
 
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "RustRuntimeHost")
-  private let readQueues = (
-    DispatchQueue(label: "com.mc1.rust.read.0", qos: .userInitiated),
-    DispatchQueue(label: "com.mc1.rust.read.1", qos: .userInitiated)
-  )
-  private let readLaneToggle = Mutex(false)
-  private let writeQueue = DispatchQueue(label: "com.mc1.rust.write", qos: .userInitiated)
-  private let backupQueue = DispatchQueue(label: "com.mc1.rust.backup", qos: .userInitiated)
-  private let lifecycleQueue = DispatchQueue(
-    label: "com.mc1.rust.lifecycle",
-    qos: .userInitiated,
-    attributes: .concurrent
-  )
-  private let protectedDataQueue = DispatchQueue(
-    label: "com.mc1.rust.protected-data",
-    qos: .userInitiated
-  )
+  private let core: Core
+  /// Only the public handle owns shutdown so `DomainClients` referencing a non-owning view cannot cycle.
+  private let ownsLifecycle: Bool
 
-  private let transportRelay: TransportRelay
-  private let pushEventHub: PushEventBroadcastHub
-  private let syncStageHub: ReplayStreamHub<SyncStageState>
-  private let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
-  private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
-  private let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
-  private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
-  private let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
-  private let backgroundRegistry = BackgroundWorkRegistry()
-  private let closedFlag = Mutex(false)
-  private let traceTagCounter = Mutex<UInt32>(1)
-  private let domainClientsBox = Mutex<DomainClients?>(nil)
+  private var readQueues: (DispatchQueue, DispatchQueue) { core.readQueues }
+  private var writeQueue: DispatchQueue { core.writeQueue }
+  private var backupQueue: DispatchQueue { core.backupQueue }
+  private var lifecycleQueue: DispatchQueue { core.lifecycleQueue }
+  private var protectedDataQueue: DispatchQueue { core.protectedDataQueue }
+  private var transportRelay: TransportRelay { core.transportRelay }
+  private var pushEventHub: PushEventBroadcastHub { core.pushEventHub }
+  private var syncStageHub: ReplayStreamHub<SyncStageState> { core.syncStageHub }
+  private var radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>> { core.radioWiFiRebootPendingHub }
+  private var rxLogHub: StreamBroadcastHub<RxLogEntryDto> { core.rxLogHub }
+  private var rxPulseHub: StreamBroadcastHub<RxPacketPulse> { core.rxPulseHub }
+  private var connectionStateHub: ReplayStreamHub<EngineConnectionState> { core.connectionStateHub }
+  private var dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs> { core.dirtyEpochHub }
+  private var backgroundRegistry: BackgroundWorkRegistry { core.backgroundRegistry }
 
-  private init(
-    paths: Paths,
-    runtime: Mc1Runtime,
-    secretStore: KeychainFfiSecretStore,
-    clock: any RustBridgeClock,
-    inlineImageDimensionsStore: InlineImageDimensionsStore,
-    transportRelay: TransportRelay,
-    pushEventHub: PushEventBroadcastHub,
-    syncStageHub: ReplayStreamHub<SyncStageState>,
-    radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
-    rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
-    rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
-    connectionStateHub: ReplayStreamHub<EngineConnectionState>,
-    dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
-  ) {
-    self.paths = paths
-    self.runtime = runtime
-    self.secretStore = secretStore
-    self.clock = clock
-    self.inlineImageDimensionsStore = inlineImageDimensionsStore
-    self.transportRelay = transportRelay
-    self.pushEventHub = pushEventHub
-    self.syncStageHub = syncStageHub
-    self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
-    self.rxLogHub = rxLogHub
-    self.rxPulseHub = rxPulseHub
-    self.connectionStateHub = connectionStateHub
-    self.dirtyEpochHub = dirtyEpochHub
-    let clients = DomainClients(host: self, pushStream: pushEventHub.makeStream())
-    domainClientsBox.withLock { $0 = clients }
+  private init(core: Core, ownsLifecycle: Bool) {
+    self.core = core
+    self.ownsLifecycle = ownsLifecycle
+    paths = core.paths
+    runtime = core.runtime
+    secretStore = core.secretStore
+    clock = core.clock
+    inlineImageDimensionsStore = core.inlineImageDimensionsStore
   }
 
   deinit {
-    shutdown()
+    if ownsLifecycle {
+      shutdown()
+    }
   }
 
   public static func defaultRootDirectory(fileManager: FileManager = .default) throws -> URL {
@@ -882,7 +917,7 @@ public final class RustRuntimeHost: Sendable {
       runtime?.setRxLogStreamingEnabled(enabled: enabled)
     }
     try? protectSQLiteFiles(in: paths.dbDirectory, fileManager: fileManager)
-    return RustRuntimeHost(
+    let core = Core(
       paths: paths,
       runtime: runtime,
       secretStore: secretStore,
@@ -897,74 +932,80 @@ public final class RustRuntimeHost: Sendable {
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
     )
+    let clients = DomainClients(
+      host: RustRuntimeHost(core: core, ownsLifecycle: false),
+      pushStream: pushEventHub.makeStream()
+    )
+    core.domainClientsBox.withLock { $0 = clients }
+    return RustRuntimeHost(core: core, ownsLifecycle: true)
   }
 
   // MARK: - Process-Lifetime Domain Clients
 
   public var dataStore: RustDataStore {
-    domainClientsBox.withLock { $0 }?.dataStore ?? RustDataStore(host: self)
+    core.domainClientsBox.withLock { $0 }?.dataStore ?? RustDataStore(host: self)
   }
 
   public var debugLogBuffer: DebugLogBuffer {
-    domainClientsBox.withLock { $0 }?.debugLogBuffer ?? DebugLogBuffer(dataStore: nil)
+    core.domainClientsBox.withLock { $0 }?.debugLogBuffer ?? DebugLogBuffer(dataStore: nil)
   }
 
   public var contactService: ContactService {
-    domainClientsBox.withLock { $0 }?.contactService ?? ContactService(host: self)
+    core.domainClientsBox.withLock { $0 }?.contactService ?? ContactService(host: self)
   }
 
   public var messageService: MessageService {
-    domainClientsBox.withLock { $0 }?.messageService ?? MessageService(host: self)
+    core.domainClientsBox.withLock { $0 }?.messageService ?? MessageService(host: self)
   }
 
   public var channelService: ChannelService {
-    domainClientsBox.withLock { $0 }?.channelService ?? ChannelService(host: self)
+    core.domainClientsBox.withLock { $0 }?.channelService ?? ChannelService(host: self)
   }
 
   public var settingsService: SettingsService {
-    domainClientsBox.withLock { $0 }?.settingsService ?? SettingsService(host: self, radioID: nil)
+    core.domainClientsBox.withLock { $0 }?.settingsService ?? SettingsService(host: self, radioID: nil)
   }
 
   public var deviceService: DeviceService {
-    domainClientsBox.withLock { $0 }?.deviceService ?? DeviceService(dataStore: dataStore)
+    core.domainClientsBox.withLock { $0 }?.deviceService ?? DeviceService(dataStore: dataStore)
   }
 
   public var advertisementService: AdvertisementService {
-    domainClientsBox.withLock { $0 }?.advertisementService ?? AdvertisementService(host: self)
+    core.domainClientsBox.withLock { $0 }?.advertisementService ?? AdvertisementService(host: self)
   }
 
   public var binaryProtocolService: BinaryProtocolService {
-    domainClientsBox.withLock { $0 }?.binaryProtocolService ?? BinaryProtocolService(host: self)
+    core.domainClientsBox.withLock { $0 }?.binaryProtocolService ?? BinaryProtocolService(host: self)
   }
 
   public var rxLogService: RxLogService {
-    domainClientsBox.withLock { $0 }?.rxLogService ?? RxLogService(host: self)
+    core.domainClientsBox.withLock { $0 }?.rxLogService ?? RxLogService(host: self)
   }
 
   public var heardRepeatsService: HeardRepeatsService {
-    domainClientsBox.withLock { $0 }?.heardRepeatsService ?? HeardRepeatsService()
+    core.domainClientsBox.withLock { $0 }?.heardRepeatsService ?? HeardRepeatsService()
   }
 
   public var nodeConfigService: NodeConfigService {
-    domainClientsBox.withLock { $0 }?.nodeConfigService ?? NodeConfigService(host: self)
+    core.domainClientsBox.withLock { $0 }?.nodeConfigService ?? NodeConfigService(host: self)
   }
 
   public var remoteNodeService: RemoteNodeService {
-    domainClientsBox.withLock { $0 }?.remoteNodeService ?? RemoteNodeService(host: self)
+    core.domainClientsBox.withLock { $0 }?.remoteNodeService ?? RemoteNodeService(host: self)
   }
 
   public var repeaterAdminService: RemoteAdminService {
-    domainClientsBox.withLock { $0 }?.repeaterAdminService
+    core.domainClientsBox.withLock { $0 }?.repeaterAdminService
       ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .repeater)
   }
 
   public var roomAdminService: RemoteAdminService {
-    domainClientsBox.withLock { $0 }?.roomAdminService
+    core.domainClientsBox.withLock { $0 }?.roomAdminService
       ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .roomServer)
   }
 
   public var roomServerService: RoomServerService {
-    domainClientsBox.withLock { $0 }?.roomServerService ?? RoomServerService(host: self, radioID: nil)
+    core.domainClientsBox.withLock { $0 }?.roomServerService ?? RoomServerService(host: self, radioID: nil)
   }
 
   public func discoverResponses() -> AsyncStream<DiscoverResponse> {
@@ -972,7 +1013,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   func discoverResponses(scopedTo token: CancellationToken?) -> AsyncStream<DiscoverResponse> {
-    guard !isClosed, let hub = domainClientsBox.withLock({ $0?.discoverHub }) else {
+    guard !isClosed, let hub = core.domainClientsBox.withLock({ $0?.discoverHub }) else {
       return AsyncStream { $0.finish() }
     }
     return hub.makeStream(scopedTo: token)
@@ -1027,7 +1068,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public var isClosed: Bool {
-    closedFlag.withLock { $0 }
+    core.closedFlag.withLock { $0 }
   }
 
   public var dirtyEpochs: DirtyScopeEpochs {
@@ -1143,7 +1184,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public func nextTraceTag() -> UInt32 {
-    traceTagCounter.withLock { current in
+    core.traceTagCounter.withLock { current in
       let tag = current
       current &+= 1
       if current == 0 {
@@ -1201,7 +1242,7 @@ public final class RustRuntimeHost: Sendable {
   }
 
   private func nextReadQueue() -> DispatchQueue {
-    let useSecond = readLaneToggle.withLock { flag -> Bool in
+    let useSecond = core.readLaneToggle.withLock { flag -> Bool in
       let current = flag
       flag.toggle()
       return current
@@ -1468,13 +1509,13 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public func shutdown() {
-    let wasOpen = closedFlag.withLock { closed -> Bool in
+    let wasOpen = core.closedFlag.withLock { closed -> Bool in
       guard !closed else { return false }
       closed = true
       return true
     }
     guard wasOpen else { return }
-    let clients = domainClientsBox.withLock { current -> DomainClients? in
+    let clients = core.domainClientsBox.withLock { current -> DomainClients? in
       let existing = current
       current = nil
       return existing

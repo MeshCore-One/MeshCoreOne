@@ -28,6 +28,7 @@ public enum TraceHashWidth: UInt8, Sendable, Equatable, Hashable, Codable, CaseI
   case oneByte = 1
   case twoByte = 2
   case fourByte = 4
+  case eightByte = 8
 
   public var byteCount: Int {
     Int(rawValue)
@@ -38,6 +39,7 @@ public enum TraceHashWidth: UInt8, Sendable, Equatable, Hashable, Codable, CaseI
     case .oneByte: 0
     case .twoByte: 1
     case .fourByte: 2
+    case .eightByte: 3
     }
   }
 
@@ -46,6 +48,7 @@ public enum TraceHashWidth: UInt8, Sendable, Equatable, Hashable, Codable, CaseI
     case 0: self = .oneByte
     case 1: self = .twoByte
     case 2: self = .fourByte
+    case 3: self = .eightByte
     default: return nil
     }
   }

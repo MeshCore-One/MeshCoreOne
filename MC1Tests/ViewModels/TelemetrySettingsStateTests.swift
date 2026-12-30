@@ -505,6 +505,43 @@ struct TelemetrySettingsStateTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func `isSaving resets if connection drops or switches right before repairTelemetryBaseGrants`(
+    switchesRadio: Bool
+  ) async throws {
+    try await withHarness { harness in
+      var connectionState: DeviceConnectionState = .ready
+      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      let state = TelemetrySettingsState()
+      configure(
+        state,
+        settingsService: { harness.services.settingsService },
+        contactService: { harness.services.contactService },
+        device: { device },
+        connectionState: { connectionState }
+      )
+      state.activate()
+
+      await harness.transport.holdReplies(for: .setOtherParams)
+      state.selectAudience(.contacts, for: .base)
+      try await waitUntil("mode write holds before repair") {
+        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
+      }
+      #expect(state.isSaving)
+
+      if switchesRadio {
+        device = makeDevice(radioID: UUID(), base: 2, location: 1, environment: 0)
+      } else {
+        connectionState = .disconnected
+      }
+      await harness.transport.releaseReplies(for: .setOtherParams)
+
+      try await waitUntil("isSaving resets when repair guard fails") { !state.isSaving }
+      #expect(await harness.transport.sentCount(for: .updateContact) == 0)
+      #expect(state.errorMessage == nil)
+    }
+  }
+
   @Test
   func `configuration invalidates pre-configure readers and tracks live device updates`() async {
     let box = DeviceBox(makeDevice(base: 1, location: 0, environment: 0))

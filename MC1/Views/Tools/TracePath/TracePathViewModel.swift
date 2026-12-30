@@ -517,25 +517,56 @@ final class TracePathViewModel {
     result = nil
   }
 
+  private func resolveUniqueNode(for hashBytes: Data, requiredPrefixLength: Int) -> (any RepeaterResolvable)? {
+    guard !hashBytes.isEmpty else { return nil }
+    let candidates: [any RepeaterResolvable] = if let nodeDirectory {
+      nodeDirectory.entries.map { DirectoryResolvable(entry: $0) }
+    } else {
+      availableNodes + discoveredRepeaters
+    }
+    var matched: (any RepeaterResolvable)?
+    for candidate in candidates {
+      guard candidate.publicKey.count >= requiredPrefixLength,
+            candidate.publicKey.prefix(hashBytes.count) == hashBytes else { continue }
+      if let existing = matched, existing.publicKey != candidate.publicKey {
+        return nil
+      }
+      matched = candidate
+    }
+    return matched
+  }
+
   /// Apply a per-trace hash size override and rebuild every hop to a uniform
-  /// width. Hops with a public key re-prefix exactly; key-less hops (from a
-  /// saved path with an unresolved hop) have nothing to widen from and are
-  /// zero-padded. The width must be uniform because the trace flags byte
-  /// declares a single hash size for the whole path.
+  /// width from authentic public-key prefixes. Key-less hops are resolved
+  /// uniquely against known nodes first; if any hop still lacks enough authentic
+  /// prefix bytes, the width change is refused rather than zero-padded.
   func setTraceHashWidth(_ width: TraceHashWidth) {
+    let size = width.byteCount
+    var updatedPath: [PathHop] = []
+    updatedPath.reserveCapacity(outboundPath.count)
+
+    for var hop in outboundPath {
+      if hop.publicKey == nil, hop.hashBytes.count < size {
+        if let match = resolveUniqueNode(for: hop.hashBytes, requiredPrefixLength: size) {
+          hop.publicKey = match.publicKey
+          hop.resolvedName = hop.resolvedName ?? match.resolvableName
+        } else {
+          setError(L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired)
+          return
+        }
+      }
+      let source = hop.publicKey ?? hop.hashBytes
+      guard source.count >= size else {
+        setError(L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired)
+        return
+      }
+      hop.hashBytes = Data(source.prefix(size))
+      updatedPath.append(hop)
+    }
+
     clearError()
     traceHashWidth = width
-    let size = hashSize
-    outboundPath = outboundPath.map { hop in
-      var hop = hop
-      let source = hop.publicKey ?? hop.hashBytes
-      var bytes = Data(source.prefix(size))
-      if bytes.count < size {
-        bytes.append(Data(repeating: 0, count: size - bytes.count))
-      }
-      hop.hashBytes = bytes
-      return hop
-    }
+    outboundPath = updatedPath
     clampOutboundPathIfNeeded()
     activeSavedPath = nil
     result = nil

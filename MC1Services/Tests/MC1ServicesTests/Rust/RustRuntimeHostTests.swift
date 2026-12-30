@@ -1529,6 +1529,87 @@ struct RustRuntimeHostTests {
     #expect(linkA.disconnectCount == 1 && linkB.disconnectCount == 0)
     #expect(try await fixture.host.runAsyncOp { try await $0.getBattery(clock: $1) }.levelMv == 4003)
   }
+
+  @Test
+  func `RustRuntimeHost deallocates and shuts down without explicit shutdown even after accessing domain clients`() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("mc1-rust-deinit-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    weak var weakHost: RustRuntimeHost?
+    let pushStream: AsyncStream<PushEvent>
+    do {
+      let host = try RustRuntimeHost.open(rootDirectory: root, isProtectedDataAvailable: true)
+      weakHost = host
+      pushStream = host.pushEvents()
+      _ = host.dataStore
+      _ = host.contactService
+      _ = host.messageService
+      _ = host.channelService
+      _ = host.settingsService
+      _ = host.deviceService
+      _ = host.advertisementService
+      _ = host.binaryProtocolService
+      _ = host.rxLogService
+      _ = host.heardRepeatsService
+      _ = host.nodeConfigService
+      _ = host.remoteNodeService
+      _ = host.repeaterAdminService
+      _ = host.roomAdminService
+      _ = host.roomServerService
+      _ = host.debugLogBuffer
+    }
+
+    #expect(weakHost == nil)
+    for await _ in pushStream {}
+
+    weak var weakContainerHost: RustRuntimeHost?
+    let containerPushStream: AsyncStream<PushEvent>
+    let containerRoot: URL
+    var retainedStore: PersistenceStore?
+    do {
+      let container = try PersistenceStore.createContainer(inMemory: true)
+      weakContainerHost = container.host
+      containerPushStream = container.host.pushEvents()
+      containerRoot = container.rootDirectory
+      retainedStore = PersistenceStore(modelContainer: container)
+    }
+
+    #expect(weakContainerHost != nil)
+    #expect(try await retainedStore?.fetchDevices().isEmpty == true)
+    retainedStore = nil
+    #expect(weakContainerHost == nil)
+    for await _ in containerPushStream {}
+    #expect(!FileManager.default.fileExists(atPath: containerRoot.path))
+  }
+
+  @Test
+  @MainActor
+  func `ConnectionManager attachRuntime shuts down a displaced owned RustRuntimeHost`() throws {
+    let containerA = try PersistenceStore.createContainer(inMemory: true)
+    let containerB = try PersistenceStore.createContainer(inMemory: true)
+    defer {
+      containerA.shutdown()
+      containerB.shutdown()
+    }
+    let suite = "test.attach-displace.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let manager = ConnectionManager(
+      host: containerA.host,
+      defaults: defaults,
+      stateMachine: MockBLEStateMachine(),
+      pairing: MockAccessorySetupKitService()
+    )
+    #expect(manager.rustHost === containerA.host)
+    #expect(!containerA.host.isClosed)
+
+    manager.attachRuntime(containerB.host)
+    #expect(manager.rustHost === containerB.host)
+    #expect(containerA.host.isClosed)
+    #expect(!containerB.host.isClosed)
+  }
 }
 
 private final class GatedLifecycleLink: RustMeshLink, Sendable {
