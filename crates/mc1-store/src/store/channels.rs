@@ -606,28 +606,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn increment_channel_unread_count(
-        &self,
-        channel_id: UuidBytes,
-    ) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE channels SET unread_count = unread_count + 1 WHERE id = ?1;",
-            [&channel_id[..]],
-        )?;
-        Ok(())
-    }
-
-    pub fn increment_channel_unread_mention_count(
-        &self,
-        channel_id: UuidBytes,
-    ) -> Result<(), StorageError> {
-        let _ = self.exec_write(
-            "UPDATE channels SET unread_mention_count = unread_mention_count + 1 WHERE id = ?1;",
-            [&channel_id[..]],
-        )?;
-        Ok(())
-    }
-
     pub fn clear_channel_unread(&self, channel_id: UuidBytes) -> Result<(), StorageError> {
         self.with_write_tx(|tx| {
             mark_channel_read_tx(tx, &channel_id)?;

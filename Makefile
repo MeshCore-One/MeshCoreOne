@@ -309,8 +309,8 @@ rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host Kotlin Uni
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.$(HOST_DYLIB_EXT) --language kotlin --out-dir target/host-kotlin
 	mkdir -p target/host-kotlin/one/meshcore/rustffi
 	cp crates/mc1-ffi/bindings/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt target/host-kotlin/one/meshcore/rustffi/FfiCustomTypes.kt
-	@if [ ! -d target/android/jniLibs ] && [ ! -d target/android/kotlin ]; then \
-		mkdir -p target/android/kotlin && cp -R target/host-kotlin/. target/android/kotlin/; \
+	@if [ ! -d target/android/jniLibs ]; then \
+		rm -rf target/android/kotlin && mkdir -p target/android/kotlin && cp -R target/host-kotlin/. target/android/kotlin/; \
 	fi
 	$(if $(POST_RUST_HOST),$(POST_RUST_HOST))
 

@@ -4651,7 +4651,7 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         MessageStatus, RoomMessageDto, RoomMessageStatus, RoomPostAuthor,
     };
     use mc1_store::backup::export::{ExportMetadata, export_backup};
-    use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
+    use mc1_store::store::messages::{ChannelMessageSaveOutcome, MESSAGE_DIRECTION_INCOMING};
     use mc1_store::store::rooms::RoomMembershipPresentation;
     use meshcore::{ContactFlags, ContactType, MeshContact, MeshPath};
 
@@ -4841,11 +4841,12 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     ch_unread.sender_node_name = Some("Bob".to_owned());
     ch_unread.sender_timestamp = Some(1_700_020_000);
     ch_unread.contains_self_mention = true;
-    local.save_message(&ch_unread).unwrap();
-    local.increment_channel_unread_count(loc_ch_id).unwrap();
-    local
-        .increment_channel_unread_mention_count(loc_ch_id)
-        .unwrap();
+    assert_eq!(
+        local
+            .save_received_channel_message(&ch_unread, false)
+            .unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
 
     let loc_rm_unread_id = helpers::uid(223, 99);
     local
@@ -5005,14 +5006,11 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         );
         m.sender_node_name = Some("BurstSender".to_owned());
         m.sender_timestamp = Some(1_700_050_000);
-        backup_src.save_message(&m).unwrap();
+        assert_eq!(
+            backup_src.save_received_channel_message(&m, i < 3).unwrap(),
+            ChannelMessageSaveOutcome::Saved
+        );
     }
-    backup_src
-        .increment_channel_unread_count(burst_ch_id)
-        .unwrap();
-    backup_src
-        .increment_channel_unread_count(burst_ch_id)
-        .unwrap();
 
     let skew_room = backup_src
         .reuse_or_create_room_membership(&RoomMembershipPresentation {

@@ -14,7 +14,9 @@ use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::store::OutgoingReactionInput;
 use mc1_store::store::diagnostics::SNAPSHOT_RETENTION_SECS;
-use mc1_store::store::messages::{MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING};
+use mc1_store::store::messages::{
+    ChannelMessageSaveOutcome, MESSAGE_DIRECTION_INCOMING, MESSAGE_DIRECTION_OUTGOING,
+};
 use meshcore::ContactType;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -1433,22 +1435,27 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     assert!(dm_rem.has_unread_reminder);
 
     let ch_m1_id = seed_uuid(1320);
-    store
-        .save_message(&make_msg(
-            ch_m1_id,
-            rid,
-            None,
-            Some(ch_id),
-            "ch-1",
-            1_700_010_010,
-            seed_date(110),
-            MESSAGE_DIRECTION_INCOMING,
-            MessageStatus::Received,
-        ))
-        .unwrap();
+    assert_eq!(
+        store
+            .save_received_channel_message(
+                &make_msg(
+                    ch_m1_id,
+                    rid,
+                    None,
+                    Some(ch_id),
+                    "ch-1",
+                    1_700_010_010,
+                    seed_date(110),
+                    MESSAGE_DIRECTION_INCOMING,
+                    MessageStatus::Received,
+                ),
+                false,
+            )
+            .unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
     let ch_seq1 = store.fetch_message(ch_m1_id).unwrap().unwrap().admitted_seq;
     assert!(ch_seq1 > seq2);
-    store.increment_channel_unread_count(ch_id).unwrap();
     store.clear_channel_unread(ch_id).unwrap();
     let ch_read = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
     assert_eq!(ch_read.last_read_watermark, Some(ch_seq1));
@@ -1596,20 +1603,25 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
     );
 
     let ch_m2_id = seed_uuid(1341);
-    store
-        .save_message(&make_msg(
-            ch_m2_id,
-            rid,
-            None,
-            Some(ch_id),
-            "ch-after-clear",
-            1_700_010_031,
-            seed_date(131),
-            MESSAGE_DIRECTION_INCOMING,
-            MessageStatus::Received,
-        ))
-        .unwrap();
-    store.increment_channel_unread_count(ch_id).unwrap();
+    assert_eq!(
+        store
+            .save_received_channel_message(
+                &make_msg(
+                    ch_m2_id,
+                    rid,
+                    None,
+                    Some(ch_id),
+                    "ch-after-clear",
+                    1_700_010_031,
+                    seed_date(131),
+                    MESSAGE_DIRECTION_INCOMING,
+                    MessageStatus::Received,
+                ),
+                false,
+            )
+            .unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
     let ch_seq2 = store.fetch_message(ch_m2_id).unwrap().unwrap().admitted_seq;
     assert!(ch_seq2 > seq3);
     assert_eq!(
@@ -1644,20 +1656,25 @@ fn admitted_seq_monotonicity_watermarks_and_unread_reminders_across_dm_channel_a
         "channel watermark must not regress when message at watermark is deleted"
     );
     let ch_m3_id = seed_uuid(1342);
-    store
-        .save_message(&make_msg(
-            ch_m3_id,
-            rid,
-            None,
-            Some(ch_id),
-            "ch-after-delete-at-wm",
-            1_700_010_032,
-            seed_date(132),
-            MESSAGE_DIRECTION_INCOMING,
-            MessageStatus::Received,
-        ))
-        .unwrap();
-    store.increment_channel_unread_count(ch_id).unwrap();
+    assert_eq!(
+        store
+            .save_received_channel_message(
+                &make_msg(
+                    ch_m3_id,
+                    rid,
+                    None,
+                    Some(ch_id),
+                    "ch-after-delete-at-wm",
+                    1_700_010_032,
+                    seed_date(132),
+                    MESSAGE_DIRECTION_INCOMING,
+                    MessageStatus::Received,
+                ),
+                false,
+            )
+            .unwrap(),
+        ChannelMessageSaveOutcome::Saved
+    );
     let ch_seq3 = store.fetch_message(ch_m3_id).unwrap().unwrap().admitted_seq;
     assert!(ch_seq3 > ch_seq2);
     assert_eq!(
