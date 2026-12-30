@@ -29,7 +29,7 @@ struct MessageBubbleViewTests {
     let resolved = viewModel.message(for: item)
     #expect(resolved?.id == message.id)
     #expect(item.envelope.isOutgoing == true)
-    #expect(item.envelope.status == .sent)
+    #expect(item.envelope.status == .dmOutgoing(.sent))
   }
 
   @Test
@@ -39,7 +39,7 @@ struct MessageBubbleViewTests {
     viewModel.bindTestCoordinator(coordinator)
     let message = makeMessage(
       text: "retry me",
-      status: .failed,
+      status: .dmOutgoing(.failed),
       retryAttempt: 2,
       maxRetryAttempts: 3
     )
@@ -49,7 +49,7 @@ struct MessageBubbleViewTests {
 
     let item = try #require(viewModel.items.first)
     #expect(viewModel.message(for: item) != nil)
-    #expect(item.envelope.status == .failed)
+    #expect(item.envelope.status == .dmOutgoing(.failed))
     #expect(item.envelope.hasFailed == true)
     #expect(item.footer.retryAttempt == 2)
     #expect(item.footer.maxRetryAttempts == 3)
@@ -60,7 +60,7 @@ struct MessageBubbleViewTests {
   private func makeMessage(
     id: UUID = UUID(),
     text: String,
-    status: MessageStatus = .sent,
+    status: MessageStatus = .dmOutgoing(.sent),
     retryAttempt: Int = 0,
     maxRetryAttempts: Int = 0
   ) -> MessageDTO {
@@ -80,7 +80,6 @@ struct MessageBubbleViewTests {
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,

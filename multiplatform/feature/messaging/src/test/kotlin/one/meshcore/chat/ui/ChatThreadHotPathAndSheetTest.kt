@@ -65,6 +65,7 @@ import one.meshcore.core.resources.R
 import one.meshcore.model.ContactType
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RouteType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.testUuid
@@ -112,14 +113,14 @@ class ChatThreadHotPathAndSheetTest {
                 isOutgoing = false,
                 senderName = "Alice",
                 senderResolution = NodeNameResolution(displayName = "Alice", matchKind = NodeNameMatchKind.EXACT),
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 dateEpochSeconds = 1_700_000_000.0,
                 containsSelfMention = false,
                 mentionSeen = false,
             ),
             footer = MessageFooter(
                 showStatusRow = false,
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 isChannelMessage = false,
                 heardRepeats = 0,
                 retryAttempt = 0,
@@ -216,14 +217,14 @@ class ChatThreadHotPathAndSheetTest {
                 isOutgoing = false,
                 senderName = "Alice",
                 senderResolution = NodeNameResolution(displayName = "Alice", matchKind = NodeNameMatchKind.EXACT),
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 dateEpochSeconds = 1_700_000_000.0,
                 containsSelfMention = false,
                 mentionSeen = false,
             ),
             footer = MessageFooter(
                 showStatusRow = false,
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 isChannelMessage = false,
                 heardRepeats = 0,
                 retryAttempt = 0,
@@ -424,14 +425,14 @@ class ChatSheetDismissAndAccessibilityTest {
                 isOutgoing = false,
                 senderName = "Alice",
                 senderResolution = NodeNameResolution(displayName = "Alice", matchKind = NodeNameMatchKind.EXACT),
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 dateEpochSeconds = 1_700_000_000.0,
                 containsSelfMention = false,
                 mentionSeen = false,
             ),
             footer = MessageFooter(
                 showStatusRow = false,
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 isChannelMessage = false,
                 heardRepeats = 0,
                 retryAttempt = 0,
@@ -728,7 +729,7 @@ class ChatSheetDismissAndAccessibilityTest {
             authorName = "Alice",
             text = "Room check",
             isFromSelf = false,
-            statusRawValue = MessageStatus.DELIVERED.raw,
+            status = RoomMessageStatus.Received,
         )
         val session = testRoomSessionDto(radioID = ChatFixtures.RADIO)
         lateinit var copyLabel: String
@@ -746,7 +747,7 @@ class ChatSheetDismissAndAccessibilityTest {
                 ) {
                     copyLabel = stringResource(R.string.chats_message_action_copy)
                     expectedStatus = "${stringResource(R.string.chats_message_detail_label_status)}: " +
-                        stringResource(R.string.chats_message_status_delivered)
+                        stringResource(R.string.chats_message_status_sent)
                     RoomMessageActionsSheet(
                         message = message,
                         session = session,
@@ -783,14 +784,14 @@ class ChatSheetDismissAndAccessibilityTest {
             isOutgoing = false,
             senderName = "Alice",
             senderResolution = NodeNameResolution(displayName = "Alice", matchKind = NodeNameMatchKind.EXACT),
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
             dateEpochSeconds = 1_700_000_000.0,
             containsSelfMention = false,
             mentionSeen = false,
         ),
         footer = MessageFooter(
             showStatusRow = false,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
             isChannelMessage = false,
             heardRepeats = 0,
             retryAttempt = 0,

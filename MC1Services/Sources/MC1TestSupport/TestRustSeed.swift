@@ -380,13 +380,18 @@ public enum TestRustSeed {
       text: String = "hello",
       timestamp: UInt32 = 1_700_000_100,
       direction: MessageDirection = .outgoing,
-      status: MessageStatus = .failed,
+      status: MC1Services.MessageStatus? = nil,
       textType: Int = 0,
       senderNodeName: String? = nil,
       failureSeen: Bool = false,
       heardRepeats: Int = 0,
       reactionSummary: String? = nil
     ) {
+      let resolvedStatus: MC1Services.MessageStatus = status ?? (
+        direction == .incoming
+          ? .received
+          : (channelIndex != nil ? .channelOutgoing(.failed) : .dmOutgoing(.failed))
+      )
       self.id = id.uuidString
       radio_id = radioID.uuidString
       contact_id = contactID?.uuidString
@@ -396,7 +401,7 @@ public enum TestRustSeed {
       created_at = Double(timestamp)
       sort_date = Double(timestamp)
       direction_raw_value = Int64(direction.rawValue)
-      status_raw_value = Int64(status.rawValue)
+      status_raw_value = legacyMigrationStatusRawValue(resolvedStatus)
       text_type_raw_value = Int64(textType)
       sender_node_name = senderNodeName
       failure_seen = failureSeen
@@ -507,9 +512,10 @@ public enum TestRustSeed {
       text: String = "room message",
       timestamp: UInt32 = 1_700_000_100,
       isFromSelf: Bool = true,
-      status: MessageStatus = .failed,
+      status: MC1Services.RoomMessageStatus? = nil,
       failureSeen: Bool = false
     ) {
+      let resolvedStatus: MC1Services.RoomMessageStatus = status ?? (isFromSelf ? .outgoing(.failed) : .received)
       self.id = id.uuidString
       session_id = sessionID.uuidString
       author_key_prefix = Array(authorKeyPrefix)
@@ -518,7 +524,7 @@ public enum TestRustSeed {
       created_at = Double(timestamp)
       is_from_self = isFromSelf
       deduplication_key = "dedup-\(id.uuidString)"
-      status_raw_value = Int64(status.rawValue)
+      status_raw_value = legacyMigrationRoomStatusRawValue(resolvedStatus)
       failure_seen = failureSeen
     }
   }
@@ -779,6 +785,25 @@ private struct SeedBackupDevice: Encodable {
   }
 }
 
+private func legacyMigrationStatusRawValue(_ status: MC1Services.MessageStatus) -> Int64 {
+  switch status {
+  case .received: 3
+  case .dmOutgoing(.pending), .channelOutgoing(.pending): 0
+  case .dmOutgoing(.sent), .channelOutgoing(.sent): 2
+  case .dmOutgoing(.delivered): 3
+  case .dmOutgoing(.failed), .channelOutgoing(.failed): 4
+  }
+}
+
+private func legacyMigrationRoomStatusRawValue(_ status: MC1Services.RoomMessageStatus) -> Int64 {
+  switch status {
+  case .received: 3
+  case .outgoing(.pending): 0
+  case .outgoing(.sent): 2
+  case .outgoing(.failed): 4
+  }
+}
+
 private struct SeedBackupContact: Encodable {
   let avatarImageData: Data?
   let customOCVArrayString: String?
@@ -882,7 +907,6 @@ private struct SeedBackupMessage: Encodable {
   let hasWireSendTime: Bool
   let heardRepeats: Int64
   let id: String
-  let isRead: Bool
   let linkPreviewFetched: Bool
   let linkPreviewIconData: Data?
   let linkPreviewImageData: Data?
@@ -911,7 +935,7 @@ private struct SeedBackupMessage: Encodable {
   let senderTimestamp: UInt32?
   let snr: Double?
   let sortDate: Double
-  let status: Int64
+  let status: MC1Services.MessageStatus
   let text: String
   let textType: UInt8
   let timestamp: UInt32
@@ -930,7 +954,6 @@ private struct SeedBackupMessage: Encodable {
     hasWireSendTime = dto.hasWireSendTime
     heardRepeats = Int64(dto.heardRepeats)
     id = dto.id.uuidString
-    isRead = dto.isRead
     linkPreviewFetched = dto.linkPreviewFetched
     linkPreviewIconData = dto.linkPreviewIconData
     linkPreviewImageData = dto.linkPreviewImageData
@@ -963,7 +986,7 @@ private struct SeedBackupMessage: Encodable {
     senderTimestamp = dto.senderTimestamp
     snr = dto.snr
     sortDate = dto.sortDate.timeIntervalSince1970
-    status = Int64(dto.status.rawValue)
+    status = dto.status
     text = dto.text
     textType = dto.textType.rawValue
     timestamp = dto.timestamp
@@ -1029,7 +1052,7 @@ private struct SeedBackupRoomMessage: Encodable {
   let retryAttempt: Int64
   let roundTripTime: UInt32?
   let sessionID: String
-  let statusRawValue: Int64
+  let status: MC1Services.RoomMessageStatus
   let text: String
   let timestamp: UInt32
 
@@ -1046,7 +1069,7 @@ private struct SeedBackupRoomMessage: Encodable {
     retryAttempt = Int64(dto.retryAttempt)
     roundTripTime = dto.roundTripTime
     sessionID = dto.sessionID.uuidString
-    statusRawValue = Int64(dto.status.rawValue)
+    status = dto.status
     text = dto.text
     timestamp = dto.timestamp
   }
@@ -1416,21 +1439,40 @@ public extension RustDataStore {
     if try await fetchMessage(id: dto.id) != nil {
       try await deleteMessage(id: dto.id)
     }
+    var contacts: [SeedBackupContact] = []
+    if let contactID = dto.contactID, let contact = try await fetchContact(id: contactID) {
+      contacts = [SeedBackupContact(contact)]
+    }
     var channels: [SeedBackupChannel] = []
     if let channelID = dto.channelID, let channel = try await fetchChannel(id: channelID) {
       channels = [SeedBackupChannel(channel)]
     }
     try await commitSeedEnvelope(
+      contacts: contacts,
       channels: channels,
       messages: [SeedBackupMessage(dto)],
       ensureRadioIDs: [dto.radioID]
     )
   }
 
-  func updateMessageStatus(id: UUID, status: MessageStatus) async throws {
+  func saveMessages(
+    _ dtos: [MessageDTO],
+    contact: ContactDTO? = nil,
+    channel: ChannelDTO? = nil
+  ) async throws {
+    let radioIDs = Set(dtos.map(\.radioID) + [contact?.radioID, channel?.radioID].compactMap(\.self))
+    try await commitSeedEnvelope(
+      contacts: contact.map { [SeedBackupContact($0)] } ?? [],
+      channels: channel.map { [SeedBackupChannel($0)] } ?? [],
+      messages: dtos.map(SeedBackupMessage.init),
+      ensureRadioIDs: Array(radioIDs)
+    )
+  }
+
+  func updateMessageStatus(id: UUID, status: MC1Services.MessageStatus) async throws {
     guard let existing = try await fetchMessage(id: id) else { return }
     let updated = existing.copy { $0.status = status }
-    if status == .sent,
+    if status.isSent,
        let targetID = existing.reactionTargetMessageID,
        let target = try await fetchMessage(id: targetID),
        let emoji = ReactionParser.parse(existing.text)?.emoji ?? parseDmReaction(text: existing.text)?.emoji {

@@ -30,7 +30,12 @@ extension ChatViewModel {
     }
     if let senderName = message.senderNodeName,
        let radioID = currentChannel?.radioID {
-      addChannelSenderIfNew(senderName, radioID: radioID, timestamp: message.timestamp)
+      addChannelSenderIfNew(
+        senderName,
+        radioID: radioID,
+        timestamp: message.timestamp,
+        isMeshSeqDatagram: message.isDatagramMeshSeq
+      )
     }
   }
 

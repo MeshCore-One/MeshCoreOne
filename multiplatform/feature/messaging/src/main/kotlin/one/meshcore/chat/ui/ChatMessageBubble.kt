@@ -92,6 +92,8 @@ import one.meshcore.mecp.currentMecpLanguage
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqPlaybackScope
 import one.meshcore.meshseq.MeshSeqPlaybackTarget
+import one.meshcore.model.BroadcastDeliveryStatus
+import one.meshcore.model.DmDeliveryStatus
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.theme.AppTheme
@@ -1132,7 +1134,7 @@ internal fun messageAccessibilityActions(
                     )
                 else -> Unit
             }
-            if (item.footer.showStatusRow && item.footer.status == MessageStatus.FAILED) {
+            if (item.footer.showStatusRow && item.footer.status.hasFailed) {
                 add(
                     CustomAccessibilityAction(retry) {
                         onRetry()
@@ -1261,11 +1263,18 @@ private fun RetryAffordance(label: String, onRetry: () -> Unit, tint: Color, mod
 
 internal enum class StatusVisualKind { SPINNER, CHECK, RETRY }
 
-internal fun statusVisualKind(footer: MessageFooter): StatusVisualKind = when (footer.status) {
-    MessageStatus.PENDING, MessageStatus.SENDING, MessageStatus.RETRYING -> StatusVisualKind.SPINNER
-    MessageStatus.DELIVERED -> StatusVisualKind.CHECK
-    MessageStatus.FAILED -> StatusVisualKind.RETRY
-    MessageStatus.SENT -> if (footer.isChannelMessage) StatusVisualKind.CHECK else StatusVisualKind.SPINNER
+internal fun statusVisualKind(footer: MessageFooter): StatusVisualKind = when (val status = footer.status) {
+    MessageStatus.Received -> StatusVisualKind.CHECK
+    is MessageStatus.DmOutgoing -> when (status.delivery) {
+        DmDeliveryStatus.PENDING, DmDeliveryStatus.SENT -> StatusVisualKind.SPINNER
+        DmDeliveryStatus.DELIVERED -> StatusVisualKind.CHECK
+        DmDeliveryStatus.FAILED -> StatusVisualKind.RETRY
+    }
+    is MessageStatus.ChannelOutgoing -> when (status.delivery) {
+        BroadcastDeliveryStatus.PENDING -> StatusVisualKind.SPINNER
+        BroadcastDeliveryStatus.SENT -> StatusVisualKind.CHECK
+        BroadcastDeliveryStatus.FAILED -> StatusVisualKind.RETRY
+    }
 }
 
 internal fun retryDisplayAttempt(retryAttempt: Int): Int = retryAttempt + 1
@@ -1275,17 +1284,26 @@ internal val STATUS_RETRY_ICON get() = AppIcons.Refresh
 
 internal enum class StatusLabelKind { SENDING, SENT, SENT_MULTIPLE, DELIVERED, FAILED, RETRYING, RETRYING_ATTEMPT }
 
-internal fun statusLabelKind(footer: MessageFooter): StatusLabelKind = when (footer.status) {
-    MessageStatus.PENDING, MessageStatus.SENDING -> StatusLabelKind.SENDING
-    MessageStatus.SENT -> when {
-        !footer.isChannelMessage -> StatusLabelKind.SENDING
-        footer.sendCount > 1 -> StatusLabelKind.SENT_MULTIPLE
-        else -> StatusLabelKind.SENT
+private fun pendingLabelKind(footer: MessageFooter): StatusLabelKind = when {
+    footer.retryAttempt <= 0 -> StatusLabelKind.SENDING
+    footer.maxRetryAttempts > 0 -> StatusLabelKind.RETRYING_ATTEMPT
+    else -> StatusLabelKind.RETRYING
+}
+
+internal fun statusLabelKind(footer: MessageFooter): StatusLabelKind = when (val status = footer.status) {
+    MessageStatus.Received -> StatusLabelKind.SENT
+    is MessageStatus.DmOutgoing -> when (status.delivery) {
+        DmDeliveryStatus.PENDING -> pendingLabelKind(footer)
+        DmDeliveryStatus.SENT -> StatusLabelKind.SENDING
+        DmDeliveryStatus.DELIVERED -> StatusLabelKind.DELIVERED
+        DmDeliveryStatus.FAILED -> StatusLabelKind.FAILED
     }
-    MessageStatus.DELIVERED -> StatusLabelKind.DELIVERED
-    MessageStatus.FAILED -> StatusLabelKind.FAILED
-    MessageStatus.RETRYING ->
-        if (footer.maxRetryAttempts > 0) StatusLabelKind.RETRYING_ATTEMPT else StatusLabelKind.RETRYING
+    is MessageStatus.ChannelOutgoing -> when (status.delivery) {
+        BroadcastDeliveryStatus.PENDING -> pendingLabelKind(footer)
+        BroadcastDeliveryStatus.SENT ->
+            if (footer.sendCount > 1) StatusLabelKind.SENT_MULTIPLE else StatusLabelKind.SENT
+        BroadcastDeliveryStatus.FAILED -> StatusLabelKind.FAILED
+    }
 }
 
 @Composable
@@ -1321,7 +1339,7 @@ private fun retryingAttemptLabel(footer: MessageFooter): String = stringResource
 )
 
 internal fun visibleRetryAttemptText(footer: MessageFooter): String? {
-    if (footer.status != MessageStatus.RETRYING || footer.maxRetryAttempts <= 0) return null
+    if (!footer.status.isPending || footer.retryAttempt <= 0 || footer.maxRetryAttempts <= 0) return null
     return "${retryDisplayAttempt(footer.retryAttempt)}/${footer.maxRetryAttempts}"
 }
 

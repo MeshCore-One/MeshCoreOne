@@ -3,13 +3,18 @@ import SwiftUI
 
 /// A single row in the mention suggestions popup
 struct MentionSuggestionRow: View {
-  let contact: ContactDTO
+  let suggestion: MentionSuggestion
 
   var body: some View {
     HStack(spacing: 12) {
-      ContactAvatar(contact: contact, size: 32)
+      switch suggestion {
+      case let .contact(contact):
+        ContactAvatar(contact: contact, size: 32)
+      case let .channelSender(sender):
+        ContactAvatar(name: sender.display, size: 32)
+      }
 
-      Text(contact.displayName)
+      Text(suggestion.displayName)
         .lineLimit(1)
 
       Spacer()
@@ -18,9 +23,9 @@ struct MentionSuggestionRow: View {
     .padding(.vertical, 8)
     .contentShape(.rect)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel(L10n.Chats.Chats.Mention.Accessibility.label(contact.displayName))
-    .accessibilityHint(contact.publicKey.isEmpty
-      ? L10n.Chats.Chats.Mention.Accessibility.hintChannel
-      : L10n.Chats.Chats.Mention.Accessibility.hintContact)
+    .accessibilityLabel(L10n.Chats.Chats.Mention.Accessibility.label(suggestion.displayName))
+    .accessibilityHint(suggestion.isSavedContact
+      ? L10n.Chats.Chats.Mention.Accessibility.hintContact
+      : L10n.Chats.Chats.Mention.Accessibility.hintChannel)
   }
 }

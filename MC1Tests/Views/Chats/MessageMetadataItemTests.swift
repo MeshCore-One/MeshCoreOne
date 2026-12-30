@@ -18,7 +18,7 @@ struct MessageMetadataItemTests {
     let message = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: path1,
       snr: 7.0,
       createdAt: received1,
@@ -77,7 +77,7 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: 0,
       snr: 3.5,
       routeType: .direct
@@ -98,7 +98,7 @@ struct MessageMetadataItemTests {
     let uniqueMessage = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: .tcFlood,
       regionScope: "Cascade",
       regionScopeMatches: []
@@ -106,7 +106,7 @@ struct MessageMetadataItemTests {
     let unknownMessage = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: .tcFlood,
       regionScope: nil,
       regionScopeMatches: []
@@ -114,7 +114,7 @@ struct MessageMetadataItemTests {
     let ambiguousMessage = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: .tcFlood,
       regionScope: nil,
       regionScopeMatches: ["North", "South"]
@@ -148,7 +148,7 @@ struct MessageMetadataItemTests {
     let unscoped = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: .flood,
       regionScope: "Cascade"
     )
@@ -156,7 +156,7 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: .direct,
       regionScope: "Cascade"
     )
@@ -164,7 +164,7 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: ProtocolLimits.floodPathSentinel,
       routeType: .tcDirect,
       regionScope: "Cascade"
@@ -172,20 +172,20 @@ struct MessageMetadataItemTests {
     let uncorrelated = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: nil
     )
     let storedFlood = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: nil,
       regionScope: "Cascade"
     )
     let storedAmbiguous = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       routeType: nil,
       regionScopeMatches: ["North", "South"]
     )
@@ -193,7 +193,7 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: ProtocolLimits.floodPathSentinel,
       routeType: nil,
       regionScope: "Cascade"
@@ -225,7 +225,7 @@ struct MessageMetadataItemTests {
     let message = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       timestamp: 1_700_003_600,
       timestampCorrected: true,
       senderTimestamp: 1_700_000_000,
@@ -253,13 +253,13 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .outgoing,
-      status: .sent,
+      status: .dmOutgoing(.sent),
       routeType: .direct
     )
     let channelSent = makeMessage(
       channelID: UUID(),
       direction: .outgoing,
-      status: .sent,
+      status: .channelOutgoing(.sent),
       text: "MECP/0/M01",
       roundTripTime: 310,
       heardRepeats: 1,
@@ -300,7 +300,7 @@ struct MessageMetadataItemTests {
       timestamp: 1_700_000_000,
       createdAt: baseDate.addingTimeInterval(4),
       isFromSelf: false,
-      status: .delivered
+      status: .received
     )
     let outgoing = RoomMessageDTO(
       sessionID: UUID(),
@@ -310,7 +310,7 @@ struct MessageMetadataItemTests {
       timestamp: 1_700_000_000,
       createdAt: baseDate,
       isFromSelf: true,
-      status: .delivered,
+      status: .outgoing(.sent),
       roundTripTime: 250
     )
 
@@ -372,7 +372,6 @@ struct MessageMetadataItemTests {
       snr: snr,
       senderKeyPrefix: nil,
       senderNodeName: "Sender",
-      isRead: true,
       replyToID: nil,
       roundTripTime: roundTripTime,
       heardRepeats: heardRepeats,
@@ -393,7 +392,7 @@ struct MessageMetadataItemTests {
       contactID: nil,
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       text: "listen to \(ringtone)!"
     )
     let mixedItems = MessageMetadataItem.items(
@@ -425,7 +424,7 @@ struct MessageMetadataItemTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       text: "sq1:hello"
     )
     let ordinaryItems = MessageMetadataItem.items(

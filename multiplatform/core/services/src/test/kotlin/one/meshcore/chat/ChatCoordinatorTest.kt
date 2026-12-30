@@ -128,9 +128,9 @@ class ChatCoordinatorTest {
     @Test
     fun `enqueueReload unions IDs refreshes DTOs skips unknown and collapses bursts`() = runTest {
         val overrides = mutableMapOf<Uuid, MessageDto>()
-        val first = ChatFixtures.message(status = MessageStatus.SENDING)
-        val second = ChatFixtures.message(status = MessageStatus.SENDING)
-        val pagedOut = ChatFixtures.message(status = MessageStatus.SENT)
+        val first = ChatFixtures.message(status = MessageStatus.DM_PENDING)
+        val second = ChatFixtures.message(status = MessageStatus.DM_PENDING)
+        val pagedOut = ChatFixtures.message(status = MessageStatus.DM_SENT)
         val gate = CompletableDeferred<Unit>()
         var gatedFirst = false
 
@@ -154,8 +154,8 @@ class ChatCoordinatorTest {
         ) { coordinator, _ ->
             coordinator.append(first)
             coordinator.append(second)
-            overrides[first.id] = first.copy(status = MessageStatus.SENT)
-            overrides[second.id] = second.copy(status = MessageStatus.DELIVERED)
+            overrides[first.id] = first.copy(status = MessageStatus.DM_SENT)
+            overrides[second.id] = second.copy(status = MessageStatus.DM_DELIVERED)
 
             val rebuilt = mutableListOf<Any>()
             coordinator.renderItemRebuilder = { rebuilt.add(it) }
@@ -174,8 +174,8 @@ class ChatCoordinatorTest {
 
             assertEquals(1, coordinator.coalescedReloadLaunches)
             assertFalse(coordinator.reloadInFlight)
-            assertEquals(MessageStatus.SENT, coordinator.messagesByID[first.id]?.status)
-            assertEquals(MessageStatus.DELIVERED, coordinator.messagesByID[second.id]?.status)
+            assertEquals(MessageStatus.DM_SENT, coordinator.messagesByID[first.id]?.status)
+            assertEquals(MessageStatus.DM_DELIVERED, coordinator.messagesByID[second.id]?.status)
             assertTrue(first.id in rebuilt)
             assertTrue(second.id in rebuilt)
             assertFalse(pagedOut.id in rebuilt)
@@ -213,27 +213,27 @@ class ChatCoordinatorTest {
     @Test
     fun `applyStatusUpdate enforces status guards preserves rtt and updates rendered items`() = runTest {
         withCoordinator { coordinator, _ ->
-            val message = ChatFixtures.message(status = MessageStatus.SENDING).copy(roundTripTime = 1234L)
+            val message = ChatFixtures.message(status = MessageStatus.DM_PENDING).copy(roundTripTime = 1234L)
             coordinator.append(message)
             coordinator.rebuildItems(listOf(message to sampleInputs(message.id)), EnvInputs.DEFAULT)
             testScheduler.runCurrent()
 
-            coordinator.applyStatusUpdate(message.id, MessageStatus.SENT)
+            coordinator.applyStatusUpdate(message.id, MessageStatus.DM_SENT)
             val item = coordinator.renderState.items.single()
-            assertEquals(MessageStatus.SENT, item.envelope.status)
-            assertEquals(MessageStatus.SENT, item.footer.status)
+            assertEquals(MessageStatus.DM_SENT, item.envelope.status)
+            assertEquals(MessageStatus.DM_SENT, item.footer.status)
 
-            coordinator.applyStatusUpdate(message.id, MessageStatus.DELIVERED)
+            coordinator.applyStatusUpdate(message.id, MessageStatus.DM_DELIVERED)
             assertEquals(1234L, coordinator.messagesByID[message.id]?.roundTripTime)
-            assertEquals(MessageStatus.DELIVERED, coordinator.messagesByID[message.id]?.status)
+            assertEquals(MessageStatus.DM_DELIVERED, coordinator.messagesByID[message.id]?.status)
 
-            val failedMsg = ChatFixtures.message(status = MessageStatus.PENDING)
+            val failedMsg = ChatFixtures.message(status = MessageStatus.DM_PENDING)
             coordinator.append(failedMsg)
-            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.FAILED)
-            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.PENDING)
-            assertEquals(MessageStatus.FAILED, coordinator.messagesByID[failedMsg.id]?.status)
-            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.PENDING, userInitiated = true)
-            assertEquals(MessageStatus.PENDING, coordinator.messagesByID[failedMsg.id]?.status)
+            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.DM_FAILED)
+            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.DM_PENDING)
+            assertEquals(MessageStatus.DM_FAILED, coordinator.messagesByID[failedMsg.id]?.status)
+            coordinator.applyStatusUpdate(failedMsg.id, MessageStatus.DM_PENDING, userInitiated = true)
+            assertEquals(MessageStatus.DM_PENDING, coordinator.messagesByID[failedMsg.id]?.status)
         }
     }
 
@@ -269,8 +269,8 @@ class ChatCoordinatorTest {
     @Test
     fun `a failed reload fetch does not wedge later reloads`() = runTest {
         var shouldThrow = true
-        val initial = ChatFixtures.message(status = MessageStatus.SENDING)
-        val updated = initial.copy(status = MessageStatus.SENT)
+        val initial = ChatFixtures.message(status = MessageStatus.DM_PENDING)
+        val updated = initial.copy(status = MessageStatus.DM_SENT)
         withCoordinator(
             messages = listOf(initial),
             wrapStore = { base ->
@@ -300,7 +300,7 @@ class ChatCoordinatorTest {
             testScheduler.runCurrent()
 
             assertFalse(coordinator.reloadInFlight)
-            assertEquals(MessageStatus.SENT, coordinator.messagesByID[initial.id]?.status)
+            assertEquals(MessageStatus.DM_SENT, coordinator.messagesByID[initial.id]?.status)
         }
     }
 
@@ -329,7 +329,7 @@ class ChatCoordinatorTest {
 
     @Test
     fun `failed batch reload does not fall back to N plus 1 single message fetches`() = runTest {
-        val messages = List(4) { idx -> ChatFixtures.message(text = "m$idx", status = MessageStatus.SENDING) }
+        val messages = List(4) { idx -> ChatFixtures.message(text = "m$idx", status = MessageStatus.DM_PENDING) }
         var batchCalls = 0
         var singleCalls = 0
         var failBatch = true

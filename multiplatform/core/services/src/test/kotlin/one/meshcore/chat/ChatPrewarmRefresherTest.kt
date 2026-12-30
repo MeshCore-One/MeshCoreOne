@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import one.meshcore.avatar.avatarMemoryCacheKey
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
+import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustChatThreadStore
@@ -152,12 +153,14 @@ class ChatPrewarmRefresherTest {
             val old = ChatFixtures.message(
                 channelID = CHANNEL_ID,
                 contactID = null,
+                status = MessageStatus.CHANNEL_SENT,
                 timestamp = 1_000,
                 createdAt = 1_000.0,
             )
             val fresh = ChatFixtures.message(
                 channelID = CHANNEL_ID,
                 contactID = null,
+                status = MessageStatus.CHANNEL_SENT,
                 timestamp = 2_000,
                 createdAt = 2_000.0,
             )

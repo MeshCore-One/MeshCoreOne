@@ -46,7 +46,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-90000),
         text: "Hey Alice, are you free this weekend?",
         direction: .outgoing,
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         contactID: aliceChenID,
         ackCode: 12345,
         pathLength: encodePathLen(hashSize: 1, hopCount: 2),
@@ -71,7 +71,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-82000),
         text: "Perfect! I know a great trail.",
         direction: .outgoing,
-        status: .sent,
+        status: .dmOutgoing(.sent),
         contactID: aliceChenID,
         ackCode: 12346,
         pathLength: encodePathLen(hashSize: 1, hopCount: 2),
@@ -83,7 +83,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-78000),
         text: "see you at 9am",
         direction: .outgoing,
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         contactID: aliceChenID,
         textType: .signedPlain,
         ackCode: 12347,
@@ -100,7 +100,6 @@ extension MockDataProvider {
         snr: 6.5,
         pathNodes: Data([0x10, 0x20]),
         senderKeyPrefix: key,
-        isRead: false,
         timestampCorrected: true,
         senderTimestamp: UInt32(now.addingTimeInterval(-14400).timeIntervalSince1970)
       ),
@@ -114,8 +113,7 @@ extension MockDataProvider {
         pathLength: encodePathLen(hashSize: 1, hopCount: 2),
         snr: 7.9,
         pathNodes: Data([0x10, 0x20]),
-        senderKeyPrefix: key,
-        isRead: false
+        senderKeyPrefix: key
       ),
       // Inline image (URL in body; bytes pre-seeded into the app-layer cache).
       MockMessageFactory.message(
@@ -127,8 +125,7 @@ extension MockDataProvider {
         pathLength: encodePathLen(hashSize: 2, hopCount: 2),
         snr: 8.2,
         pathNodes: Data([0x10, 0xA3, 0x20, 0xB7]),
-        senderKeyPrefix: key,
-        isRead: false
+        senderKeyPrefix: key
       ),
       // 25-node path with 3-byte hop IDs to inspect the path chip layout with a long path.
       MockMessageFactory.message(
@@ -140,8 +137,7 @@ extension MockDataProvider {
         pathLength: encodePathLen(hashSize: 3, hopCount: 25),
         snr: 3.2,
         pathNodes: Data((0..<25).flatMap { [UInt8(0x10 + $0), 0xA3, 0xB7] }),
-        senderKeyPrefix: key,
-        isRead: false
+        senderKeyPrefix: key
       ),
       // Incoming flood plus three later routes. `heardRepeats` matches those rows.
       aliceMultiPathMessage(now: now, senderKey: key)
@@ -158,7 +154,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-172_800),
         text: "Bob, can you check the weather?",
         direction: .outgoing,
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         contactID: bobMartinezID,
         ackCode: 23456,
         pathLength: direct,
@@ -169,7 +165,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-7200),
         text: "This message failed to send",
         direction: .outgoing,
-        status: .failed,
+        status: .dmOutgoing(.failed),
         contactID: bobMartinezID,
         ackCode: 23457,
         pathLength: direct,
@@ -180,7 +176,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-3600),
         text: "Retrying this one...",
         direction: .outgoing,
-        status: .retrying,
+        status: .dmOutgoing(.pending),
         contactID: bobMartinezID,
         ackCode: 23458,
         pathLength: direct,
@@ -191,7 +187,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-900),
         text: "Are you there?",
         direction: .outgoing,
-        status: .pending,
+        status: .dmOutgoing(.pending),
         contactID: bobMartinezID,
         ackCode: 23459,
         pathLength: direct
@@ -201,7 +197,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-720),
         text: "Testing connection...",
         direction: .outgoing,
-        status: .sending,
+        status: .dmOutgoing(.pending),
         contactID: bobMartinezID,
         ackCode: 23460,
         pathLength: direct
@@ -242,7 +238,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-255_600),
         text: "Doing great Dad! How about you?",
         direction: .outgoing,
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         contactID: frankWilsonID,
         ackCode: 34567,
         pathLength: encodePathLen(hashSize: 1, hopCount: 2),
@@ -314,7 +310,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-900),
         text: "Hey Hannah! Welcome aboard.",
         direction: .outgoing,
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         contactID: hannahLeeID,
         ackCode: 45678,
         pathLength: direct

@@ -46,7 +46,7 @@ extension ChatViewModel {
 
     timeline.applyStatusUpdate(
       messageID: message.id,
-      status: .pending,
+      status: .dmOutgoing(.pending),
       userInitiated: true
     )
   }
@@ -63,10 +63,10 @@ extension ChatViewModel {
         messageTimestamp: message.timestamp,
         localNodeName: connectedDeviceProvider()?.nodeName
       )
-      let preserveSentStatus = message.status == .sent
+      let preserveSentStatus = message.status.isSent
       do {
         if !preserveSentStatus {
-          timeline.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
+          timeline.applyStatusUpdate(messageID: message.id, status: .channelOutgoing(.pending), userInitiated: true)
         }
         try await enqueueChannel(envelope)
       } catch {
@@ -99,7 +99,7 @@ extension ChatViewModel {
 
       timeline.applyStatusUpdate(
         messageID: message.id,
-        status: .pending,
+        status: .dmOutgoing(.pending),
         userInitiated: true
       )
     }

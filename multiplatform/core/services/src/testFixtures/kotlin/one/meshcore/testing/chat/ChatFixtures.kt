@@ -45,12 +45,13 @@ object ChatFixtures {
         createdAt: Double = BASE_EPOCH_SECONDS,
         sortDate: Double? = null,
         direction: MessageDirection = MessageDirection.OUTGOING,
-        status: MessageStatus = MessageStatus.SENT,
+        status: MessageStatus = MessageStatus.DM_SENT,
         contactID: Uuid? = CONTACT,
         channelID: Uuid? = null,
         senderNodeName: String? = null,
         senderTimestamp: Long? = null,
         timestampCorrected: Boolean = false,
+        admittedSeq: Long = 0L,
     ): MessageDto = MessageDto(
         id = id,
         radioID = RADIO,
@@ -61,7 +62,7 @@ object ChatFixtures {
         status = status,
         textType = TextType.PLAIN,
         pathLength = 0,
-        isRead = false,
+        admittedSeq = admittedSeq,
         heardRepeats = 0,
         sendCount = 1,
         retryAttempt = 0,
@@ -84,6 +85,7 @@ object ChatFixtures {
         sortDate: Double? = null,
         direction: MessageDirection = MessageDirection.INCOMING,
         id: Uuid = freshUuid(),
+        admittedSeq: Long = 0L,
     ): MessageDto = message(
         id = id,
         text = "msg-$timestamp",
@@ -91,9 +93,10 @@ object ChatFixtures {
         createdAt = createdAt,
         sortDate = sortDate,
         direction = direction,
-        status = MessageStatus.DELIVERED,
+        status = if (direction == MessageDirection.INCOMING) MessageStatus.Received else MessageStatus.DM_DELIVERED,
         contactID = CONTACT,
         channelID = null,
+        admittedSeq = admittedSeq,
     )
 
     @Suppress("LongParameterList")
@@ -104,16 +107,18 @@ object ChatFixtures {
         direction: MessageDirection = MessageDirection.INCOMING,
         id: Uuid = freshUuid(),
         channelID: Uuid = CHANNEL,
+        admittedSeq: Long = 0L,
     ): MessageDto = message(
         id = id,
         text = "msg-$timestamp",
         timestamp = timestamp,
         createdAt = createdAt,
         direction = direction,
-        status = MessageStatus.DELIVERED,
+        status = if (direction == MessageDirection.INCOMING) MessageStatus.Received else MessageStatus.CHANNEL_SENT,
         contactID = null,
         channelID = channelID,
         senderNodeName = senderName,
+        admittedSeq = admittedSeq,
     )
 
     @Suppress("LongParameterList")

@@ -745,13 +745,13 @@ public actor MessageService {
 
   nonisolated func publishStatusResolved(
     rawID: Data,
-    rawStatus: Int64,
+    status ffiStatus: MC1FFIBindings.MessageStatus,
     roundTripTime: UInt32?,
     timestampUpdated: Bool
   ) {
     guard let messageID = UUID(ffiBytes: rawID) else { return }
-    let status = MessageStatus(rawValue: Int(rawStatus)) ?? .pending
-    if status == .failed {
+    let status = MessageStatus(ffi: ffiStatus)
+    if status.isFailed {
       statusEventHub.publish(.failed(messageID: messageID))
     } else {
       statusEventHub.publish(

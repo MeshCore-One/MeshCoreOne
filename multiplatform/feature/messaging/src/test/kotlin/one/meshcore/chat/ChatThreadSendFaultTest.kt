@@ -106,7 +106,7 @@ class ChatThreadSendFaultTest {
         assertSame(stopped, cancelled)
         assertNull(viewModel.renderState.value.sendErrorMessage)
         val item = viewModel.renderState.value.items.single()
-        assertEquals(MessageStatus.FAILED, item.footer.status)
+        assertEquals(MessageStatus.DM_FAILED, item.footer.status)
         assertEquals(1, threadStore.markFailedSendsSeenCalls)
     }
 
@@ -125,7 +125,7 @@ class ChatThreadSendFaultTest {
 
         assertSame(stopped, cancelled)
         assertNull(viewModel.renderState.value.sendErrorMessage)
-        assertEquals(MessageStatus.PENDING, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_PENDING, viewModel.renderState.value.items.single().footer.status)
         assertEquals(0, threadStore.markFailedSendsSeenCalls)
     }
 }

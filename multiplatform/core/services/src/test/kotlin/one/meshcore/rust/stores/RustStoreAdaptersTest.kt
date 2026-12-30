@@ -164,7 +164,7 @@ class RustStoreAdaptersTest {
                     createdAt = (1_700_000_100L + idx).toDouble(),
                     sortDateRaw = (1_700_000_100L + idx).toDouble(),
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 )
             }
             rt.seedBackup(
@@ -224,7 +224,7 @@ class RustStoreAdaptersTest {
                     createdAt = (baseTs + index).toDouble(),
                     isFromSelf = false,
                     deduplicationKey = "rk-page-$index",
-                    statusRawValue = MessageStatus.DELIVERED.raw,
+                    status = one.meshcore.model.RoomMessageStatus.Received,
                     maxRetryAttempts = 3,
                     failureSeen = true,
                 )

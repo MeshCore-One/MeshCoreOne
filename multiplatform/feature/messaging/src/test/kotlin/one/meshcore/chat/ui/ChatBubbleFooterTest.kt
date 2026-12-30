@@ -11,7 +11,7 @@ class ChatBubbleFooterTest {
     private fun footer(
         heardRepeats: Int = 0,
         sendCount: Int = 1,
-        status: MessageStatus = MessageStatus.SENT,
+        status: MessageStatus = MessageStatus.DM_SENT,
         isChannelMessage: Boolean = false,
         showStatusRow: Boolean = true,
         sendTime: Double? = SEND_TIME,
@@ -51,14 +51,20 @@ class ChatBubbleFooterTest {
 
     @Test
     fun showsNoReceiptOnlyForFailedOutgoingDirectMessagesWithRepeats() {
-        assertTrue(footer(status = MessageStatus.FAILED, heardRepeats = 1).showsNoReceipt)
-        assertTrue(footer(status = MessageStatus.FAILED, heardRepeats = 3).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.FAILED, heardRepeats = 0).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.FAILED, isChannelMessage = true, heardRepeats = 2).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.FAILED, showStatusRow = false, heardRepeats = 2).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.SENT, heardRepeats = 2).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.DELIVERED, heardRepeats = 2).showsNoReceipt)
-        assertFalse(footer(status = MessageStatus.RETRYING, heardRepeats = 2).showsNoReceipt)
+        assertTrue(footer(status = MessageStatus.DM_FAILED, heardRepeats = 1).showsNoReceipt)
+        assertTrue(footer(status = MessageStatus.DM_FAILED, heardRepeats = 3).showsNoReceipt)
+        assertFalse(footer(status = MessageStatus.DM_FAILED, heardRepeats = 0).showsNoReceipt)
+        assertFalse(
+            footer(
+                status = MessageStatus.CHANNEL_FAILED,
+                isChannelMessage = true,
+                heardRepeats = 2,
+            ).showsNoReceipt,
+        )
+        assertFalse(footer(status = MessageStatus.DM_FAILED, showStatusRow = false, heardRepeats = 2).showsNoReceipt)
+        assertFalse(footer(status = MessageStatus.DM_SENT, heardRepeats = 2).showsNoReceipt)
+        assertFalse(footer(status = MessageStatus.DM_DELIVERED, heardRepeats = 2).showsNoReceipt)
+        assertFalse(footer(status = MessageStatus.DM_PENDING, heardRepeats = 2).showsNoReceipt)
 
         assertEquals(
             listOf(
@@ -68,11 +74,11 @@ class ChatBubbleFooterTest {
                 OutgoingFooterSegment.TIME,
                 OutgoingFooterSegment.STATUS,
             ),
-            outgoingFooterSegments(footer(status = MessageStatus.FAILED, heardRepeats = 3, sendCount = 2)),
+            outgoingFooterSegments(footer(status = MessageStatus.DM_FAILED, heardRepeats = 3, sendCount = 2)),
         )
         assertEquals(
             listOf(OutgoingFooterSegment.TIME, OutgoingFooterSegment.STATUS),
-            outgoingFooterSegments(footer(status = MessageStatus.FAILED, heardRepeats = 0)),
+            outgoingFooterSegments(footer(status = MessageStatus.DM_FAILED, heardRepeats = 0)),
         )
         assertEquals(
             listOf(
@@ -80,7 +86,9 @@ class ChatBubbleFooterTest {
                 OutgoingFooterSegment.TIME,
                 OutgoingFooterSegment.STATUS,
             ),
-            outgoingFooterSegments(footer(status = MessageStatus.FAILED, isChannelMessage = true, heardRepeats = 2)),
+            outgoingFooterSegments(
+                footer(status = MessageStatus.CHANNEL_FAILED, isChannelMessage = true, heardRepeats = 2),
+            ),
         )
     }
 
@@ -128,7 +136,7 @@ class ChatBubbleFooterTest {
         sendTime: Double? = SEND_TIME,
     ) = MessageFooter(
         showStatusRow = false,
-        status = MessageStatus.SENT,
+        status = MessageStatus.Received,
         isChannelMessage = true,
         heardRepeats = heardRepeats,
         retryAttempt = 0,

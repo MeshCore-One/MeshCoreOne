@@ -145,7 +145,7 @@ final class MessageEventDispatcher {
         guard let appState, !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
         switch event {
         case let .statusUpdated(messageID, status):
-          if status == .failed {
+          if status.isFailed {
             stream.send(.roomMessageFailed(messageID: messageID))
           } else {
             stream.send(.roomMessageStatusUpdated(messageID: messageID))

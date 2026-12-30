@@ -34,6 +34,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   public let lastMessageDate: Date?
   public let unreadCount: Int
   public let unreadMentionCount: Int
+  public let lastReadWatermark: Int64?
+  public let hasUnreadReminder: Bool
   public let ocvPreset: String?
   public let customOCVArrayString: String?
   public private(set) var avatarImageData: Data?
@@ -67,6 +69,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     lastMessageDate: Date?,
     unreadCount: Int,
     unreadMentionCount: Int = 0,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false,
     ocvPreset: String? = nil,
     customOCVArrayString: String? = nil,
     avatarImageData: Data? = nil,
@@ -97,6 +101,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     self.lastMessageDate = lastMessageDate
     self.unreadCount = unreadCount
     self.unreadMentionCount = unreadMentionCount
+    self.lastReadWatermark = lastReadWatermark
+    self.hasUnreadReminder = hasUnreadReminder
     self.ocvPreset = ocvPreset
     self.customOCVArrayString = customOCVArrayString
     self.avatarImageData = avatarImageData

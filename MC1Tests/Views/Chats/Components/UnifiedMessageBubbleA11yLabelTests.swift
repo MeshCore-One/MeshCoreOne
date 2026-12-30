@@ -43,7 +43,7 @@ struct UnifiedMessageBubbleA11yLabelTests {
 
   @Test
   func `outgoing message label includes status text`() {
-    let message = MessageBubbleTestData.outgoingDM(text: "ok", status: .pending)
+    let message = MessageBubbleTestData.outgoingDM(text: "ok", status: .dmOutgoing(.pending))
     let bundle = MessageBubbleTestData.messageItem(message: message)
     let bubble = UnifiedMessageBubble(
       message: message,
@@ -85,7 +85,7 @@ struct UnifiedMessageBubbleA11yLabelTests {
 
   @Test
   func `label composition is stable across repeated reads`() {
-    let message = MessageBubbleTestData.outgoingDM(text: "stable", status: .sent)
+    let message = MessageBubbleTestData.outgoingDM(text: "stable", status: .dmOutgoing(.sent))
     let bundle = MessageBubbleTestData.messageItem(message: message)
     let bubble = UnifiedMessageBubble(
       message: message,

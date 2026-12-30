@@ -79,9 +79,8 @@ extension AppState {
         stringProvider: strings
       )
 
-    case let .directMessageMarkAsRead(contactID, messageID):
+    case let .directMessageMarkAsRead(contactID, _):
       await markNotificationAsRead(systemOperations: systemOperations) { store in
-        try? await store.markMessageAsRead(id: messageID)
         try? await store.clearUnreadCount(contactID: contactID)
         try? await store.clearUnreadMentionCount(contactID: contactID)
         return await NotificationService.deliveredNotificationIdentifiers(
@@ -90,9 +89,8 @@ extension AppState {
         )
       }
 
-    case let .channelMarkAsRead(radioID, channel, messageID):
+    case let .channelMarkAsRead(radioID, channel, _):
       await markNotificationAsRead(systemOperations: systemOperations) { store in
-        try? await store.markMessageAsRead(id: messageID)
         let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: store)
         if let resolvedChannel {
           try? await store.clearChannelUnreadCount(channelID: resolvedChannel.id)

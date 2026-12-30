@@ -30,6 +30,7 @@ private fun MessageService.createOutgoingChannelMessage(draft: OutgoingChannelDr
         text = draft.text,
         timestamp = draft.timestamp,
         textType = draft.textType,
+        isChannelMessage = true,
     ).copy(
         channelID = draft.channelID,
         senderNodeName = draft.mcoImageSenderName,

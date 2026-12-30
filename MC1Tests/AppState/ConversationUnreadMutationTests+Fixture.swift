@@ -77,8 +77,8 @@ extension ConversationUnreadMutationTests {
             id: UUID(), radioID: radioID, contactID: contact.id, channelID: nil,
             text: "Message \(timestamp)", timestamp: timestamp,
             createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)), direction: .incoming,
-            status: .delivered, textType: .plain, ackCode: nil, pathLength: 0, snr: nil,
-            senderKeyPrefix: nil, senderNodeName: nil, isRead: false, replyToID: nil,
+            status: .received, textType: .plain, ackCode: nil, pathLength: 0, snr: nil,
+            senderKeyPrefix: nil, senderNodeName: nil, replyToID: nil,
             roundTripTime: nil, heardRepeats: 0, retryAttempt: 0, maxRetryAttempts: 0
           ))
         }

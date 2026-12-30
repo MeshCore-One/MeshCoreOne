@@ -154,7 +154,7 @@ extension ChatViewModel {
 
     guard let message = await messagePreparedForResend(message) else { return }
 
-    timeline.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
+    timeline.applyStatusUpdate(messageID: message.id, status: .channelOutgoing(.pending), userInitiated: true)
 
     let envelope = ChannelMessageEnvelope(
       messageID: message.id,
@@ -180,78 +180,62 @@ extension ChatViewModel {
 
   // MARK: - Channel Sender Tracking
 
-  /// Build synthetic contacts from channel message senders not in contacts.
-  /// Called after loading channel messages to populate mention picker.
-  /// Builds into local collections first to avoid multiple @Observable updates.
+  /// Build normalized channel sender entries for senders not already in contacts.
   private func buildChannelSenders(radioID: UUID) {
     var localNames: Set<String> = []
-    var localSenders: [ContactDTO] = []
+    var localKeys: Set<String> = []
+    var localSenders: [ChannelSenderDisplayName] = []
     var localOrder: [String: UInt32] = [:]
 
     for message in messages {
-      if let name = message.senderNodeName {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.count <= 128 else { continue }
+      guard let rawName = message.senderNodeName,
+            let normalized = ChannelSenderDisplayName.normalize(
+              rawName,
+              isMeshSeqDatagram: message.isDatagramMeshSeq
+            ) else { continue }
 
-        // Track latest timestamp for all senders (contacts and non-contacts)
-        localOrder[trimmed] = max(message.timestamp, localOrder[trimmed] ?? 0)
+      localOrder[normalized.display] = max(message.timestamp, localOrder[normalized.display] ?? 0)
 
-        // Build synthetic contacts only for non-contact senders
-        guard !contactNameSet.contains(trimmed),
-              !localNames.contains(trimmed) else { continue }
+      guard !isKnownContactName(normalized),
+            !localKeys.contains(normalized.matchKey) else { continue }
 
-        localNames.insert(trimmed)
-        localSenders.append(makeSyntheticContact(name: trimmed, radioID: radioID))
-      }
+      localKeys.insert(normalized.matchKey)
+      localNames.insert(normalized.display)
+      localSenders.append(normalized)
     }
 
-    // Assign once to minimize observation updates
     channelSenderNames = localNames
+    channelSenderMatchKeys = localKeys
     channelSenders = localSenders
     channelSenderOrder = localOrder
 
-    logger.info("Built \(self.channelSenders.count) synthetic contacts from channel senders")
+    logger.info("Built \(self.channelSenders.count) channel senders for mention picker")
   }
 
-  /// Register a channel sender for the mention picker. Always max-merges the
-  /// timestamp into `channelSenderOrder` so older messages contribute to
-  /// recency ranking; inserts a synthetic contact only when the sender is
-  /// neither a known contact nor already tracked.
-  func addChannelSenderIfNew(_ name: String, radioID: UUID, timestamp: UInt32) {
-    let trimmed = name.trimmingCharacters(in: .whitespaces)
-    guard !trimmed.isEmpty, trimmed.count <= 128 else { return }
+  /// Register a channel sender for the mention picker, max-merging recency
+  /// timestamps across messages and deduplicating via `ChannelSenderDisplayName`.
+  func addChannelSenderIfNew(
+    _ name: String,
+    radioID: UUID,
+    timestamp: UInt32,
+    isMeshSeqDatagram: Bool = false
+  ) {
+    guard let normalized = ChannelSenderDisplayName.normalize(
+      name,
+      isMeshSeqDatagram: isMeshSeqDatagram
+    ) else { return }
 
-    channelSenderOrder[trimmed] = max(timestamp, channelSenderOrder[trimmed] ?? 0)
+    channelSenderOrder[normalized.display] = max(timestamp, channelSenderOrder[normalized.display] ?? 0)
 
-    guard !contactNameSet.contains(trimmed),
-          !channelSenderNames.contains(trimmed) else { return }
+    guard !isKnownContactName(normalized),
+          !channelSenderMatchKeys.contains(normalized.matchKey) else { return }
 
-    channelSenderNames.insert(trimmed)
-    channelSenders.append(makeSyntheticContact(name: trimmed, radioID: radioID))
+    channelSenderMatchKeys.insert(normalized.matchKey)
+    channelSenderNames.insert(normalized.display)
+    channelSenders.append(normalized)
   }
 
-  /// Create a synthetic ContactDTO for a channel sender not in contacts.
-  private func makeSyntheticContact(name: String, radioID: UUID) -> ContactDTO {
-    ContactDTO(
-      id: name.stableUUID,
-      radioID: radioID,
-      publicKey: Data(),
-      name: name,
-      typeRawValue: ContactType.chat.rawValue,
-      flags: 0,
-      outPathLength: ProtocolLimits.floodPathSentinel,
-      outPath: Data(),
-      lastAdvertTimestamp: 0,
-      latitude: 0.0,
-      longitude: 0.0,
-      lastModified: 0,
-      lastHeardTimestamp: nil,
-      nickname: nil,
-      isBlocked: false,
-      isMuted: false,
-      isFavorite: false,
-      lastMessageDate: nil,
-      unreadCount: 0
-    )
+  private func isKnownContactName(_ normalized: ChannelSenderDisplayName) -> Bool {
+    contactNameSet.contains(normalized.matchKey) || contactNameSet.contains(normalized.display)
   }
 }

@@ -46,14 +46,13 @@ struct MessageBubbleConfigurationTests {
       timestamp: 0,
       createdAt: Date(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: senderKeyPrefix,
       senderNodeName: senderNodeName,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -224,14 +223,13 @@ struct MessageBubbleConfigurationTests {
       timestamp: 100,
       createdAt: Date(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: Data([0xAB]),
       senderNodeName: "\u{202E}Ada\u{00A0}",
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -256,14 +254,13 @@ struct MessageBubbleConfigurationTests {
       timestamp: 100,
       createdAt: Date(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: Data([0xCD, 0xEF]),
       senderNodeName: "\u{FEFF}\u{202E}\u{00A0}",
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -282,6 +279,6 @@ struct MessageBubbleConfigurationTests {
     let plainDirtyName = "\u{202E}Raw  "
     let plainTextMessage = createMessage(senderKeyPrefix: nil, senderNodeName: plainDirtyName)
     let plainResolved = MessageBubbleConfiguration.resolveSenderName(for: plainTextMessage, contacts: [])
-    #expect(plainResolved.displayName == plainDirtyName)
+    #expect(plainResolved.displayName == "\u{202E}Raw")
   }
 }

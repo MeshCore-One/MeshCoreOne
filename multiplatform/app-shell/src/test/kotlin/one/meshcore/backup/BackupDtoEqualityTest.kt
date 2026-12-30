@@ -112,7 +112,7 @@ class BackupDtoEqualityTest {
         timestamp = 1L,
         createdAt = 1.0,
         direction = MessageDirection.INCOMING,
-        status = MessageStatus.DELIVERED,
+        status = MessageStatus.Received,
         pathLength = 1,
         sendCount = 0,
     ).copy(
@@ -137,7 +137,6 @@ class BackupDtoEqualityTest {
         timestamp = 1L,
         createdAt = 1.0,
         deduplicationKey = "k",
-        statusRawValue = 0,
         maxRetryAttempts = 3,
     )
 

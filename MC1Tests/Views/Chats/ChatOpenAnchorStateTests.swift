@@ -80,6 +80,21 @@ struct ChatOpenAnchorStateTests {
   }
 
   @Test
+  func `unread reminder withholds until populate settles even when unreadCount is zero`() {
+    var state = ChatOpenAnchorState(
+      unreadCount: 0,
+      lastReadWatermark: 42,
+      hasUnreadReminder: true
+    )
+
+    #expect(state.hasUnread)
+    #expect(state.firstSnapshot(dividerMessageID: nil, dividerRowOnScreen: false) == .withhold)
+
+    state.completePopulate(.loaded)
+    #expect(state.firstSnapshot(dividerMessageID: nil, dividerRowOnScreen: false) == .present(target: nil))
+  }
+
+  @Test
   func `pending scroll target withholds then resolves directly over unread divider until consumed`() {
     let dividerID = UUID()
     let searchTargetID = UUID()

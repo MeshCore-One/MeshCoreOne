@@ -234,10 +234,10 @@ struct ChatReconnectPopulateTests {
   func `refreshWindow reconciles a silent store status rewrite`() async throws {
     let env = try await makeLoadedEnvironment()
     let target = try #require(env.viewModel.messages.last)
-    #expect(target.status == .delivered)
+    #expect(target.status == .received)
 
-    try await env.dataStore.updateMessageStatus(id: target.id, status: .failed)
-    #expect(env.viewModel.messagesByID[target.id]?.status == .delivered)
+    try await env.dataStore.updateMessageStatus(id: target.id, status: .dmOutgoing(.failed))
+    #expect(env.viewModel.messagesByID[target.id]?.status == .received)
 
     let loaded = await env.viewModel.primeInitialMessages(
       for: env.contact,
@@ -245,7 +245,7 @@ struct ChatReconnectPopulateTests {
     )
 
     #expect(loaded)
-    #expect(env.viewModel.messagesByID[target.id]?.status == .failed)
+    #expect(env.viewModel.messagesByID[target.id]?.status == .dmOutgoing(.failed))
   }
 
   @Test
@@ -659,14 +659,13 @@ private func makeChannelMessage(
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: .incoming,
-    status: .delivered,
+    status: .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: senderName,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -689,14 +688,13 @@ private func makeOutgoingReactionMessage(
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: .outgoing,
-    status: .sent,
+    status: .dmOutgoing(.sent),
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: true,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -715,14 +713,13 @@ private func makeMessage(radioID: UUID, contactID: UUID, timestamp: UInt32) -> M
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: .incoming,
-    status: .delivered,
+    status: .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,

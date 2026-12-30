@@ -978,10 +978,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  public func markMessageAsRead(id: UUID) async throws {
-    try await applyPureMutation(.markMessageAsRead(messageId: id.ffiBytes))
-  }
-
   public func deleteMessage(id: UUID) async throws {
     try await applyEngineMutation(.deleteMessage(messageId: id.ffiBytes))
   }
@@ -1090,6 +1086,10 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     try await applyPureMutation(
       .clearConversationUnread(kind: .room, id: sessionID.ffiBytes)
     )
+  }
+
+  public func clearRoomConversation(sessionID: UUID) async throws {
+    try await applyEngineMutation(.clearRoomConversation(sessionId: sessionID.ffiBytes))
   }
 
   public func fetchRoomMessage(id: UUID) async throws -> RoomMessageDTO? {

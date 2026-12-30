@@ -10,44 +10,60 @@ import kotlin.test.assertNull
 
 class NewMessagesDividerTest {
     private fun rows(count: Int): List<MessageDto> = (0 until count).map {
-        ChatFixtures.dmMessage(timestamp = 1_000L + it, createdAt = ChatFixtures.BASE_EPOCH_SECONDS + it)
+        ChatFixtures.dmMessage(
+            timestamp = 1_000L + it,
+            createdAt = ChatFixtures.BASE_EPOCH_SECONDS + it,
+            admittedSeq = (it + 1).toLong(),
+        )
     }
 
     @Test
     fun `no divider without an unread backlog`() {
-        assertNull(computeNewMessagesDivider(rows(20), unreadCount = 0, isDM = true))
+        assertNull(computeNewMessagesDivider(rows(20), lastReadWatermark = 20L, unreadCount = 0, isDM = true))
     }
 
     @Test
     fun `divider shows for a single unread message`() {
         val messages = rows(20)
-        assertEquals(messages[19].id, computeNewMessagesDivider(messages, unreadCount = 1, isDM = true))
+        assertEquals(
+            messages[19].id,
+            computeNewMessagesDivider(messages, lastReadWatermark = 19L, unreadCount = 1, isDM = true),
+        )
     }
 
     @Test
     fun `divider shows for a backlog smaller than one screen`() {
         val messages = rows(20)
-        assertEquals(messages[15].id, computeNewMessagesDivider(messages, unreadCount = 5, isDM = true))
+        assertEquals(
+            messages[15].id,
+            computeNewMessagesDivider(messages, lastReadWatermark = 15L, unreadCount = 5, isDM = true),
+        )
     }
 
     @Test
-    fun `divider lands on the first unread row of the recent block`() {
+    fun `divider lands on the first unread row after watermark`() {
         val messages = rows(20)
-        val id = computeNewMessagesDivider(messages, unreadCount = 12, isDM = true)
+        val id = computeNewMessagesDivider(messages, lastReadWatermark = 8L, unreadCount = 12, isDM = true)
         assertEquals(messages[8].id, id)
     }
 
     @Test
-    fun `divider shows at exactly eleven unread`() {
+    fun `divider shows for unread reminder even when unreadCount is zero`() {
         val messages = rows(20)
-        val id = computeNewMessagesDivider(messages, unreadCount = 11, isDM = true)
-        assertEquals(messages[9].id, id)
+        val id = computeNewMessagesDivider(
+            messages,
+            lastReadWatermark = 20L,
+            unreadCount = 0,
+            hasUnreadReminder = true,
+            isDM = true,
+        )
+        assertEquals(messages.last().id, id)
     }
 
     @Test
     fun `divider clamps to the oldest loaded row when unread exceeds the page`() {
         val messages = rows(30)
-        val id = computeNewMessagesDivider(messages, unreadCount = 50, isDM = true)
+        val id = computeNewMessagesDivider(messages, lastReadWatermark = 0L, unreadCount = 50, isDM = true)
         assertEquals(messages[0].id, id)
     }
 
@@ -61,10 +77,12 @@ class NewMessagesDividerTest {
             timestamp = 1_000L + boundary,
             createdAt = ChatFixtures.BASE_EPOCH_SECONDS + boundary,
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.SENT,
+            status = MessageStatus.DM_SENT,
+            admittedSeq = (boundary + 1).toLong(),
         )
         val id = computeNewMessagesDivider(
             messages,
+            lastReadWatermark = 8L,
             unreadCount = 12,
             isDM = true,
             isHiddenReaction = { m, _ -> isHiddenOutgoingReaction(m) { it.text == "👍" } },
@@ -77,7 +95,7 @@ class NewMessagesDividerTest {
         val failed = ChatFixtures.message(
             text = "👍",
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
         )
         assertEquals(false, isHiddenOutgoingReaction(failed) { true })
     }

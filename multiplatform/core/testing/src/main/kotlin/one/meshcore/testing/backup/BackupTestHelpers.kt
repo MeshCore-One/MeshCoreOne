@@ -20,6 +20,10 @@ import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.backup.SavedTracePathDto
 import one.meshcore.connection.RadioEndpoint
+import one.meshcore.model.BroadcastDeliveryStatus
+import one.meshcore.model.DmDeliveryStatus
+import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -93,13 +97,38 @@ private fun DeviceDto.toJson(): JsonObject = backupJsonObject(
     "customOCVArrayString" to customOCVArrayString, "appliedRadioPresetID" to appliedRadioPresetID,
 )
 
+private fun DmDeliveryStatus.toBackupWireName(): String = when (this) {
+    DmDeliveryStatus.PENDING -> "pending"
+    DmDeliveryStatus.SENT -> "sent"
+    DmDeliveryStatus.DELIVERED -> "delivered"
+    DmDeliveryStatus.FAILED -> "failed"
+}
+
+private fun BroadcastDeliveryStatus.toBackupWireName(): String = when (this) {
+    BroadcastDeliveryStatus.PENDING -> "pending"
+    BroadcastDeliveryStatus.SENT -> "sent"
+    BroadcastDeliveryStatus.FAILED -> "failed"
+}
+
+private fun MessageStatus.toBackupJson(): JsonElement = when (this) {
+    MessageStatus.Received -> JsonPrimitive("received")
+    is MessageStatus.DmOutgoing -> buildJsonObject { put("dmOutgoing", delivery.toBackupWireName()) }
+    is MessageStatus.ChannelOutgoing -> buildJsonObject { put("channelOutgoing", delivery.toBackupWireName()) }
+}
+
+private fun RoomMessageStatus.toBackupJson(): JsonElement = when (this) {
+    RoomMessageStatus.Received -> JsonPrimitive("received")
+    is RoomMessageStatus.Outgoing -> buildJsonObject { put("outgoing", delivery.toBackupWireName()) }
+}
+
 fun ContactDto.toBackupJsonObject(): JsonObject = backupJsonObject(
     "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
     "typeRawValue" to typeRawValue, "flags" to flags, "outPathLength" to outPathLength, "outPath" to outPath,
     "lastAdvertTimestamp" to lastAdvertTimestamp, "latitude" to latitude, "longitude" to longitude,
     "lastModified" to lastModified, "lastHeardTimestamp" to lastHeardTimestamp, "isBlocked" to isBlocked,
     "isMuted" to isMuted, "isFavorite" to isFavorite, "isPinned" to isPinned, "unreadCount" to unreadCount,
-    "unreadMentionCount" to unreadMentionCount, "nickname" to nickname, "lastMessageDate" to lastMessageDate,
+    "unreadMentionCount" to unreadMentionCount, "lastReadWatermark" to lastReadWatermark,
+    "hasUnreadReminder" to hasUnreadReminder, "nickname" to nickname, "lastMessageDate" to lastMessageDate,
     "ocvPreset" to ocvPreset, "customOCVArrayString" to customOCVArrayString,
     "avatarImageData" to avatarImageData, "isMyNode" to isMyNode,
     "myNodeFirmwareVersion" to myNodeFirmwareVersion,
@@ -108,6 +137,7 @@ fun ContactDto.toBackupJsonObject(): JsonObject = backupJsonObject(
 private fun ChannelDto.toJson(): JsonObject = backupJsonObject(
     "id" to id, "radioID" to radioID, "kind" to kind.wireName, "name" to name, "secret" to secret,
     "isEnabled" to isEnabled, "unreadCount" to unreadCount, "unreadMentionCount" to unreadMentionCount,
+    "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
     "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
     "floodScopeModeRawValue" to floodScopeModeRawValue, "regionScope" to regionScope,
     "lastMessageDate" to lastMessageDate,
@@ -115,8 +145,8 @@ private fun ChannelDto.toJson(): JsonObject = backupJsonObject(
 
 private fun MessageDto.toJson(): JsonObject = backupJsonObject(
     "id" to id, "radioID" to radioID, "text" to text, "timestamp" to timestamp, "createdAt" to createdAt,
-    "direction" to direction.raw, "status" to status.raw, "textType" to textType.raw,
-    "pathLength" to pathLength, "isRead" to isRead, "heardRepeats" to heardRepeats, "sendCount" to sendCount,
+    "direction" to direction.raw, "status" to status.toBackupJson(), "textType" to textType.raw,
+    "pathLength" to pathLength, "heardRepeats" to heardRepeats, "sendCount" to sendCount,
     "retryAttempt" to retryAttempt, "maxRetryAttempts" to maxRetryAttempts,
     "linkPreviewFetched" to linkPreviewFetched, "containsSelfMention" to containsSelfMention,
     "mentionSeen" to mentionSeen, "failureSeen" to failureSeen, "timestampCorrected" to timestampCorrected,
@@ -151,7 +181,7 @@ private fun ReactionDto.toJson(): JsonObject = backupJsonObject(
 private fun RoomMessageDto.toJson(): JsonObject = backupJsonObject(
     "id" to id, "sessionID" to sessionID, "authorKeyPrefix" to authorKeyPrefix, "text" to text,
     "timestamp" to timestamp, "createdAt" to createdAt, "isFromSelf" to isFromSelf,
-    "deduplicationKey" to deduplicationKey, "statusRawValue" to statusRawValue,
+    "deduplicationKey" to deduplicationKey, "status" to status.toBackupJson(),
     "retryAttempt" to retryAttempt, "maxRetryAttempts" to maxRetryAttempts, "failureSeen" to failureSeen,
     "authorName" to authorName, "ackCode" to ackCode, "roundTripTime" to roundTripTime,
 )
@@ -160,6 +190,7 @@ private fun RemoteNodeSessionDto.toJson(): JsonObject = backupJsonObject(
     "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name, "role" to role.raw,
     "latitude" to latitude, "longitude" to longitude,
     "permissionLevel" to permissionLevel.raw, "unreadCount" to unreadCount,
+    "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
     "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned, "neighborCount" to neighborCount,
     "lastSyncTimestamp" to lastSyncTimestamp, "lastConnectedDate" to lastConnectedDate,
     "lastBatteryMillivolts" to lastBatteryMillivolts, "lastUptimeSeconds" to lastUptimeSeconds,

@@ -34,8 +34,7 @@ struct ChatTimelineOpeningCancellationTests {
         radioID: radioID, channelID: channel.id, text: "Message \(index)", timestamp: timestamp,
         createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
         direction: .incoming,
-        status: .delivered,
-        isRead: index < Metrics.readCount
+        status: .received
       ))
     }
     let coordinator = ChatCoordinator(

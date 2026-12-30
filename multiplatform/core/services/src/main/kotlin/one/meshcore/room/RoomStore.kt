@@ -57,6 +57,8 @@ interface RoomReadStore : RoomOfflineHistoryStore {
 
     suspend fun resetRoomUnreadCount(sessionID: Uuid)
 
+    suspend fun clearRoomConversation(sessionID: Uuid) {}
+
     suspend fun markFailedSendsSeen(sessionID: Uuid)
 }
 
@@ -69,6 +71,8 @@ interface RoomStore : RoomMessageStore {
     suspend fun fetchSessions(radioID: Uuid): List<RemoteNodeSessionDto>
 
     suspend fun resetRoomUnreadCount(sessionID: Uuid)
+
+    suspend fun clearRoomConversation(sessionID: Uuid) {}
 
     suspend fun markFailedSendsSeen(sessionID: Uuid) {}
 

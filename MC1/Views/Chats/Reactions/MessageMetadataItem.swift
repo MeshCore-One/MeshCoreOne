@@ -285,15 +285,13 @@ struct MessageMetadataItem: Identifiable, Equatable, Sendable {
 
   private static func outgoingStatusTone(for message: MessageDTO) -> Tone {
     switch message.status {
-    case .delivered:
+    case .dmOutgoing(.delivered), .channelOutgoing(.sent):
       .positive
-    case .sent:
-      message.isChannelMessage ? .positive : .secondary
-    case .failed:
+    case .dmOutgoing(.failed), .channelOutgoing(.failed):
       .destructive
-    case .retrying:
-      .warning
-    case .pending, .sending:
+    case .dmOutgoing(.pending), .channelOutgoing(.pending):
+      message.retryAttempt > 0 ? .warning : .secondary
+    case .dmOutgoing(.sent), .received:
       .secondary
     }
   }
@@ -349,15 +347,13 @@ struct MessageMetadataItem: Identifiable, Equatable, Sendable {
     return rows
   }
 
-  private static func roomStatusTone(_ status: MessageStatus) -> Tone {
+  private static func roomStatusTone(_ status: RoomMessageStatus) -> Tone {
     switch status {
-    case .delivered, .sent:
+    case .received, .outgoing(.sent):
       .positive
-    case .failed:
+    case .outgoing(.failed):
       .destructive
-    case .retrying:
-      .warning
-    case .pending, .sending:
+    case .outgoing(.pending):
       .secondary
     }
   }

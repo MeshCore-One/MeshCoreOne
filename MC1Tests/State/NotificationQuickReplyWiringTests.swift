@@ -120,13 +120,13 @@ struct NotificationQuickReplyWiringTests {
 
     try await waitUntil("channel reply should persist and send") {
       let stored = await (try? messages(in: harness.services, radioID: radioID, channelID: channelID)) ?? []
-      return stored.first?.status == .sent
+      return stored.first?.status == .channelOutgoing(.sent)
     }
     let storedMessages = try await messages(in: harness.services, radioID: radioID, channelID: channelID)
     #expect(storedMessages.count == 1)
     let stored = try #require(storedMessages.first)
     #expect(stored.text == Self.replyText)
-    #expect(stored.status == .sent)
+    #expect(stored.status == .channelOutgoing(.sent))
     let updatedChannel = try await harness.services.dataStore.fetchChannel(id: channelID)
     #expect(updatedChannel?.unreadCount == 0)
     #expect(await harness.radio.sentCount(for: .sendChannelMessage) == 1)

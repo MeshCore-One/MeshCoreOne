@@ -35,16 +35,19 @@ final class ChatViewModel {
   /// cannot publish after a newer overlapping load.
   @ObservationIgnored var incomingAvatarLoadGeneration = 0
 
-  /// Synthetic contacts for channel senders not in contacts
-  var channelSenders: [ContactDTO] = []
+  /// Normalized non-contact channel senders for mention autocomplete.
+  var channelSenders: [ChannelSenderDisplayName] = []
 
-  /// O(1) lookup for channel sender names
+  /// O(1) lookup for channel sender display names.
   var channelSenderNames: Set<String> = []
+
+  /// O(1) lookup for normalized channel sender match keys.
+  var channelSenderMatchKeys: Set<String> = []
 
   /// Sender name → latest message timestamp (for mention sort order)
   var channelSenderOrder: [String: UInt32] = [:]
 
-  /// O(1) lookup for contact names
+  /// O(1) lookup for normalized contact match keys.
   var contactNameSet: Set<String> = []
 
   /// View-owned drop animation. Weak so a disappeared conversation cannot

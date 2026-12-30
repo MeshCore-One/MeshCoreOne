@@ -24,8 +24,8 @@ import one.meshcore.chat.ChatConstants
 import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.model.ContactType
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
@@ -148,7 +148,7 @@ class RoomConversationControllerTest {
                 sessionID = sessionId,
                 timestamp = 100,
                 isFromSelf = true,
-                statusRawValue = MessageStatus.FAILED.raw,
+                status = RoomMessageStatus.FAILED,
             )
             f.seed(session = session, messages = listOf(failed))
 
@@ -467,7 +467,7 @@ class RoomConversationControllerTest {
             testUuid(30),
             sessionID = sessionId,
             isFromSelf = true,
-            statusRawValue = MessageStatus.FAILED.raw,
+            status = RoomMessageStatus.FAILED,
         )
         val link = TestMeshLink(publicKey = radioPk, initialContacts = listOf(contact), emitDeliveryAck = true)
         TestRustRuntime("mc1-room-retry-").use { runtime ->
@@ -505,18 +505,18 @@ class RoomConversationControllerTest {
 
                 vm.retryMessage(failed.id)
                 val replaced = vm.state.value.messages.single { it.id == failed.id }
-                assertTrue(replaced.statusRawValue != MessageStatus.FAILED.raw)
+                assertTrue(replaced.status != RoomMessageStatus.FAILED)
                 assertEquals(1, replaced.retryAttempt)
 
                 withTimeout(5_000L) {
-                    while (roomStore.fetchRoomMessage(failed.id)?.statusRawValue != MessageStatus.DELIVERED.raw) {
+                    while (roomStore.fetchRoomMessage(failed.id)?.status != RoomMessageStatus.SENT) {
                         delay(10L)
                     }
                 }
                 vm.loadMessages(session)
                 assertEquals(
-                    MessageStatus.DELIVERED.raw,
-                    vm.state.value.messages.single { it.id == failed.id }.statusRawValue,
+                    RoomMessageStatus.SENT,
+                    vm.state.value.messages.single { it.id == failed.id }.status,
                 )
             } finally {
                 vm.dispose()
@@ -537,8 +537,8 @@ class RoomConversationControllerTest {
                 messages = listOf(sampleMessage(testUuid(41), sessionID = sessionId, timestamp = 200)),
             )
 
-            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, MessageStatus.SENT))
-            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, MessageStatus.DELIVERED))
+            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, RoomMessageStatus.PENDING))
+            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, RoomMessageStatus.SENT))
             advanceTimeBy(RoomConversationViewModel.RELOAD_DEBOUNCE_MS)
             runCurrent()
 
@@ -559,7 +559,7 @@ class RoomConversationControllerTest {
                 session = session,
                 messages = listOf(sampleMessage(testUuid(41), sessionID = sessionId, timestamp = 200)),
             )
-            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, MessageStatus.SENT))
+            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, RoomMessageStatus.SENT))
 
             f.vm.dispose()
             advanceTimeBy(RoomConversationViewModel.RELOAD_DEBOUNCE_MS)
@@ -578,7 +578,7 @@ class RoomConversationControllerTest {
             f.vm.loadMessages(session)
             f.viewedCount = 0
 
-            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(testUuid(999), MessageStatus.SENT))
+            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(testUuid(999), RoomMessageStatus.SENT))
             advanceTimeBy(RoomConversationViewModel.RELOAD_DEBOUNCE_MS)
             runCurrent()
 
@@ -595,7 +595,7 @@ class RoomConversationControllerTest {
                 sessionID = sessionId,
                 timestamp = 100,
                 isFromSelf = true,
-                statusRawValue = MessageStatus.SENT.raw,
+                status = RoomMessageStatus.SENT,
             )
             f.seed(session = session, messages = listOf(held))
             f.vm.loadMessages(session)
@@ -604,12 +604,12 @@ class RoomConversationControllerTest {
                 sessionID = sessionId,
                 timestamp = 200,
                 isFromSelf = true,
-                statusRawValue = MessageStatus.FAILED.raw,
+                status = RoomMessageStatus.FAILED,
             )
             f.seed(session = session, messages = listOf(unseenFailed))
             f.viewedCount = 0
 
-            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, MessageStatus.FAILED))
+            f.vm.handleServerEvent(RoomServerEvent.StatusUpdated(held.id, RoomMessageStatus.FAILED))
             runCurrent()
 
             assertTrue(f.store.fetchRoomMessage(unseenFailed.id)!!.failureSeen)
@@ -1013,7 +1013,7 @@ class RoomConversationControllerTest {
         timestamp: Long = 1_720_000_000L,
         isFromSelf: Boolean = false,
         authorName: String? = "Alice",
-        statusRawValue: Int = MessageStatus.DELIVERED.raw,
+        status: RoomMessageStatus = if (isFromSelf) RoomMessageStatus.SENT else RoomMessageStatus.Received,
         authorKeyPrefix: ByteArray = byteArrayOf(1, 2, 3, 4),
     ): RoomMessageDto = testRoomMessageDto(
         id = id,
@@ -1024,7 +1024,7 @@ class RoomConversationControllerTest {
         createdAt = timestamp.toDouble(),
         isFromSelf = isFromSelf,
         deduplicationKey = "room-${id.value}",
-        statusRawValue = statusRawValue,
+        status = status,
         authorName = authorName,
     )
 

@@ -14,40 +14,39 @@ struct MessageBubbleConfiguration {
     MessageBubbleConfiguration(showSenderName: true, showsIncomingAvatars: true)
   }
 
-  /// Builds a `loweredName -> nickname` lookup for channel sender matching.
-  /// Only names owned by exactly one contact are included, so an ambiguous name
-  /// collision never asserts a specific nickname. Keyed by locale-independent
-  /// `lowercased()` because a hashable key needs a fixed fold; this intentionally
-  /// diverges from `SenderContactMatcher`'s locale-aware `localizedCaseInsensitiveCompare`,
-  /// so on locale-tailored case folding (Turkish dotless-i, German ß) this badge and
-  /// the Block/DM actions can disagree. Accepted for the O(1) per-message lookup.
+  /// Builds a `matchKey -> nickname` lookup for channel sender matching.
+  /// Only names owned by exactly one contact are included so an ambiguous name
+  /// collision never asserts a specific nickname.
   static func buildNicknameLookup(from contacts: [ContactDTO]) -> [String: String] {
     var counts: [String: Int] = [:]
     for contact in contacts {
-      counts[contact.name.lowercased(), default: 0] += 1
+      guard let key = ChannelSenderDisplayName.normalize(contact.name)?.matchKey else { continue }
+      counts[key, default: 0] += 1
     }
     var lookup: [String: String] = [:]
     for contact in contacts {
-      let key = contact.name.lowercased()
-      guard counts[key] == 1, let nickname = contact.nickname, !nickname.isEmpty else { continue }
+      guard let key = ChannelSenderDisplayName.normalize(contact.name)?.matchKey,
+            counts[key] == 1,
+            let nickname = contact.nickname,
+            !nickname.isEmpty else { continue }
       lookup[key] = nickname
     }
     return lookup
   }
 
-  /// Unique lowered `contact.name` → avatar identity. Unlike `buildNicknameLookup`,
-  /// a nickname is not required. Colliding names are omitted.
+  /// Unique normalized `contact.name` -> avatar identity. Colliding names are omitted.
   nonisolated static func incomingAvatarIdentities(
     from contacts: [ContactDTO]
   ) -> [String: IncomingAvatarIdentity] {
     var counts: [String: Int] = [:]
     for contact in contacts {
-      counts[contact.name.lowercased(), default: 0] += 1
+      guard let key = ChannelSenderDisplayName.normalize(contact.name)?.matchKey else { continue }
+      counts[key, default: 0] += 1
     }
     var lookup: [String: IncomingAvatarIdentity] = [:]
     for contact in contacts {
-      let key = contact.name.lowercased()
-      guard counts[key] == 1 else { continue }
+      guard let key = ChannelSenderDisplayName.normalize(contact.name)?.matchKey,
+            counts[key] == 1 else { continue }
       lookup[key] = IncomingAvatarIdentity(
         name: contact.name,
         matchedContactID: contact.id,
@@ -64,15 +63,17 @@ struct MessageBubbleConfiguration {
     contacts: [ContactDTO],
     nicknamesByLoweredName: [String: String] = [:]
   ) -> NodeNameResolution {
-    // First, try parsed sender name from channel message
-    if let senderName = message.senderNodeName, !senderName.isEmpty {
-      let displayName = message.isDatagramMeshSeq
-        ? MeshSeqTextCleaner.cleanName(senderName)
-        : senderName
-      if !displayName.isEmpty {
-        let nickname = nicknamesByLoweredName[displayName.lowercased()]
-        return NodeNameResolution(displayName: displayName, matchKind: .exact, unverifiedNickname: nickname)
-      }
+    if let senderName = message.senderNodeName,
+       let normalized = ChannelSenderDisplayName.normalize(
+         senderName,
+         isMeshSeqDatagram: message.isDatagramMeshSeq
+       ) {
+      let nickname = nicknamesByLoweredName[normalized.matchKey]
+      return NodeNameResolution(
+        displayName: normalized.display,
+        matchKind: .exact,
+        unverifiedNickname: nickname
+      )
     }
 
     // Fallback: key prefix lookup

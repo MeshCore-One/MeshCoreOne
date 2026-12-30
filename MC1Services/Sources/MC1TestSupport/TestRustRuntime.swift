@@ -1137,6 +1137,7 @@ public extension ChannelDTO {
 public extension MessageDTO {
   static func testFixture(
     id: UUID = UUID(),
+    admittedSeq: Int64 = 0,
     radioID: UUID = UUID(),
     contactID: UUID? = nil,
     channelID: UUID? = nil,
@@ -1145,14 +1146,13 @@ public extension MessageDTO {
     createdAt: Date = Date(),
     sortDate: Date? = nil,
     direction: MessageDirection = .incoming,
-    status: MessageStatus = .pending,
+    status: MC1Services.MessageStatus? = nil,
     textType: TextType = .plain,
     ackCode: UInt32? = nil,
     pathLength: UInt8 = 0,
     snr: Double? = nil,
     senderKeyPrefix: Data? = nil,
     senderNodeName: String? = nil,
-    isRead: Bool = false,
     replyToID: UUID? = nil,
     roundTripTime: UInt32? = nil,
     heardRepeats: Int = 0,
@@ -1166,8 +1166,14 @@ public extension MessageDTO {
     hasInlineMedia: Bool? = nil,
     content: MC1Services.MessageContent? = nil
   ) -> MessageDTO {
-    MessageDTO(
+    let resolvedStatus: MC1Services.MessageStatus = status ?? (
+      direction == .incoming
+        ? .received
+        : (channelID != nil ? .channelOutgoing(.pending) : .dmOutgoing(.pending))
+    )
+    return MessageDTO(
       id: id,
+      admittedSeq: admittedSeq,
       radioID: radioID,
       contactID: contactID,
       channelID: channelID,
@@ -1176,14 +1182,13 @@ public extension MessageDTO {
       createdAt: createdAt,
       sortDate: sortDate,
       direction: direction,
-      status: status,
+      status: resolvedStatus,
       textType: textType,
       ackCode: ackCode,
       pathLength: pathLength,
       snr: snr,
       senderKeyPrefix: senderKeyPrefix,
       senderNodeName: senderNodeName,
-      isRead: isRead,
       replyToID: replyToID,
       roundTripTime: roundTripTime,
       heardRepeats: heardRepeats,

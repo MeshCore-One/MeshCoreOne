@@ -81,6 +81,7 @@ import one.meshcore.channel.ChannelInfoController
 import one.meshcore.chat.ChatErrorMessages
 import one.meshcore.chat.ChatScrollRequest
 import one.meshcore.chat.ComposerState
+import one.meshcore.chat.text.MentionCandidate
 import one.meshcore.chat.text.MentionUtilities
 import one.meshcore.chat.translation.MessageLanguageCache
 import one.meshcore.chat.translation.MessageTranslationPhase
@@ -501,9 +502,9 @@ internal fun nextFrozenMentionOrder(
 @Composable
 internal fun rememberMentionSuggestions(
     text: String,
-    candidates: List<ContactDto>,
+    candidates: List<MentionCandidate>,
     liveSenderOrder: Map<String, UInt>,
-): List<ContactDto> {
+): List<MentionCandidate> {
     val mentionQuery = remember(text) { MentionUtilities.detectActiveMention(text) }
     var frozenSenderOrder by remember { mutableStateOf<Map<String, UInt>?>(null) }
     val queryActive = mentionQuery != null
@@ -515,7 +516,7 @@ internal fun rememberMentionSuggestions(
             emptyList()
         } else {
             MentionUtilities
-                .filterContacts(candidates, mentionQuery, orderForSuggestions.takeIf { it.isNotEmpty() })
+                .filterCandidates(candidates, mentionQuery, orderForSuggestions.takeIf { it.isNotEmpty() })
                 .take(MENTION_SUGGESTION_LIMIT)
         }
     }
@@ -523,8 +524,8 @@ internal fun rememberMentionSuggestions(
 
 @Composable
 fun MentionSuggestionOverlay(
-    suggestions: List<ContactDto>,
-    onSelect: (ContactDto) -> Unit,
+    suggestions: List<MentionCandidate>,
+    onSelect: (MentionCandidate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val reduceMotion = rememberReduceMotion()
@@ -560,7 +561,7 @@ fun MentionSuggestionOverlay(
             exit = exit,
         ) {
             MentionSuggestionCard(
-                contacts = suggestions,
+                candidates = suggestions,
                 onSelect = onSelect,
                 reduceMotion = reduceMotion,
                 modifier = Modifier.padding(horizontal = MENTION_SUGGESTION_HORIZONTAL_PADDING_DP.dp),
@@ -571,13 +572,13 @@ fun MentionSuggestionOverlay(
 
 @Composable
 private fun MentionSuggestionCard(
-    contacts: List<ContactDto>,
-    onSelect: (ContactDto) -> Unit,
+    candidates: List<MentionCandidate>,
+    onSelect: (MentionCandidate) -> Unit,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val suggestionsLabel = stringResource(R.string.chats_suggestions_accessibility_label)
-    val targetHeight = mentionSuggestionContentHeightDp(contacts.size).dp
+    val targetHeight = mentionSuggestionContentHeightDp(candidates.size).dp
     val animatedHeight by animateDpAsState(
         targetValue = targetHeight,
         animationSpec = if (reduceMotion) {
@@ -602,23 +603,22 @@ private fun MentionSuggestionCard(
     ) {
         LazyColumn(modifier = Modifier.fillMaxWidth()) {
             items(
-                items = contacts,
-                key = { contact -> contact.id.value },
+                items = candidates,
+                key = { candidate -> candidate.id },
                 contentType = { "mention-suggestion" },
-            ) { contact ->
-                MentionSuggestionRow(contact = contact, onSelect = { onSelect(contact) })
+            ) { candidate ->
+                MentionSuggestionRow(candidate = candidate, onSelect = { onSelect(candidate) })
             }
         }
     }
 }
 
 @Composable
-private fun MentionSuggestionRow(contact: ContactDto, onSelect: () -> Unit) {
-    val label = stringResource(R.string.chats_mention_accessibility_label, contact.displayName)
-    val hint = if (contact.publicKey.isEmpty()) {
-        stringResource(R.string.chats_mention_accessibility_hint_channel)
-    } else {
-        stringResource(R.string.chats_mention_accessibility_hint_contact)
+private fun MentionSuggestionRow(candidate: MentionCandidate, onSelect: () -> Unit) {
+    val label = stringResource(R.string.chats_mention_accessibility_label, candidate.displayName)
+    val hint = when (candidate) {
+        is MentionCandidate.ChannelSender -> stringResource(R.string.chats_mention_accessibility_hint_channel)
+        is MentionCandidate.SavedContact -> stringResource(R.string.chats_mention_accessibility_hint_contact)
     }
     Row(
         modifier = Modifier
@@ -633,9 +633,14 @@ private fun MentionSuggestionRow(contact: ContactDto, onSelect: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(MENTION_SUGGESTION_ROW_SPACING_DP.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ContactAvatar(contact = contact, size = MENTION_SUGGESTION_AVATAR_DP.dp)
+        when (candidate) {
+            is MentionCandidate.SavedContact ->
+                ContactAvatar(contact = candidate.contact, size = MENTION_SUGGESTION_AVATAR_DP.dp)
+            is MentionCandidate.ChannelSender ->
+                ContactAvatar(name = candidate.displayName, size = MENTION_SUGGESTION_AVATAR_DP.dp)
+        }
         Text(
-            text = contact.displayName,
+            text = candidate.displayName,
             style = MaterialTheme.typography.bodyLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

@@ -238,6 +238,7 @@ class BackupFixtureEncodeTest {
         val radioId = Uuid.normalized("10000000-0000-4000-8000-000000000002")
         val msg = RustMessageDto(
             ackCode = null,
+            admittedSeq = 1L,
             channelId = Uuid.normalized("10000000-0000-4000-8000-000000000003").toFfiBytes(),
             contactId = null,
             containsSelfMention = false,
@@ -247,7 +248,6 @@ class BackupFixtureEncodeTest {
             failureSeen = false,
             heardRepeats = 0L,
             id = id.toFfiBytes(),
-            isRead = true,
             linkPreviewFetched = false,
             linkPreviewIconData = null,
             linkPreviewImageData = null,
@@ -274,7 +274,7 @@ class BackupFixtureEncodeTest {
             senderTimestamp = null,
             snr = -4.5,
             sortDate = 1_700_000_000.0,
-            status = 0L,
+            status = uniffi.mc1_store.MessageStatus.Received,
             text = "hello",
             textType = 0u,
             timestamp = 1_700_000_000u,

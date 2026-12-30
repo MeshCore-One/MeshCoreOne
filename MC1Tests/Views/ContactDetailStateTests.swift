@@ -359,7 +359,7 @@ struct ContactDetailStateTests {
       contactID: contact.id,
       text: "Hello offline",
       direction: .incoming,
-      status: .delivered
+      status: .received
     )
     try await store.saveMessage(message)
     #expect(try await store.fetchMessages(radioID: fixture.radioID, contactID: contact.id).count == 1)

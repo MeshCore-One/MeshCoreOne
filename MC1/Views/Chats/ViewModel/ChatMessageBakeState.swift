@@ -9,7 +9,7 @@ import UIKit
 /// decided by the `Equatable MessageItem` (ref presence is encoded into the
 /// item at every mutation site via a paired `rebuildDisplayItem`).
 @MainActor
-final class ChatMessageBakeState {
+final class ChatMessageBakeState: ChatBakeStateBox {
   /// Total cost limit for `loadedImageData`. `NSCache` evicts entries to
   /// stay under this byte budget and also responds to system memory
   /// pressure on its own.

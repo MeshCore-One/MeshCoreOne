@@ -33,10 +33,6 @@ public struct MessageFooter: Sendable, Hashable {
   public let sendTimeWasCorrected: Bool
   public let showStatusRow: Bool
   public let status: MessageStatus
-  /// Distinguishes a channel broadcast from a DM at render time. `BubbleStatusRow`
-  /// uses it so a DM's transient `.sent` reads as "Sending..." while a channel's
-  /// `.sent` stays terminal success. Render-only, never persisted.
-  public let isChannelMessage: Bool
   public let heardRepeats: Int
   /// Incoming extra-arrival ear chip. Outgoing repeats use `heardRepeats` with
   /// `showStatusRow` and ignore this flag.
@@ -51,7 +47,10 @@ public struct MessageFooter: Sendable, Hashable {
   }
 
   public var showsNoReceipt: Bool {
-    status == .failed && !isChannelMessage && showStatusRow && heardRepeats > 0
+    if case .dmOutgoing(.failed) = status {
+      return showStatusRow && heardRepeats > 0
+    }
+    return false
   }
 
   public init(
@@ -64,7 +63,6 @@ public struct MessageFooter: Sendable, Hashable {
     sendTimeWasCorrected: Bool,
     showStatusRow: Bool,
     status: MessageStatus,
-    isChannelMessage: Bool,
     heardRepeats: Int,
     showHeardCount: Bool = false,
     retryAttempt: Int,
@@ -80,7 +78,6 @@ public struct MessageFooter: Sendable, Hashable {
     self.sendTimeWasCorrected = sendTimeWasCorrected
     self.showStatusRow = showStatusRow
     self.status = status
-    self.isChannelMessage = isChannelMessage
     self.heardRepeats = heardRepeats
     self.showHeardCount = showHeardCount
     self.retryAttempt = retryAttempt
@@ -101,7 +98,6 @@ public struct MessageFooter: Sendable, Hashable {
       sendTimeWasCorrected: sendTimeWasCorrected,
       showStatusRow: showStatusRow,
       status: status,
-      isChannelMessage: isChannelMessage,
       heardRepeats: heardRepeats,
       showHeardCount: showHeardCount,
       retryAttempt: retryAttempt,

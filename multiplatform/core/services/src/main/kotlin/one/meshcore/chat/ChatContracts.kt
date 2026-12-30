@@ -16,13 +16,22 @@ import one.meshcore.navigation.ContactRef
 import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 
+data class ConversationReadState(
+    val unreadCount: Int,
+    val lastReadWatermark: Long? = null,
+    val hasUnreadReminder: Boolean = false,
+) {
+    val hasUnread: Boolean
+        get() = unreadCount > 0 || hasUnreadReminder
+}
+
 interface ChatThreadUnreadStore {
     suspend fun fetchUnreadCount(conversation: ChatConversationID): Int? = null
 
-    suspend fun clearUnread(conversation: ChatConversationID)
+    suspend fun fetchReadState(conversation: ChatConversationID): ConversationReadState? =
+        fetchUnreadCount(conversation)?.let { ConversationReadState(unreadCount = it) }
 
-    // Write before clearing conversation unread so adopted-DM banners and backup match.
-    suspend fun markMessageAsRead(id: Uuid) {}
+    suspend fun clearUnread(conversation: ChatConversationID)
 }
 
 enum class ChatWriterRole {

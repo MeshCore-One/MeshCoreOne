@@ -66,7 +66,11 @@ final class ChatTimeline {
   @ObservationIgnored
   var conversation: ChatConversationType?
 
-  private(set) var openAnchorState = ChatOpenAnchorState(unreadCount: 0)
+  private(set) var openAnchorState = ChatOpenAnchorState(
+    unreadCount: 0,
+    lastReadWatermark: nil,
+    hasUnreadReminder: false
+  )
 
   /// Process-lifetime store when a radio has been paired. Nil until first pair.
   @ObservationIgnored
@@ -233,7 +237,11 @@ final class ChatTimeline {
   /// clobber an active conversation's divider.
   func stageOpen(_ conversation: ChatConversationType) {
     self.conversation = conversation
-    openAnchorState = ChatOpenAnchorState(unreadCount: conversation.unreadCount)
+    openAnchorState = ChatOpenAnchorState(
+      unreadCount: conversation.unreadCount,
+      lastReadWatermark: conversation.lastReadWatermark,
+      hasUnreadReminder: conversation.hasUnreadReminder
+    )
     pendingDividerReset = true
   }
 

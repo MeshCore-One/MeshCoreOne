@@ -281,16 +281,14 @@ struct MessageBubblePredicateTests {
   }
 
   @Test(arguments: [
-    (MessageStatus.failed, MessageDirection.outgoing, false, 1, true),
-    (MessageStatus.failed, MessageDirection.outgoing, false, 3, true),
-    (MessageStatus.failed, MessageDirection.outgoing, false, 0, false),
-    (MessageStatus.failed, MessageDirection.outgoing, true, 2, false),
-    (MessageStatus.failed, MessageDirection.incoming, false, 2, false),
-    (MessageStatus.pending, MessageDirection.outgoing, false, 2, false),
-    (MessageStatus.sending, MessageDirection.outgoing, false, 2, false),
-    (MessageStatus.retrying, MessageDirection.outgoing, false, 2, false),
-    (MessageStatus.sent, MessageDirection.outgoing, false, 2, false),
-    (MessageStatus.delivered, MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.dmOutgoing(.failed), MessageDirection.outgoing, false, 1, true),
+    (MessageStatus.dmOutgoing(.failed), MessageDirection.outgoing, false, 3, true),
+    (MessageStatus.dmOutgoing(.failed), MessageDirection.outgoing, false, 0, false),
+    (MessageStatus.channelOutgoing(.failed), MessageDirection.outgoing, true, 2, false),
+    (MessageStatus.received, MessageDirection.incoming, false, 2, false),
+    (MessageStatus.dmOutgoing(.pending), MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.dmOutgoing(.sent), MessageDirection.outgoing, false, 2, false),
+    (MessageStatus.dmOutgoing(.delivered), MessageDirection.outgoing, false, 2, false),
   ])
   func `showsNoReceipt: true only for failed outgoing DMs with heard repeats`(
     status: MessageStatus,
@@ -311,7 +309,7 @@ struct MessageBubblePredicateTests {
 
   @Test
   func `failed DM status text and accessibility label include no receipt and repeat count`() {
-    let heard = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 3)
+    let heard = makeMessage(direction: .outgoing, status: .dmOutgoing(.failed), heardRepeats: 3)
     let heardBundle = MessageBubbleTestData.messageItem(message: heard)
     let expectedHeard = [
       L10n.Chats.Chats.Message.Status.failed,
@@ -332,7 +330,7 @@ struct MessageBubblePredicateTests {
     #expect(heardBubble.accessibilityMessageLabel.contains(L10n.Chats.Chats.Message.Status.noReceipt))
     #expect(heardBubble.accessibilityMessageLabel.contains("3 \(L10n.Chats.Chats.Message.Repeat.plural)"))
 
-    let single = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 1)
+    let single = makeMessage(direction: .outgoing, status: .dmOutgoing(.failed), heardRepeats: 1)
     let singleBundle = MessageBubbleTestData.messageItem(message: single)
     let expectedSingle = [
       L10n.Chats.Chats.Message.Status.failed,
@@ -341,7 +339,7 @@ struct MessageBubblePredicateTests {
     ].joined(separator: " • ")
     #expect(MessageStatusText.text(for: singleBundle.item.footer) == expectedSingle)
 
-    let unheard = makeMessage(direction: .outgoing, status: .failed, heardRepeats: 0)
+    let unheard = makeMessage(direction: .outgoing, status: .dmOutgoing(.failed), heardRepeats: 0)
     let unheardBundle = MessageBubbleTestData.messageItem(message: unheard)
     #expect(MessageStatusText.text(for: unheardBundle.item.footer) == L10n.Chats.Chats.Message.Status.failed)
   }
@@ -353,7 +351,7 @@ struct MessageBubblePredicateTests {
     pathLength: UInt8 = 0x02,
     pathNodes: Data? = Data([0xA3, 0x7F]),
     direction: MessageDirection = .incoming,
-    status: MessageStatus = .delivered,
+    status: MessageStatus = .received,
     heardRepeats: Int = 0,
     routeType: RouteType? = nil,
     regionScope: String? = nil,
@@ -376,7 +374,6 @@ struct MessageBubblePredicateTests {
       pathNodes: pathNodes,
       senderKeyPrefix: nil,
       senderNodeName: channelID != nil ? "RemoteNode" : nil,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: heardRepeats,

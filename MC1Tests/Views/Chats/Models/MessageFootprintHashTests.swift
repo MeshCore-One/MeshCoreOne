@@ -42,8 +42,8 @@ struct MessageFootprintHashTests {
 
   @Test
   func `status change flips MessageItem.hashValue`() {
-    let pending = MessageFragmentBuilderFixtures.makeMessage(text: "hello", status: .pending)
-    let sent = MessageFragmentBuilderFixtures.makeMessage(text: "hello", status: .sent)
+    let pending = MessageFragmentBuilderFixtures.makeMessage(text: "hello", status: .dmOutgoing(.pending))
+    let sent = MessageFragmentBuilderFixtures.makeMessage(text: "hello", status: .dmOutgoing(.sent))
     let inputs = MessageFragmentBuilderFixtures.makeInputs(messageID: pending.id)
     let envInputs = MessageFragmentBuilderFixtures.makeEnvInputs(isOutgoing: true)
 

@@ -14,6 +14,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   public let lastMessageDate: Date?
   public let unreadCount: Int
   public let unreadMentionCount: Int
+  public let lastReadWatermark: Int64?
+  public let hasUnreadReminder: Bool
   public private(set) var notificationLevel: NotificationLevel
   public private(set) var isPinned: Bool
   public private(set) var floodScopeModeRawValue: String
@@ -41,6 +43,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     lastMessageDate: Date?,
     unreadCount: Int,
     unreadMentionCount: Int = 0,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false,
     floodScope: ChannelFloodScope = .inherit
@@ -55,6 +59,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     self.lastMessageDate = lastMessageDate
     self.unreadCount = unreadCount
     self.unreadMentionCount = unreadMentionCount
+    self.lastReadWatermark = lastReadWatermark
+    self.hasUnreadReminder = hasUnreadReminder
     self.notificationLevel = notificationLevel
     self.isPinned = isPinned
     let storage = ChannelFloodScopeStorage.decompose(floodScope)
@@ -97,6 +103,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     lastMessageDate: Date?,
     unreadCount: Int,
     unreadMentionCount: Int,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false,
     notificationLevel: NotificationLevel,
     isPinned: Bool,
     floodScopeModeRawValue: String,
@@ -112,6 +120,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     self.lastMessageDate = lastMessageDate
     self.unreadCount = unreadCount
     self.unreadMentionCount = unreadMentionCount
+    self.lastReadWatermark = lastReadWatermark
+    self.hasUnreadReminder = hasUnreadReminder
     self.notificationLevel = notificationLevel
     self.isPinned = isPinned
     self.floodScopeModeRawValue = floodScopeModeRawValue

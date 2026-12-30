@@ -1,5 +1,6 @@
 package one.meshcore.chat
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -7,84 +8,40 @@ import kotlinx.coroutines.flow.update
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageDto
-import one.meshcore.contact.CONTACT_FLOOD_PATH_SENTINEL
+import one.meshcore.backup.MessagePayloadKind
+import one.meshcore.chat.text.ChannelSenderDisplay
+import one.meshcore.chat.text.normalizeChannelSenderName
 import one.meshcore.model.ChannelKind
-import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.ChatRoute
 import one.meshcore.remotenode.ui.NeighborPrefixResolver
 import one.meshcore.rustffi.PublicKey
-import one.meshcore.text.extendedGraphemeCount
 
-data class ChannelSenderIndex(val senders: List<ContactDto> = emptyList(), val order: Map<String, UInt> = emptyMap()) {
-    fun adding(senderName: String?, radioID: Uuid, timestamp: Long): ChannelSenderIndex {
-        val name = normalizedSenderName(senderName) ?: return this
-        val merged = order + (name to maxOf(timestamp.toUInt(), order[name] ?: 0u))
-        if (senders.any { it.name == name }) return copy(order = merged)
-        return ChannelSenderIndex(senders = senders + syntheticSenderContact(name, radioID), order = merged)
+@Immutable
+data class ChannelSenderIndex(
+    val senders: List<ChannelSenderDisplay> = emptyList(),
+    val order: Map<String, UInt> = emptyMap(),
+) {
+    fun adding(senderName: String?, timestamp: Long, isMeshSeqDatagram: Boolean = false): ChannelSenderIndex {
+        val normalized = normalizeChannelSenderName(senderName ?: return this, isMeshSeqDatagram) ?: return this
+        val merged = order + (normalized.matchKey to maxOf(timestamp.toUInt(), order[normalized.matchKey] ?: 0u))
+        if (senders.any { it.matchKey == normalized.matchKey }) return copy(order = merged)
+        return ChannelSenderIndex(senders = senders + normalized, order = merged)
     }
 
     companion object {
         val EMPTY = ChannelSenderIndex()
 
-        private const val MAX_SENDER_NAME_LENGTH = 128
-
-        fun from(messages: List<MessageDto>, radioID: Uuid): ChannelSenderIndex =
-            messages.fold(EMPTY) { index, message ->
-                index.adding(message.senderNodeName, radioID, message.timestamp)
-            }
-
-        private fun normalizedSenderName(raw: String?): String? {
-            val trimmed = raw?.trim() ?: return null
-            if (trimmed.isEmpty() || extendedGraphemeCount(trimmed) > MAX_SENDER_NAME_LENGTH) return null
-            return trimmed
-        }
-
-        private fun syntheticSenderContact(name: String, radioID: Uuid): ContactDto = ContactDto(
-            id = stableUuid(name),
-            radioID = radioID,
-            publicKey = ByteArray(0),
-            name = name,
-            typeRawValue = ContactType.CHAT.raw,
-            flags = 0,
-            outPathLength = CONTACT_FLOOD_PATH_SENTINEL,
-            outPath = ByteArray(0),
-            lastAdvertTimestamp = 0,
-            latitude = 0.0,
-            longitude = 0.0,
-            lastModified = 0,
-            isBlocked = false,
-            isMuted = false,
-            isFavorite = false,
-            unreadCount = 0,
-        )
-    }
-}
-
-internal fun stableUuid(text: String): Uuid {
-    var evenHash = DJB2_SEED
-    var oddHash = DJB2_SEED
-    text.encodeToByteArray().forEachIndexed { index, byte ->
-        val value = (byte.toLong() and BYTE_MASK)
-        if (index % 2 == 0) {
-            evenHash = (evenHash shl DJB2_SHIFT) + evenHash + value
-        } else {
-            oddHash = (oddHash shl DJB2_SHIFT) + oddHash + value
+        fun from(messages: List<MessageDto>): ChannelSenderIndex = messages.fold(EMPTY) { index, message ->
+            index.adding(
+                senderName = message.senderNodeName,
+                timestamp = message.timestamp,
+                isMeshSeqDatagram = message.payloadKind == MessagePayloadKind.MESH_SEQ,
+            )
         }
     }
-    val bytes = ByteArray(UUID_BYTES) { index ->
-        val source = if (index < UUID_BYTES / 2) evenHash else oddHash
-        ((source ushr ((index % (UUID_BYTES / 2)) * BITS_PER_BYTE)) and BYTE_MASK).toByte()
-    }
-    return Uuid.fromBytes(bytes)
 }
-
-private const val DJB2_SEED = 5381L
-private const val DJB2_SHIFT = 5
-private const val BYTE_MASK = 0xFFL
-private const val BITS_PER_BYTE = 8
-private const val UUID_BYTES = 16
 
 internal const val HASHTAG_CHANNEL_PREFIX = "#"
 
@@ -186,10 +143,12 @@ data class ChannelSenderTables(
         val EMPTY = ChannelSenderTables()
 
         fun from(contacts: List<ContactDto>): ChannelSenderTables {
-            val counts = contacts.groupingBy { it.name.lowercase() }.eachCount()
+            val keyed = contacts.map { contact ->
+                contact to (normalizeChannelSenderName(contact.name)?.matchKey ?: contact.name.lowercase())
+            }
+            val counts = keyed.groupingBy { it.second }.eachCount()
             val lookup = buildMap {
-                contacts.forEach { contact ->
-                    val key = contact.name.lowercase()
+                keyed.forEach { (contact, key) ->
                     val nickname = contact.nickname
                     if (counts[key] == 1 && !nickname.isNullOrEmpty()) put(key, nickname)
                 }
@@ -219,10 +178,11 @@ object ChannelSenderNameResolver {
 
     private fun namedSender(senderName: String?, tables: ChannelSenderTables): NodeNameResolution? {
         if (senderName.isNullOrEmpty()) return null
+        val matchKey = normalizeChannelSenderName(senderName)?.matchKey ?: senderName.lowercase()
         return NodeNameResolution(
             displayName = senderName,
             matchKind = NodeNameMatchKind.EXACT,
-            unverifiedNickname = tables.nicknamesByLoweredName[senderName.lowercase()],
+            unverifiedNickname = tables.nicknamesByLoweredName[matchKey],
         )
     }
 

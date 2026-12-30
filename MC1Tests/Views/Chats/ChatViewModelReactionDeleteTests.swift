@@ -85,7 +85,7 @@ struct ChatViewModelReactionDeleteTests {
         text: "Message \(index)", timestamp: timestamp,
         createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
         direction: .incoming,
-        status: .delivered,
+        status: .received,
         senderNodeName: isChannel ? Self.senderName : nil
       )
       try await store.saveMessage(message)
@@ -97,7 +97,7 @@ struct ChatViewModelReactionDeleteTests {
       text: "Reaction target", timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       senderNodeName: isChannel ? Self.senderName : nil,
       reactionSummary: isFailed ? nil : "\(Self.emoji):1"
     )

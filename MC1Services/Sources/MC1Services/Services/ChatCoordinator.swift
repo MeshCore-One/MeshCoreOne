@@ -1,6 +1,9 @@
 import Foundation
 import OSLog
 
+@MainActor
+public protocol ChatBakeStateBox: AnyObject {}
+
 /// Role a bound timeline writer plays.
 ///
 /// `.interactive` is the live conversation UI: binding it always succeeds
@@ -241,7 +244,7 @@ public final class ChatCoordinator {
   /// Type-erased per-conversation bake cache owned by the app layer so split-view
   /// panes and navigation transitions sharing this coordinator reuse cached state.
   @ObservationIgnored
-  public var bakeStateStorage: AnyObject?
+  public var bakeStateStorage: (any ChatBakeStateBox)?
 
   // MARK: - Ownership
 

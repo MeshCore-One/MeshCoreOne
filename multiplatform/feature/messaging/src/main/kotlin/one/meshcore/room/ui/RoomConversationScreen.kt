@@ -107,7 +107,8 @@ import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.MeshSeqContent
 import one.meshcore.meshseq.MeshSeqPlaybackScope
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.BroadcastDeliveryStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.quickreplies.QuickRepliesStore
 import one.meshcore.room.RoomMessageAction
@@ -574,7 +575,8 @@ internal fun RoomMessageDetailsSection(message: RoomMessageDto) {
 }
 
 @Composable
-private fun roomMessageStatusLabel(status: MessageStatus): String = stringResource(roomOutgoingStatusCaption(status))
+private fun roomMessageStatusLabel(status: RoomMessageStatus): String =
+    stringResource(roomOutgoingStatusCaption(status))
 
 @DrawableRes
 private fun RoomMessageAction.icon(): Int = when (this) {
@@ -616,7 +618,7 @@ internal fun RoomMessageRow(
     searchPulseCount: Int = 0,
 ) {
     val outgoing = message.isFromSelf
-    val status = MessageStatus.fromRaw(message.statusRawValue)
+    val status = message.status
     val decoded = remember(message.text, message.hasInlineMedia, prebaked) {
         resolveRoomMessageMedia(message, prebaked)
     }
@@ -649,7 +651,7 @@ internal fun RoomMessageRow(
     val meshSeqSpoken = remember(meshSeqContents, resources) {
         meshSeqContents.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.accessibilitySummary(resources) }
     }
-    val spokenStatus = status?.takeIf { outgoing }?.let { stringResource(it.roomStatusLabel()) }
+    val spokenStatus = status.takeIf { outgoing && it.isOutgoing }?.let { stringResource(it.roomStatusLabel()) }
     val spokenBody = resolveMessageSpokenBody(
         mcoImage = mcoImage,
         readingDisplay = presented.display.takeIf { presented.reading != null },
@@ -771,7 +773,7 @@ internal fun RoomMessageRow(
 }
 
 @Composable
-private fun RoomOutgoingStatusRow(status: MessageStatus, spokenStatus: String, onRetry: () -> Unit) {
+private fun RoomOutgoingStatusRow(status: RoomMessageStatus, spokenStatus: String, onRetry: () -> Unit) {
     val retry = stringResource(R.string.chats_message_status_retry)
     val retryHint = stringResource(R.string.remotenodes_remote_nodes_room_message_retry_hint)
     Row(
@@ -828,12 +830,13 @@ private fun RoomRetryControl(label: String, hint: String, onRetry: () -> Unit) {
 }
 
 @StringRes
-internal fun MessageStatus.roomStatusLabel(): Int = when (this) {
-    MessageStatus.FAILED -> R.string.remotenodes_remote_nodes_room_message_status_failed_label
-    MessageStatus.PENDING, MessageStatus.SENDING, MessageStatus.RETRYING ->
-        R.string.remotenodes_remote_nodes_room_message_status_sending_label
-    MessageStatus.SENT -> R.string.chats_message_status_sent
-    MessageStatus.DELIVERED -> R.string.remotenodes_remote_nodes_room_message_status_delivered_label
+internal fun RoomMessageStatus.roomStatusLabel(): Int = when (this) {
+    RoomMessageStatus.Received -> R.string.chats_message_status_sent
+    is RoomMessageStatus.Outgoing -> when (delivery) {
+        BroadcastDeliveryStatus.FAILED -> R.string.remotenodes_remote_nodes_room_message_status_failed_label
+        BroadcastDeliveryStatus.PENDING -> R.string.remotenodes_remote_nodes_room_message_status_sending_label
+        BroadcastDeliveryStatus.SENT -> R.string.chats_message_status_sent
+    }
 }
 
 internal enum class RoomBubbleTone {
@@ -845,7 +848,7 @@ internal enum class RoomBubbleTone {
 internal data class RoomMessageActionInput(
     val phase: MessageTranslationPhase?,
     val outgoing: Boolean,
-    val status: MessageStatus?,
+    val status: RoomMessageStatus?,
     val translateLabel: String,
     val showOriginalLabel: String,
     val retryLabel: String,
@@ -876,7 +879,7 @@ internal fun roomMessageCustomActions(
             )
         else -> Unit
     }
-    if (input.outgoing && input.status == MessageStatus.FAILED) {
+    if (input.outgoing && input.status?.hasFailed == true) {
         add(
             CustomAccessibilityAction(input.retryLabel) {
                 onRetry()
@@ -887,8 +890,8 @@ internal fun roomMessageCustomActions(
     addAll(linkActions)
 }
 
-internal fun roomBubbleTone(outgoing: Boolean, status: MessageStatus?): RoomBubbleTone = when {
-    outgoing && status == MessageStatus.FAILED -> RoomBubbleTone.FAILED
+internal fun roomBubbleTone(outgoing: Boolean, status: RoomMessageStatus?): RoomBubbleTone = when {
+    outgoing && status?.hasFailed == true -> RoomBubbleTone.FAILED
     outgoing -> RoomBubbleTone.OUTGOING
     else -> RoomBubbleTone.INCOMING
 }

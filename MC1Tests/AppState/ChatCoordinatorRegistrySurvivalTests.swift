@@ -52,9 +52,9 @@ struct ChatCoordinatorRegistrySurvivalTests {
       id: UUID(), radioID: radioID, contactID: nil, channelID: channel.id,
       text: "kept", timestamp: 1_700_000_000,
       createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-      direction: .outgoing, status: .pending, textType: .plain, ackCode: nil,
+      direction: .outgoing, status: .channelOutgoing(.pending), textType: .plain, ackCode: nil,
       pathLength: 0, snr: nil, senderKeyPrefix: nil, senderNodeName: nil,
-      isRead: true, replyToID: nil, roundTripTime: nil, heardRepeats: 0,
+      replyToID: nil, roundTripTime: nil, heardRepeats: 0,
       retryAttempt: 0, maxRetryAttempts: 0
     )
     try await store.saveChannel(channel)
@@ -69,9 +69,9 @@ struct ChatCoordinatorRegistrySurvivalTests {
     )
     viewModel.applyEnvInputs(.default)
     #expect(await viewModel.primeInitialChannelMessages(for: channel, populateMode: .replace))
-    #expect(viewModel.messagesByID[message.id]?.status == .pending)
-    try await store.updateMessageStatus(id: message.id, status: .sent)
-    #expect(viewModel.messagesByID[message.id]?.status == .pending)
+    #expect(viewModel.messagesByID[message.id]?.status == .channelOutgoing(.pending))
+    try await store.updateMessageStatus(id: message.id, status: .channelOutgoing(.sent))
+    #expect(viewModel.messagesByID[message.id]?.status == .channelOutgoing(.pending))
 
     let versionBeforeLoss = appState.servicesVersion
     await appState.disconnect()
@@ -85,12 +85,12 @@ struct ChatCoordinatorRegistrySurvivalTests {
     )
     await viewModel.loadChannelMessages(for: channel, populateMode: .refreshWindow)
     await viewModel.coordinator?.buildItemsTask?.value
-    #expect(viewModel.messagesByID[message.id]?.status == .sent)
+    #expect(viewModel.messagesByID[message.id]?.status == .channelOutgoing(.sent))
 
     let versionAfterRefresh = appState.servicesVersion
     await appState.handleConnectionLoss(ConnectionLossReceipt(requestID: UUID(), retiredGeneration: UUID()))
     #expect(appState.servicesVersion == versionAfterRefresh)
-    #expect(viewModel.messagesByID[message.id]?.status == .sent)
+    #expect(viewModel.messagesByID[message.id]?.status == .channelOutgoing(.sent))
   }
 
   @Test
@@ -264,14 +264,13 @@ private func makeForgetTestMessage(radioID: UUID, contactID: UUID, timestamp: UI
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: .incoming,
-    status: .delivered,
+    status: .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,

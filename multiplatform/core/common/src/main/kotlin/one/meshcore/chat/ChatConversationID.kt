@@ -97,12 +97,6 @@ object DeduplicationKey {
 private const val PATH_SEPARATOR_DISPLAY = " → "
 private const val PATH_SEPARATOR_CLIPBOARD = ","
 
-val MessageStatus.isPending: Boolean
-    get() = this == MessageStatus.PENDING || this == MessageStatus.SENDING
-
-val MessageStatus.hasFailed: Boolean
-    get() = this == MessageStatus.FAILED
-
 val MessageDto.isOutgoing: Boolean
     get() = direction == MessageDirection.OUTGOING
 
@@ -154,28 +148,26 @@ val MessageDto.pathStringForClipboard: String
     get() = pathNodesHex.joinToString(separator = PATH_SEPARATOR_CLIPBOARD)
 
 object MessageStatusGuards {
-    fun allowsUnlessDelivered(current: MessageStatus): Boolean = current != MessageStatus.DELIVERED
-
-    fun allowsClearRetryingToSent(current: MessageStatus, onlyRetrying: Boolean = false): Boolean =
-        if (onlyRetrying) current == MessageStatus.RETRYING else allowsRetryStatus(current)
+    fun allowsUnlessDelivered(current: MessageStatus): Boolean = !current.isDelivered
 
     fun allowsRetryStatus(current: MessageStatus): Boolean =
-        current != MessageStatus.DELIVERED && current != MessageStatus.FAILED
+        !current.isReceived && !current.isDelivered && !current.hasFailed
 
     fun allowsAckWrite(current: MessageStatus, incoming: MessageStatus): Boolean {
-        val terminal = current == MessageStatus.DELIVERED || current == MessageStatus.FAILED
+        val terminal = current.isDelivered || current.hasFailed
         return !(terminal && incoming != current)
     }
 
     fun allowsInPlaceUpdate(current: MessageStatus, incoming: MessageStatus, userInitiated: Boolean): Boolean {
         if (userInitiated) return true
-        if (current == MessageStatus.DELIVERED && incoming != MessageStatus.DELIVERED) return false
-        if (current == MessageStatus.FAILED && incoming == MessageStatus.PENDING) return false
+        if (current.isDelivered && !incoming.isDelivered) return false
+        if (current.hasFailed && incoming.isPending) return false
+        if (current.isReceived && !incoming.isReceived) return false
         return true
     }
 
     fun clearsFailureSeen(current: MessageStatus, incoming: MessageStatus): Boolean =
-        incoming == MessageStatus.FAILED && current != MessageStatus.FAILED
+        incoming.hasFailed && !current.hasFailed
 
     fun failureSeenAfterWrite(current: MessageStatus, incoming: MessageStatus, previouslySeen: Boolean): Boolean =
         if (clearsFailureSeen(current, incoming)) false else previouslySeen

@@ -7,24 +7,24 @@ extension MessageDTO {
   /// Usage:
   /// ```
   /// let message = MessageDTO.testDirectMessage(radioID: myRadioID, contactID: contactID)
-  /// let failed = MessageDTO.testDirectMessage(radioID: id, contactID: cID, status: .failed)
+  /// let failed = MessageDTO.testDirectMessage(radioID: id, contactID: cID, status: .dmOutgoing(.failed))
   /// ```
   static func testDirectMessage(
     id: UUID = UUID(),
+    admittedSeq: Int64 = 0,
     radioID: UUID = UUID(),
     contactID: UUID = UUID(),
     text: String = "Test message",
     timestamp: UInt32 = UInt32(Date().timeIntervalSince1970),
     createdAt: Date = Date(),
     direction: MessageDirection = .outgoing,
-    status: MessageStatus = .pending,
+    status: MessageStatus? = nil,
     textType: TextType = .plain,
     ackCode: UInt32? = nil,
     pathLength: UInt8 = 0,
     snr: Double? = nil,
     pathNodes: Data? = nil,
     senderKeyPrefix: Data? = nil,
-    isRead: Bool = false,
     replyToID: UUID? = nil,
     roundTripTime: UInt32? = nil,
     heardRepeats: Int = 0,
@@ -33,8 +33,10 @@ extension MessageDTO {
     maxRetryAttempts: Int = 0,
     containsSelfMention: Bool = false
   ) -> MessageDTO {
-    MessageDTO(
+    let resolvedStatus: MessageStatus = status ?? (direction == .incoming ? .received : .dmOutgoing(.pending))
+    return MessageDTO(
       id: id,
+      admittedSeq: admittedSeq,
       radioID: radioID,
       contactID: contactID,
       channelID: nil,
@@ -42,7 +44,7 @@ extension MessageDTO {
       timestamp: timestamp,
       createdAt: createdAt,
       direction: direction,
-      status: status,
+      status: resolvedStatus,
       textType: textType,
       ackCode: ackCode,
       pathLength: pathLength,
@@ -50,7 +52,6 @@ extension MessageDTO {
       pathNodes: pathNodes,
       senderKeyPrefix: senderKeyPrefix,
       senderNodeName: nil,
-      isRead: isRead,
       replyToID: replyToID,
       roundTripTime: roundTripTime,
       heardRepeats: heardRepeats,
@@ -69,24 +70,26 @@ extension MessageDTO {
   /// ```
   static func testChannelMessage(
     id: UUID = UUID(),
+    admittedSeq: Int64 = 0,
     radioID: UUID = UUID(),
     channelID: UUID = UUID(),
     text: String = "Test channel message",
     timestamp: UInt32 = UInt32(Date().timeIntervalSince1970),
     createdAt: Date = Date(),
     direction: MessageDirection = .outgoing,
-    status: MessageStatus = .sent,
+    status: MessageStatus? = nil,
     textType: TextType = .plain,
     pathLength: UInt8 = 0,
     snr: Double? = nil,
     senderNodeName: String? = nil,
-    isRead: Bool = false,
     heardRepeats: Int = 0,
     sendCount: Int = 1,
     containsSelfMention: Bool = false
   ) -> MessageDTO {
-    MessageDTO(
+    let resolvedStatus: MessageStatus = status ?? (direction == .incoming ? .received : .channelOutgoing(.sent))
+    return MessageDTO(
       id: id,
+      admittedSeq: admittedSeq,
       radioID: radioID,
       contactID: nil,
       channelID: channelID,
@@ -94,14 +97,13 @@ extension MessageDTO {
       timestamp: timestamp,
       createdAt: createdAt,
       direction: direction,
-      status: status,
+      status: resolvedStatus,
       textType: textType,
       ackCode: nil,
       pathLength: pathLength,
       snr: snr,
       senderKeyPrefix: nil,
       senderNodeName: senderNodeName,
-      isRead: isRead,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: heardRepeats,

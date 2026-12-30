@@ -34,7 +34,7 @@ class ChatThreadNotificationScrollTest {
                     if (hiddenMiddlePage && index in 5 until page + 5) {
                         message.copy(
                             direction = MessageDirection.OUTGOING,
-                            status = MessageStatus.SENT,
+                            status = MessageStatus.sentFor(isChannel),
                             text = if (isChannel) {
                                 ReactionParser.buildReactionText("👍", "Sender", "target", 1)
                             } else {
@@ -82,7 +82,10 @@ class ChatThreadNotificationScrollTest {
     fun loadedTargetWinsOverTheUnreadDividerWithoutPaging() = runTest {
         val rows = incomingThreadRows(20)
         val pending = PendingIntent(rows[3].id)
-        val store = FakeChatThreadStore(rows).apply { storedUnreadCount = 5 }
+        val store = FakeChatThreadStore(rows).apply {
+            storedUnreadCount = 5
+            storedLastReadWatermark = 15L
+        }
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             pendingScrollRequest = { pending.request },
@@ -325,6 +328,7 @@ class ChatThreadNotificationScrollTest {
         val pending = PendingIntent(rows[3].id)
         val store = FakeChatThreadStore(rows).apply {
             storedUnreadCount = 5
+            storedLastReadWatermark = 15L
             beforeWindowFetch = { gate.await() }
         }
         val (viewModel, _) = makeThreadViewModel(

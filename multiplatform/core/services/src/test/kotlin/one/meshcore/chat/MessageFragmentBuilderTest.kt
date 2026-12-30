@@ -24,7 +24,7 @@ class MessageFragmentBuilderTest {
     private fun message(
         text: String = "hello",
         direction: MessageDirection = MessageDirection.OUTGOING,
-        status: MessageStatus = MessageStatus.SENT,
+        status: MessageStatus = MessageStatus.DM_SENT,
     ): MessageDto = ChatFixtures.message(text = text, direction = direction, status = status)
 
     private fun inputs(id: Uuid): MessageBuildInputs = MessageBuildInputs(
@@ -183,11 +183,11 @@ class MessageFragmentBuilderTest {
     @Test
     fun `envelope hasFailed reflects failed status only`() {
         val failed = MessageFragmentBuilder.makeItem(
-            message(status = MessageStatus.FAILED),
+            message(status = MessageStatus.DM_FAILED),
             inputs(ChatFixtures.freshUuid()),
             env(),
         )
-        val sentMessage = message(status = MessageStatus.SENT)
+        val sentMessage = message(status = MessageStatus.DM_SENT)
         val sent = MessageFragmentBuilder.makeItem(sentMessage, inputs(sentMessage.id), env())
 
         assertTrue(failed.envelope.hasFailed)
@@ -265,12 +265,12 @@ class MessageFragmentBuilderTest {
     @Test
     fun `a changed message field changes the item`() {
         val id = ChatFixtures.freshUuid()
-        val base = ChatFixtures.message(id = id, status = MessageStatus.SENT)
+        val base = ChatFixtures.message(id = id, status = MessageStatus.DM_SENT)
         val variants = listOf(
             base.copy(heardRepeats = 3),
             base.copy(retryAttempt = 1),
             base.copy(maxRetryAttempts = 5),
-            base.copy(status = MessageStatus.DELIVERED),
+            base.copy(status = MessageStatus.DM_DELIVERED),
             base.copy(containsSelfMention = true),
             base.copy(containsSelfMention = true, mentionSeen = true),
             base.copy(sendCount = 9),
@@ -564,7 +564,7 @@ class MessageFragmentBuilderTest {
         val message = message(
             text = mcoText,
             direction = MessageDirection.INCOMING,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
         ).copy(
             channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",
@@ -595,7 +595,7 @@ class MessageFragmentBuilderTest {
         val pureMsg = message(
             text = ringtone,
             direction = MessageDirection.INCOMING,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
         ).copy(
             channelID = ChatFixtures.CHANNEL,
             senderNodeName = "Alice",

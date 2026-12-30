@@ -23,9 +23,9 @@ public struct IncomingAvatarIdentity: Sendable, Hashable {
     displayName: String,
     table: [String: IncomingAvatarIdentity]
   ) -> IncomingAvatarIdentity {
-    if let raw = senderNodeName?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !raw.isEmpty,
-       let identity = table[raw.lowercased()] {
+    if let raw = senderNodeName,
+       let normalized = ChannelSenderDisplayName.normalize(raw),
+       let identity = table[normalized.matchKey] {
       return identity
     }
     return .initials(name: displayName)

@@ -13,7 +13,7 @@ struct MessageDetailsSummaryTests {
     let message = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: encodePathLen(hashSize: 1, hopCount: 2),
       snr: 6.5,
       pathNodes: Data([0xA1, 0xB2]),
@@ -50,7 +50,7 @@ struct MessageDetailsSummaryTests {
     let message = makeMessage(
       channelID: UUID(),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: encodePathLen(hashSize: 1, hopCount: 3),
       snr: 5.0,
       pathNodes: Data([0xD1, 0xD2, 0xD3]),
@@ -87,7 +87,7 @@ struct MessageDetailsSummaryTests {
       contactID: UUID(),
       channelID: nil,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       pathLength: 0,
       snr: 4.0,
       timestamp: 1_700_003_600,
@@ -116,13 +116,13 @@ struct MessageDetailsSummaryTests {
       contactID: UUID(),
       channelID: nil,
       direction: .outgoing,
-      status: .sent,
+      status: .dmOutgoing(.sent),
       routeType: .direct
     )
     let channelSent = makeMessage(
       channelID: UUID(),
       direction: .outgoing,
-      status: .sent,
+      status: .channelOutgoing(.sent),
       routeType: .flood
     )
 
@@ -145,7 +145,7 @@ struct MessageDetailsSummaryTests {
     let message = makeMessage(
       channelID: UUID(),
       direction: .outgoing,
-      status: .delivered,
+      status: .dmOutgoing(.delivered),
       roundTripTime: 420,
       heardRepeats: 2,
       routeType: .flood
@@ -172,7 +172,7 @@ struct MessageDetailsSummaryTests {
       contactID: UUID(),
       channelID: nil,
       direction: .outgoing,
-      status: .retrying,
+      status: .dmOutgoing(.pending),
       retryAttempt: 1,
       maxRetryAttempts: 3,
       routeType: .direct
@@ -181,8 +181,8 @@ struct MessageDetailsSummaryTests {
       contactID: UUID(),
       channelID: nil,
       direction: .outgoing,
-      status: .retrying,
-      retryAttempt: 0,
+      status: .dmOutgoing(.pending),
+      retryAttempt: 1,
       maxRetryAttempts: 0,
       routeType: .direct
     )
@@ -190,7 +190,7 @@ struct MessageDetailsSummaryTests {
       contactID: UUID(),
       channelID: nil,
       direction: .outgoing,
-      status: .failed,
+      status: .dmOutgoing(.failed),
       routeType: .direct
     )
 
@@ -218,7 +218,7 @@ struct MessageDetailsSummaryTests {
       timestamp: 1_700_000_000,
       createdAt: baseDate,
       isFromSelf: false,
-      status: .delivered
+      status: .received
     )
     let outgoing = RoomMessageDTO(
       sessionID: UUID(),
@@ -228,7 +228,7 @@ struct MessageDetailsSummaryTests {
       timestamp: 1_700_000_000,
       createdAt: baseDate,
       isFromSelf: true,
-      status: .delivered,
+      status: .outgoing(.sent),
       roundTripTime: 185
     )
 
@@ -279,7 +279,6 @@ struct MessageDetailsSummaryTests {
       pathNodes: pathNodes,
       senderKeyPrefix: nil,
       senderNodeName: "Sender",
-      isRead: true,
       replyToID: nil,
       roundTripTime: roundTripTime,
       heardRepeats: heardRepeats,

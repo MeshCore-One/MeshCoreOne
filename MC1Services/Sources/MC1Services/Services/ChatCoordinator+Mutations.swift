@@ -360,8 +360,8 @@ extension ChatCoordinator {
     userInitiated: Bool = false
   ) {
     if let current = messagesByID[messageID] {
-      if current.status == .delivered, status != .delivered, !userInitiated { return }
-      if current.status == .failed, status == .pending, !userInitiated { return }
+      if current.status.isDelivered, !status.isDelivered, !userInitiated { return }
+      if current.status.isFailed, status.isPending, !userInitiated { return }
     }
     update(messageID: messageID) { dto in
       dto.status = status

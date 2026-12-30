@@ -15,6 +15,7 @@ import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
@@ -199,10 +200,10 @@ fun testMessageDto(
     timestamp: Long = DEFAULT_EPOCH_SECONDS.toLong(),
     createdAt: Double = DEFAULT_EPOCH_SECONDS,
     direction: MessageDirection = MessageDirection.OUTGOING,
-    status: MessageStatus = MessageStatus.SENT,
+    status: MessageStatus = MessageStatus.DM_SENT,
     textType: TextType = TextType.PLAIN,
     pathLength: Int = 0,
-    isRead: Boolean = false,
+    admittedSeq: Long = 0L,
     heardRepeats: Int = 0,
     sendCount: Int = 1,
     retryAttempt: Int = 0,
@@ -228,7 +229,7 @@ fun testMessageDto(
     status = status,
     textType = textType,
     pathLength = pathLength,
-    isRead = isRead,
+    admittedSeq = admittedSeq,
     heardRepeats = heardRepeats,
     sendCount = sendCount,
     retryAttempt = retryAttempt,
@@ -289,7 +290,8 @@ fun testRoomMessageDto(
     createdAt: Double = DEFAULT_EPOCH_SECONDS,
     isFromSelf: Boolean = false,
     deduplicationKey: String = "room-key",
-    statusRawValue: Int = MessageStatus.DELIVERED.raw,
+    status: RoomMessageStatus = RoomMessageStatus.Received,
+    admittedSeq: Long = 0L,
     retryAttempt: Int = 0,
     maxRetryAttempts: Int = 0,
     failureSeen: Boolean = false,
@@ -305,7 +307,8 @@ fun testRoomMessageDto(
     createdAt = createdAt,
     isFromSelf = isFromSelf,
     deduplicationKey = deduplicationKey,
-    statusRawValue = statusRawValue,
+    status = status,
+    admittedSeq = admittedSeq,
     retryAttempt = retryAttempt,
     maxRetryAttempts = maxRetryAttempts,
     failureSeen = failureSeen,

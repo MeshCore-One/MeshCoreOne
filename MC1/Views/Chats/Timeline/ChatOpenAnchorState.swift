@@ -1,6 +1,5 @@
 import Foundation
 
-/// Captures one open's unread count and keeps Populate completion from replaying a consumed Anchor.
 struct ChatOpenAnchorState: Equatable {
   /// The list spends its initial positioning on its first non-empty snapshot,
   /// so an unread open waits until the current divider-bearing row is ready.
@@ -16,15 +15,23 @@ struct ChatOpenAnchorState: Equatable {
     case consumed
   }
 
-  private let unreadCount: Int
+  let unreadCount: Int
+  let lastReadWatermark: Int64?
+  let hasUnreadReminder: Bool
   private var phase = Phase.pendingPopulate
 
-  init(unreadCount: Int) {
+  init(
+    unreadCount: Int,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false
+  ) {
     self.unreadCount = unreadCount
+    self.lastReadWatermark = lastReadWatermark
+    self.hasUnreadReminder = hasUnreadReminder
   }
 
   var hasUnread: Bool {
-    unreadCount > 0
+    unreadCount > 0 || hasUnreadReminder
   }
 
   mutating func completePopulate(_ outcome: ChatTimeline.Outcome) {

@@ -446,13 +446,7 @@ class AndroidNotificationActionsController(
         listInvalidationBus.notifyChanged()
     }
 
-    private suspend fun markDirectNotificationRead(contactID: Uuid, messageID: Uuid?) {
-        if (messageID != null) {
-            runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
-                rustHostProvider.awaitHost()
-                    .applyPureStoreMutation(PureStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
-            }
-        }
+    private suspend fun markDirectNotificationRead(contactID: Uuid, @Suppress("UNUSED_PARAMETER") messageID: Uuid?) {
         val owner = currentCoroutineContext().job
         runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
             if (owner.isActive) {
@@ -461,13 +455,7 @@ class AndroidNotificationActionsController(
         }
     }
 
-    private suspend fun markChannelNotificationRead(channelID: Uuid, messageID: Uuid?) {
-        if (messageID != null) {
-            runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
-                rustHostProvider.awaitHost()
-                    .applyPureStoreMutation(PureStoreMutation.MarkMessageAsRead(messageID.toFfiBytes()))
-            }
-        }
+    private suspend fun markChannelNotificationRead(channelID: Uuid, @Suppress("UNUSED_PARAMETER") messageID: Uuid?) {
         runLoggedException(logger::warning, NOTIFICATION_READ_PERSIST_FAILED, fallback = {}) {
             rustHostProvider.awaitHost().applyPureStoreMutation(
                 PureStoreMutation.ClearConversationUnread(

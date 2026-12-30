@@ -388,7 +388,6 @@ enum SimulatorConnectionMode {
     let pathNodes: Data?
     let senderKeyPrefix: Data?
     let senderNodeName: String?
-    let isRead: Bool
     let replyToID: UUID?
     let roundTripTime: UInt32?
     let heardRepeats: Int
@@ -433,7 +432,6 @@ enum SimulatorConnectionMode {
       pathNodes = dto.pathNodes
       senderKeyPrefix = dto.senderKeyPrefix
       senderNodeName = dto.senderNodeName
-      isRead = dto.isRead
       replyToID = dto.replyToID
       roundTripTime = dto.roundTripTime
       heardRepeats = dto.heardRepeats

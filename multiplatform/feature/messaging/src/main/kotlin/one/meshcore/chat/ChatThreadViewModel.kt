@@ -23,7 +23,6 @@ import one.meshcore.chat.reactions.ReactionService
 import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.map.shouldClearMapSnapshotFailures
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.urlsafety.MalwareDomainFilter
 import kotlin.concurrent.Volatile
@@ -265,7 +264,7 @@ suspend fun ChatThreadViewModel.handleStatus(event: MessageStatusEvent) {
 private suspend fun ChatThreadViewModel.presentFailedOutgoingReaction(messageID: Uuid) {
     val store = dependencies.store() ?: return
     val message = store.fetchMessage(messageID) ?: return
-    if (!message.isOutgoing || message.status != MessageStatus.FAILED || !isReactionText(message)) return
+    if (!message.isOutgoing || !message.status.hasFailed || !isReactionText(message)) return
     val current = when (val key = conversationID.conversation) {
         is ChatConversationID.ConversationKey.Dm ->
             message.radioID == conversationID.radioID && message.contactID == key.contactID

@@ -121,6 +121,28 @@ enum ChatConversationType {
     }
   }
 
+  var lastReadWatermark: Int64? {
+    switch self {
+    case let .dm(contact):
+      contact.lastReadWatermark
+    case let .channel(channel):
+      channel.lastReadWatermark
+    }
+  }
+
+  var hasUnreadReminder: Bool {
+    switch self {
+    case let .dm(contact):
+      contact.hasUnreadReminder
+    case let .channel(channel):
+      channel.hasUnreadReminder
+    }
+  }
+
+  var hasUnread: Bool {
+    unreadCount > 0 || hasUnreadReminder
+  }
+
   var isPublicStyleChannel: Bool {
     switch self {
     case .dm:

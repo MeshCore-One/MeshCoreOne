@@ -686,24 +686,53 @@ struct ChatConversationView: View {
     MentionUtilities.detectActiveMention(in: draftEditor.text)
   }
 
-  private var mentionSuggestions: [ContactDTO] {
+  private var mentionSuggestions: [MentionSuggestion] {
     guard let query = activeMentionQuery else { return [] }
+    let contactMatches = MentionUtilities.filterContacts(chatViewModel.allContacts, query: query)
     switch conversationType {
     case .dm:
-      return MentionUtilities.filterContacts(chatViewModel.allContacts, query: query)
+      return contactMatches.map(MentionSuggestion.contact)
     case .channel:
-      let combined = chatViewModel.allContacts + chatViewModel.channelSenders
+      let senderMatches = chatViewModel.channelSenders.filter {
+        query.isEmpty || $0.display.localizedStandardContains(query)
+      }
+      let combined: [MentionSuggestion] = contactMatches.map(MentionSuggestion.contact)
+        + senderMatches.map(MentionSuggestion.channelSender)
       let order = mentionSenderOrder ?? chatViewModel.channelSenderOrder
-      return MentionUtilities.filterContacts(combined, query: query, senderOrder: order)
+      guard !order.isEmpty else {
+        return combined.sorted {
+          $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+      }
+      var orderByMatchKey: [String: UInt32] = [:]
+      orderByMatchKey.reserveCapacity(order.count)
+      for (name, timestamp) in order {
+        guard let key = ChannelSenderDisplayName.normalize(name)?.matchKey else { continue }
+        orderByMatchKey[key] = max(timestamp, orderByMatchKey[key] ?? 0)
+      }
+      return combined.sorted { lhs, rhs in
+        let lhsTimestamp = ChannelSenderDisplayName.normalize(lhs.mentionName).flatMap { orderByMatchKey[$0.matchKey] }
+        let rhsTimestamp = ChannelSenderDisplayName.normalize(rhs.mentionName).flatMap { orderByMatchKey[$0.matchKey] }
+        switch (lhsTimestamp, rhsTimestamp) {
+        case let (lhsTime?, rhsTime?):
+          return lhsTime > rhsTime
+        case (_?, nil):
+          return true
+        case (nil, _?):
+          return false
+        case (nil, nil):
+          return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+        }
+      }
     }
   }
 
-  private func insertMention(for contact: ContactDTO) {
+  private func insertMention(for suggestion: MentionSuggestion) {
     guard let query = MentionUtilities.detectActiveMention(in: draftEditor.text) else { return }
 
     let searchPattern = "@" + query
     if let range = draftEditor.text.range(of: searchPattern, options: .backwards) {
-      let mention = MentionUtilities.createMention(for: contact.name)
+      let mention = MentionUtilities.createMention(for: suggestion.mentionName)
       var updated = draftEditor.text
       updated.replaceSubrange(range, with: mention + " ")
       draftEditor.setText(updated)
@@ -853,7 +882,10 @@ struct ChatConversationView: View {
   private func handleSendDM(for message: MessageDTO) {
     guard case let .channel(channel) = conversationType,
           let name = message.senderNodeName else { return }
-    let nickname = chatViewModel.nicknamesByLoweredName[name.lowercased()]
+    let nickname = ChannelSenderDisplayName.normalize(
+      name,
+      isMeshSeqDatagram: message.isDatagramMeshSeq
+    ).flatMap { chatViewModel.nicknamesByLoweredName[$0.matchKey] }
     Task {
       try? await Task.sleep(for: MessageActionsPresentation.dismissalDelay)
       sendDMContext = SendDMContext(senderName: name, radioID: channel.radioID, unverifiedNickname: nickname)

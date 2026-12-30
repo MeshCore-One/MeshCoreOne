@@ -13,7 +13,7 @@ extension ChatViewModel {
 
     do {
       allContacts = try await dataStore.fetchContacts(radioID: radioID)
-      contactNameSet = Set(allContacts.map(\.name))
+      contactNameSet = Set(allContacts.compactMap { ChannelSenderDisplayName.normalize($0.name)?.matchKey })
       nicknamesByLoweredName = MessageBubbleConfiguration.buildNicknameLookup(from: allContacts)
     } catch {
       logger.warning("Failed to load contacts for mentions: \(error.localizedDescription)")

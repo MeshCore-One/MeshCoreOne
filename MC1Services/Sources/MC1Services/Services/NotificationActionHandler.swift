@@ -162,7 +162,6 @@ public final class NotificationActionHandler {
   // MARK: - Mark as Read
 
   public func handleMarkAsRead(contactID: UUID, messageID: UUID) async {
-    try? await dataStore.markMessageAsRead(id: messageID)
     do {
       try await dataStore.clearUnreadCount(contactID: contactID)
       try await dataStore.clearUnreadMentionCount(contactID: contactID)
@@ -175,7 +174,6 @@ public final class NotificationActionHandler {
   }
 
   public func handleChannelMarkAsRead(radioID: UUID, channel: NotificationChannelTarget, messageID: UUID) async {
-    try? await dataStore.markMessageAsRead(id: messageID)
     let resolvedChannel = await channel.resolveChannel(radioID: radioID, in: dataStore)
     do {
       if let resolvedChannel {

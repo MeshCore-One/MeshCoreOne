@@ -164,7 +164,7 @@ struct ChatViewModelReactionFailureOrderTests {
       text: text, timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       senderNodeName: channelID != nil ? Self.senderName : nil
     )
   }

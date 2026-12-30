@@ -75,9 +75,10 @@ import one.meshcore.mecp.MECPCatalog
 import one.meshcore.mecp.currentMecpLanguage
 import one.meshcore.meshcore.BatteryInfo
 import one.meshcore.meshseq.MeshSeqCodec
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.ShellOverlayRoute
@@ -1029,14 +1030,15 @@ internal fun roomMessageAccessibilityLabel(author: String, outgoing: Boolean, bo
         if (author.isEmpty()) body else "$author: $body"
     }
 
-internal fun roomOutgoingShowsRetry(status: MessageStatus): Boolean = status == MessageStatus.FAILED
+internal fun roomOutgoingShowsRetry(status: RoomMessageStatus): Boolean = status.hasFailed
 
-internal fun roomOutgoingShowsFailedGlyph(status: MessageStatus): Boolean = status == MessageStatus.FAILED
+internal fun roomOutgoingShowsFailedGlyph(status: RoomMessageStatus): Boolean = status.hasFailed
 
-@StringRes internal fun roomOutgoingStatusCaption(status: MessageStatus): Int = when (status) {
-    MessageStatus.PENDING, MessageStatus.SENDING -> R.string.chats_message_status_sending
-    MessageStatus.SENT -> R.string.chats_message_status_sent
-    MessageStatus.DELIVERED -> R.string.chats_message_status_delivered
-    MessageStatus.FAILED -> R.string.chats_message_status_failed
-    MessageStatus.RETRYING -> R.string.chats_message_status_retrying
+@StringRes internal fun roomOutgoingStatusCaption(status: RoomMessageStatus): Int = when (status) {
+    RoomMessageStatus.Received -> R.string.chats_message_status_sent
+    is RoomMessageStatus.Outgoing -> when (status.delivery) {
+        BroadcastDeliveryStatus.PENDING -> R.string.chats_message_status_sending
+        BroadcastDeliveryStatus.SENT -> R.string.chats_message_status_sent
+        BroadcastDeliveryStatus.FAILED -> R.string.chats_message_status_failed
+    }
 }

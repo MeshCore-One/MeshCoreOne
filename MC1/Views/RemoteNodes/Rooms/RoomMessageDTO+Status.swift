@@ -5,27 +5,29 @@ import MC1Services
 extension RoomMessageDTO {
   var localizedStatusText: String {
     switch status {
-    case .pending, .sending:
-      L10n.Chats.Chats.Message.Status.sending
-    case .sent:
+    case .received:
+      L10n.Chats.Chats.Message.Detail.Label.received
+    case .outgoing(.pending):
+      retryAttempt > 0
+        ? L10n.Chats.Chats.Message.Status.retrying
+        : L10n.Chats.Chats.Message.Status.sending
+    case .outgoing(.sent):
       L10n.Chats.Chats.Message.Status.sent
-    case .delivered:
-      L10n.Chats.Chats.Message.Status.delivered
-    case .failed:
+    case .outgoing(.failed):
       L10n.Chats.Chats.Message.Status.failed
-    case .retrying:
-      L10n.Chats.Chats.Message.Status.retrying
     }
   }
 
   var accessibilityStatusLabel: String {
     switch status {
-    case .failed:
+    case .received:
+      L10n.Chats.Chats.Message.Detail.Label.received
+    case .outgoing(.failed):
       L10n.RemoteNodes.RemoteNodes.Room.Message.Status.failedLabel
-    case .pending, .sending, .retrying:
+    case .outgoing(.pending):
       L10n.RemoteNodes.RemoteNodes.Room.Message.Status.sendingLabel
-    default:
-      L10n.RemoteNodes.RemoteNodes.Room.Message.Status.deliveredLabel
+    case .outgoing(.sent):
+      L10n.Chats.Chats.Message.Status.sent
     }
   }
 }

@@ -14,12 +14,11 @@ import one.meshcore.contact.contactType
 import one.meshcore.contact.displayName
 import one.meshcore.map.containsIgnoringCaseAndDiacritics
 import one.meshcore.model.ContactType
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.MessageDirection
 import one.meshcore.model.Uuid
 import one.meshcore.settings.PersistentLogger
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
-import kotlin.math.max
 
 enum class BaseColorSlot {
     OUTGOING,
@@ -220,21 +219,29 @@ object NewChatContactFilter {
 
 fun computeNewMessagesDivider(
     messages: List<MessageDto>,
+    lastReadWatermark: Long? = null,
     unreadCount: Int,
+    hasUnreadReminder: Boolean = false,
     isDM: Boolean,
     isHiddenReaction: (MessageDto, Boolean) -> Boolean = { _, _ -> false },
 ): Uuid? {
-    if (unreadCount <= ChatThreadConstants.NEW_MESSAGES_DIVIDER_THRESHOLD) return null
-    var index = max(0, messages.size - unreadCount)
-    while (index < messages.size && isHiddenReaction(messages[index], isDM)) {
-        index += 1
+    val hasUnreadBacklog = unreadCount > ChatThreadConstants.NEW_MESSAGES_DIVIDER_THRESHOLD
+    if (!hasUnreadBacklog && !hasUnreadReminder) return null
+    val visible = messages.filterNot { isHiddenReaction(it, isDM) }
+    if (visible.isEmpty()) return null
+    if (lastReadWatermark == null) {
+        return visible.firstOrNull { it.direction == MessageDirection.INCOMING }?.id ?: visible.first().id
     }
-    return messages.getOrNull(index)?.id
+    val firstAfterWatermark = visible.firstOrNull {
+        it.direction == MessageDirection.INCOMING && it.admittedSeq > lastReadWatermark
+    } ?: visible.firstOrNull { it.admittedSeq > lastReadWatermark }
+    if (firstAfterWatermark != null) return firstAfterWatermark.id
+    return if (hasUnreadReminder) visible.last().id else null
 }
 
 fun isHiddenOutgoingReaction(message: MessageDto, isReaction: (MessageDto) -> Boolean): Boolean {
     if (!message.isOutgoing) return false
-    if (message.status == MessageStatus.FAILED) return false
+    if (message.status.hasFailed) return false
     return isReaction(message)
 }
 

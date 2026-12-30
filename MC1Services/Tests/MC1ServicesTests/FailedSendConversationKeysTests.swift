@@ -12,7 +12,7 @@ struct FailedSendConversationKeysTests {
     let (runtime, store) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
       contacts: [.init(id: contactID, radioID: radioID)],
-      messages: [.init(radioID: radioID, contactID: contactID, status: .failed)]
+      messages: [.init(radioID: radioID, contactID: contactID, status: .dmOutgoing(.failed))]
     )
     defer { runtime.shutdown() }
 
@@ -48,12 +48,12 @@ struct FailedSendConversationKeysTests {
         .init(id: otherRadioContactID, radioID: otherRadioID, publicKey: Data(repeating: 0x26, count: 32))
       ],
       messages: [
-        .init(radioID: radioID, contactID: incomingID, direction: .incoming, status: .failed),
-        .init(radioID: radioID, contactID: sentID, status: .sent),
-        .init(radioID: radioID, contactID: retryingID, status: .retrying),
-        .init(radioID: radioID, contactID: pendingID, status: .pending),
-        .init(radioID: radioID, contactID: sendingID, status: .sending),
-        .init(radioID: otherRadioID, contactID: otherRadioContactID, status: .failed)
+        .init(radioID: radioID, contactID: incomingID, direction: .incoming, status: .received),
+        .init(radioID: radioID, contactID: sentID, status: .dmOutgoing(.sent)),
+        .init(radioID: radioID, contactID: retryingID, status: .dmOutgoing(.pending)),
+        .init(radioID: radioID, contactID: pendingID, status: .dmOutgoing(.pending)),
+        .init(radioID: radioID, contactID: sendingID, status: .dmOutgoing(.pending)),
+        .init(radioID: otherRadioID, contactID: otherRadioContactID, status: .dmOutgoing(.failed))
       ]
     )
     defer { runtime.shutdown() }
@@ -72,7 +72,7 @@ struct FailedSendConversationKeysTests {
     let (runtime, store) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
       channels: [.init(id: channelID, radioID: radioID, index: 3)],
-      messages: [.init(radioID: radioID, channelIndex: 3, status: .failed)]
+      messages: [.init(radioID: radioID, channelIndex: 3, status: .channelOutgoing(.failed))]
     )
     defer { runtime.shutdown() }
 
@@ -98,7 +98,7 @@ struct FailedSendConversationKeysTests {
         .init(id: channelA, radioID: radioA, index: 0),
         .init(id: channelB, radioID: radioB, index: 0)
       ],
-      messages: [.init(radioID: radioA, channelIndex: 0, status: .failed)]
+      messages: [.init(radioID: radioA, channelIndex: 0, status: .channelOutgoing(.failed))]
     )
     defer { runtime.shutdown() }
 
@@ -115,7 +115,7 @@ struct FailedSendConversationKeysTests {
     let radioID = UUID()
     let (runtime, store) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
-      messages: [.init(radioID: radioID, channelIndex: 3, status: .failed)]
+      messages: [.init(radioID: radioID, channelIndex: 3, status: .channelOutgoing(.failed))]
     )
     defer { runtime.shutdown() }
 
@@ -140,10 +140,10 @@ struct FailedSendConversationKeysTests {
         .init(id: otherSessionID, radioID: otherRadioID, publicKey: Data(repeating: 0xDD, count: 32))
       ],
       roomMessages: [
-        .init(sessionID: sessionID, text: "failed self send", isFromSelf: true, status: .failed),
-        .init(sessionID: otherSessionID, text: "other radio failed self send", isFromSelf: true, status: .failed),
-        .init(sessionID: sessionID, text: "incoming failed", isFromSelf: false, status: .failed),
-        .init(sessionID: sessionID, text: "self sent", isFromSelf: true, status: .sent)
+        .init(sessionID: sessionID, text: "failed self send", isFromSelf: true, status: .outgoing(.failed)),
+        .init(sessionID: otherSessionID, text: "other radio failed self send", isFromSelf: true, status: .outgoing(.failed)),
+        .init(sessionID: sessionID, text: "incoming failed", isFromSelf: false, status: .received),
+        .init(sessionID: sessionID, text: "self sent", isFromSelf: true, status: .outgoing(.sent))
       ]
     )
     defer { runtime.shutdown() }
@@ -164,7 +164,7 @@ struct FailedSendConversationKeysTests {
     let (runtime, store) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
       contacts: [.init(id: contactID, radioID: radioID)],
-      messages: [.init(radioID: radioID, contactID: contactID, text: "👍", status: .failed)]
+      messages: [.init(radioID: radioID, contactID: contactID, text: "👍", status: .dmOutgoing(.failed))]
     )
     defer { runtime.shutdown() }
 
@@ -181,8 +181,8 @@ struct FailedSendConversationKeysTests {
       devices: [.init(radioID: radioID)],
       contacts: [.init(id: contactID, radioID: radioID)],
       messages: [
-        .init(radioID: radioID, contactID: contactID, text: "one", status: .failed),
-        .init(radioID: radioID, contactID: contactID, text: "two", status: .failed)
+        .init(radioID: radioID, contactID: contactID, text: "one", status: .dmOutgoing(.failed)),
+        .init(radioID: radioID, contactID: contactID, text: "two", status: .dmOutgoing(.failed))
       ]
     )
     defer { runtime.shutdown() }
@@ -209,7 +209,7 @@ struct FailedSendConversationKeysTests {
     let (runtime, store) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
       contacts: [.init(id: contactID, radioID: radioID)],
-      messages: [.init(radioID: radioID, contactID: contactID, status: .failed, failureSeen: true)]
+      messages: [.init(radioID: radioID, contactID: contactID, status: .dmOutgoing(.failed), failureSeen: true)]
     )
     defer { runtime.shutdown() }
 
@@ -230,8 +230,8 @@ struct FailedSendConversationKeysTests {
         .init(id: otherID, radioID: radioID, publicKey: Data(repeating: 0x22, count: 32))
       ],
       messages: [
-        .init(radioID: radioID, contactID: seenID, status: .failed),
-        .init(radioID: radioID, contactID: otherID, status: .failed)
+        .init(radioID: radioID, contactID: seenID, status: .dmOutgoing(.failed)),
+        .init(radioID: radioID, contactID: otherID, status: .dmOutgoing(.failed))
       ]
     )
     defer { runtime.shutdown() }
@@ -260,9 +260,9 @@ struct FailedSendConversationKeysTests {
         .init(id: channelB0, radioID: radioB, index: 0, name: "B0", secret: Data(repeating: 0x33, count: 16))
       ],
       messages: [
-        .init(radioID: radioA, channelIndex: 0, status: .failed),
-        .init(radioID: radioA, channelIndex: 1, status: .failed),
-        .init(radioID: radioB, channelIndex: 0, status: .failed)
+        .init(radioID: radioA, channelIndex: 0, status: .channelOutgoing(.failed)),
+        .init(radioID: radioA, channelIndex: 1, status: .channelOutgoing(.failed)),
+        .init(radioID: radioB, channelIndex: 0, status: .channelOutgoing(.failed))
       ]
     )
     defer { runtime.shutdown() }
@@ -287,8 +287,8 @@ struct FailedSendConversationKeysTests {
         .init(id: otherID, radioID: radioID, publicKey: Data(repeating: 0xDD, count: 32), name: "OtherRoom")
       ],
       roomMessages: [
-        .init(sessionID: seenID, isFromSelf: true, status: .failed),
-        .init(sessionID: otherID, isFromSelf: true, status: .failed)
+        .init(sessionID: seenID, isFromSelf: true, status: .outgoing(.failed)),
+        .init(sessionID: otherID, isFromSelf: true, status: .outgoing(.failed))
       ]
     )
     defer { runtime.shutdown() }
@@ -317,12 +317,12 @@ struct FailedSendConversationKeysTests {
       ],
       channels: [.init(id: channelID, radioID: radioID, index: 1)],
       messages: [
-        .init(radioID: radioID, contactID: contactID, direction: .incoming, status: .failed, heardRepeats: 3),
-        .init(radioID: radioID, contactID: contactID, status: .sending, heardRepeats: 2),
-        .init(radioID: radioID, contactID: contactID, status: .retrying, heardRepeats: 2),
-        .init(radioID: radioID, contactID: contactID, status: .pending, heardRepeats: 1),
-        .init(radioID: radioID, channelIndex: 1, status: .failed, heardRepeats: 4),
-        .init(radioID: otherRadioID, contactID: otherContactID, status: .failed, heardRepeats: 5)
+        .init(radioID: radioID, contactID: contactID, direction: .incoming, status: .received, heardRepeats: 3),
+        .init(radioID: radioID, contactID: contactID, status: .dmOutgoing(.pending), heardRepeats: 2),
+        .init(radioID: radioID, contactID: contactID, status: .dmOutgoing(.pending), heardRepeats: 2),
+        .init(radioID: radioID, contactID: contactID, status: .dmOutgoing(.pending), heardRepeats: 1),
+        .init(radioID: radioID, channelIndex: 1, status: .channelOutgoing(.failed), heardRepeats: 4),
+        .init(radioID: otherRadioID, contactID: otherContactID, status: .dmOutgoing(.failed), heardRepeats: 5)
       ]
     )
     defer { runtime.shutdown() }
@@ -354,7 +354,7 @@ struct FailedSendConversationKeysTests {
           contactID: olderContactID,
           text: "first",
           timestamp: 1_700_000_100,
-          status: .failed,
+          status: .dmOutgoing(.failed),
           heardRepeats: 1
         ),
         .init(
@@ -362,7 +362,7 @@ struct FailedSendConversationKeysTests {
           contactID: olderContactID,
           text: "second",
           timestamp: 1_700_000_200,
-          status: .failed,
+          status: .dmOutgoing(.failed),
           heardRepeats: 0
         ),
         .init(
@@ -370,7 +370,7 @@ struct FailedSendConversationKeysTests {
           contactID: newestContactID,
           text: "newest",
           timestamp: 1_700_000_300,
-          status: .failed,
+          status: .dmOutgoing(.failed),
           heardRepeats: 4
         )
       ]
@@ -396,7 +396,7 @@ struct FailedSendConversationKeysTests {
           radioID: radioID,
           contactID: contactID,
           timestamp: 1_700_000_100,
-          status: .failed,
+          status: .dmOutgoing(.failed),
           heardRepeats: 2
         )
       ]

@@ -17,6 +17,12 @@ extension ChatTimeline {
     }
   }
 
+  private struct ConversationReadState {
+    let unreadCount: Int
+    let lastReadWatermark: Int64?
+    let hasUnreadReminder: Bool
+  }
+
   private struct PopulateResult {
     let outcome: Outcome
     let hasMoreNewer: Bool
@@ -142,7 +148,7 @@ extension ChatTimeline {
       let hasMoreNewer: Bool
       var oldestCursor: MessagePageCursor?
       var newestCursor: MessagePageCursor?
-      let unreadCount: Int
+      let readState: ConversationReadState
 
       switch strategy {
       case let .centered(centeredMessageID):
@@ -173,11 +179,11 @@ extension ChatTimeline {
         hasMoreNewer = centered.hasMoreNewer
         oldestCursor = centered.oldestCursor
         newestCursor = centered.newestCursor
-        unreadCount = 0
+        readState = ConversationReadState(unreadCount: 0, lastReadWatermark: nil, hasUnreadReminder: false)
 
       case let .live(anchorSortDate):
-        unreadCount = await currentUnreadCount(for: conversation, dataStore: dataStore)
-        let floorLimit = ChatCoordinator.initialPageSize(unreadCount: unreadCount)
+        readState = await currentReadState(for: conversation, dataStore: dataStore)
+        let floorLimit = ChatCoordinator.initialPageSize(unreadCount: readState.unreadCount)
         let window: (messages: [MessageDTO], hasMore: Bool) = switch conversation {
         case let .dm(contact):
           try await dataStore.fetchMessageWindow(
@@ -214,7 +220,12 @@ extension ChatTimeline {
         bake.newMessagesDividerMessageID = nil
         bake.dividerComputed = true
       } else {
-        bake.computeDividerPosition(from: fetchedMessages, unreadCount: unreadCount)
+        bake.computeDividerPosition(
+          from: fetchedMessages,
+          lastReadWatermark: readState.lastReadWatermark,
+          hasUnreadReminder: readState.hasUnreadReminder,
+          unreadCount: readState.unreadCount
+        )
       }
 
       if !hasMoreNewer, !pendingTailArrivals.isEmpty {
@@ -271,19 +282,39 @@ extension ChatTimeline {
     }
   }
 
-  /// Reads the store's current unread count because the navigation-time DTO
-  /// can lag behind arrivals during a push transition.
-  private func currentUnreadCount(
+  /// Reads the store's current watermark and unread flags because the
+  /// navigation-time DTO can lag behind arrivals during a push transition.
+  private func currentReadState(
     for conversation: ChatConversationType,
     dataStore: DataStore
-  ) async -> Int {
+  ) async -> ConversationReadState {
     switch conversation {
     case let .dm(contact):
-      let fresh = await (try? dataStore.fetchContact(id: contact.id)) ?? nil
-      return fresh?.unreadCount ?? contact.unreadCount
+      if let fresh = await (try? dataStore.fetchContact(id: contact.id)) ?? nil {
+        return ConversationReadState(
+          unreadCount: fresh.unreadCount,
+          lastReadWatermark: fresh.lastReadWatermark,
+          hasUnreadReminder: fresh.hasUnreadReminder
+        )
+      }
+      return ConversationReadState(
+        unreadCount: contact.unreadCount,
+        lastReadWatermark: contact.lastReadWatermark,
+        hasUnreadReminder: contact.hasUnreadReminder
+      )
     case let .channel(channel):
-      let fresh = await (try? dataStore.fetchChannel(id: channel.id)) ?? nil
-      return fresh?.unreadCount ?? channel.unreadCount
+      if let fresh = await (try? dataStore.fetchChannel(id: channel.id)) ?? nil {
+        return ConversationReadState(
+          unreadCount: fresh.unreadCount,
+          lastReadWatermark: fresh.lastReadWatermark,
+          hasUnreadReminder: fresh.hasUnreadReminder
+        )
+      }
+      return ConversationReadState(
+        unreadCount: channel.unreadCount,
+        lastReadWatermark: channel.lastReadWatermark,
+        hasUnreadReminder: channel.hasUnreadReminder
+      )
     }
   }
 

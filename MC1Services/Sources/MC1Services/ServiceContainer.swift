@@ -468,10 +468,10 @@ public final class ServiceContainer {
     case let .heardRepeatRecorded(rawMessageID, count):
       targets.heardRepeatsService.publish(rawMessageID: rawMessageID, count: count)
 
-    case let .messageStatusResolved(rawID, rawStatus, roundTripTime, timestampUpdated):
+    case let .messageStatusResolved(rawID, status, roundTripTime, timestampUpdated):
       targets.messageService.publishStatusResolved(
         rawID: rawID,
-        rawStatus: rawStatus,
+        status: status,
         roundTripTime: roundTripTime,
         timestampUpdated: timestampUpdated
       )
@@ -554,8 +554,8 @@ public final class ServiceContainer {
       targets.remoteNodeService.publishSessionState(rawSessionID: rawSessionID, isConnected: false)
       await targets.syncCoordinator.handlePushEvent(event)
 
-    case let .roomMessageStatusUpdated(_, rawMessageID, rawStatus):
-      targets.roomServerService.publishMessageStatus(rawMessageID: rawMessageID, rawStatus: rawStatus)
+    case let .roomMessageStatusUpdated(_, rawMessageID, status):
+      targets.roomServerService.publishMessageStatus(rawMessageID: rawMessageID, status: status)
 
     case let .roomConnectionRecovered(rawSessionID):
       targets.roomServerService.publishConnectionRecovered(rawSessionID: rawSessionID)

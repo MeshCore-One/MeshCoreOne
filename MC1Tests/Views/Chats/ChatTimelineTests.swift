@@ -22,7 +22,9 @@ struct ChatTimelineTests {
     radioID: UUID,
     id: UUID = UUID(),
     publicKey: Data = Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
-    unreadCount: Int = 0
+    unreadCount: Int = 0,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false
   ) -> ContactDTO {
     ContactDTO(
       id: id,
@@ -43,7 +45,9 @@ struct ChatTimelineTests {
       isMuted: false,
       isFavorite: false,
       lastMessageDate: nil,
-      unreadCount: unreadCount
+      unreadCount: unreadCount,
+      lastReadWatermark: lastReadWatermark,
+      hasUnreadReminder: hasUnreadReminder
     )
   }
 
@@ -57,14 +61,13 @@ struct ChatTimelineTests {
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -363,19 +366,19 @@ struct ChatTimelineTests {
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
 
-    var unread: MessageDTO?
+    var savedMessages: [MessageDTO] = []
     for offset in 0..<5 {
       let message = makeDirectMessage(
         radioID: radioID, contactID: contactID,
         timestamp: UInt32(1000 + offset), text: "m\(offset)"
       )
-      if offset == 4 { unread = message }
-      try await dataStore.saveMessage(message)
+      savedMessages.append(message)
     }
+    let unread = savedMessages[4]
 
-    // First session: everything read; open, position, close.
+    // First session: messages 0...3 are read; open, position, close.
     let readContact = makeContact(radioID: radioID, id: contactID, unreadCount: 0)
-    try await dataStore.saveContact(readContact)
+    try await dataStore.saveMessages(Array(savedMessages.prefix(4)), contact: readContact)
     let firstSession = ChatTimeline(role: .interactive)
     firstSession.stageOpen(.dm(readContact))
     firstSession.bind(coordinator, dataStore: { dataStore }, senderTables: { .empty }, postApply: nil)
@@ -384,9 +387,16 @@ struct ChatTimelineTests {
     firstSession.releaseOwnership()
     #expect(!coordinator.renderState.items.isEmpty)
 
-    // One message becomes unread while the chat is closed.
-    try await dataStore.setContactReadState(contactID, isRead: false)
+    // Message 4 arrives unread while the chat is closed, keeping the watermark at message 3.
+    let unreadHeader = makeContact(
+      radioID: radioID,
+      id: contactID,
+      publicKey: readContact.publicKey,
+      unreadCount: 1
+    )
+    try await dataStore.saveMessages([unread], contact: unreadHeader)
     let unreadContact = try #require(try await dataStore.fetchContact(id: contactID))
+    #expect(unreadContact.unreadCount == 1)
 
     // Second session over the same warm coordinator: items are already on
     // screen, but the anchor must wait for this session's divider.
@@ -399,7 +409,7 @@ struct ChatTimelineTests {
 
     _ = await secondSession.open(.dm(unreadContact), populateMode: .replace)
     await coordinator.buildItemsTask?.value
-    let unreadID = try #require(unread?.id)
+    let unreadID = unread.id
     #expect(secondSession.firstSnapshot == .present(target: unreadID))
 
     secondSession.consumeAnchor()
@@ -460,6 +470,80 @@ struct ChatTimelineTests {
     #expect(timeline.bake.newMessagesDividerMessageID == nil)
     #expect(!timeline.items.contains { $0.grouping.showNewMessagesDivider })
     #expect(timeline.firstSnapshot == .present(target: nil))
+  }
+
+  @Test
+  func `cold open with more than 200 unread rows caps at 200 and anchors at oldest loaded row`() async throws {
+    let dataStore = try makeStore()
+    let radioID = UUID()
+    let contactID = UUID()
+    let total = ChatCoordinator.maxInitialPageSize + 40
+    let unread = ChatCoordinator.maxInitialPageSize + 25
+    let channel = ChannelDTO(
+      id: UUID(),
+      radioID: radioID,
+      slotIndex: 0,
+      name: "Backlog",
+      secret: Data(repeating: 0x11, count: 16),
+      isEnabled: true,
+      lastMessageDate: Date(),
+      unreadCount: unread,
+      unreadMentionCount: 0,
+      notificationLevel: .all,
+      isPinned: false
+    )
+    try await dataStore.saveChannel(channel)
+
+    var idsOldestFirst: [UUID] = []
+    for offset in 0..<total {
+      let message = MessageDTO(
+        id: UUID(),
+        radioID: radioID,
+        contactID: nil,
+        channelID: channel.id,
+        text: "m\(offset)",
+        timestamp: UInt32(1000 + offset),
+        createdAt: Date(timeIntervalSince1970: TimeInterval(1000 + offset)),
+        direction: .incoming,
+        status: .received,
+        textType: .plain,
+        ackCode: nil,
+        pathLength: 0,
+        snr: nil,
+        senderKeyPrefix: nil,
+        senderNodeName: "Sender\(offset % 3)",
+        replyToID: nil,
+        roundTripTime: nil,
+        heardRepeats: 0,
+        retryAttempt: 0,
+        maxRetryAttempts: 0
+      )
+      idsOldestFirst.append(message.id)
+      try await dataStore.saveMessage(message)
+    }
+    let storedChannel = try #require(try await dataStore.fetchChannel(id: channel.id))
+    let expectedOldestLoadedID = idsOldestFirst[total - ChatCoordinator.maxInitialPageSize]
+    let trueFirstUnreadID = idsOldestFirst[total - unread]
+    #expect(contactID != channel.id)
+
+    let timeline = makeBoundTimeline(
+      dataStore: dataStore,
+      conversationID: .channel(radioID: radioID, channelID: channel.id)
+    )
+    timeline.stageOpen(.channel(storedChannel))
+    let outcome = await timeline.open(.channel(storedChannel), populateMode: .replace)
+    guard case .loaded = outcome else {
+      Issue.record("expected .loaded, got \(outcome)")
+      return
+    }
+    await timeline.coordinator?.buildItemsTask?.value
+
+    #expect(timeline.messages.count == ChatCoordinator.maxInitialPageSize)
+    #expect(!timeline.messages.contains { $0.id == trueFirstUnreadID })
+    #expect(timeline.messages.first?.id == expectedOldestLoadedID)
+    #expect(timeline.bake.newMessagesDividerMessageID == expectedOldestLoadedID)
+    #expect(timeline.firstSnapshot == .present(target: expectedOldestLoadedID))
+    #expect(timeline.renderState.hasMoreMessages)
   }
 
   // MARK: - Bake updates
@@ -600,10 +684,9 @@ struct ChatTimelineTests {
       radioID: radioID, contactID: contactID,
       timestamp: 2000, text: "unread https://example.com/b"
     )
-    try await dataStore.saveMessage(first)
-    try await dataStore.saveMessage(unread)
-    let contact = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
-    try await dataStore.saveContact(contact)
+    let contactHeader = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
+    try await dataStore.saveMessages([first, unread], contact: contactHeader)
+    let contact = try #require(try await dataStore.fetchContact(id: contactID))
 
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
@@ -663,10 +746,9 @@ struct ChatTimelineTests {
       radioID: radioID, contactID: contactID,
       timestamp: 2000, text: "unread"
     )
-    try await dataStore.saveMessage(readMessage)
-    try await dataStore.saveMessage(unreadMessage)
-    let contact = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
-    try await dataStore.saveContact(contact)
+    let contactHeader = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
+    try await dataStore.saveMessages([readMessage, unreadMessage], contact: contactHeader)
+    let contact = try #require(try await dataStore.fetchContact(id: contactID))
 
     let registry = ChatCoordinatorRegistry(dataStore: dataStore)
     let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))

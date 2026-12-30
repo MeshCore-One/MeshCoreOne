@@ -1,5 +1,6 @@
 package one.meshcore.chat.text
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.backup.ContactDto
 import one.meshcore.channel.ChannelSecret
 import one.meshcore.contact.contactType
@@ -13,6 +14,41 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.text.percentDecodeUtf8
 import one.meshcore.text.prefixExtendedGraphemes
 import java.util.regex.Pattern
+
+@Immutable
+data class ChannelSenderDisplay(val display: String, val matchKey: String)
+
+fun normalizeChannelSenderName(raw: String, isMeshSeqDatagram: Boolean = false): ChannelSenderDisplay? =
+    uniffi.mc1_ffi.normalizeChannelSenderDisplayName(raw, isMeshSeqDatagram)?.let {
+        ChannelSenderDisplay(display = it.display, matchKey = it.matchKey)
+    }
+
+fun channelSenderNamesMatch(lhs: String, rhs: String): Boolean = uniffi.mc1_ffi.channelSenderDisplayNamesMatch(lhs, rhs)
+
+@Immutable
+sealed interface MentionCandidate {
+    val id: String
+    val name: String
+    val displayName: String
+    val matchKey: String
+
+    @Immutable
+    data class SavedContact(val contact: ContactDto) : MentionCandidate {
+        override val id: String get() = "contact:${contact.id.value}"
+        override val name: String get() = contact.name
+        override val displayName: String get() = contact.displayName
+        override val matchKey: String
+            get() = normalizeChannelSenderName(contact.name)?.matchKey ?: contact.name.lowercase()
+    }
+
+    @Immutable
+    data class ChannelSender(val sender: ChannelSenderDisplay) : MentionCandidate {
+        override val id: String get() = "sender:${sender.matchKey}"
+        override val name: String get() = sender.display
+        override val displayName: String get() = sender.display
+        override val matchKey: String get() = sender.matchKey
+    }
+}
 
 data class ChatCoordinate(val latitude: Double, val longitude: Double)
 
@@ -532,6 +568,36 @@ object MentionUtilities {
         return filtered.sortedWith { a, b ->
             val aTimestamp = senderOrder[a.name]
             val bTimestamp = senderOrder[b.name]
+            when {
+                aTimestamp != null && bTimestamp != null -> bTimestamp.compareTo(aTimestamp)
+                aTimestamp != null -> -1
+                bTimestamp != null -> 1
+                else -> String.CASE_INSENSITIVE_ORDER.compare(a.displayName, b.displayName)
+            }
+        }
+    }
+
+    fun filterCandidates(
+        candidates: List<MentionCandidate>,
+        query: String,
+        senderOrder: Map<String, UInt>? = null,
+    ): List<MentionCandidate> {
+        val filtered = candidates
+            .filter { candidate ->
+                when (candidate) {
+                    is MentionCandidate.SavedContact -> candidate.contact.contactType == ContactType.CHAT
+                    is MentionCandidate.ChannelSender -> true
+                }
+            }
+            .filter { query.isEmpty() || it.displayName.containsIgnoringCaseAndDiacritics(query) }
+
+        if (senderOrder.isNullOrEmpty()) {
+            return filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
+        }
+
+        return filtered.sortedWith { a, b ->
+            val aTimestamp = senderOrder[a.matchKey]
+            val bTimestamp = senderOrder[b.matchKey]
             when {
                 aTimestamp != null && bTimestamp != null -> bTimestamp.compareTo(aTimestamp)
                 aTimestamp != null -> -1

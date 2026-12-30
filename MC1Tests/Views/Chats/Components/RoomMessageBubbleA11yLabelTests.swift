@@ -90,7 +90,7 @@ struct RoomMessageBubbleA11yLabelTests {
       text: "hello",
       timestamp: 100,
       isFromSelf: true,
-      status: .sent
+      status: .outgoing(.sent)
     )
     let bubble = RoomMessageBubble(
       message: message,
@@ -98,7 +98,8 @@ struct RoomMessageBubbleA11yLabelTests {
       showSenderName: false,
       showAvatar: false
     )
-    #expect(bubble.accessibilityMessageLabel == "hello, \(message.accessibilityStatusLabel)")
+    #expect(bubble.accessibilityMessageLabel == "hello, \(L10n.Chats.Chats.Message.Status.sent)")
+    #expect(!bubble.accessibilityMessageLabel.localizedCaseInsensitiveContains("delivered"))
     let statusCount = bubble.accessibilityMessageLabel.components(separatedBy: message.accessibilityStatusLabel).count
     #expect(statusCount == 2)
   }
@@ -113,7 +114,7 @@ struct RoomMessageBubbleA11yLabelTests {
       text: "hello",
       timestamp: 100,
       isFromSelf: true,
-      status: .failed
+      status: .outgoing(.failed)
     )
     let bubble = RoomMessageBubble(
       message: message,
@@ -136,7 +137,7 @@ struct RoomMessageBubbleA11yLabelTests {
       text: "hello",
       timestamp: 100,
       isFromSelf: true,
-      status: .sent
+      status: .outgoing(.sent)
     )
     let bubble = RoomMessageBubble(
       message: message,

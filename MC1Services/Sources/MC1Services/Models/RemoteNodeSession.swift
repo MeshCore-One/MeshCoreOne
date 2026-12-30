@@ -19,6 +19,8 @@ public struct RemoteNodeSessionDTO: Sendable, Equatable, Identifiable, Hashable 
   public let lastUptimeSeconds: UInt32?
   public let lastNoiseFloor: Int16?
   public let unreadCount: Int
+  public let lastReadWatermark: Int64?
+  public let hasUnreadReminder: Bool
   public private(set) var notificationLevel: NotificationLevel
   public private(set) var isPinned: Bool
 
@@ -48,6 +50,8 @@ public struct RemoteNodeSessionDTO: Sendable, Equatable, Identifiable, Hashable 
     lastUptimeSeconds: UInt32? = nil,
     lastNoiseFloor: Int16? = nil,
     unreadCount: Int = 0,
+    lastReadWatermark: Int64? = nil,
+    hasUnreadReminder: Bool = false,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false,
     lastRxAirtimeSeconds: UInt32? = nil,
@@ -69,6 +73,8 @@ public struct RemoteNodeSessionDTO: Sendable, Equatable, Identifiable, Hashable 
     self.lastUptimeSeconds = lastUptimeSeconds
     self.lastNoiseFloor = lastNoiseFloor
     self.unreadCount = unreadCount
+    self.lastReadWatermark = lastReadWatermark
+    self.hasUnreadReminder = hasUnreadReminder
     self.notificationLevel = notificationLevel
     self.isPinned = isPinned
     self.lastRxAirtimeSeconds = lastRxAirtimeSeconds

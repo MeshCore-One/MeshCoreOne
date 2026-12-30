@@ -6,15 +6,15 @@ struct ChatConversationMentionOverlay: View {
   /// Space under the card. The timeline safe area ends at the composer, so this is only the gap.
   private static let gapAboveComposer: CGFloat = 0
 
-  let suggestions: [ContactDTO]
-  let onSelectMention: (ContactDTO) -> Void
+  let suggestions: [MentionSuggestion]
+  let onSelectMention: (MentionSuggestion) -> Void
 
   var body: some View {
     if !suggestions.isEmpty {
       VStack(spacing: 0) {
         Spacer()
-        MentionSuggestionView(contacts: suggestions) { contact in
-          onSelectMention(contact)
+        MentionSuggestionView(suggestions: suggestions) { suggestion in
+          onSelectMention(suggestion)
         }
         .padding(.horizontal)
         .padding(.bottom, Self.gapAboveComposer)

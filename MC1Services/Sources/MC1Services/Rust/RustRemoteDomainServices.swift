@@ -846,12 +846,11 @@ public actor RoomServerService {
     eventHub.makeStream()
   }
 
-  nonisolated func publishMessageStatus(rawMessageID: Data, rawStatus: Int64) {
-    guard let messageID = UUID(ffiBytes: rawMessageID),
-          let status = MessageStatus(rawValue: Int(rawStatus)) else {
+  nonisolated func publishMessageStatus(rawMessageID: Data, status ffiStatus: MC1FFIBindings.RoomMessageStatus) {
+    guard let messageID = UUID(ffiBytes: rawMessageID) else {
       return
     }
-    eventHub.publish(.statusUpdated(messageID: messageID, status: status))
+    eventHub.publish(.statusUpdated(messageID: messageID, status: RoomMessageStatus(ffi: ffiStatus)))
   }
 
   nonisolated func publishConnectionRecovered(rawSessionID: Data) {

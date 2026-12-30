@@ -10,7 +10,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.v2.runComposeUiTest
 import one.meshcore.core.resources.R
 import one.meshcore.model.MessageDirection
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RouteType
 import one.meshcore.remotenode.testUuid
 import one.meshcore.room.roomMessage
@@ -155,7 +155,7 @@ class MessageDetailsSectionRenderTest {
             id = testUuid(9),
             text = mecpWire,
             isFromSelf = true,
-            statusRawValue = MessageStatus.DELIVERED.raw,
+            status = RoomMessageStatus.SENT,
         ).copy(roundTripTime = 240L)
         lateinit var expectedStatus: String
         lateinit var expectedRtt: String
@@ -166,7 +166,7 @@ class MessageDetailsSectionRenderTest {
             MaterialTheme {
                 CompositionLocalProvider(LocalTimestampFormatter provides formatter) {
                     expectedStatus = "${stringResource(R.string.chats_message_detail_label_status)}: " +
-                        stringResource(R.string.chats_message_status_delivered)
+                        stringResource(R.string.chats_message_status_sent)
                     expectedRtt = "${stringResource(R.string.chats_message_detail_label_round_trip)}: " +
                         stringResource(R.string.chats_message_detail_value_round_trip_ms, 240)
                     expectedMecp = "${stringResource(R.string.chats_message_detail_label_mecp)}: $mecpWire"
@@ -191,7 +191,7 @@ class MessageDetailsSectionRenderTest {
             id = testUuid(10),
             text = "Plain incoming",
             isFromSelf = false,
-            statusRawValue = MessageStatus.SENT.raw,
+            status = RoomMessageStatus.Received,
         )
         lateinit var expectedStatus: String
         lateinit var receivedPrefix: String

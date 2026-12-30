@@ -95,14 +95,13 @@ struct ChatTimelinePrimerTests {
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -127,14 +126,13 @@ struct ChatTimelinePrimerTests {
       timestamp: timestamp,
       createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: senderNodeName,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -270,7 +268,8 @@ struct ChatTimelinePrimerTests {
       timestamp: 1000,
       text: "seed"
     )
-    message.status = .sending
+    message.direction = .outgoing
+    message.status = .dmOutgoing(.pending)
     try await dataStore.saveMessage(message)
 
     let conversation = ChatConversationType.dm(contact)
@@ -283,18 +282,18 @@ struct ChatTimelinePrimerTests {
     let coordinator = registry.coordinator(for: conversation.coordinatorID)
     await coordinator.buildItemsTask?.value
     let primed = try #require(coordinator.renderState.items.first { $0.id == message.id })
-    #expect(primed.footer.status == .sending)
+    #expect(primed.footer.status == .dmOutgoing(.pending))
 
     // The status resolves in the store and a reload drains while the primer
     // still owns the writer: refreshing the DTO must also rebake its row.
-    try await dataStore.updateMessageStatus(id: message.id, status: .delivered)
+    try await dataStore.updateMessageStatus(id: message.id, status: .dmOutgoing(.delivered))
     coordinator.enqueueReload(messageID: message.id)
     await coordinator.coalescedReloadTask?.value
 
-    #expect(coordinator.messagesByID[message.id]?.status == .delivered)
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.delivered))
     let reloaded = try #require(coordinator.renderState.items.first { $0.id == message.id })
     #expect(
-      reloaded.footer.status == .delivered,
+      reloaded.footer.status == .dmOutgoing(.delivered),
       "a refreshed DTO must not leave the primed item stale"
     )
   }

@@ -150,7 +150,7 @@ struct ChatViewModelReactionSendTests {
 
     let target = try await services.messageService.enqueueDirectMessage(text: "Hello peer", to: peer)
     try await waitUntil("target DM should reach delivered") {
-      try await store.fetchMessage(id: target.id)?.status == .delivered
+      try await store.fetchMessage(id: target.id)?.status == .dmOutgoing(.delivered)
     }
 
     let viewModel = ChatViewModel()
@@ -284,7 +284,7 @@ struct ChatViewModelReactionSendTests {
         timestamp: 1_700_000_000,
         createdAt: Date(timeIntervalSince1970: 1_700_000_000),
         direction: .incoming,
-        status: .delivered, senderNodeName: "Melody"
+        status: .received, senderNodeName: "Melody"
       )
     } else {
       let contact = ContactDTO(
@@ -303,7 +303,7 @@ struct ChatViewModelReactionSendTests {
         timestamp: 1_700_000_000,
         createdAt: Date(timeIntervalSince1970: 1_700_000_000),
         direction: .incoming,
-        status: .delivered
+        status: .received
       )
     }
     try await store.saveMessage(target)

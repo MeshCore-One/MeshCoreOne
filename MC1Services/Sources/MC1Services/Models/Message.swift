@@ -1,13 +1,99 @@
 import Foundation
 
-/// Message delivery status
-public enum MessageStatus: Int, Sendable, Codable {
-  case pending = 0
-  case sending = 1
-  case sent = 2
-  case delivered = 3
-  case failed = 4
-  case retrying = 5
+/// Direct-message outgoing delivery status.
+public enum DmDeliveryStatus: String, Sendable, Codable, Equatable, Hashable {
+  case pending
+  case sent
+  case delivered
+  case failed
+}
+
+/// Channel and room broadcast outgoing delivery status (no end-to-end delivered state).
+public enum BroadcastDeliveryStatus: String, Sendable, Codable, Equatable, Hashable {
+  case pending
+  case sent
+  case failed
+}
+
+/// Delivery lifecycle split by reception vs DM-outgoing vs channel broadcast.
+public enum MessageStatus: Sendable, Codable, Equatable, Hashable {
+  case received
+  case dmOutgoing(DmDeliveryStatus)
+  case channelOutgoing(BroadcastDeliveryStatus)
+
+  public var isReceived: Bool {
+    if case .received = self { return true }
+    return false
+  }
+
+  public var isPending: Bool {
+    switch self {
+    case .dmOutgoing(.pending), .channelOutgoing(.pending): true
+    default: false
+    }
+  }
+
+  public var isSent: Bool {
+    switch self {
+    case .dmOutgoing(.sent), .channelOutgoing(.sent): true
+    default: false
+    }
+  }
+
+  public var isDelivered: Bool {
+    if case .dmOutgoing(.delivered) = self { return true }
+    return false
+  }
+
+  public var isFailed: Bool {
+    switch self {
+    case .dmOutgoing(.failed), .channelOutgoing(.failed): true
+    default: false
+    }
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case dmOutgoing
+    case channelOutgoing
+  }
+
+  public init(from decoder: Decoder) throws {
+    if let single = try? decoder.singleValueContainer(),
+       let raw = try? single.decode(String.self) {
+      if raw == "received" {
+        self = .received
+        return
+      }
+      throw DecodingError.dataCorruptedError(
+        in: single,
+        debugDescription: "Unknown MessageStatus string: \(raw)"
+      )
+    }
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    if container.contains(.dmOutgoing) {
+      self = try .dmOutgoing(container.decode(DmDeliveryStatus.self, forKey: .dmOutgoing))
+    } else if container.contains(.channelOutgoing) {
+      self = try .channelOutgoing(container.decode(BroadcastDeliveryStatus.self, forKey: .channelOutgoing))
+    } else {
+      throw DecodingError.dataCorrupted(
+        DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Invalid MessageStatus payload")
+      )
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    switch self {
+    case .received:
+      var single = encoder.singleValueContainer()
+      try single.encode("received")
+    case let .dmOutgoing(status):
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(status, forKey: .dmOutgoing)
+    case let .channelOutgoing(status):
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(status, forKey: .channelOutgoing)
+    }
+  }
 }
 
 /// Message direction
@@ -39,6 +125,7 @@ public enum MessageContent: Sendable, Hashable {
 /// A sendable snapshot of Message for cross-actor transfers
 public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   public var id: UUID
+  public var admittedSeq: Int64
   public var radioID: UUID
   public var contactID: UUID?
   public var channelID: UUID?
@@ -56,7 +143,6 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   public var pathNodes: Data?
   public var senderKeyPrefix: Data?
   public var senderNodeName: String?
-  public var isRead: Bool
   public var replyToID: UUID?
   public var roundTripTime: UInt32?
   public var heardRepeats: Int
@@ -92,6 +178,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   /// Memberwise initializer for creating DTOs directly
   public init(
     id: UUID,
+    admittedSeq: Int64 = 0,
     radioID: UUID,
     contactID: UUID?,
     channelID: UUID?,
@@ -109,7 +196,6 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     pathNodes: Data? = nil,
     senderKeyPrefix: Data?,
     senderNodeName: String?,
-    isRead: Bool,
     replyToID: UUID?,
     roundTripTime: UInt32?,
     heardRepeats: Int,
@@ -142,6 +228,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     content: MessageContent? = nil
   ) {
     self.id = id
+    self.admittedSeq = admittedSeq
     self.radioID = radioID
     self.contactID = contactID
     self.channelID = channelID
@@ -159,7 +246,6 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     self.pathNodes = pathNodes
     self.senderKeyPrefix = senderKeyPrefix
     self.senderNodeName = senderNodeName
-    self.isRead = isRead
     self.replyToID = replyToID
     self.roundTripTime = roundTripTime
     self.heardRepeats = heardRepeats
@@ -256,11 +342,11 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
   }
 
   public var isPending: Bool {
-    status == .pending || status == .sending
+    status.isPending
   }
 
   public var hasFailed: Bool {
-    status == .failed
+    status.isFailed
   }
 
   /// Returns a new MessageDTO with the given mutations applied.

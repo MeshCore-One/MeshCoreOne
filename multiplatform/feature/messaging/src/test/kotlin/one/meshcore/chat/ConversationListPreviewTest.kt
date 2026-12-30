@@ -15,6 +15,7 @@ import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.room.RoomServerEvent
 import one.meshcore.testing.chat.ChatFixtures
 import kotlin.test.Test
@@ -33,12 +34,12 @@ class ConversationListPreviewTest {
         val incoming = ChatFixtures.message(
             text = "hi",
             direction = MessageDirection.INCOMING,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
         )
         val reaction = ChatFixtures.message(
             text = "R:like",
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.SENT,
+            status = MessageStatus.DM_SENT,
         )
         val store = FakeConversationListStore().apply {
             contacts = listOf(contact)
@@ -62,7 +63,7 @@ class ConversationListPreviewTest {
         val failedReaction = ChatFixtures.message(
             text = "R:like",
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
         )
         val store = FakeConversationListStore().apply {
             contacts = listOf(contact)
@@ -100,13 +101,13 @@ class ConversationListPreviewTest {
         val incoming = ChatFixtures.message(
             text = "hi",
             direction = MessageDirection.INCOMING,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
         )
         val wireText = ReactionParser.buildDmReactionText("👍", incoming.text, incoming.timestamp)
         val reaction = ChatFixtures.message(
             text = wireText,
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.SENT,
+            status = MessageStatus.DM_SENT,
         )
         val store = FakeConversationListStore().apply {
             contacts = listOf(contact)
@@ -163,7 +164,7 @@ class ConversationListPreviewTest {
         assertTrue(vm.conversationHasFailedSend(contact.id))
         assertTrue(
             vm.shouldRefreshFailedSendIndicators(
-                MessageStatusEvent.StatusResolved(contact.id, MessageStatus.SENT),
+                MessageStatusEvent.StatusResolved(contact.id, MessageStatus.DM_SENT),
             ),
         )
 
@@ -172,7 +173,7 @@ class ConversationListPreviewTest {
         assertFalse(vm.conversationHasFailedSend(contact.id))
         assertFalse(
             vm.shouldRefreshFailedSendIndicators(
-                MessageStatusEvent.StatusResolved(contact.id, MessageStatus.SENT),
+                MessageStatusEvent.StatusResolved(contact.id, MessageStatus.DM_SENT),
             ),
         )
     }
@@ -197,14 +198,14 @@ class ConversationListPreviewTest {
         }
         val vm = conversationListViewModel(store)
         vm.reload()
-        val delivered = RoomServerEvent.StatusUpdated(sessionId, MessageStatus.DELIVERED)
+        val delivered = RoomServerEvent.StatusUpdated(sessionId, RoomMessageStatus.SENT)
         assertTrue(vm.shouldRefreshFailedSendIndicators(delivered))
         store.failedSendKeys = FailedSendConversationKeys()
         vm.refreshFailedSendIndicators()
         assertFalse(vm.shouldRefreshFailedSendIndicators(delivered))
         assertTrue(
             vm.shouldRefreshFailedSendIndicators(
-                RoomServerEvent.StatusUpdated(sessionId, MessageStatus.FAILED),
+                RoomServerEvent.StatusUpdated(sessionId, RoomMessageStatus.FAILED),
             ),
         )
     }
@@ -225,7 +226,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "hello ${contact.name}",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 ),
             )
         }
@@ -234,7 +235,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "broadcast ${channel.name}",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 ),
             )
         }
@@ -288,7 +289,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "hello ${contact.name}",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 ),
             )
         }
@@ -297,7 +298,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "broadcast ${channel.name}",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 ),
             )
         }
@@ -361,7 +362,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                 ).copy(
                     payloadKind = MessagePayloadKind.MCO_IMAGE,
                     mediaBlob = byteArrayOf(0x01, 0x02),
@@ -374,7 +375,7 @@ class ConversationListPreviewTest {
                 ChatFixtures.message(
                     text = "",
                     direction = MessageDirection.INCOMING,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                     channelID = channel.id,
                     contactID = null,
                 ).copy(

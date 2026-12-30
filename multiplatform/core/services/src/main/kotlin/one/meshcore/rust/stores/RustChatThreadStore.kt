@@ -30,6 +30,7 @@ import one.meshcore.chat.ChatThreadStore
 import one.meshcore.chat.Conversation
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.chat.ConversationListWrites
+import one.meshcore.chat.ConversationReadState
 import one.meshcore.chat.ConversationSearchHit
 import one.meshcore.chat.FailedSendConversationKeys
 import one.meshcore.chat.GlobalMessageSearchHit
@@ -44,11 +45,14 @@ import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.ContactStoreError
+import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ChannelKind
+import one.meshcore.model.DmDeliveryStatus
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
@@ -76,16 +80,20 @@ import uniffi.mc1_ffi.FfiMessageView
 import uniffi.mc1_ffi.FfiReactionSummary
 import uniffi.mc1_ffi.FfiRemoteSessionQuery
 import uniffi.mc1_ffi.PureStoreMutation
+import uniffi.mc1_store.BroadcastDeliveryStatus as RustBroadcastDeliveryStatus
 import uniffi.mc1_store.ChannelDto as RustChannelRow
 import uniffi.mc1_store.ChannelFloodScope as RustChannelFloodScope
 import uniffi.mc1_store.ChannelKind as RustChannelKind
 import uniffi.mc1_store.ContactDto as RustContactRow
 import uniffi.mc1_store.ConversationSearchHit as RustConversationSearchHit
+import uniffi.mc1_store.DmDeliveryStatus as RustDmDeliveryStatus
 import uniffi.mc1_store.MessageDto as RustMessageRow
 import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.MessagePayloadKind as RustMessagePayloadKind
+import uniffi.mc1_store.MessageStatus as RustMessageStatus
 import uniffi.mc1_store.ReactionDto as RustReactionRow
 import uniffi.mc1_store.ReactionStatus as RustReactionStatus
+import uniffi.mc1_store.RoomMessageStatus as RustRoomMessageStatus
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
 
 private val EMPTY_CURSOR_PAGE = MessageCursorPage(emptyList(), hasMore = false, boundaryCursor = null)
@@ -136,6 +144,8 @@ fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto =
     isPinned = isPinned,
     unreadCount = unreadCount.toInt(),
     unreadMentionCount = unreadMentionCount.toInt(),
+    lastReadWatermark = lastReadWatermark,
+    hasUnreadReminder = hasUnreadReminder,
     nickname = nickname,
     lastMessageDate = lastMessageDate,
     ocvPreset = ocvPreset,
@@ -163,6 +173,8 @@ fun RustChannelRow.toDomainDto(): ChannelDto = ChannelDto(
     isEnabled = isEnabled,
     unreadCount = unreadCount.toInt(),
     unreadMentionCount = unreadMentionCount.toInt(),
+    lastReadWatermark = lastReadWatermark,
+    hasUnreadReminder = hasUnreadReminder,
     notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
     isPinned = isPinned,
     floodScopeModeRawValue = floodScopeModeRawValue,
@@ -172,6 +184,30 @@ fun RustChannelRow.toDomainDto(): ChannelDto = ChannelDto(
     slotIndex = slotIndex?.toInt(),
     kind = kind.toDomainKind(),
 )
+
+fun RustDmDeliveryStatus.toDomain(): DmDeliveryStatus = when (this) {
+    RustDmDeliveryStatus.PENDING -> DmDeliveryStatus.PENDING
+    RustDmDeliveryStatus.SENT -> DmDeliveryStatus.SENT
+    RustDmDeliveryStatus.DELIVERED -> DmDeliveryStatus.DELIVERED
+    RustDmDeliveryStatus.FAILED -> DmDeliveryStatus.FAILED
+}
+
+fun RustBroadcastDeliveryStatus.toDomain(): BroadcastDeliveryStatus = when (this) {
+    RustBroadcastDeliveryStatus.PENDING -> BroadcastDeliveryStatus.PENDING
+    RustBroadcastDeliveryStatus.SENT -> BroadcastDeliveryStatus.SENT
+    RustBroadcastDeliveryStatus.FAILED -> BroadcastDeliveryStatus.FAILED
+}
+
+fun RustMessageStatus.toDomain(): MessageStatus = when (this) {
+    RustMessageStatus.Received -> MessageStatus.Received
+    is RustMessageStatus.DmOutgoing -> MessageStatus.DmOutgoing(v1.toDomain())
+    is RustMessageStatus.ChannelOutgoing -> MessageStatus.ChannelOutgoing(v1.toDomain())
+}
+
+fun RustRoomMessageStatus.toDomain(): RoomMessageStatus = when (this) {
+    RustRoomMessageStatus.Received -> RoomMessageStatus.Received
+    is RustRoomMessageStatus.Outgoing -> RoomMessageStatus.Outgoing(v1.toDomain())
+}
 
 fun RustMessagePayloadKind.toDomain(): MessagePayloadKind = when (this) {
     RustMessagePayloadKind.TEXT -> MessagePayloadKind.TEXT
@@ -224,10 +260,10 @@ fun RustMessageRow.toDomainDto(
     timestamp = timestamp.toLong(),
     createdAt = createdAt,
     direction = MessageDirection.fromRaw(direction.toInt()) ?: MessageDirection.OUTGOING,
-    status = MessageStatus.fromRaw(status.toInt()) ?: MessageStatus.PENDING,
+    status = status.toDomain(),
     textType = TextType.fromRaw(textType.toInt()) ?: TextType.PLAIN,
     pathLength = pathLength.toInt(),
-    isRead = isRead,
+    admittedSeq = admittedSeq,
     heardRepeats = heardRepeats.toInt(),
     sendCount = sendCount.toInt(),
     retryAttempt = retryAttempt.toInt(),
@@ -455,17 +491,31 @@ class RustChatThreadStore(
     override suspend fun markFailedSendsSeen(conversation: ChatConversationID) =
         hostProvider.pureMutate(PureStoreMutation.MarkFailedSendsSeen(conversation.toFfiMutationKey()))
 
-    override suspend fun fetchUnreadCount(conversation: ChatConversationID): Int? = hostProvider.io { rt ->
-        val rid = conversation.radioID.toFfiRadioId()
-        when (val key = conversation.conversation) {
-            is ChatConversationID.ConversationKey.Dm ->
-                rt.fetchContact(FfiContactQuery.ById(rid, key.contactID.toFfiBytes()))
-                    ?.unreadCount?.toInt()
-            is ChatConversationID.ConversationKey.Channel ->
-                rt.fetchChannel(FfiChannelQuery.ById(key.channelID.toFfiChannelId()))
-                    ?.unreadCount?.toInt()
+    override suspend fun fetchReadState(conversation: ChatConversationID): ConversationReadState? =
+        hostProvider.io { rt ->
+            val rid = conversation.radioID.toFfiRadioId()
+            when (val key = conversation.conversation) {
+                is ChatConversationID.ConversationKey.Dm ->
+                    rt.fetchContact(FfiContactQuery.ById(rid, key.contactID.toFfiBytes()))?.let {
+                        ConversationReadState(
+                            unreadCount = it.unreadCount.toInt(),
+                            lastReadWatermark = it.lastReadWatermark,
+                            hasUnreadReminder = it.hasUnreadReminder,
+                        )
+                    }
+                is ChatConversationID.ConversationKey.Channel ->
+                    rt.fetchChannel(FfiChannelQuery.ById(key.channelID.toFfiChannelId()))?.let {
+                        ConversationReadState(
+                            unreadCount = it.unreadCount.toInt(),
+                            lastReadWatermark = it.lastReadWatermark,
+                            hasUnreadReminder = it.hasUnreadReminder,
+                        )
+                    }
+            }
         }
-    }
+
+    override suspend fun fetchUnreadCount(conversation: ChatConversationID): Int? =
+        fetchReadState(conversation)?.unreadCount
 
     override suspend fun clearUnread(conversation: ChatConversationID) {
         val host = hostProvider.awaitHost()
@@ -484,9 +534,6 @@ class RustChatThreadStore(
             )
         }
     }
-
-    override suspend fun markMessageAsRead(id: Uuid) =
-        hostProvider.pureMutate(PureStoreMutation.MarkMessageAsRead(id.toFfiBytes()))
 
     override suspend fun searchDirectMessages(radioID: Uuid, contactID: Uuid, query: ChatSearchQuery, limit: Int) =
         hostProvider.searchConversation(dmConversationKey(radioID, contactID), query, limit)

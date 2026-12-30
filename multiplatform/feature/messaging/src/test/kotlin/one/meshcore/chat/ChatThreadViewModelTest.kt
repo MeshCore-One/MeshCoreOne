@@ -319,24 +319,24 @@ class ChatThreadViewModelTest {
 
     @Test
     fun `status resolved transitions the glyph in place and blocks the delivered downgrade`() = runTest {
-        val message = outgoing(1_000L, MessageStatus.SENT)
+        val message = outgoing(1_000L, MessageStatus.DM_SENT)
         val store = FakeChatThreadStore(rows = listOf(message))
         val (viewModel, _) = makeThreadViewModel(store = store)
         viewModel.loadInitial()
         runCurrent()
 
         viewModel.handleStatus(
-            MessageStatusEvent.StatusResolved(message.id, MessageStatus.DELIVERED, roundTripTime = 1_500),
+            MessageStatusEvent.StatusResolved(message.id, MessageStatus.DM_DELIVERED, roundTripTime = 1_500),
         )
-        assertEquals(MessageStatus.DELIVERED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_DELIVERED, viewModel.renderState.value.items.single().footer.status)
 
-        viewModel.handleStatus(MessageStatusEvent.StatusResolved(message.id, MessageStatus.SENT))
-        assertEquals(MessageStatus.DELIVERED, viewModel.renderState.value.items.single().footer.status)
+        viewModel.handleStatus(MessageStatusEvent.StatusResolved(message.id, MessageStatus.DM_SENT))
+        assertEquals(MessageStatus.DM_DELIVERED, viewModel.renderState.value.items.single().footer.status)
     }
 
     @Test
     fun `status resolved with timestampUpdated triggers coalesced reload while false skips reload`() = runTest {
-        val message = outgoing(1_000L, MessageStatus.PENDING)
+        val message = outgoing(1_000L, MessageStatus.DM_PENDING)
         val store = FakeChatThreadStore(rows = listOf(message))
         val (viewModel, coordinator) = makeThreadViewModel(store = store)
         viewModel.loadInitial()
@@ -346,7 +346,7 @@ class ChatThreadViewModelTest {
         viewModel.handleStatus(
             MessageStatusEvent.StatusResolved(
                 message.id,
-                MessageStatus.SENT,
+                MessageStatus.DM_SENT,
                 roundTripTime = null,
                 timestampUpdated = false,
             ),
@@ -357,7 +357,7 @@ class ChatThreadViewModelTest {
         viewModel.handleStatus(
             MessageStatusEvent.StatusResolved(
                 message.id,
-                MessageStatus.DELIVERED,
+                MessageStatus.DM_DELIVERED,
                 roundTripTime = 320L,
                 timestampUpdated = true,
             ),
@@ -368,7 +368,7 @@ class ChatThreadViewModelTest {
 
     @Test
     fun `retrying event triggers coalesced reload`() = runTest {
-        val message = outgoing(1_000L, MessageStatus.PENDING)
+        val message = outgoing(1_000L, MessageStatus.DM_PENDING)
         val store = FakeChatThreadStore(rows = listOf(message))
         val (viewModel, coordinator) = makeThreadViewModel(store = store)
         viewModel.loadInitial()
@@ -382,7 +382,7 @@ class ChatThreadViewModelTest {
 
     @Test
     fun `resent event routes through the coordinator coalesced reload`() = runTest {
-        val message = outgoing(1_000L, MessageStatus.SENT)
+        val message = outgoing(1_000L, MessageStatus.DM_SENT)
         val store = FakeChatThreadStore(rows = listOf(message))
         val (viewModel, coordinator) = makeThreadViewModel(store = store)
         viewModel.loadInitial()
@@ -440,7 +440,7 @@ class ChatThreadViewModelTest {
     @Test
     fun `a failed send notifies the conversation list`() = runTest {
         var notifications = 0
-        val message = outgoing(1_000L, MessageStatus.PENDING)
+        val message = outgoing(1_000L, MessageStatus.DM_PENDING)
         val store = FakeChatThreadStore(rows = listOf(message))
         val (viewModel, _) = makeThreadViewModel(
             store = store,
@@ -459,8 +459,8 @@ class ChatThreadViewModelTest {
 
     @Test
     fun `a failed send for another conversation does not mark this thread seen`() = runTest {
-        val current = outgoing(1_000L, MessageStatus.SENT)
-        val other = outgoing(2_000L, MessageStatus.FAILED).copy(contactID = ChatFixtures.freshUuid())
+        val current = outgoing(1_000L, MessageStatus.DM_SENT)
+        val other = outgoing(2_000L, MessageStatus.DM_FAILED).copy(contactID = ChatFixtures.freshUuid())
         val store = FakeChatThreadStore(rows = listOf(current, other))
         val (viewModel, _) = makeThreadViewModel(store = store)
         viewModel.loadInitial()
@@ -766,7 +766,7 @@ class ChatThreadScrollTest {
 
         viewModel.handleIncoming(
             IncomingMessageEvent.DirectMessageReceived(
-                outgoing(2_000L, MessageStatus.SENT),
+                outgoing(2_000L, MessageStatus.DM_SENT),
                 ChatFixtures.CONTACT,
             ),
         )
@@ -854,7 +854,10 @@ class ChatThreadScrollTest {
 
     @Test
     fun `divider is placed on open when unread exceeds the threshold`() = runTest {
-        val store = FakeChatThreadStore(rows = rows(20))
+        val store = FakeChatThreadStore(rows = rows(20)).apply {
+            storedUnreadCount = 12
+            storedLastReadWatermark = 8L
+        }
         val (viewModel, _) = makeThreadViewModel(store = store, unreadCount = { 12 })
         viewModel.loadInitial()
         runCurrent()
@@ -868,7 +871,10 @@ class ChatThreadScrollTest {
 
     @Test
     fun `divider bakes from the store count, not the stale DTO snapshot`() = runTest {
-        val store = FakeChatThreadStore(rows = rows(20)).apply { storedUnreadCount = 12 }
+        val store = FakeChatThreadStore(rows = rows(20)).apply {
+            storedUnreadCount = 12
+            storedLastReadWatermark = 8L
+        }
         val (viewModel, _) = makeThreadViewModel(store = store, unreadCount = { 0 })
         viewModel.loadInitial()
         runCurrent()
@@ -880,7 +886,10 @@ class ChatThreadScrollTest {
 
     @Test
     fun `channel divider is placed from the store count with no contact snapshot`() = runTest {
-        val store = FakeChatThreadStore(rows = rows(20)).apply { storedUnreadCount = 12 }
+        val store = FakeChatThreadStore(rows = rows(20)).apply {
+            storedUnreadCount = 12
+            storedLastReadWatermark = 8L
+        }
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
@@ -957,7 +966,10 @@ class ChatThreadScrollTest {
     @Test
     fun `reopen on a warm coordinator withholds the previous session's page`() = runTest {
         val stale = rows(50)
-        val store = FakeChatThreadStore(rows = stale).apply { storedUnreadCount = 20 }
+        val store = FakeChatThreadStore(rows = stale).apply {
+            storedUnreadCount = 20
+            storedLastReadWatermark = 30L
+        }
         val (first, coordinator) = makeThreadViewModel(store = store, unreadCount = { 20 })
         first.loadInitial()
         runCurrent()
@@ -965,6 +977,7 @@ class ChatThreadScrollTest {
         assertEquals(stale[30].id, staleDivider)
 
         store.storedUnreadCount = 18
+        store.storedLastReadWatermark = 32L
         val (reopened, _) = makeThreadViewModel(
             store = store,
             unreadCount = { 18 },
@@ -989,7 +1002,10 @@ class ChatThreadScrollTest {
     @Test
     fun `a primed unread page presents after fetch without waiting for rebuild`() = runTest {
         val page = rows(20)
-        val store = FakeChatThreadStore(rows = page).apply { storedUnreadCount = 12 }
+        val store = FakeChatThreadStore(rows = page).apply {
+            storedUnreadCount = 12
+            storedLastReadWatermark = 8L
+        }
         val registry = ChatCoordinatorRegistry(
             store = store,
             scope = backgroundScope,
@@ -1004,7 +1020,8 @@ class ChatThreadScrollTest {
             ),
         ).prime(
             Conversation.Direct(
-                ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT, unreadCount = 12),
+                ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT, unreadCount = 12)
+                    .copy(lastReadWatermark = 8L),
             ),
         )
         val coordinator = registry.existingCoordinator(
@@ -1116,16 +1133,16 @@ class ChatThreadSendTest {
         runCurrent()
 
         val sent = viewModel.renderState.value.items.single()
-        assertEquals(MessageStatus.PENDING, sent.footer.status)
+        assertEquals(MessageStatus.DM_PENDING, sent.footer.status)
         assertTrue(sent.envelope.isOutgoing)
 
-        viewModel.handleStatus(MessageStatusEvent.StatusResolved(sent.id, MessageStatus.SENT))
-        assertEquals(MessageStatus.SENT, viewModel.renderState.value.items.single().footer.status)
+        viewModel.handleStatus(MessageStatusEvent.StatusResolved(sent.id, MessageStatus.DM_SENT))
+        assertEquals(MessageStatus.DM_SENT, viewModel.renderState.value.items.single().footer.status)
 
         viewModel.handleStatus(
-            MessageStatusEvent.StatusResolved(sent.id, MessageStatus.DELIVERED, roundTripTime = 900),
+            MessageStatusEvent.StatusResolved(sent.id, MessageStatus.DM_DELIVERED, roundTripTime = 900),
         )
-        assertEquals(MessageStatus.DELIVERED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_DELIVERED, viewModel.renderState.value.items.single().footer.status)
     }
 
     @Test
@@ -1178,7 +1195,7 @@ class ChatThreadSendTest {
             viewModel.renderState.value.sendErrorMessage,
         )
         assertEquals(1, threadStore.markFailedSendsSeenCalls)
-        assertEquals(MessageStatus.FAILED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_FAILED, viewModel.renderState.value.items.single().footer.status)
     }
 
     @Test
@@ -1630,7 +1647,8 @@ private fun outgoing(timestamp: Long, status: MessageStatus, id: Uuid = ChatFixt
         contactID = ChatFixtures.CONTACT,
     )
 
-private fun rows(count: Int): List<MessageDto> = (0 until count).map { incoming(1_000L + it) }
+private fun rows(count: Int): List<MessageDto> =
+    (0 until count).map { incoming(1_000L + it).copy(admittedSeq = (it + 1).toLong()) }
 
 private class RecordingActiveConversationSink : ActiveConversationSink {
     var active: ChatConversationID? = null

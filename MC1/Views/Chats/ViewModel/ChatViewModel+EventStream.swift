@@ -178,7 +178,8 @@ extension ChatViewModel {
 
   func presentLocalEnqueueFailure(messageID: UUID, error: Error) async {
     logger.error("enqueue failed for messageID=\(messageID, privacy: .public): \(String(describing: error))")
-    timeline.applyStatusUpdate(messageID: messageID, status: .failed)
+    let failedStatus: MessageStatus = currentChannel != nil ? .channelOutgoing(.failed) : .dmOutgoing(.failed)
+    timeline.applyStatusUpdate(messageID: messageID, status: failedStatus)
     await handleMessageFailure(messageID: messageID)
     sendErrorMessage = Self.copyForEnqueueFailure(error)
   }

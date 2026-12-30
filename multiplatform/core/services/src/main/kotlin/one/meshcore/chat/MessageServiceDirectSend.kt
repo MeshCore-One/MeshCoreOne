@@ -35,6 +35,7 @@ private fun MessageService.createOutgoingMessage(draft: OutgoingDirectDraft): Me
     text = draft.text,
     timestamp = draft.timestamp,
     textType = draft.textType,
+    isChannelMessage = false,
 ).copy(contactID = draft.contactID, replyToID = draft.replyToID)
 
 private fun prepareDirectMessage(contact: ContactDto, text: String): String {

@@ -72,14 +72,13 @@ private func createTestMessage(
     timestamp: timestamp,
     createdAt: createdAt,
     direction: direction,
-    status: .delivered,
+    status: direction == .incoming ? .received : .dmOutgoing(.sent),
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -104,14 +103,13 @@ private func createChannelMessage(
     timestamp: timestamp,
     createdAt: Date(),
     direction: .incoming,
-    status: .delivered,
+    status: .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: senderName,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -172,10 +170,9 @@ struct ChatViewModelPaginationTests {
         : createTestMessage(contactID: contact.id, radioID: radioID, timestamp: timestamp)
       message.createdAt = Date(timeIntervalSince1970: TimeInterval(timestamp))
       message.text = "Message \(index + 1)"
-      message.isRead = true
       if includesHiddenReaction, index == total - 2 {
         message.direction = .outgoing
-        message.status = .sent
+        message.status = isChannel ? .channelOutgoing(.sent) : .dmOutgoing(.sent)
         message.text = isChannel
           ? ReactionParser.buildReactionText(emoji: "👍", targetSender: "Sender", targetText: "Message 1", targetTimestamp: 1)
           : ReactionParser.buildDMReactionText(emoji: "👍", targetText: "Message 1", targetTimestamp: 1)
@@ -722,7 +719,7 @@ struct ChatViewModelChannelSenderRegistrationTests {
   func `addChannelSenderIfNew skips synthetic for known contacts but still records order`() {
     let viewModel = ChatViewModel()
     let radioID = UUID()
-    viewModel.contactNameSet = ["Bob"]
+    viewModel.contactNameSet = ["bob"]
 
     viewModel.addChannelSenderIfNew("Bob", radioID: radioID, timestamp: 1500)
 

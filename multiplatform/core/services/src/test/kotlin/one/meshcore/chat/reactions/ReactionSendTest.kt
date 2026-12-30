@@ -105,7 +105,7 @@ class ReactionMessageServiceSendTest {
                 text = "Hey there",
                 timestamp = TARGET_TIMESTAMP,
                 direction = MessageDirection.INCOMING,
-                status = MessageStatus.DELIVERED,
+                status = MessageStatus.Received,
                 contactID = ChatFixtures.CONTACT,
             )
             val dmRecorder = ObservingReactionRecorder()
@@ -146,7 +146,7 @@ class ReactionMessageServiceSendTest {
         text = "Hello world",
         timestamp = TARGET_TIMESTAMP,
         direction = MessageDirection.INCOMING,
-        status = MessageStatus.DELIVERED,
+        status = MessageStatus.Received,
         contactID = null,
         channelID = CHANNEL_ID,
         senderNodeName = "Alice",
@@ -184,7 +184,7 @@ class ReactionSendTest {
             text = "Hello world",
             timestamp = ts,
             direction = direction,
-            status = MessageStatus.DELIVERED,
+            status = if (direction == MessageDirection.INCOMING) MessageStatus.Received else MessageStatus.CHANNEL_SENT,
             contactID = null,
             channelID = ChatFixtures.CHANNEL,
             senderNodeName = sender,

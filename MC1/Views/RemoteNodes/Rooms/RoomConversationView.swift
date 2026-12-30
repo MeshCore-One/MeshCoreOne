@@ -579,7 +579,7 @@ private struct MessagesView: View {
       proseText: row.proseText,
       formattedProse: row.formattedProse,
       playbackScope: .room(session.id),
-      onRetry: row.message.status == .failed ? {
+      onRetry: row.message.status.isFailed ? {
         onRetry(row.message.id)
       } : nil,
       onLongPress: onLongPress,

@@ -39,6 +39,7 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.bindTestCoordinator(coordinator)
     reopenedViewModel.bake.computeDividerPosition(
       from: currentMessages,
+      lastReadWatermark: Int64(staleMessages.count),
       unreadCount: newMessages.count
     )
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == newMessages[0].id)
@@ -65,7 +66,11 @@ struct ChatOpenAtDividerCompositionTests {
     reopenedViewModel.attachCoordinator(coordinator)
     reopenedViewModel.timeline.stageOpen(makeConversation(unreadCount: 8))
     reopenedViewModel.bindTestCoordinator(coordinator)
-    reopenedViewModel.bake.computeDividerPosition(from: staleMessages, unreadCount: 8)
+    reopenedViewModel.bake.computeDividerPosition(
+      from: staleMessages,
+      lastReadWatermark: 42,
+      unreadCount: 8
+    )
     #expect(reopenedViewModel.bake.newMessagesDividerMessageID == staleMessages[42].id)
 
     #expect(reopenedViewModel.timeline.firstSnapshot == .withhold)
@@ -92,6 +97,7 @@ private func makeWarmCoordinator(
   coordinator.seedMessages(staleMessages)
   previousSession.bake.computeDividerPosition(
     from: staleMessages,
+    lastReadWatermark: staleUnreadCount > 0 ? Int64(max(0, staleMessages.count - staleUnreadCount)) : Int64(staleMessages.count),
     unreadCount: staleUnreadCount
   )
   previousSession.buildItems()
@@ -104,21 +110,21 @@ private func makeMessage(index: Int) -> MessageDTO {
   let timestamp = UInt32(1_700_000_000 + index * 60)
   return MessageDTO(
     id: UUID(),
+    admittedSeq: Int64(index + 1),
     radioID: UUID(),
     contactID: UUID(),
     channelID: nil,
     text: "message \(index)",
     timestamp: timestamp,
     createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-    direction: .outgoing,
-    status: .sent,
+    direction: .incoming,
+    status: .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: true,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,

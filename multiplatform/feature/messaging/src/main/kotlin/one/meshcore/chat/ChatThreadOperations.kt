@@ -80,9 +80,13 @@ internal suspend fun ChatThreadViewModel.applyInitialPage(
     refreshWindow: Boolean,
     generation: ULong,
 ) {
-    val unread = store.fetchUnreadCount(conversationID) ?: dependencies.unreadCount()
+    val readState = store.fetchReadState(conversationID)
+        ?: ConversationReadState(unreadCount = dependencies.unreadCount())
+    val unread = readState.unreadCount
     if (!isCurrentLoad(generation)) return
-    if (firstOpen) openUnreadCount = unread
+    if (firstOpen) {
+        openUnreadCount = if (readState.hasUnreadReminder) maxOf(unread, 1) else unread
+    }
     val floorLimit = ChatCoordinator.initialPageSize(unread)
     val anchorSortDate = if (refreshWindow) {
         coordinator.messages.takeLast(MAX_REFRESH_WINDOW_MESSAGES).minOfOrNull { it.sortDate }
@@ -99,9 +103,11 @@ internal suspend fun ChatThreadViewModel.applyInitialPage(
     pendingTailArrivals.clear()
     if (firstOpen) {
         dividerMessageID = computeNewMessagesDivider(
-            fetched,
-            unread,
-            isDM,
+            messages = fetched,
+            lastReadWatermark = readState.lastReadWatermark,
+            unreadCount = unread,
+            hasUnreadReminder = readState.hasUnreadReminder,
+            isDM = isDM,
             isHiddenReaction = { message, _ -> isHiddenOutgoingReaction(message, { row -> isReactionText(row) }) },
         )
     }
@@ -536,7 +542,7 @@ internal fun ChatThreadViewModel.filterOutgoingReactions(messages: List<MessageD
 
 internal fun ChatThreadViewModel.rebuildChannelSenderIndex() {
     if (isDM) return
-    channelSenderIndex = ChannelSenderIndex.from(coordinator.messages, conversationID.radioID)
+    channelSenderIndex = ChannelSenderIndex.from(coordinator.messages)
 }
 
 internal fun ChatThreadViewModel.landAtBottom() {
@@ -887,7 +893,7 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             isSingleAttempt = message?.reactionTargetMessageID != null,
             messageText = message?.text,
         )
-        val preserveDelivered = message?.status == MessageStatus.DELIVERED
+        val preserveDelivered = message?.status?.isDelivered == true
         if (!preserveDelivered) {
             markRetryPending(messageID)
         }
@@ -919,7 +925,7 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             localNodeName = host.dependencies.envInputs().currentUserName.ifEmpty { null },
         )
         if (isResend) {
-            enqueue(messageID, preserveSentStatus = message.status == MessageStatus.SENT) {
+            enqueue(messageID, preserveSentStatus = message.status.isSent) {
                 host.requireOwnedMessageService(messageService)
                 messageService.enqueueChannel(envelope)
             }
@@ -947,7 +953,11 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
     }
 
     private fun markRetryPending(messageID: Uuid) {
-        host.writer?.applyStatusUpdate(messageID, MessageStatus.PENDING, userInitiated = true)
+        host.writer?.applyStatusUpdate(
+            messageID,
+            MessageStatus.pendingFor(isChannelMessage = !host.isDM),
+            userInitiated = true,
+        )
         host.publish()
     }
 
@@ -1044,7 +1054,10 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
                 withContext(NonCancellable) {
                     val store = host.dependencies.store()
                     if (store != null && !store.hasPendingSend(messageID)) {
-                        host.writer?.applyStatusUpdate(messageID, MessageStatus.FAILED)
+                        host.writer?.applyStatusUpdate(
+                            messageID,
+                            MessageStatus.failedFor(isChannelMessage = !host.isDM),
+                        )
                         host.publish()
                         host.markFailedSendSeenIfCurrent(messageID)
                         host.dependencies.onConversationsChanged()
@@ -1056,7 +1069,10 @@ internal class ChatThreadSend(private val host: ChatThreadViewModel, private val
             error
         } ?: return
         if (!preserveSentStatus) {
-            host.writer?.applyStatusUpdate(messageID, MessageStatus.FAILED)
+            host.writer?.applyStatusUpdate(
+                messageID,
+                MessageStatus.failedFor(isChannelMessage = !host.isDM),
+            )
         }
         host.sendErrorMessage = when (failure) {
             is MessageServiceException.NotConnected -> host.messages.unableToSend

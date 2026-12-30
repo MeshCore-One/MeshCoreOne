@@ -327,7 +327,7 @@ struct AppBackupViewModelTests {
       "createdAt": 1_700_000_100.0,
       "sortDate": 1_700_000_100.0,
       "direction": MessageDirection.incoming.rawValue,
-      "status": MessageStatus.delivered.rawValue,
+      "status": 2,
       "textType": TextType.plain.rawValue,
       "pathLength": 1,
       "snr": 5.5,

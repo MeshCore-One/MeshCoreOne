@@ -45,8 +45,8 @@ internal class ChatThreadAdmission(private val host: ChatThreadViewModel) {
         if (!host.isDM) {
             host.channelSenderIndex = host.channelSenderIndex.adding(
                 senderName = message.senderNodeName,
-                radioID = host.conversationID.radioID,
                 timestamp = message.timestamp,
+                isMeshSeqDatagram = message.payloadKind == one.meshcore.backup.MessagePayloadKind.MESH_SEQ,
             )
         }
         previous?.id?.let(host::rebuildRenderItem)

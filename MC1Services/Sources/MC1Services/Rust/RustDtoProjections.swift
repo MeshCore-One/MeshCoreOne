@@ -472,6 +472,8 @@ extension ContactDTO {
       lastMessageDate: c.lastMessageDate.map(Date.init(timeIntervalSince1970:)),
       unreadCount: Int(c.unreadCount),
       unreadMentionCount: Int(c.unreadMentionCount),
+      lastReadWatermark: c.lastReadWatermark,
+      hasUnreadReminder: c.hasUnreadReminder,
       ocvPreset: c.ocvPreset,
       customOCVArrayString: c.customOcvArrayString,
       avatarImageData: c.avatarImageData,
@@ -518,6 +520,8 @@ extension ChannelDTO {
       lastMessageDate: c.lastMessageDate.map(Date.init(timeIntervalSince1970:)),
       unreadCount: Int(c.unreadCount),
       unreadMentionCount: Int(c.unreadMentionCount),
+      lastReadWatermark: c.lastReadWatermark,
+      hasUnreadReminder: c.hasUnreadReminder,
       notificationLevel: NotificationLevel(rawValue: Int(c.notificationLevel)) ?? .all,
       isPinned: c.isPinned,
       floodScopeModeRawValue: c.floodScopeModeRawValue,
@@ -575,6 +579,46 @@ extension ReactionStatus {
   }
 }
 
+extension DmDeliveryStatus {
+  init(ffi: MC1FFIBindings.DmDeliveryStatus) {
+    switch ffi {
+    case .pending: self = .pending
+    case .sent: self = .sent
+    case .delivered: self = .delivered
+    case .failed: self = .failed
+    }
+  }
+}
+
+extension BroadcastDeliveryStatus {
+  init(ffi: MC1FFIBindings.BroadcastDeliveryStatus) {
+    switch ffi {
+    case .pending: self = .pending
+    case .sent: self = .sent
+    case .failed: self = .failed
+    }
+  }
+}
+
+extension MessageStatus {
+  init(ffi: MC1FFIBindings.MessageStatus) {
+    switch ffi {
+    case .received: self = .received
+    case let .dmOutgoing(status): self = .dmOutgoing(DmDeliveryStatus(ffi: status))
+    case let .channelOutgoing(status): self = .channelOutgoing(BroadcastDeliveryStatus(ffi: status))
+    }
+  }
+}
+
+extension RoomMessageStatus {
+  init(ffi: MC1FFIBindings.RoomMessageStatus) {
+    switch ffi {
+    case .received: self = .received
+    case let .outgoing(status): self = .outgoing(BroadcastDeliveryStatus(ffi: status))
+    }
+  }
+}
+
 extension MessageDTO {
   init(ffi view: MC1FFIBindings.FfiMessageView) throws {
     try self.init(
@@ -591,6 +635,7 @@ extension MessageDTO {
   ) throws {
     try self.init(
       id: decodeRequiredUUID(m.id),
+      admittedSeq: m.admittedSeq,
       radioID: decodeRequiredUUID(m.radioId),
       contactID: m.contactId.flatMap(UUID.init(ffiBytes:)),
       channelID: m.channelId.flatMap(UUID.init(ffiBytes:)),
@@ -599,7 +644,7 @@ extension MessageDTO {
       createdAt: Date(timeIntervalSince1970: m.createdAt),
       sortDate: Date(timeIntervalSince1970: m.sortDate),
       direction: MessageDirection(rawValue: Int(m.direction)) ?? .outgoing,
-      status: MessageStatus(rawValue: Int(m.status)) ?? .pending,
+      status: MessageStatus(ffi: m.status),
       textType: TextType(rawValue: m.textType) ?? .plain,
       ackCode: m.ackCode,
       pathLength: m.pathLength,
@@ -608,7 +653,6 @@ extension MessageDTO {
       pathNodes: m.pathNodes,
       senderKeyPrefix: m.senderKeyPrefix,
       senderNodeName: m.senderNodeName,
-      isRead: m.isRead,
       replyToID: m.replyToId.flatMap(UUID.init(ffiBytes:)),
       roundTripTime: m.roundTripTime,
       heardRepeats: Int(m.heardRepeats),
@@ -740,6 +784,8 @@ extension RemoteNodeSessionDTO {
       lastUptimeSeconds: s.lastUptimeSeconds,
       lastNoiseFloor: s.lastNoiseFloor,
       unreadCount: Int(s.unreadCount),
+      lastReadWatermark: s.lastReadWatermark,
+      hasUnreadReminder: s.hasUnreadReminder,
       notificationLevel: NotificationLevel(rawValue: Int(s.notificationLevel)) ?? .all,
       isPinned: s.isPinned,
       lastRxAirtimeSeconds: s.lastRxAirtimeSeconds,
@@ -754,6 +800,7 @@ extension RoomMessageDTO {
   init(ffi: MC1FFIBindings.RoomMessageDto) throws {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
+      admittedSeq: ffi.admittedSeq,
       sessionID: decodeRequiredUUID(ffi.sessionId),
       authorKeyPrefix: ffi.authorKeyPrefix,
       authorName: ffi.authorName,
@@ -762,7 +809,7 @@ extension RoomMessageDTO {
       createdAt: Date(timeIntervalSince1970: ffi.createdAt),
       isFromSelf: ffi.isFromSelf,
       deduplicationKey: ffi.deduplicationKey,
-      statusRawValue: Int(ffi.statusRawValue),
+      status: RoomMessageStatus(ffi: ffi.status),
       ackCode: ffi.ackCode,
       roundTripTime: ffi.roundTripTime,
       retryAttempt: Int(ffi.retryAttempt),

@@ -55,7 +55,9 @@ fun roomMessage(
     timestamp: Long = 1_720_000_000L,
     isFromSelf: Boolean = false,
     authorName: String? = "Alice",
-    statusRawValue: Int = one.meshcore.model.MessageStatus.DELIVERED.raw,
+    status: one.meshcore.model.RoomMessageStatus =
+        if (isFromSelf) one.meshcore.model.RoomMessageStatus.SENT else one.meshcore.model.RoomMessageStatus.Received,
+    admittedSeq: Long = 0L,
     authorKeyPrefix: ByteArray = byteArrayOf(1, 2, 3, 4),
 ): RoomMessageDto = RoomMessageDto(
     id = id,
@@ -66,7 +68,8 @@ fun roomMessage(
     createdAt = timestamp.toDouble(),
     isFromSelf = isFromSelf,
     deduplicationKey = "$timestamp-$text",
-    statusRawValue = statusRawValue,
+    status = status,
+    admittedSeq = admittedSeq,
     retryAttempt = 0,
     maxRetryAttempts = 0,
     authorName = authorName,

@@ -43,24 +43,27 @@ struct MessageDetailsSummary: Equatable, Sendable {
 
   static func deliveryStatusText(for message: MessageDTO) -> String {
     switch message.status {
-    case .pending, .sending:
-      return L10n.Chats.Chats.Message.Status.sending
-    case .sent:
-      return message.isChannelMessage
-        ? L10n.Chats.Chats.Message.Status.sent
-        : L10n.Chats.Chats.Message.Status.sending
-    case .delivered:
-      return L10n.Chats.Chats.Message.Status.delivered
-    case .failed:
-      return L10n.Chats.Chats.Message.Status.failed
-    case .retrying:
-      if message.maxRetryAttempts > 0 {
-        return L10n.Chats.Chats.Message.Status.retryingAttempt(
-          message.retryAttempt + 2,
-          message.maxRetryAttempts + 1
-        )
+    case .received:
+      return ""
+    case .dmOutgoing(.pending), .channelOutgoing(.pending):
+      if message.retryAttempt > 0 {
+        if message.maxRetryAttempts > 0 {
+          return L10n.Chats.Chats.Message.Status.retryingAttempt(
+            message.retryAttempt + 2,
+            message.maxRetryAttempts + 1
+          )
+        }
+        return L10n.Chats.Chats.Message.Status.retrying
       }
-      return L10n.Chats.Chats.Message.Status.retrying
+      return L10n.Chats.Chats.Message.Status.sending
+    case .dmOutgoing(.sent):
+      return L10n.Chats.Chats.Message.Status.sending
+    case .channelOutgoing(.sent):
+      return L10n.Chats.Chats.Message.Status.sent
+    case .dmOutgoing(.delivered):
+      return L10n.Chats.Chats.Message.Status.delivered
+    case .dmOutgoing(.failed), .channelOutgoing(.failed):
+      return L10n.Chats.Chats.Message.Status.failed
     }
   }
 

@@ -140,7 +140,7 @@ struct UnifiedMessageBubble: View, Equatable {
             }
           }
           if item.footer.showStatusRow,
-             item.footer.status == .failed,
+             item.footer.status.isFailed,
              let onRetry = callbacks.onRetry {
             Button(L10n.Chats.Chats.Message.Action.retry) { onRetry() }
           }

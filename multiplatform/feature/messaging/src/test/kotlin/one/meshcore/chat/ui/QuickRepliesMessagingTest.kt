@@ -168,7 +168,7 @@ class QuickRepliesMessagingTest {
                 messageID = messageId,
                 senderName = "Alex",
                 senderResolution = NodeNameResolution("Alex", NodeNameMatchKind.EXACT),
-                status = MessageStatus.SENT,
+                status = MessageStatus.Received,
                 dateEpochSeconds = 1_700_000_000.0,
                 isOutgoing = false,
                 containsSelfMention = false,
@@ -177,7 +177,7 @@ class QuickRepliesMessagingTest {
             content = emptyList(),
             footer = MessageFooter(
                 showStatusRow = false,
-                status = MessageStatus.SENT,
+                status = MessageStatus.Received,
                 isChannelMessage = true,
                 heardRepeats = 0,
                 retryAttempt = 0,

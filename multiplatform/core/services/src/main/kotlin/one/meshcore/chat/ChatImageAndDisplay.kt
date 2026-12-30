@@ -10,6 +10,7 @@ import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.chat.text.MessageTextLinkifier
+import one.meshcore.chat.text.channelSenderNamesMatch
 import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.mecp.MECPCatalog
 import one.meshcore.mecp.deviceMecpLanguage
@@ -87,7 +88,10 @@ fun incomingClusterContinues(earlier: MessageDto, later: MessageDto): Boolean {
         !later.isOutgoing
     val withinGroupGap = abs(later.timestamp - earlier.timestamp) <= ChatConstants.MESSAGE_GROUPING_GAP_SECONDS
     val currentName = later.senderNodeName
-    val sameNamedSender = currentName != null && currentName == earlier.senderNodeName
+    val earlierName = earlier.senderNodeName
+    val sameNamedSender = currentName != null &&
+        earlierName != null &&
+        ((currentName.isEmpty() && earlierName.isEmpty()) || channelSenderNamesMatch(currentName, earlierName))
     return incomingChannelPair && withinGroupGap && sameNamedSender
 }
 
@@ -116,7 +120,7 @@ fun computeDisplayFlags(message: MessageDto, previous: MessageDto?, next: Messag
         message.isOutgoing -> false
         previous.isOutgoing || timeGap > ChatConstants.MESSAGE_GROUPING_GAP_SECONDS -> true
         message.senderNodeName != null && previous.senderNodeName != null ->
-            message.senderNodeName != previous.senderNodeName
+            !channelSenderNamesMatch(message.senderNodeName!!, previous.senderNodeName!!)
         else -> true
     }
 

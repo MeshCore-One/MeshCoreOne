@@ -183,7 +183,11 @@ final class ConversationListViewModel {
       case let .room(session):
         try await dataStore?.setSessionNotificationLevel(session.id, level: level)
       }
-      if let dataStore, currentRadioIDProvider() == radioID, self.dataStore === dataStore {
+      // `updateContactLocalFields` does not bump conversation dirty epochs; channel and room updates do.
+      if case .direct = conversation,
+         let dataStore,
+         currentRadioIDProvider() == radioID,
+         self.dataStore === dataStore {
         syncCoordinator?.notifyConversationsChanged()
       }
       await notificationService?.updateBadgeCount()
@@ -385,9 +389,6 @@ final class ConversationListViewModel {
     }
 
     try await dataStore.deleteMessagesForContact(contactID: contact.id)
-    if currentRadioIDProvider() == contact.radioID, self.dataStore === dataStore {
-      syncCoordinator?.notifyConversationsChanged()
-    }
     await notificationService?.updateBadgeCount()
   }
 
@@ -666,7 +667,6 @@ final class ConversationListViewModel {
         notificationSystemOperations.removeDeliveredNotifications(identifiers)
       }
       guard !Task.isCancelled, ownsList() else { return }
-      syncCoordinator?.notifyConversationsChanged()
       let reload = requestConversationReload()
       await withTaskCancellationHandler {
         await reload?.value

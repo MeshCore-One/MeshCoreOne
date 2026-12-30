@@ -206,6 +206,8 @@ fun RustRemoteSessionRow.toDomainDto(isConnected: Boolean = false): RemoteNodeSe
     isConnected = isConnected,
     permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
     unreadCount = unreadCount.toInt(),
+    lastReadWatermark = lastReadWatermark,
+    hasUnreadReminder = hasUnreadReminder,
     notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
     isPinned = isPinned,
     neighborCount = neighborCount.toInt(),
@@ -228,7 +230,8 @@ fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     createdAt = createdAt,
     isFromSelf = isFromSelf,
     deduplicationKey = deduplicationKey,
-    statusRawValue = statusRawValue.toInt(),
+    status = status.toDomain(),
+    admittedSeq = admittedSeq,
     retryAttempt = retryAttempt.toInt(),
     maxRetryAttempts = maxRetryAttempts.toInt(),
     failureSeen = failureSeen,
@@ -792,6 +795,10 @@ class RustRoomReadStore(
 
     override suspend fun resetRoomUnreadCount(sessionID: Uuid) = hostProvider.pureMutate(
         PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.ROOM, sessionID.toFfiBytes()),
+    )
+
+    override suspend fun clearRoomConversation(sessionID: Uuid) = hostProvider.engineMutate(
+        EngineStoreMutation.ClearRoomConversation(sessionID.toFfiBytes()),
     )
 
     override suspend fun markFailedSendsSeen(sessionID: Uuid) = hostProvider.pureMutate(

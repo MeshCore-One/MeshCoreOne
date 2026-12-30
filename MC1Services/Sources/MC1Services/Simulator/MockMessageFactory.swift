@@ -9,7 +9,7 @@ enum MockMessageFactory {
     createdAt: Date,
     text: String,
     direction: MessageDirection,
-    status: MessageStatus = .delivered,
+    status: MessageStatus? = nil,
     contactID: UUID? = nil,
     channelID: UUID? = nil,
     textType: TextType = .plain,
@@ -19,7 +19,6 @@ enum MockMessageFactory {
     pathNodes: Data? = nil,
     senderKeyPrefix: Data? = nil,
     senderNodeName: String? = nil,
-    isRead: Bool = true,
     replyToID: UUID? = nil,
     roundTripTime: UInt32? = nil,
     heardRepeats: Int = 0,
@@ -33,7 +32,12 @@ enum MockMessageFactory {
     regionScope: String? = nil,
     regionScopeMatches: [String] = []
   ) -> MessageDTO {
-    MessageDTO(
+    let resolvedStatus: MessageStatus = status ?? (
+      direction == .incoming
+        ? .received
+        : (channelID != nil ? .channelOutgoing(.sent) : .dmOutgoing(.delivered))
+    )
+    return MessageDTO(
       id: id,
       radioID: MockDataProvider.simulatorDeviceID,
       contactID: contactID,
@@ -42,7 +46,7 @@ enum MockMessageFactory {
       timestamp: UInt32(createdAt.timeIntervalSince1970),
       createdAt: createdAt,
       direction: direction,
-      status: status,
+      status: resolvedStatus,
       textType: textType,
       ackCode: ackCode,
       pathLength: pathLength,
@@ -50,7 +54,6 @@ enum MockMessageFactory {
       pathNodes: pathNodes,
       senderKeyPrefix: senderKeyPrefix,
       senderNodeName: senderNodeName,
-      isRead: isRead,
       replyToID: replyToID,
       roundTripTime: roundTripTime,
       heardRepeats: heardRepeats,

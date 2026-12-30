@@ -51,7 +51,6 @@ import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.mcoimg.MCOImageContent
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.ParsedMeshSeqMessage
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ActiveConversationState
@@ -744,7 +743,7 @@ private const val MAX_SEARCH_JUMP_PAGES: Int = 50
 
 private suspend fun RoomConversationViewModel.handleStatusUpdated(event: RoomServerEvent.StatusUpdated) {
     if (stateUpdates.value.messages.none { it.id == event.messageID }) return
-    if (event.status == MessageStatus.FAILED) {
+    if (event.status.hasFailed) {
         val service = dependencies.roomServerService()
         if (service != null) {
             service.markFailedSendsSeen(currentSession.id)

@@ -36,10 +36,17 @@ struct SenderContactMatcherTests {
   }
 
   @Test
-  func `leading or trailing whitespace does not match (no trimming)`() {
+  func `leading or trailing whitespace matches after ChannelSenderDisplayName normalization`() {
     let alice = makeContact(name: "Alice")
     let result = SenderContactMatcher.filter(contacts: [alice], senderName: " Alice ")
-    #expect(result.isEmpty)
+    #expect(result.map(\.id) == [alice.id])
+  }
+
+  @Test
+  func `whitespace-only or empty sender name returns empty`() {
+    let alice = makeContact(name: "   ")
+    #expect(SenderContactMatcher.filter(contacts: [alice], senderName: "   ").isEmpty)
+    #expect(SenderContactMatcher.filter(contacts: [alice], senderName: "").isEmpty)
   }
 
   @Test

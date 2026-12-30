@@ -1,14 +1,10 @@
 package one.meshcore.chat
 
+import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.ContactType
+import one.meshcore.model.DmDeliveryStatus
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
-import one.meshcore.model.MessageStatus.DELIVERED
-import one.meshcore.model.MessageStatus.FAILED
-import one.meshcore.model.MessageStatus.PENDING
-import one.meshcore.model.MessageStatus.RETRYING
-import one.meshcore.model.MessageStatus.SENDING
-import one.meshcore.model.MessageStatus.SENT
 import one.meshcore.testing.chat.ChatFixtures
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -88,6 +84,14 @@ class MessagePathFormatterTest {
 }
 
 class MessageStatusGuardsTest {
+    private val dmPending = MessageStatus.DmOutgoing(DmDeliveryStatus.PENDING)
+    private val dmSent = MessageStatus.DmOutgoing(DmDeliveryStatus.SENT)
+    private val dmDelivered = MessageStatus.DmOutgoing(DmDeliveryStatus.DELIVERED)
+    private val dmFailed = MessageStatus.DmOutgoing(DmDeliveryStatus.FAILED)
+    private val chPending = MessageStatus.ChannelOutgoing(BroadcastDeliveryStatus.PENDING)
+    private val chSent = MessageStatus.ChannelOutgoing(BroadcastDeliveryStatus.SENT)
+    private val chFailed = MessageStatus.ChannelOutgoing(BroadcastDeliveryStatus.FAILED)
+
     private fun ack(current: MessageStatus, incoming: MessageStatus) =
         MessageStatusGuards.allowsAckWrite(current, incoming)
 
@@ -95,67 +99,66 @@ class MessageStatusGuardsTest {
         MessageStatusGuards.allowsInPlaceUpdate(current, incoming, userInitiated)
 
     @Test
-    fun `allowsUnlessDelivered blocks only a delivered row`() {
-        assertFalse(MessageStatusGuards.allowsUnlessDelivered(DELIVERED))
-        for (status in MessageStatus.entries.filter { it != DELIVERED }) {
+    fun `allowsUnlessDelivered blocks only a delivered DM row`() {
+        assertFalse(MessageStatusGuards.allowsUnlessDelivered(dmDelivered))
+        for (status in listOf(MessageStatus.Received, dmPending, dmSent, dmFailed, chPending, chSent, chFailed)) {
             assertTrue(MessageStatusGuards.allowsUnlessDelivered(status), "should allow over $status")
         }
     }
 
     @Test
-    fun `allowsClearRetryingToSent blocks terminal rows only`() {
-        assertFalse(MessageStatusGuards.allowsClearRetryingToSent(DELIVERED))
-        assertFalse(MessageStatusGuards.allowsClearRetryingToSent(FAILED))
-        for (status in listOf(PENDING, SENDING, SENT, RETRYING)) {
-            assertTrue(MessageStatusGuards.allowsClearRetryingToSent(status), "should allow from $status")
-        }
-    }
-
-    @Test
-    fun `allowsRetryStatus blocks terminal rows only`() {
-        assertFalse(MessageStatusGuards.allowsRetryStatus(DELIVERED))
-        assertFalse(MessageStatusGuards.allowsRetryStatus(FAILED))
-        assertTrue(MessageStatusGuards.allowsRetryStatus(PENDING))
-        assertTrue(MessageStatusGuards.allowsRetryStatus(SENT))
+    fun `allowsRetryStatus blocks received and terminal rows`() {
+        assertFalse(MessageStatusGuards.allowsRetryStatus(MessageStatus.Received))
+        assertFalse(MessageStatusGuards.allowsRetryStatus(dmDelivered))
+        assertFalse(MessageStatusGuards.allowsRetryStatus(dmFailed))
+        assertFalse(MessageStatusGuards.allowsRetryStatus(chFailed))
+        assertTrue(MessageStatusGuards.allowsRetryStatus(dmPending))
+        assertTrue(MessageStatusGuards.allowsRetryStatus(dmSent))
+        assertTrue(MessageStatusGuards.allowsRetryStatus(chPending))
+        assertTrue(MessageStatusGuards.allowsRetryStatus(chSent))
     }
 
     @Test
     fun `allowsAckWrite permits the sent to delivered upgrade but no terminal change`() {
-        assertTrue(ack(SENT, DELIVERED))
-        assertFalse(ack(DELIVERED, SENT))
-        assertTrue(ack(DELIVERED, DELIVERED))
-        assertFalse(ack(FAILED, DELIVERED))
-        assertTrue(ack(FAILED, FAILED))
+        assertTrue(ack(dmSent, dmDelivered))
+        assertFalse(ack(dmDelivered, dmSent))
+        assertTrue(ack(dmDelivered, dmDelivered))
+        assertFalse(ack(dmFailed, dmDelivered))
+        assertTrue(ack(dmFailed, dmFailed))
     }
 
     @Test
     fun `allowsInPlaceUpdate blocks a delivered downgrade unless userInitiated`() {
-        assertFalse(inPlace(DELIVERED, PENDING, userInitiated = false))
-        assertFalse(inPlace(DELIVERED, SENT, userInitiated = false))
-        assertTrue(inPlace(DELIVERED, PENDING, userInitiated = true))
-        assertTrue(inPlace(DELIVERED, DELIVERED, userInitiated = false))
+        assertFalse(inPlace(dmDelivered, dmPending, userInitiated = false))
+        assertFalse(inPlace(dmDelivered, dmSent, userInitiated = false))
+        assertTrue(inPlace(dmDelivered, dmPending, userInitiated = true))
+        assertTrue(inPlace(dmDelivered, dmDelivered, userInitiated = false))
     }
 
     @Test
-    fun `allowsInPlaceUpdate blocks failed to pending unless userInitiated`() {
-        assertFalse(inPlace(FAILED, PENDING, userInitiated = false))
-        assertTrue(inPlace(FAILED, PENDING, userInitiated = true))
-        assertTrue(inPlace(FAILED, SENT, userInitiated = false))
+    fun `allowsInPlaceUpdate blocks failed to pending and received changes unless userInitiated`() {
+        assertFalse(inPlace(dmFailed, dmPending, userInitiated = false))
+        assertTrue(inPlace(dmFailed, dmPending, userInitiated = true))
+        assertTrue(inPlace(dmFailed, dmSent, userInitiated = false))
+        assertFalse(inPlace(chFailed, chPending, userInitiated = false))
+        assertFalse(inPlace(MessageStatus.Received, dmPending, userInitiated = false))
     }
 
     @Test
     fun `allowsInPlaceUpdate permits ordinary forward transitions`() {
-        assertTrue(inPlace(SENT, DELIVERED, userInitiated = false))
-        assertTrue(inPlace(PENDING, SENT, userInitiated = false))
+        assertTrue(inPlace(dmSent, dmDelivered, userInitiated = false))
+        assertTrue(inPlace(dmPending, dmSent, userInitiated = false))
+        assertTrue(inPlace(chPending, chSent, userInitiated = false))
     }
 
     @Test
     fun `clearsFailureSeen only on a new failed write`() {
-        assertTrue(MessageStatusGuards.clearsFailureSeen(SENT, FAILED))
-        assertFalse(MessageStatusGuards.clearsFailureSeen(FAILED, FAILED))
-        assertFalse(MessageStatusGuards.clearsFailureSeen(SENT, SENT))
-        assertFalse(MessageStatusGuards.failureSeenAfterWrite(SENT, FAILED, previouslySeen = true))
-        assertTrue(MessageStatusGuards.failureSeenAfterWrite(FAILED, FAILED, previouslySeen = true))
+        assertTrue(MessageStatusGuards.clearsFailureSeen(dmSent, dmFailed))
+        assertTrue(MessageStatusGuards.clearsFailureSeen(chSent, chFailed))
+        assertFalse(MessageStatusGuards.clearsFailureSeen(dmFailed, dmFailed))
+        assertFalse(MessageStatusGuards.clearsFailureSeen(dmSent, dmSent))
+        assertFalse(MessageStatusGuards.failureSeenAfterWrite(dmSent, dmFailed, previouslySeen = true))
+        assertTrue(MessageStatusGuards.failureSeenAfterWrite(dmFailed, dmFailed, previouslySeen = true))
     }
 }
 

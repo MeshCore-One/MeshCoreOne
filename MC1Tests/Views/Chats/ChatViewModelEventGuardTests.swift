@@ -13,7 +13,7 @@ import Testing
 @Suite("ChatViewModel event-stream guards")
 @MainActor
 struct ChatViewModelEventGuardTests {
-  private func makeMessage(status: MessageStatus = .sending) -> MessageDTO {
+  private func makeMessage(status: MessageStatus = .dmOutgoing(.pending)) -> MessageDTO {
     MessageDTO(
       id: UUID(),
       radioID: UUID(),
@@ -30,7 +30,6 @@ struct ChatViewModelEventGuardTests {
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -48,9 +47,9 @@ struct ChatViewModelEventGuardTests {
     let message = makeMessage()
     _ = coordinator.append(message)
 
-    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .delivered))
+    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .dmOutgoing(.delivered)))
 
-    #expect(coordinator.messagesByID[message.id]?.status == .delivered)
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.delivered))
     #expect(coordinator.reloadInFlight == false,
             "messageStatusResolved no longer schedules a reload — it mutates the DTO in place.")
   }
@@ -61,7 +60,7 @@ struct ChatViewModelEventGuardTests {
     // Intentionally leave coordinator unbound to mirror the
     // conversation-list view-model lifecycle.
 
-    await viewModel.handle(.messageStatusResolved(messageID: UUID(), status: .sent))
+    await viewModel.handle(.messageStatusResolved(messageID: UUID(), status: .dmOutgoing(.sent)))
     // No assertion needed beyond reaching this line without a crash:
     // the handler must guard on `coordinator != nil`.
   }
@@ -72,7 +71,7 @@ struct ChatViewModelEventGuardTests {
     let coordinator = ChatCoordinator.makeTestFixture()
     viewModel.bindTestCoordinator(coordinator)
 
-    let message = makeMessage(status: .failed)
+    let message = makeMessage(status: .dmOutgoing(.failed))
     _ = coordinator.append(message)
 
     #expect(!coordinator.reloadInFlight)
@@ -102,7 +101,7 @@ struct ChatViewModelEventGuardTests {
     let coordinator = ChatCoordinator.makeTestFixture()
     viewModel.bindTestCoordinator(coordinator)
 
-    let message = makeMessage(status: .sent)
+    let message = makeMessage(status: .dmOutgoing(.sent))
     _ = coordinator.append(message)
 
     #expect(!coordinator.reloadInFlight)
@@ -117,7 +116,7 @@ struct ChatViewModelEventGuardTests {
     let coordinator = ChatCoordinator.makeTestFixture()
     viewModel.bindTestCoordinator(coordinator)
 
-    let message = makeMessage(status: .delivered)
+    let message = makeMessage(status: .dmOutgoing(.delivered))
     _ = coordinator.append(message)
 
     #expect(!coordinator.reloadInFlight)
@@ -135,11 +134,11 @@ struct ChatViewModelEventGuardTests {
     let message = makeMessage()
     _ = coordinator.append(message)
 
-    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .delivered, roundTripTime: 1500))
-    #expect(coordinator.messagesByID[message.id]?.status == .delivered)
+    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .dmOutgoing(.delivered), roundTripTime: 1500))
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.delivered))
 
-    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .sent))
-    #expect(coordinator.messagesByID[message.id]?.status == .delivered, "Late .sent must not downgrade .delivered")
+    await viewModel.handle(.messageStatusResolved(messageID: message.id, status: .dmOutgoing(.sent)))
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.delivered), "Late .sent must not downgrade .delivered")
     #expect(coordinator.messagesByID[message.id]?.roundTripTime == 1500, "Late .sent must not clobber RTT")
   }
 
@@ -154,22 +153,22 @@ struct ChatViewModelEventGuardTests {
 
     await viewModel.handle(.messageStatusResolved(
       messageID: message.id,
-      status: .sent,
+      status: .dmOutgoing(.sent),
       timestampUpdated: true
     ))
-    #expect(coordinator.messagesByID[message.id]?.status == .sent)
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.sent))
     #expect(coordinator.reloadInFlight)
 
     let id = UUID()
     #expect(
       MessageEventDispatcher.mapMessageStatusEvent(
-        .statusResolved(messageID: id, status: .sent, roundTripTime: 120, timestampUpdated: true)
-      ) == .messageStatusResolved(messageID: id, status: .sent, roundTripTime: 120, timestampUpdated: true)
+        .statusResolved(messageID: id, status: .dmOutgoing(.sent), roundTripTime: 120, timestampUpdated: true)
+      ) == .messageStatusResolved(messageID: id, status: .dmOutgoing(.sent), roundTripTime: 120, timestampUpdated: true)
     )
     #expect(
       MessageEventDispatcher.mapMessageStatusEvent(
-        .statusResolved(messageID: id, status: .sent, roundTripTime: nil, timestampUpdated: false)
-      ) == .messageStatusResolved(messageID: id, status: .sent, roundTripTime: nil, timestampUpdated: false)
+        .statusResolved(messageID: id, status: .dmOutgoing(.sent), roundTripTime: nil, timestampUpdated: false)
+      ) == .messageStatusResolved(messageID: id, status: .dmOutgoing(.sent), roundTripTime: nil, timestampUpdated: false)
     )
   }
 }

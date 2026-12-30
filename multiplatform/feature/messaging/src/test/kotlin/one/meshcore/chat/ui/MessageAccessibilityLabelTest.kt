@@ -39,6 +39,7 @@ import one.meshcore.chat.NodeNameResolution
 import one.meshcore.core.resources.R
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.remotenode.testUuid
 import one.meshcore.room.roomMessage
 import one.meshcore.room.ui.RoomMessageDetailsSection
@@ -314,7 +315,7 @@ class MessageAccessibilityLabelTest {
         regionToShow: String? = null,
     ): MessageFooter = MessageFooter(
         showStatusRow = outgoing,
-        status = if (outgoing) MessageStatus.DELIVERED else MessageStatus.SENT,
+        status = if (outgoing) MessageStatus.DM_DELIVERED else MessageStatus.Received,
         isChannelMessage = isChannel,
         heardRepeats = 0,
         retryAttempt = 0,
@@ -499,14 +500,14 @@ class MessageBubbleLongPressUiTest {
                     isOutgoing = true,
                     senderName = "Me",
                     senderResolution = NodeNameResolution(displayName = "Me", matchKind = NodeNameMatchKind.EXACT),
-                    status = MessageStatus.FAILED,
+                    status = MessageStatus.DM_FAILED,
                     dateEpochSeconds = 1_700_000_000.0,
                     containsSelfMention = false,
                     mentionSeen = false,
                 ),
                 footer = MessageFooter(
                     showStatusRow = true,
-                    status = MessageStatus.FAILED,
+                    status = MessageStatus.DM_FAILED,
                     isChannelMessage = false,
                     heardRepeats = 0,
                     retryAttempt = 0,
@@ -559,14 +560,14 @@ class MessageBubbleLongPressUiTest {
                         matchKind = NodeNameMatchKind.EXACT,
                         unverifiedNickname = "AliceNick",
                     ),
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                     dateEpochSeconds = 1_700_000_010.0,
                     containsSelfMention = false,
                     mentionSeen = false,
                 ),
                 footer = MessageFooter(
                     showStatusRow = false,
-                    status = MessageStatus.DELIVERED,
+                    status = MessageStatus.Received,
                     isChannelMessage = true,
                     heardRepeats = 0,
                     retryAttempt = 0,
@@ -641,25 +642,30 @@ class MessageBubbleLongPressUiTest {
 
     @Test
     fun roomOutgoingSentStatusAnnouncesSentNotDelivered() = runComposeUiTest {
-        assertEquals(R.string.chats_message_status_sent, MessageStatus.SENT.roomStatusLabel())
+        assertEquals(R.string.chats_message_status_sent, RoomMessageStatus.SENT.roomStatusLabel())
         assertEquals(
-            R.string.remotenodes_remote_nodes_room_message_status_delivered_label,
-            MessageStatus.DELIVERED.roomStatusLabel(),
+            R.string.remotenodes_remote_nodes_room_message_status_sending_label,
+            RoomMessageStatus.PENDING.roomStatusLabel(),
+        )
+        assertEquals(
+            R.string.remotenodes_remote_nodes_room_message_status_failed_label,
+            RoomMessageStatus.FAILED.roomStatusLabel(),
         )
         val sentMsg = roomMessage(
             id = testUuid(301),
             text = "Sent post",
             isFromSelf = true,
-            statusRawValue = MessageStatus.SENT.raw,
+            status = RoomMessageStatus.SENT,
         )
-        val deliveredMsg = roomMessage(
+        val pendingMsg = roomMessage(
             id = testUuid(302),
-            text = "Delivered post",
+            text = "Pending post",
             isFromSelf = true,
-            statusRawValue = MessageStatus.DELIVERED.raw,
+            status = RoomMessageStatus.PENDING,
         )
         lateinit var sentLabel: String
         lateinit var deliveredLabel: String
+        lateinit var sendingLabel: String
         setContent {
             MaterialTheme {
                 CompositionLocalProvider(
@@ -667,6 +673,9 @@ class MessageBubbleLongPressUiTest {
                         JvmTimestampFormatter(Locale.US, ZoneId.of("UTC"), "Unavailable"),
                 ) {
                     sentLabel = stringResource(R.string.chats_message_status_sent)
+                    sendingLabel = stringResource(
+                        R.string.remotenodes_remote_nodes_room_message_status_sending_label,
+                    )
                     deliveredLabel = stringResource(
                         R.string.remotenodes_remote_nodes_room_message_status_delivered_label,
                     )
@@ -684,7 +693,7 @@ class MessageBubbleLongPressUiTest {
                             onTranslate = {},
                         )
                         RoomMessageRow(
-                            message = deliveredMsg,
+                            message = pendingMsg,
                             showTimestamp = false,
                             showSenderName = false,
                             showAvatar = false,
@@ -708,12 +717,12 @@ class MessageBubbleLongPressUiTest {
             node.config[SemanticsProperties.ContentDescription]
         }
         val sentDesc = descriptions.firstOrNull { it.contains("Sent post") }
-        val deliveredDesc = descriptions.firstOrNull { it.contains("Delivered post") }
+        val pendingDesc = descriptions.firstOrNull { it.contains("Pending post") }
         assertTrue(sentDesc != null && sentDesc.contains(sentLabel), "Expected '$sentLabel' in $sentDesc")
         assertFalse(sentDesc.contains(deliveredLabel), "SENT must never announce '$deliveredLabel': $sentDesc")
         assertTrue(
-            deliveredDesc != null && deliveredDesc.contains(deliveredLabel),
-            "Expected '$deliveredLabel' in $deliveredDesc",
+            pendingDesc != null && pendingDesc.contains(sendingLabel),
+            "Expected '$sendingLabel' in $pendingDesc",
         )
     }
 
@@ -721,7 +730,7 @@ class MessageBubbleLongPressUiTest {
     fun failedDirectMessageStatusLabelIncludesNoReceiptAndRepeatCount() = runComposeUiTest {
         fun failedFooter(heardRepeats: Int, isChannelMessage: Boolean = false) = MessageFooter(
             showStatusRow = true,
-            status = MessageStatus.FAILED,
+            status = MessageStatus.failedFor(isChannelMessage),
             isChannelMessage = isChannelMessage,
             heardRepeats = heardRepeats,
             retryAttempt = 0,

@@ -3,8 +3,7 @@ import Foundation
 /// Per-message identity, direction, status, sender — everything not specific
 /// to one content fragment.
 ///
-/// `hasFailed` is true only for `MessageStatus.failed`. Transitional statuses
-/// (`.pending`, `.sending`, `.retrying`) do not set this flag.
+/// `hasFailed` is true only for `.dmOutgoing(.failed)` or `.channelOutgoing(.failed)`.
 public struct MessageEnvelope: Sendable, Hashable {
   public let messageID: UUID
   public let isOutgoing: Bool
@@ -52,7 +51,7 @@ public struct MessageEnvelope: Sendable, Hashable {
       senderResolution: senderResolution,
       status: status,
       date: date,
-      hasFailed: status == .failed,
+      hasFailed: status.isFailed,
       containsSelfMention: containsSelfMention,
       mentionSeen: mentionSeen,
       incomingAvatar: incomingAvatar

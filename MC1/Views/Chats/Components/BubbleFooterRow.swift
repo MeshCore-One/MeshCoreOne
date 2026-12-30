@@ -309,30 +309,26 @@ private struct BubbleStatusFooter: View {
   var body: some View {
     Group {
       switch footer.status {
-      case .pending, .sending:
-        spinner
-      case .retrying:
-        HStack(spacing: 3) {
-          spinner
-          if let progress = footer.sendAttemptProgress {
+      case .received:
+        EmptyView()
+      case .dmOutgoing(.pending), .channelOutgoing(.pending):
+        if let progress = footer.sendAttemptProgress {
+          HStack(spacing: 3) {
+            spinner
             Text("\(progress.attempt)/\(progress.total)")
               .font(.caption2)
           }
-        }
-      case .sent:
-        // A DM `.sent` only means the radio queued the packet; a missing ACK can
-        // still flip it to `.failed`, so it reads as in-flight. A channel `.sent`
-        // has no ACK and is terminal success.
-        if footer.isChannelMessage {
-          Image(systemName: "checkmark.circle.fill")
-            .font(.caption2)
         } else {
           spinner
         }
-      case .delivered:
+      case .dmOutgoing(.sent):
+        // A DM `.sent` only means the radio queued the packet; a missing ACK can
+        // still flip it to `.failed`, so it reads as in-flight.
+        spinner
+      case .channelOutgoing(.sent), .dmOutgoing(.delivered):
         Image(systemName: "checkmark.circle.fill")
           .font(.caption2)
-      case .failed:
+      case .dmOutgoing(.failed), .channelOutgoing(.failed):
         Button {
           retryInvocationCounter &+= 1
           onRetry?()
@@ -451,12 +447,16 @@ private struct InFlightStatusSpinner: UIViewRepresentable {
 enum MessageStatusText {
   static func text(for footer: MessageFooter) -> String {
     switch footer.status {
-    case .pending, .sending:
-      return L10n.Chats.Chats.Message.Status.sending
-    case .sent:
-      guard footer.isChannelMessage else {
-        return L10n.Chats.Chats.Message.Status.sending
+    case .received:
+      return ""
+    case .dmOutgoing(.pending), .channelOutgoing(.pending):
+      if let progress = footer.sendAttemptProgress {
+        return L10n.Chats.Chats.Message.Status.retryingAttempt(progress.attempt, progress.total)
       }
+      return L10n.Chats.Chats.Message.Status.sending
+    case .dmOutgoing(.sent):
+      return L10n.Chats.Chats.Message.Status.sending
+    case .channelOutgoing(.sent):
       var parts: [String] = []
       if footer.heardRepeats > 0 {
         let repeatWord = footer.heardRepeats == 1
@@ -470,7 +470,7 @@ enum MessageStatusText {
         parts.append(L10n.Chats.Chats.Message.Status.sent)
       }
       return parts.joined(separator: " • ")
-    case .delivered:
+    case .dmOutgoing(.delivered):
       var parts: [String] = []
       if footer.heardRepeats > 0 {
         let repeatWord = footer.heardRepeats == 1
@@ -483,7 +483,7 @@ enum MessageStatusText {
         parts.append(L10n.Chats.Chats.Message.Status.sentMultiple(footer.sendCount))
       }
       return parts.joined(separator: " • ")
-    case .failed:
+    case .dmOutgoing(.failed), .channelOutgoing(.failed):
       guard footer.showsNoReceipt else {
         return L10n.Chats.Chats.Message.Status.failed
       }
@@ -495,18 +495,13 @@ enum MessageStatusText {
         L10n.Chats.Chats.Message.Status.noReceipt,
         "\(footer.heardRepeats) \(repeatWord)"
       ].joined(separator: " • ")
-    case .retrying:
-      if let progress = footer.sendAttemptProgress {
-        return L10n.Chats.Chats.Message.Status.retryingAttempt(progress.attempt, progress.total)
-      }
-      return L10n.Chats.Chats.Message.Status.retrying
     }
   }
 }
 
 private extension MessageFooter {
   var sendAttemptProgress: (attempt: Int, total: Int)? {
-    guard maxRetryAttempts > 0 else { return nil }
+    guard retryAttempt > 0, maxRetryAttempts > 0 else { return nil }
     // The retry index starts at zero and the retry budget excludes the initial send.
     return (retryAttempt + 2, maxRetryAttempts + 1)
   }

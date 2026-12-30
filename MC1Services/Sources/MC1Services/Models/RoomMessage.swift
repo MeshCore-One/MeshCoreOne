@@ -15,11 +15,75 @@ public extension RoomMessageDTO {
   }
 }
 
+/// Room message status split by incoming reception vs broadcast outgoing delivery.
+public enum RoomMessageStatus: Sendable, Codable, Equatable, Hashable {
+  case received
+  case outgoing(BroadcastDeliveryStatus)
+
+  public var isReceived: Bool {
+    if case .received = self { return true }
+    return false
+  }
+
+  public var isPending: Bool {
+    if case .outgoing(.pending) = self { return true }
+    return false
+  }
+
+  public var isSent: Bool {
+    if case .outgoing(.sent) = self { return true }
+    return false
+  }
+
+  public var isFailed: Bool {
+    if case .outgoing(.failed) = self { return true }
+    return false
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case outgoing
+  }
+
+  public init(from decoder: Decoder) throws {
+    if let single = try? decoder.singleValueContainer(),
+       let raw = try? single.decode(String.self) {
+      if raw == "received" {
+        self = .received
+        return
+      }
+      throw DecodingError.dataCorruptedError(
+        in: single,
+        debugDescription: "Unknown RoomMessageStatus string: \(raw)"
+      )
+    }
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    if container.contains(.outgoing) {
+      self = try .outgoing(container.decode(BroadcastDeliveryStatus.self, forKey: .outgoing))
+    } else {
+      throw DecodingError.dataCorrupted(
+        DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Invalid RoomMessageStatus payload")
+      )
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    switch self {
+    case .received:
+      var single = encoder.singleValueContainer()
+      try single.encode("received")
+    case let .outgoing(status):
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(status, forKey: .outgoing)
+    }
+  }
+}
+
 // MARK: - Sendable DTO
 
 /// A sendable snapshot of RoomMessage for cross-actor transfers
 public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let id: UUID
+  public let admittedSeq: Int64
   public var sessionID: UUID
   public let authorKeyPrefix: Data
   public let authorName: String?
@@ -28,7 +92,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
   public let createdAt: Date
   public let isFromSelf: Bool
   public let deduplicationKey: String
-  public let statusRawValue: Int
+  public let status: RoomMessageStatus
   public let ackCode: UInt32?
   public let roundTripTime: UInt32?
   public let retryAttempt: Int
@@ -38,6 +102,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
 
   public init(
     id: UUID = UUID(),
+    admittedSeq: Int64 = 0,
     sessionID: UUID,
     authorKeyPrefix: Data,
     authorName: String? = nil,
@@ -45,7 +110,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     timestamp: UInt32,
     createdAt: Date = Date(),
     isFromSelf: Bool = false,
-    status: MessageStatus = .delivered,
+    status: RoomMessageStatus? = nil,
     ackCode: UInt32? = nil,
     roundTripTime: UInt32? = nil,
     retryAttempt: Int = 0,
@@ -54,6 +119,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     hasInlineMedia: Bool? = nil
   ) {
     self.id = id
+    self.admittedSeq = admittedSeq
     self.sessionID = sessionID
     self.authorKeyPrefix = authorKeyPrefix
     self.authorName = authorName
@@ -61,7 +127,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     self.timestamp = timestamp
     self.createdAt = createdAt
     self.isFromSelf = isFromSelf
-    statusRawValue = status.rawValue
+    self.status = status ?? (isFromSelf ? .outgoing(.pending) : .received)
     self.ackCode = ackCode
     self.roundTripTime = roundTripTime
     self.retryAttempt = retryAttempt
@@ -79,6 +145,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
 
   init(
     id: UUID,
+    admittedSeq: Int64,
     sessionID: UUID,
     authorKeyPrefix: Data,
     authorName: String?,
@@ -87,7 +154,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     createdAt: Date,
     isFromSelf: Bool,
     deduplicationKey: String,
-    statusRawValue: Int,
+    status: RoomMessageStatus,
     ackCode: UInt32?,
     roundTripTime: UInt32?,
     retryAttempt: Int,
@@ -96,6 +163,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     hasInlineMedia: Bool
   ) {
     self.id = id
+    self.admittedSeq = admittedSeq
     self.sessionID = sessionID
     self.authorKeyPrefix = authorKeyPrefix
     self.authorName = authorName
@@ -104,7 +172,7 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
     self.createdAt = createdAt
     self.isFromSelf = isFromSelf
     self.deduplicationKey = deduplicationKey
-    self.statusRawValue = statusRawValue
+    self.status = status
     self.ackCode = ackCode
     self.roundTripTime = roundTripTime
     self.retryAttempt = retryAttempt
@@ -119,9 +187,5 @@ public struct RoomMessageDTO: Sendable, Equatable, Identifiable, Hashable {
 
   public var date: Date {
     Date(timeIntervalSince1970: TimeInterval(timestamp))
-  }
-
-  public var status: MessageStatus {
-    MessageStatus(rawValue: statusRawValue) ?? .delivered
   }
 }

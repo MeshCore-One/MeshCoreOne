@@ -6,6 +6,7 @@ import one.meshcore.backup.MessageDto
 import one.meshcore.chat.linkpreview.LinkPreviewController
 import one.meshcore.chat.reactions.ReactionParser
 import one.meshcore.chat.text.FormattedText
+import one.meshcore.chat.text.channelSenderNamesMatch
 import one.meshcore.map.MapSnapshotStore
 import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.mcoimg.MCOImageContent
@@ -391,7 +392,7 @@ private fun isSameSender(a: MessageDto, b: MessageDto): Boolean {
     if (a.isChannelMessage) {
         val nameA = a.senderNodeName ?: return false
         val nameB = b.senderNodeName ?: return false
-        return nameA == nameB
+        return channelSenderNamesMatch(nameA, nameB)
     }
 
     return true
@@ -409,7 +410,7 @@ data class MessageEnvelope(
     val mentionSeen: Boolean,
     val incomingAvatar: IncomingAvatarIdentity? = null,
 ) {
-    val hasFailed: Boolean get() = status == MessageStatus.FAILED
+    val hasFailed: Boolean get() = status.hasFailed
 }
 
 @Immutable
@@ -433,7 +434,7 @@ data class MessageFooter(
     val incomingHeardTotal: Int get() = 1 + heardRepeats
 
     val showsNoReceipt: Boolean
-        get() = status == MessageStatus.FAILED && !isChannelMessage && showStatusRow && heardRepeats > 0
+        get() = status.hasFailed && !isChannelMessage && showStatusRow && heardRepeats > 0
 }
 
 @Immutable

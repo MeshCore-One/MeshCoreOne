@@ -112,21 +112,21 @@ private struct FailedSendIndicatorPreviewList: View {
         radioID: radioID,
         contactID: alice.id,
         text: "Need extra batteries at the aid station",
-        status: .failed,
+        status: .dmOutgoing(.failed),
         now: now
       ),
       bob.id: Self.previewMessage(
         radioID: radioID,
         contactID: bob.id,
         text: "Copy, staging at the trailhead",
-        status: .delivered,
+        status: .dmOutgoing(.delivered),
         now: now
       ),
       channel.id: Self.previewMessage(
         radioID: radioID,
         channelID: channel.id,
         text: "Net check — anyone copy?",
-        status: .failed,
+        status: .channelOutgoing(.failed),
         now: now
       )
     ]
@@ -176,11 +176,10 @@ private struct FailedSendIndicatorPreviewList: View {
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
-      retryAttempt: status == .failed ? 3 : 0,
+      retryAttempt: status.isFailed ? 3 : 0,
       maxRetryAttempts: 3
     )
   }

@@ -9,7 +9,7 @@ struct MessageEventStreamTests {
   @Test
   func `Single consumer receives an event sent via send(_:)`() async {
     let stream = MessageEventStream()
-    let event = MessageEvent.messageStatusResolved(messageID: UUID(), status: .sent)
+    let event = MessageEvent.messageStatusResolved(messageID: UUID(), status: .channelOutgoing(.sent))
     let events = stream.events()
 
     let received = Task { @MainActor () -> MessageEvent? in
@@ -52,8 +52,8 @@ struct MessageEventStreamTests {
   @Test
   func `Events sent across consumer task restarts are not dropped when the consumer is held by a long-lived task`() async {
     let stream = MessageEventStream()
-    let event1 = MessageEvent.messageStatusResolved(messageID: UUID(), status: .sent)
-    let event2 = MessageEvent.messageStatusResolved(messageID: UUID(), status: .delivered)
+    let event1 = MessageEvent.messageStatusResolved(messageID: UUID(), status: .dmOutgoing(.sent))
+    let event2 = MessageEvent.messageStatusResolved(messageID: UUID(), status: .dmOutgoing(.delivered))
 
     actor Collector {
       var items: [MessageEvent] = []

@@ -16,7 +16,9 @@ fun incomingThreadRows(count: Int): List<MessageDto> = (0 until count).map { ind
         timestamp = 1_000L + index,
         createdAt = 1_000.0 + index,
         direction = MessageDirection.INCOMING,
+        status = one.meshcore.model.MessageStatus.Received,
         contactID = ChatFixtures.CONTACT,
+        admittedSeq = (index + 1).toLong(),
     )
 }
 
@@ -42,8 +44,19 @@ class FakeChatThreadStore(var rows: List<MessageDto> = emptyList()) : ChatThread
     var beforeWindowFetch: suspend () -> Unit = {}
 
     var storedUnreadCount: Int? = null
+    var storedLastReadWatermark: Long? = null
+    var storedHasUnreadReminder: Boolean = false
 
     override suspend fun fetchUnreadCount(conversation: ChatConversationID): Int? = storedUnreadCount
+
+    override suspend fun fetchReadState(conversation: ChatConversationID): ConversationReadState? =
+        storedUnreadCount?.let {
+            ConversationReadState(
+                unreadCount = it,
+                lastReadWatermark = storedLastReadWatermark,
+                hasUnreadReminder = storedHasUnreadReminder,
+            )
+        }
 
     var extraFetch: (suspend (Uuid) -> MessageDto?)? = null
     var extraHasPendingSend: (suspend (Uuid) -> Boolean)? = null

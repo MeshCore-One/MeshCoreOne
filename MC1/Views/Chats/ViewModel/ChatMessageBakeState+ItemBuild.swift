@@ -612,25 +612,25 @@ extension ChatMessageBakeState {
 
   // MARK: - Divider
 
-  /// Computes the divider message ID from a fetched (unfiltered) message array.
-  /// Must be called before filtering. Sets `dividerComputed = true`.
-  ///
-  /// Positional: the divider sits `unreadCount` rows from the end. This relies on unread
-  /// messages occupying the array tail, which block-at-reconnect upholds — every unread row
-  /// (live or drained) takes a sortDate at or after its receive/drain time, later than any
-  /// already-read row, so unread always sorts to the tail. Do not switch this to a
-  /// `first(where: { !$0.isRead })` scan: per-message `isRead` is not maintained on chat open
-  /// (only the unread counter is cleared), so the scan would land on the first row of the page.
-  ///
-  /// The boundary row may be a sent outgoing reaction that `filterOutgoingReactionMessages`
-  /// drops before the items are built; the divider id must survive that filter, so advance
-  /// past any hidden row to the next visible one (toward newer), which renders at the same
-  /// visual position.
-  func computeDividerPosition(from messages: [MessageDTO], unreadCount: Int) {
-    guard !dividerComputed, unreadCount > Self.newMessagesDividerThreshold else { return }
-    let dividerIndex = max(0, messages.count - unreadCount)
-    if dividerIndex < messages.count {
-      newMessagesDividerMessageID = messages[dividerIndex].id
+  /// Computes the divider message ID from the fetched window using the conversation's
+  /// `lastReadWatermark` and `admittedSeq` so capping at `maxInitialPageSize` anchors
+  /// on the oldest loaded unread row. Sets `dividerComputed = true`.
+  func computeDividerPosition(
+    from messages: [MessageDTO],
+    lastReadWatermark: Int64?,
+    hasUnreadReminder: Bool = false,
+    unreadCount: Int
+  ) {
+    guard !dividerComputed,
+          unreadCount > Self.newMessagesDividerThreshold || hasUnreadReminder else {
+      return
+    }
+    if let firstUnread = messages.first(where: { message in
+      guard !message.isOutgoing else { return false }
+      guard let lastReadWatermark else { return true }
+      return message.admittedSeq > lastReadWatermark
+    }) {
+      newMessagesDividerMessageID = firstUnread.id
     }
     dividerComputed = true
   }

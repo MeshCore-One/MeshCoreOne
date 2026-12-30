@@ -80,7 +80,7 @@ struct ChatViewModelFailedSendTests {
     contactID: UUID? = nil,
     channelID: UUID? = nil,
     text: String = "hello",
-    status: MessageStatus = .failed
+    status: MessageStatus = .dmOutgoing(.failed)
   ) -> MessageDTO {
     MessageDTO(
       id: UUID(),
@@ -98,7 +98,6 @@ struct ChatViewModelFailedSendTests {
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,
@@ -194,10 +193,10 @@ struct ChatViewModelFailedSendTests {
     let savedChannel = try #require(try await store.fetchChannel(id: channel.id))
     try await store.saveRemoteNodeSessionDTO(session)
     try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
+      makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.failed))
     )
     try await store.saveMessage(
-      makeMessage(radioID: radioID, channelID: savedChannel.id, status: .failed)
+      makeMessage(radioID: radioID, channelID: savedChannel.id, status: .channelOutgoing(.failed))
     )
     try await store.saveRoomMessage(
       RoomMessageDTO(
@@ -206,7 +205,7 @@ struct ChatViewModelFailedSendTests {
         text: "failed room send",
         timestamp: 1_700_000_000,
         isFromSelf: true,
-        status: .failed
+        status: .outgoing(.failed)
       )
     )
 
@@ -236,7 +235,7 @@ struct ChatViewModelFailedSendTests {
     let contact = makeContact(radioID: radioID, lastMessageDate: Date())
     try await store.saveContact(contact)
     try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
+      makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.failed))
     )
 
     let viewModel = makeViewModel()
@@ -283,7 +282,7 @@ struct ChatViewModelFailedSendTests {
   @Test
   func `messageStatusResolved refreshes only when a badge is showing`() {
     let viewModel = makeViewModel()
-    let event = MessageEvent.messageStatusResolved(messageID: UUID(), status: .delivered)
+    let event = MessageEvent.messageStatusResolved(messageID: UUID(), status: .dmOutgoing(.delivered))
 
     #expect(!viewModel.shouldRefreshFailedSendIndicators(for: event))
 
@@ -380,7 +379,7 @@ struct ChatViewModelFailedSendTests {
     let contact = makeContact(radioID: radioID)
     try await store.saveContact(contact)
     try await store.saveMessage(
-      makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
+      makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.failed))
     )
 
     let chatViewModel = ChatViewModel()
@@ -417,7 +416,7 @@ struct ChatViewModelFailedSendTests {
     let channel = makeChannel(radioID: radioID, index: 3)
     try await store.saveChannel(channel)
     try await store.saveMessage(
-      makeMessage(radioID: radioID, channelID: channel.id, status: .failed)
+      makeMessage(radioID: radioID, channelID: channel.id, status: .channelOutgoing(.failed))
     )
 
     let chatViewModel = ChatViewModel()
@@ -448,7 +447,7 @@ struct ChatViewModelFailedSendTests {
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let contact = makeContact(radioID: radioID)
-    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .failed)
+    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.failed))
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
@@ -483,7 +482,7 @@ struct ChatViewModelFailedSendTests {
     let radioID = UUID()
     let openContact = makeContact(radioID: radioID)
     let otherContact = makeContact(radioID: radioID)
-    let message = makeMessage(radioID: radioID, contactID: otherContact.id, status: .failed)
+    let message = makeMessage(radioID: radioID, contactID: otherContact.id, status: .dmOutgoing(.failed))
     try await store.saveContact(otherContact)
     try await store.saveMessage(message)
 
@@ -517,7 +516,7 @@ struct ChatViewModelFailedSendTests {
     let store = PersistenceStore(modelContainer: container)
     let radioID = UUID()
     let contact = makeContact(radioID: radioID)
-    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .sent)
+    let message = makeMessage(radioID: radioID, contactID: contact.id, status: .dmOutgoing(.sent))
     try await store.saveContact(contact)
     try await store.saveMessage(message)
 
@@ -538,7 +537,7 @@ struct ChatViewModelFailedSendTests {
 
     #expect(chatViewModel.sendErrorMessage == L10n.Chats.Chats.Alert.UnableToSend.message)
     let stored = try await store.fetchMessage(id: message.id)
-    #expect(stored?.status == .sent)
+    #expect(stored?.status == .dmOutgoing(.sent))
   }
 }
 

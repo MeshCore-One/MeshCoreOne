@@ -670,7 +670,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_740_000_100,
         createdAt: createdAt,
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       message.contactID = contactID
       message.sortDate = customSortDate
@@ -1011,7 +1011,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_001_500,
         createdAt: Date(timeIntervalSince1970: 1_750_001_500),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       msg1.contactID = contact1ID
       context.insert(msg1)
@@ -1023,7 +1023,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_001_600,
         createdAt: Date(timeIntervalSince1970: 1_750_001_600),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       msg2.contactID = contact2ID
       context.insert(msg2)
@@ -1161,7 +1161,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_000_200,
         createdAt: Date(timeIntervalSince1970: 1_750_000_200),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       sentinelMsg.contactID = fallbackContactID
       sentinelMsg.linkPreviewURL = previewURL
@@ -1178,7 +1178,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_000_201,
         createdAt: Date(timeIntervalSince1970: 1_750_000_201),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       validMsg.contactID = fallbackContactID
       validMsg.linkPreviewURL = "https://meshcore.example/valid"
@@ -1399,7 +1399,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_000_600,
         createdAt: Date(timeIntervalSince1970: 1_750_000_600),
         directionRawValue: MessageDirection.outgoing.rawValue,
-        statusRawValue: MessageStatus.sending.rawValue
+        statusRawValue: 1
       )
       msg1.contactID = contactID
       context.insert(msg1)
@@ -1411,7 +1411,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_000_601,
         createdAt: Date(timeIntervalSince1970: 1_750_000_601),
         directionRawValue: MessageDirection.outgoing.rawValue,
-        statusRawValue: MessageStatus.sending.rawValue
+        statusRawValue: 1
       )
       msg2.contactID = contactID
       context.insert(msg2)
@@ -1734,7 +1734,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_010_100,
         createdAt: Date(timeIntervalSince1970: 1_750_010_100),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       dmMessage.contactID = fixture.contactID
       context.insert(dmMessage)
@@ -1746,7 +1746,7 @@ struct LegacySwiftDataMigratorTests {
         timestamp: 1_750_010_120,
         createdAt: Date(timeIntervalSince1970: 1_750_010_120),
         directionRawValue: MessageDirection.incoming.rawValue,
-        statusRawValue: MessageStatus.delivered.rawValue
+        statusRawValue: 3
       )
       channelMessage.channelIndex = 1
       context.insert(channelMessage)
@@ -2291,7 +2291,7 @@ struct LegacySwiftDataMigratorTests {
       timestamp: 1_745_000_500,
       createdAt: fixture.dmCreatedAt,
       directionRawValue: MessageDirection.outgoing.rawValue,
-      statusRawValue: MessageStatus.sent.rawValue,
+      statusRawValue: 2,
       textTypeRawValue: 0,
       pathLength: 2,
       isRead: true
@@ -2326,7 +2326,7 @@ struct LegacySwiftDataMigratorTests {
       timestamp: 1_745_000_600,
       createdAt: Date(timeIntervalSince1970: 1_745_000_600),
       directionRawValue: MessageDirection.incoming.rawValue,
-      statusRawValue: MessageStatus.delivered.rawValue,
+      statusRawValue: 3,
       isRead: false
     )
     channelMessage.contactID = nil
@@ -2435,7 +2435,7 @@ struct LegacySwiftDataMigratorTests {
       isFromSelf: false
     )
     validRoomMessage.authorName = "Alice"
-    validRoomMessage.statusRawValue = MessageStatus.delivered.rawValue
+    validRoomMessage.statusRawValue = 3
     context.insert(validRoomMessage)
     context.insert(MC1LegacyMigration.RoomMessage(
       id: fixture.orphanRoomMessageID,

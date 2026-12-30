@@ -8,7 +8,7 @@ import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.StatusResponse
 import one.meshcore.meshcore.TelemetryResponse
 import one.meshcore.model.ContactType
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.NodeCliCoordinator
@@ -112,7 +112,7 @@ sealed class RoomServerError(message: String) : Exception(message) {
 }
 
 sealed interface RoomServerEvent {
-    data class StatusUpdated(val messageID: Uuid, val status: MessageStatus) : RoomServerEvent
+    data class StatusUpdated(val messageID: Uuid, val status: RoomMessageStatus) : RoomServerEvent
 
     data class ConnectionRecovered(val sessionID: Uuid) : RoomServerEvent
 
@@ -121,7 +121,7 @@ sealed interface RoomServerEvent {
 
 fun RoomServerEvent.shouldRefreshFailedSendIndicators(hasFailedSendBadges: Boolean): Boolean = when (this) {
     is RoomServerEvent.StatusUpdated ->
-        status == MessageStatus.FAILED || hasFailedSendBadges
+        status.hasFailed || hasFailedSendBadges
     else -> false
 }
 

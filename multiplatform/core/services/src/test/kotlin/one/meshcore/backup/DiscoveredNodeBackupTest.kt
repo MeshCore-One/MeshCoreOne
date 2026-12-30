@@ -33,13 +33,13 @@ class MessageReactionBackupTest {
             id = targetId,
             text = "Hello",
             direction = MessageDirection.INCOMING,
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.Received,
             contactID = contactId,
         ).copy(radioID = radioId)
         val legacyCarrier = ChatFixtures.message(
             text = ReactionParser.buildDmReactionText("👍", targetMessage.text, targetMessage.timestamp),
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.SENT,
+            status = MessageStatus.DM_SENT,
             contactID = contactId,
         ).copy(
             radioID = radioId,

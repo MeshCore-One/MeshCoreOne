@@ -86,7 +86,6 @@ import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
 import one.meshcore.model.ContactType
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ConversationKey
@@ -678,21 +677,19 @@ class RustHostServices(
             }
             is PushEvent.MessageStatusResolved -> {
                 val id = event.messageId.toMc1Uuid()
-                MessageStatus.fromRaw(event.status.toInt())?.let { status ->
-                    messageService.statusEventsFlow.emit(
-                        if (status == MessageStatus.FAILED) {
-                            MessageStatusEvent.Failed(id)
-                        } else {
-                            MessageStatusEvent.StatusResolved(
-                                id,
-                                status,
-                                event.roundTripTime?.toLong(),
-                                event.timestampUpdated,
-                            )
-                        },
-                    )
-                }
-                Unit
+                val status = event.status.toDomain()
+                messageService.statusEventsFlow.emit(
+                    if (status.hasFailed) {
+                        MessageStatusEvent.Failed(id)
+                    } else {
+                        MessageStatusEvent.StatusResolved(
+                            id,
+                            status,
+                            event.roundTripTime?.toLong(),
+                            event.timestampUpdated,
+                        )
+                    },
+                )
             }
             is PushEvent.MessageRetrying -> messageService.statusEventsFlow.emit(
                 MessageStatusEvent.Retrying(
@@ -765,7 +762,7 @@ class RustHostServices(
             is PushEvent.RoomMessageStatusUpdated -> roomServerService.emit(
                 RoomServerEvent.StatusUpdated(
                     event.messageId.toMc1Uuid(),
-                    MessageStatus.fromRaw(event.status.toInt()) ?: MessageStatus.PENDING,
+                    event.status.toDomain(),
                 ),
             )
             is PushEvent.RoomConnectionRecovered ->

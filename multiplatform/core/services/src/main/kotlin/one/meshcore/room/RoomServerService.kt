@@ -9,7 +9,7 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.backup.RemoteNodeSessionDto
 import one.meshcore.backup.RoomMessageDto
 import one.meshcore.meshseq.MeshSeqCodec
-import one.meshcore.model.MessageStatus
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.remotenode.RemoteNodeError
@@ -103,6 +103,10 @@ suspend fun RoomServerService.leaveRoom(sessionID: Uuid, @Suppress("UNUSED_PARAM
     host.execRemoteOp { rt, c -> rt.leaveRoom(sessionID.toFfiBytes(), c) }
 }
 
+suspend fun RoomServerService.clearRoomConversation(sessionID: Uuid) {
+    store.clearRoomConversation(sessionID)
+}
+
 suspend fun RoomServerService.startSessionKeepAlive(sessionID: Uuid, publicKey: ByteArray) {
     remoteNodeService.startRemoteNodeKeepAlive(sessionID, publicKey)
 }
@@ -146,7 +150,7 @@ private fun RoomServerService.buildLocalMessage(
     createdAt = timestamp.toDouble(),
     isFromSelf = true,
     deduplicationKey = RoomMessageDedup.generateDeduplicationKey(timestamp.toUInt(), authorPrefix, text),
-    statusRawValue = MessageStatus.PENDING.raw,
+    status = RoomMessageStatus.PENDING,
     retryAttempt = 0,
     maxRetryAttempts = RoomMessageRetry.DEFAULT.maxAttempts,
     authorName = SELF_AUTHOR_NAME,
@@ -205,14 +209,14 @@ object RoomMessageActionDetails {
     sealed interface Line {
         data class Sent(val epochSeconds: Double) : Line
         data class Received(val epochSeconds: Double) : Line
-        data class Status(val status: MessageStatus) : Line
+        data class Status(val status: RoomMessageStatus) : Line
         data class RoundTrip(val milliseconds: Long) : Line
         data class Mecp(val storedText: String) : Line
         data class MeshSeq(val summary: one.meshcore.meshseq.MeshSeqSummary) : Line
     }
 
     fun lines(message: RoomMessageDto): List<Line> {
-        val status = MessageStatus.fromRaw(message.statusRawValue) ?: MessageStatus.PENDING
+        val status = message.status
         val sent = Line.Sent(message.timestamp.toDouble())
         return if (message.isFromSelf) {
             buildList {

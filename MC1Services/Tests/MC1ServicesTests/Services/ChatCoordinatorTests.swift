@@ -188,7 +188,7 @@ struct ChatCoordinatorTests {
       radioID: radioID,
       contactID: contactID,
       text: "before",
-      status: .sending
+      status: .dmOutgoing(.pending)
     )
     let (runtime, dataStore) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
@@ -199,7 +199,7 @@ struct ChatCoordinatorTests {
           radioID: radioID,
           contactID: contactID,
           text: initial.text,
-          status: .failed
+          status: .dmOutgoing(.failed)
         )
       ]
     )
@@ -224,7 +224,7 @@ struct ChatCoordinatorTests {
 
     #expect(!coordinator.reloadInFlight)
     #expect(rebuiltIDs.value == [initial.id])
-    #expect(coordinator.messagesByID[initial.id]?.status == .failed)
+    #expect(coordinator.messagesByID[initial.id]?.status == .dmOutgoing(.failed))
   }
 
   /// Regression: once a row has flipped to `.failed`, a stale event-stream
@@ -235,19 +235,19 @@ struct ChatCoordinatorTests {
   @Test
   func `applyStatusUpdate blocks .failed -> .pending unless userInitiated`() {
     let coordinator = ChatCoordinator.makeTestFixture()
-    let message = MessageDTO.testDirectMessage(status: .pending)
+    let message = MessageDTO.testDirectMessage(status: .dmOutgoing(.pending))
     _ = coordinator.append(message)
 
-    coordinator.applyStatusUpdate(messageID: message.id, status: .failed)
-    #expect(coordinator.messagesByID[message.id]?.status == .failed)
+    coordinator.applyStatusUpdate(messageID: message.id, status: .dmOutgoing(.failed))
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.failed))
 
     // Non-user-initiated downgrade is blocked.
-    coordinator.applyStatusUpdate(messageID: message.id, status: .pending)
-    #expect(coordinator.messagesByID[message.id]?.status == .failed)
+    coordinator.applyStatusUpdate(messageID: message.id, status: .dmOutgoing(.pending))
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.failed))
 
     // User-initiated retry bypasses the guard.
-    coordinator.applyStatusUpdate(messageID: message.id, status: .pending, userInitiated: true)
-    #expect(coordinator.messagesByID[message.id]?.status == .pending)
+    coordinator.applyStatusUpdate(messageID: message.id, status: .dmOutgoing(.pending), userInitiated: true)
+    #expect(coordinator.messagesByID[message.id]?.status == .dmOutgoing(.pending))
   }
 
   @Test
@@ -347,7 +347,7 @@ struct ChatCoordinatorTests {
       radioID: radioID,
       contactID: contactID,
       text: "paged out",
-      status: .sent
+      status: .dmOutgoing(.sent)
     )
     let (runtime, dataStore) = try TestRustSeed.open(
       devices: [.init(radioID: radioID)],
@@ -358,7 +358,7 @@ struct ChatCoordinatorTests {
           radioID: radioID,
           contactID: contactID,
           text: pagedOut.text,
-          status: .sent
+          status: .dmOutgoing(.sent)
         )
       ]
     )
@@ -425,7 +425,7 @@ struct ChatCoordinatorTests {
     coordinator.markLoaded(owner: primeOwner)
     coordinator.updateRenderState(owner: primeOwner) { $0.with(isLoadingOlder: true) }
     coordinator.updateRenderItem(id: seeded.id, owner: primeOwner) { $0 }
-    coordinator.applyStatusUpdate(messageID: seeded.id, status: .failed, owner: primeOwner)
+    coordinator.applyStatusUpdate(messageID: seeded.id, status: .dmOutgoing(.failed), owner: primeOwner)
     coordinator.scheduleBake(
       owner: primeOwner,
       work: { @concurrent in [MessageItem]() },
@@ -485,21 +485,21 @@ struct ChatCoordinatorTests {
       contactID: contactID,
       text: "first",
       timestamp: 1000,
-      status: .sending
+      status: .dmOutgoing(.pending)
     )
     let second = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "second",
       timestamp: 2000,
-      status: .sent
+      status: .dmOutgoing(.sent)
     )
     let third = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: contactID,
       text: "third",
       timestamp: 3000,
-      status: .sent
+      status: .dmOutgoing(.sent)
     )
     let pagedOutID = UUID()
 
@@ -513,7 +513,7 @@ struct ChatCoordinatorTests {
           contactID: contactID,
           text: first.text,
           timestamp: first.timestamp,
-          status: .delivered
+          status: .dmOutgoing(.delivered)
         ),
         .init(
           id: second.id,
@@ -521,7 +521,7 @@ struct ChatCoordinatorTests {
           contactID: contactID,
           text: second.text,
           timestamp: second.timestamp,
-          status: .sent,
+          status: .dmOutgoing(.sent),
           heardRepeats: 3,
           reactionSummary: "👍:2"
         ),
@@ -531,7 +531,7 @@ struct ChatCoordinatorTests {
           contactID: contactID,
           text: third.text,
           timestamp: third.timestamp,
-          status: .failed
+          status: .dmOutgoing(.failed)
         ),
       ]
     )
@@ -552,10 +552,10 @@ struct ChatCoordinatorTests {
 
     #expect(!coordinator.reloadInFlight)
     #expect(coordinator.messages.map(\.id) == [first.id, second.id, third.id])
-    #expect(coordinator.messagesByID[first.id]?.status == .delivered)
+    #expect(coordinator.messagesByID[first.id]?.status == .dmOutgoing(.delivered))
     #expect(coordinator.messagesByID[second.id]?.heardRepeats == 3)
     #expect(coordinator.messagesByID[second.id]?.reactionSummary == "👍:2")
-    #expect(coordinator.messagesByID[third.id]?.status == .failed)
+    #expect(coordinator.messagesByID[third.id]?.status == .dmOutgoing(.failed))
     #expect(rebuiltIDs.value == [first.id, second.id, third.id])
     #expect(coordinator.renderStateID == renderIDBefore &+ 1)
   }
@@ -570,14 +570,14 @@ struct ChatCoordinatorTests {
       contactID: contactID,
       text: "Target message",
       timestamp: 1000,
-      status: .delivered
+      status: .dmOutgoing(.delivered)
     )
     let otherMessage = MessageDTO.testDirectMessage(
       radioID: radioID,
       contactID: otherContactID,
       text: "Other conversation",
       timestamp: 1001,
-      status: .delivered
+      status: .dmOutgoing(.delivered)
     )
 
     let (runtime, dataStore) = try TestRustSeed.open(
@@ -593,7 +593,7 @@ struct ChatCoordinatorTests {
           contactID: contactID,
           text: targetMessage.text,
           timestamp: targetMessage.timestamp,
-          status: .delivered
+          status: .dmOutgoing(.delivered)
         ),
         .init(
           id: otherMessage.id,
@@ -601,7 +601,7 @@ struct ChatCoordinatorTests {
           contactID: otherContactID,
           text: otherMessage.text,
           timestamp: otherMessage.timestamp,
-          status: .delivered
+          status: .dmOutgoing(.delivered)
         )
       ]
     )
@@ -686,7 +686,77 @@ struct ChatCoordinatorTests {
     #expect(coordinator.messagesByID[targetMessage.id]?.reactionSummary == nil)
     #expect(rebuiltIDs.value.count == 3)
   }
+
+  @Test
+  func `bakeStateStorage accepts typed ChatBakeStateBox`() {
+    let coordinator = ChatCoordinator.makeTestFixture()
+    let box = TestBakeStateBox()
+    coordinator.bakeStateStorage = box
+    #expect(coordinator.bakeStateStorage === box)
+  }
+
+  @Test
+  func `MessageFooter splits DM, channel, and incoming delivery states`() {
+    let env = EnvInputs.default
+    let dmFailed = MessageDTO.testDirectMessage(
+      status: .dmOutgoing(.failed),
+      heardRepeats: 2
+    )
+    let channelFailed = MessageDTO.testChannelMessage(
+      status: .channelOutgoing(.failed),
+      heardRepeats: 2
+    )
+    let incoming = MessageDTO.testDirectMessage(
+      direction: .incoming,
+      status: .received,
+      heardRepeats: 2
+    )
+
+    let inputsFor: (MessageDTO) -> MessageBuildInputs = { msg in
+      MessageBuildInputs(
+        messageID: msg.id,
+        previewState: .idle,
+        loadedPreview: nil,
+        cachedURL: nil,
+        isInlineImageURL: false,
+        hasInlineImageRef: false,
+        hasPreviewImageRef: false,
+        hasPreviewIconRef: false,
+        imageIsGIF: false,
+        formattedText: nil,
+        baseColor: msg.isOutgoing ? .outgoing : .incoming,
+        formattedPath: nil,
+        senderResolution: NodeNameResolution(displayName: "", matchKind: .unresolved),
+        showTimestamp: false,
+        showDirectionGap: false,
+        showSenderName: false,
+        showNewMessagesDivider: false
+      )
+    }
+
+    let dmItem = MessageFragmentBuilder.makeItem(for: dmFailed, inputs: inputsFor(dmFailed), envInputs: env)
+    let channelItem = MessageFragmentBuilder.makeItem(for: channelFailed, inputs: inputsFor(channelFailed), envInputs: env)
+    let incomingItem = MessageFragmentBuilder.makeItem(for: incoming, inputs: inputsFor(incoming), envInputs: env)
+
+    #expect(dmItem.footer.status == .dmOutgoing(.failed))
+    #expect(dmItem.footer.showsNoReceipt)
+    #expect(channelItem.footer.status == .channelOutgoing(.failed))
+    #expect(!channelItem.footer.showsNoReceipt)
+    #expect(incomingItem.footer.status == .received)
+    #expect(!incomingItem.footer.showsNoReceipt)
+    #expect(!incomingItem.footer.showStatusRow)
+  }
+
+  @Test
+  func `initialPageSize caps cold open at 200 when unread count exceeds 200`() {
+    #expect(ChatCoordinator.maxInitialPageSize == 200)
+    #expect(ChatCoordinator.initialPageSize(unreadCount: 201) == 200)
+    #expect(ChatCoordinator.initialPageSize(unreadCount: 1500) == 200)
+  }
 }
+
+@MainActor
+private final class TestBakeStateBox: ChatBakeStateBox {}
 
 @MainActor
 private final class TestOwner {}

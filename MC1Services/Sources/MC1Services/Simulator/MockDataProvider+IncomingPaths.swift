@@ -19,7 +19,6 @@ extension MockDataProvider {
       snr: 9.1,
       pathNodes: incomingFirstPath,
       senderKeyPrefix: senderKey,
-      isRead: false,
       heardRepeats: incomingExtraPathCount,
       routeType: .flood
     )
@@ -36,7 +35,6 @@ extension MockDataProvider {
       snr: 8.4,
       pathNodes: incomingFirstPath,
       senderNodeName: "Alice Chen",
-      isRead: false,
       heardRepeats: incomingExtraPathCount,
       routeType: .flood
     )

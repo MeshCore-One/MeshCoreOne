@@ -11,6 +11,7 @@ import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
+import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
@@ -170,6 +171,8 @@ data class ContactDto(
     val isPinned: Boolean = false,
     val unreadCount: Int,
     val unreadMentionCount: Int = 0,
+    val lastReadWatermark: Long? = null,
+    val hasUnreadReminder: Boolean = false,
     val nickname: String? = null,
     val lastMessageDate: Double? = null,
     val ocvPreset: String? = null,
@@ -199,6 +202,7 @@ data class ContactDto(
         if (isBlocked != other.isBlocked || isMuted != other.isMuted) return false
         if (isFavorite != other.isFavorite || isPinned != other.isPinned) return false
         if (unreadCount != other.unreadCount || unreadMentionCount != other.unreadMentionCount) return false
+        if (lastReadWatermark != other.lastReadWatermark || hasUnreadReminder != other.hasUnreadReminder) return false
         if (nickname != other.nickname || lastMessageDate != other.lastMessageDate) return false
         if (ocvPreset != other.ocvPreset || customOCVArrayString != other.customOCVArrayString) return false
         if (isMyNode != other.isMyNode || myNodeFirmwareVersion != other.myNodeFirmwareVersion) return false
@@ -228,6 +232,8 @@ data class ContactDto(
         r = 31 * r + isPinned.hashCode()
         r = 31 * r + unreadCount
         r = 31 * r + unreadMentionCount
+        r = 31 * r + (lastReadWatermark?.hashCode() ?: 0)
+        r = 31 * r + hasUnreadReminder.hashCode()
         r = 31 * r + (nickname?.hashCode() ?: 0)
         r = 31 * r + (lastMessageDate?.hashCode() ?: 0)
         r = 31 * r + (ocvPreset?.hashCode() ?: 0)
@@ -249,6 +255,8 @@ data class ChannelDto(
     val isEnabled: Boolean,
     val unreadCount: Int,
     val unreadMentionCount: Int = 0,
+    val lastReadWatermark: Long? = null,
+    val hasUnreadReminder: Boolean = false,
     val notificationLevel: NotificationLevel = NotificationLevel.ALL,
     val isPinned: Boolean = false,
     val floodScopeModeRawValue: String? = null,
@@ -279,6 +287,7 @@ data class ChannelDto(
         if (slotIndex != other.slotIndex || kind != other.kind || name != other.name) return false
         if (!secret.contentEquals(other.secret) || isEnabled != other.isEnabled) return false
         if (unreadCount != other.unreadCount || unreadMentionCount != other.unreadMentionCount) return false
+        if (lastReadWatermark != other.lastReadWatermark || hasUnreadReminder != other.hasUnreadReminder) return false
         if (notificationLevel != other.notificationLevel || isPinned != other.isPinned) return false
         if (floodScopeModeRawValue != other.floodScopeModeRawValue || regionScope != other.regionScope) return false
         return lastMessageDate == other.lastMessageDate &&
@@ -295,6 +304,8 @@ data class ChannelDto(
         r = 31 * r + isEnabled.hashCode()
         r = 31 * r + unreadCount
         r = 31 * r + unreadMentionCount
+        r = 31 * r + (lastReadWatermark?.hashCode() ?: 0)
+        r = 31 * r + hasUnreadReminder.hashCode()
         r = 31 * r + notificationLevel.hashCode()
         r = 31 * r + isPinned.hashCode()
         r = 31 * r + (floodScopeModeRawValue?.hashCode() ?: 0)
@@ -306,6 +317,7 @@ data class ChannelDto(
     override fun toString(): String =
         "ChannelDto(id=$id, radioID=$radioID, slotIndex=$slotIndex, kind=$kind, name=$name, secret=[REDACTED], " +
             "isEnabled=$isEnabled, unreadCount=$unreadCount, unreadMentionCount=$unreadMentionCount, " +
+            "lastReadWatermark=$lastReadWatermark, hasUnreadReminder=$hasUnreadReminder, " +
             "notificationLevel=$notificationLevel, isPinned=$isPinned, " +
             "floodScopeModeRawValue=$floodScopeModeRawValue, regionScope=$regionScope, " +
             "lastMessageDate=$lastMessageDate, textRulesId=$textRulesId)"
@@ -417,7 +429,7 @@ data class MessageDto(
     val status: MessageStatus,
     val textType: TextType,
     val pathLength: Int,
-    val isRead: Boolean,
+    val admittedSeq: Long = 0L,
     val heardRepeats: Int,
     val sendCount: Int,
     val retryAttempt: Int,
@@ -479,7 +491,8 @@ data class MessageDto(
         if (id != other.id || radioID != other.radioID || text != other.text) return false
         if (timestamp != other.timestamp || createdAt != other.createdAt) return false
         if (direction != other.direction || status != other.status || textType != other.textType) return false
-        if (pathLength != other.pathLength || isRead != other.isRead || heardRepeats != other.heardRepeats) return false
+        if (pathLength != other.pathLength || admittedSeq != other.admittedSeq) return false
+        if (heardRepeats != other.heardRepeats) return false
         if (sendCount != other.sendCount || retryAttempt != other.retryAttempt) return false
         if (maxRetryAttempts != other.maxRetryAttempts || linkPreviewFetched != other.linkPreviewFetched) return false
         if (containsSelfMention != other.containsSelfMention || mentionSeen != other.mentionSeen) return false
@@ -513,7 +526,7 @@ data class MessageDto(
         r = 31 * r + status.hashCode()
         r = 31 * r + textType.hashCode()
         r = 31 * r + pathLength
-        r = 31 * r + isRead.hashCode()
+        r = 31 * r + admittedSeq.hashCode()
         r = 31 * r + heardRepeats
         r = 31 * r + sendCount
         r = 31 * r + retryAttempt
@@ -611,7 +624,8 @@ data class RoomMessageDto(
     val createdAt: Double,
     val isFromSelf: Boolean,
     val deduplicationKey: String,
-    val statusRawValue: Int = MessageStatus.DELIVERED.raw,
+    val status: RoomMessageStatus = RoomMessageStatus.Received,
+    val admittedSeq: Long = 0L,
     val retryAttempt: Int = 0,
     val maxRetryAttempts: Int = 0,
     val failureSeen: Boolean = false,
@@ -620,9 +634,6 @@ data class RoomMessageDto(
     val roundTripTime: Long? = null,
     val hasInlineMedia: Boolean = true,
 ) {
-    val status: MessageStatus
-        get() = MessageStatus.fromRaw(statusRawValue) ?: MessageStatus.DELIVERED
-
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is RoomMessageDto) return false
@@ -630,7 +641,8 @@ data class RoomMessageDto(
         if (!authorKeyPrefix.contentEquals(other.authorKeyPrefix) || text != other.text) return false
         if (timestamp != other.timestamp || createdAt != other.createdAt) return false
         if (isFromSelf != other.isFromSelf || deduplicationKey != other.deduplicationKey) return false
-        if (statusRawValue != other.statusRawValue || retryAttempt != other.retryAttempt) return false
+        if (status != other.status || admittedSeq != other.admittedSeq) return false
+        if (retryAttempt != other.retryAttempt) return false
         if (maxRetryAttempts != other.maxRetryAttempts || failureSeen != other.failureSeen) return false
         if (authorName != other.authorName || ackCode != other.ackCode) return false
         return roundTripTime == other.roundTripTime && hasInlineMedia == other.hasInlineMedia
@@ -645,7 +657,8 @@ data class RoomMessageDto(
         r = 31 * r + createdAt.hashCode()
         r = 31 * r + isFromSelf.hashCode()
         r = 31 * r + deduplicationKey.hashCode()
-        r = 31 * r + statusRawValue
+        r = 31 * r + status.hashCode()
+        r = 31 * r + admittedSeq.hashCode()
         r = 31 * r + retryAttempt
         r = 31 * r + maxRetryAttempts
         r = 31 * r + failureSeen.hashCode()
@@ -668,6 +681,8 @@ data class RemoteNodeSessionDto(
     val isConnected: Boolean,
     val permissionLevel: RoomPermissionLevel,
     val unreadCount: Int,
+    val lastReadWatermark: Long? = null,
+    val hasUnreadReminder: Boolean = false,
     val notificationLevel: NotificationLevel = NotificationLevel.ALL,
     val isPinned: Boolean = false,
     val neighborCount: Int = 0,
@@ -694,6 +709,7 @@ data class RemoteNodeSessionDto(
         if (name != other.name || role != other.role) return false
         if (latitude != other.latitude || longitude != other.longitude || isConnected != other.isConnected) return false
         if (permissionLevel != other.permissionLevel || unreadCount != other.unreadCount) return false
+        if (lastReadWatermark != other.lastReadWatermark || hasUnreadReminder != other.hasUnreadReminder) return false
         if (notificationLevel != other.notificationLevel || isPinned != other.isPinned) return false
         if (neighborCount != other.neighborCount || lastSyncTimestamp != other.lastSyncTimestamp) return false
         if (lastConnectedDate != other.lastConnectedDate) return false
@@ -716,6 +732,8 @@ data class RemoteNodeSessionDto(
         r = 31 * r + isConnected.hashCode()
         r = 31 * r + permissionLevel.hashCode()
         r = 31 * r + unreadCount
+        r = 31 * r + (lastReadWatermark?.hashCode() ?: 0)
+        r = 31 * r + hasUnreadReminder.hashCode()
         r = 31 * r + notificationLevel.hashCode()
         r = 31 * r + isPinned.hashCode()
         r = 31 * r + neighborCount

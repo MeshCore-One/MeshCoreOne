@@ -62,7 +62,12 @@ extension ChatViewModel {
   func registerChannelSenders(from pageMessages: [MessageDTO], radioID: UUID) {
     for message in pageMessages {
       if let senderName = message.senderNodeName {
-        addChannelSenderIfNew(senderName, radioID: radioID, timestamp: message.timestamp)
+        addChannelSenderIfNew(
+          senderName,
+          radioID: radioID,
+          timestamp: message.timestamp,
+          isMeshSeqDatagram: message.isDatagramMeshSeq
+        )
       }
     }
   }

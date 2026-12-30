@@ -24,7 +24,7 @@ enum MessageBubbleTestData {
 
   static func outgoingDM(
     text: String = "Hello world",
-    status: MessageStatus = .sent,
+    status: MessageStatus = .dmOutgoing(.sent),
     heardRepeats: Int = 0,
     sendCount: Int = 1,
     retryAttempt: Int = 0,
@@ -47,7 +47,6 @@ enum MessageBubbleTestData {
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: nil,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: heardRepeats,
@@ -77,7 +76,7 @@ enum MessageBubbleTestData {
       timestamp: UInt32(referenceDate.timeIntervalSince1970),
       createdAt: referenceDate,
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: pathLength,
@@ -85,7 +84,6 @@ enum MessageBubbleTestData {
       pathNodes: pathNodes,
       senderKeyPrefix: defaultSenderKeyPrefix,
       senderNodeName: senderNodeName,
-      isRead: true,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,

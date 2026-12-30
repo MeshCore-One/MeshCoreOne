@@ -44,7 +44,6 @@ extension MockDataProvider {
 
     return (0..<meshHQTotalMessages).map { i in
       let createdAt = now.addingTimeInterval(Double(-(meshHQTotalMessages - i) * 120))
-      let isRead = i < (meshHQTotalMessages - meshHQUnreadCount)
 
       if i % 8 == 7 {
         return MockMessageFactory.message(
@@ -52,11 +51,10 @@ extension MockDataProvider {
           createdAt: createdAt,
           text: "Copy that, thanks for the update.",
           direction: .outgoing,
-          status: .sent,
+          status: .channelOutgoing(.sent),
           channelID: meshHQChannelID,
           ackCode: UInt32(52000 + i),
-          pathLength: path,
-          isRead: isRead
+          pathLength: path
         )
       }
 
@@ -69,8 +67,7 @@ extension MockDataProvider {
         channelID: meshHQChannelID,
         pathLength: path,
         snr: 6.5 + Double(i % 5) * 0.4,
-        senderNodeName: sender,
-        isRead: isRead
+        senderNodeName: sender
       )
     }
   }
@@ -108,7 +105,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-1200),
         text: "Good to hear. I'll run a trace this afternoon.",
         direction: .outgoing,
-        status: .sent,
+        status: .channelOutgoing(.sent),
         channelID: publicChannelID,
         ackCode: 50001,
         pathLength: path
@@ -157,7 +154,7 @@ extension MockDataProvider {
         now.addingTimeInterval(-3600),
         "@[Sim] can you cover the cleanup this Saturday?",
         sender: "Carol Diaz", snr: 8.8, path: path,
-        isRead: false, containsSelfMention: true, mentionSeen: false
+        containsSelfMention: true, mentionSeen: false
       )
     ]
   }
@@ -177,7 +174,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-7200),
         text: "Nice work everyone.",
         direction: .outgoing,
-        status: .sent,
+        status: .channelOutgoing(.sent),
         channelID: trailCrewChannelID,
         ackCode: 50002,
         pathLength: path
@@ -213,7 +210,7 @@ extension MockDataProvider {
         createdAt: now.addingTimeInterval(-120),
         text: "MECP/1/R02",
         direction: .outgoing,
-        status: .sent,
+        status: .channelOutgoing(.sent),
         channelID: emergencyChannelID,
         ackCode: 50004,
         pathLength: path
@@ -222,15 +219,13 @@ extension MockDataProvider {
         "C4000000-0000-0000-0000-000000000005",
         now.addingTimeInterval(-40),
         "MECP/3/H07 4pax",
-        sender: "Frank Wilson", snr: 5.8, path: path,
-        isRead: false
+        sender: "Frank Wilson", snr: 5.8, path: path
       ),
       emergencyIncoming(
         "C4000000-0000-0000-0000-000000000006",
         now.addingTimeInterval(-10),
         "MECP/2/P03 S01 2pax",
-        sender: "Carol Diaz", snr: 9.2, path: path,
-        isRead: false
+        sender: "Carol Diaz", snr: 9.2, path: path
       )
     ]
   }
@@ -241,8 +236,7 @@ extension MockDataProvider {
     _ text: String,
     sender: String,
     snr: Double,
-    path: UInt8,
-    isRead: Bool = true
+    path: UInt8
   ) -> MessageDTO {
     MockMessageFactory.message(
       id: UUID(uuidString: id)!,
@@ -252,8 +246,7 @@ extension MockDataProvider {
       channelID: emergencyChannelID,
       pathLength: path,
       snr: snr,
-      senderNodeName: sender,
-      isRead: isRead
+      senderNodeName: sender
     )
   }
 
@@ -264,7 +257,6 @@ extension MockDataProvider {
     sender: String,
     snr: Double,
     path: UInt8,
-    isRead: Bool = true,
     containsSelfMention: Bool = false,
     mentionSeen: Bool = false
   ) -> MessageDTO {
@@ -280,7 +272,6 @@ extension MockDataProvider {
       pathLength: path,
       snr: snr,
       senderNodeName: sender,
-      isRead: isRead,
       containsSelfMention: containsSelfMention,
       mentionSeen: mentionSeen
     )

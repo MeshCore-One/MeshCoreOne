@@ -91,7 +91,7 @@ class ChatTimelinePrimerTest {
             timestamp = 2_000,
             createdAt = 2_000.0,
             direction = MessageDirection.OUTGOING,
-            status = MessageStatus.SENT,
+            status = MessageStatus.DM_SENT,
             contactID = ChatFixtures.CONTACT,
         )
         withStore(messages = listOf(visible, sentReaction)) { _, store, registry ->
@@ -220,12 +220,20 @@ class ChatTimelinePrimerTest {
     @Test
     fun primingBakesTheUnreadDividerOntoTheWarmPage() = runTest {
         val page = (0 until 20).map {
-            ChatFixtures.dmMessage(timestamp = 1_000L + it, createdAt = (1_000L + it).toDouble())
+            ChatFixtures.dmMessage(
+                timestamp = 1_000L + it,
+                createdAt = (1_000L + it).toDouble(),
+                admittedSeq = (it + 1).toLong(),
+            )
         }
         withStore(messages = page) { _, store, registry ->
             val unread = 12
             val conversation = Conversation.Direct(
-                ChatFixtures.contact(name = "Pat", id = ChatFixtures.CONTACT, unreadCount = unread),
+                ChatFixtures.contact(
+                    name = "Pat",
+                    id = ChatFixtures.CONTACT,
+                    unreadCount = unread,
+                ).copy(lastReadWatermark = 8L),
             )
 
             ChatTimelinePrimer(hooks(registry, store)).prime(conversation)
@@ -233,10 +241,51 @@ class ChatTimelinePrimerTest {
             val items = registry.existingCoordinator(
                 ChatConversationID.dm(ChatFixtures.RADIO, ChatFixtures.CONTACT),
             )!!.renderState.items
-            val dividerId = computeNewMessagesDivider(page, unread, isDM = true)
+            val dividerId = computeNewMessagesDivider(
+                page,
+                lastReadWatermark = 8L,
+                unreadCount = unread,
+                isDM = true,
+            )
             assertEquals(page[8].id, dividerId)
             assertEquals(dividerId, items.first { it.grouping.showNewMessagesDivider }.id)
             assertEquals(1, items.count { it.grouping.showNewMessagesDivider })
+        }
+    }
+
+    @Test
+    fun coldOpenWithTwoThousandUnreadRowsCapsWindowAtTwoHundredAndAnchorsDivider() = runTest {
+        val total = 2_000
+        val seeded = (0 until total).map {
+            ChatFixtures.dmMessage(
+                timestamp = 1_000L + it,
+                createdAt = (1_000L + it).toDouble(),
+                admittedSeq = (it + 1).toLong(),
+            )
+        }
+        withStore(messages = seeded) { _, store, registry ->
+            val conversation = Conversation.Direct(
+                ChatFixtures.contact(
+                    name = "Pat",
+                    id = ChatFixtures.CONTACT,
+                    unreadCount = total,
+                ).copy(lastReadWatermark = 0L),
+            )
+
+            ChatTimelinePrimer(hooks(registry, store)).prime(conversation)
+
+            val coordinator = registry.existingCoordinator(
+                ChatConversationID.dm(ChatFixtures.RADIO, ChatFixtures.CONTACT),
+            )!!
+            assertEquals(ChatCoordinator.MAX_INITIAL_PAGE_SIZE, store.lastDirectLimit)
+            assertEquals(ChatCoordinator.MAX_INITIAL_PAGE_SIZE, coordinator.messages.size)
+            assertTrue(coordinator.messages.size <= ChatCoordinator.MAX_INITIAL_PAGE_SIZE)
+            assertTrue(coordinator.renderState.hasMoreMessages)
+            val oldestLoaded = coordinator.messages.first()
+            assertEquals(seeded[total - ChatCoordinator.MAX_INITIAL_PAGE_SIZE].id, oldestLoaded.id)
+            val dividerItems = coordinator.renderState.items.filter { it.grouping.showNewMessagesDivider }
+            assertEquals(1, dividerItems.size)
+            assertEquals(oldestLoaded.id, dividerItems.single().id)
         }
     }
 

@@ -54,10 +54,22 @@ class ChatTimelinePrimer(private val hooks: Hooks) {
         val isHidden: (MessageDto) -> Boolean = { message ->
             isHiddenOutgoingReaction(message) { ReactionParser.isSentReactionText(it.text, isDM) }
         }
+        val lastReadWatermark = when (conversation) {
+            is Conversation.Direct -> conversation.contact.lastReadWatermark
+            is Conversation.Channel -> conversation.channel.lastReadWatermark
+            is Conversation.Room -> conversation.session.lastReadWatermark
+        }
+        val hasUnreadReminder = when (conversation) {
+            is Conversation.Direct -> conversation.contact.hasUnreadReminder
+            is Conversation.Channel -> conversation.channel.hasUnreadReminder
+            is Conversation.Room -> conversation.session.hasUnreadReminder
+        }
         val dividerMessageID = computeNewMessagesDivider(
-            unfiltered,
-            conversation.unreadCount,
-            isDM,
+            messages = unfiltered,
+            lastReadWatermark = lastReadWatermark,
+            unreadCount = conversation.unreadCount,
+            hasUnreadReminder = hasUnreadReminder,
+            isDM = isDM,
             isHiddenReaction = { message, _ -> isHidden(message) },
         )
         val visible = unfiltered.filterNot(isHidden)

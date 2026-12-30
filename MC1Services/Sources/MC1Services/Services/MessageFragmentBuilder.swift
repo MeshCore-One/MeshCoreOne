@@ -322,7 +322,6 @@ public enum MessageFragmentBuilder {
       sendTimeWasCorrected: message.timestampCorrected && message.hasWireSendTime,
       showStatusRow: message.isOutgoing,
       status: message.status,
-      isChannelMessage: message.isChannelMessage,
       heardRepeats: message.heardRepeats,
       showHeardCount: showHeardCount,
       retryAttempt: message.retryAttempt,

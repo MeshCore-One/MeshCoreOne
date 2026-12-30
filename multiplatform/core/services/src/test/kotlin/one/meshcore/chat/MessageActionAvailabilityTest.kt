@@ -224,7 +224,7 @@ class MessageActionAvailabilityTest {
     @Test
     fun failedOutgoingStillOffersSendAgainOnTheSheet() {
         val availability = MessageActionAvailability.of(
-            ChatFixtures.message(direction = MessageDirection.OUTGOING, status = MessageStatus.FAILED),
+            ChatFixtures.message(direction = MessageDirection.OUTGOING, status = MessageStatus.DM_FAILED),
         )
         assertTrue(availability.canSendAgain)
         assertEquals(

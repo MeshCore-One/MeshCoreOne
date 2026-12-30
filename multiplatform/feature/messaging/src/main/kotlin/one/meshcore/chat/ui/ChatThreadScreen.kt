@@ -87,8 +87,11 @@ import one.meshcore.chat.mcoimg.PixelPaintTransport
 import one.meshcore.chat.mcoimg.rememberPixelPaintErrorMessages
 import one.meshcore.chat.reactions.EmojiCatalog
 import one.meshcore.chat.reactions.ReactionStore
+import one.meshcore.chat.text.ChannelSenderDisplay
 import one.meshcore.chat.text.LinkTarget
+import one.meshcore.chat.text.MentionCandidate
 import one.meshcore.chat.text.MentionUtilities
+import one.meshcore.chat.text.normalizeChannelSenderName
 import one.meshcore.chat.translation.MessageTranslationPhase
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
@@ -611,7 +614,7 @@ private fun ChatMentionOverlayHost(
     fallbackComposerState: ComposerState,
     savedContactsFlow: StateFlow<List<ContactDto>>?,
     fallbackSavedContacts: List<ContactDto>,
-    channelSenders: List<ContactDto>,
+    channelSenders: List<ChannelSenderDisplay>,
     liveSenderOrder: Map<String, UInt>,
     onTextChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -627,8 +630,13 @@ private fun ChatMentionOverlayHost(
         fallbackSavedContacts
     }
     val mentionCandidates = remember(savedContacts, channelSenders) {
-        val savedNames = savedContacts.mapTo(mutableSetOf()) { it.name }
-        savedContacts + channelSenders.filterNot { it.name in savedNames }
+        val savedKeys = savedContacts.mapTo(mutableSetOf()) { contact ->
+            normalizeChannelSenderName(contact.name)?.matchKey ?: contact.name.lowercase()
+        }
+        savedContacts.map { MentionCandidate.SavedContact(it) } +
+            channelSenders
+                .filterNot { it.matchKey in savedKeys }
+                .map { MentionCandidate.ChannelSender(it) }
     }
     val mentionSuggestions = rememberMentionSuggestions(
         text = composerState.text,

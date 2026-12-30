@@ -127,7 +127,7 @@ struct RoomMessageActionsSheet: View {
     text: "Copy that, heading your way.",
     timestamp: UInt32(Date().timeIntervalSince1970),
     isFromSelf: true,
-    status: .delivered,
+    status: .outgoing(.sent),
     roundTripTime: 842
   )
   let session = RemoteNodeSessionDTO(

@@ -327,7 +327,14 @@ class ChannelInfoControllerTest {
             runtime.seedBackup(
                 devices = listOf(testDeviceDto(radioID = radioId, publicKey = pk)),
                 channels = listOf(channel),
-                messages = listOf(testMessageDto(radioID = radioId, channelID = channel.id, text = "msg")),
+                messages = listOf(
+                    testMessageDto(
+                        radioID = radioId,
+                        channelID = channel.id,
+                        status = one.meshcore.model.MessageStatus.CHANNEL_SENT,
+                        text = "msg",
+                    ),
+                ),
             )
             val store = RustConversationListStore(runtime.hostProvider)
             val service = ChannelService(runtime.host, store)

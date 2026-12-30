@@ -205,7 +205,7 @@ struct ConnectionManagerIdentityTests {
           channelIndex: 0,
           text: "GhostHistory",
           direction: .incoming,
-          status: .delivered
+          status: .received
         )
       ]
     )

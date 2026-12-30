@@ -26,7 +26,6 @@ import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.RadioEndpoint
 import one.meshcore.connection.persistLastConnection
 import one.meshcore.model.ContactType
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.MeshCoreDeepLink
 import one.meshcore.navigation.SendMessageShortcutOutcome
@@ -95,7 +94,7 @@ class ShortcutEnqueueFailureStatusTest {
                 .fetchDirectMessages(contact.id, limit = 10, offset = 0)
             assertTrue(
                 "failed shortcut send must leave no pending row",
-                messages.none { it.status == MessageStatus.PENDING },
+                messages.none { it.status.isPending },
             )
         } finally {
             withContext(NonCancellable) { graph.appScope.coroutineContext.job.cancelAndJoin() }

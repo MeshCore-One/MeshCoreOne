@@ -640,7 +640,11 @@ class ChatThreadScreenViewModel(
                 messageService = { radioPorts.servicesForRadio(radioID)?.messageService },
                 currentContact = { _liveContact.value },
                 currentChannel = { _liveChannel.value },
-                unreadCount = { sessionRefs.destination.contact?.unreadCount ?: 0 },
+                unreadCount = {
+                    sessionRefs.destination.contact?.unreadCount
+                        ?: sessionRefs.destination.channel?.unreadCount
+                        ?: 0
+                },
                 isReady = { isReadyNow(radioID) },
                 envInputs = { buildCurrentEnvInputs(radioID) },
                 resolveSender = channelAwareSenderResolver(

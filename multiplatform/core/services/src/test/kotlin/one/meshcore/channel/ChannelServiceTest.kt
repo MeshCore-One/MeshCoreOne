@@ -138,7 +138,14 @@ class ChannelServiceTest {
                         slotIndex = null,
                     ),
                 ),
-                messages = listOf(testMessageDto(radioID = radioID, channelID = activeChannelId, text = "hi")),
+                messages = listOf(
+                    testMessageDto(
+                        radioID = radioID,
+                        channelID = activeChannelId,
+                        status = one.meshcore.model.MessageStatus.CHANNEL_SENT,
+                        text = "hi",
+                    ),
+                ),
             )
             val store = RustConversationListStore(runtime.hostProvider)
             val service = ChannelService(runtime.host, store)

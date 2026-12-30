@@ -1,5 +1,6 @@
 package one.meshcore.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import one.meshcore.channel.ChannelSecret
 
@@ -60,23 +61,119 @@ enum class MessageDirection(val raw: Int) {
 object MessageDirectionSerializer :
     IntEnumSerializer<MessageDirection>("MessageDirection", MessageDirection::fromRaw, { it.raw })
 
-@Serializable(with = MessageStatusSerializer::class)
-enum class MessageStatus(val raw: Int) {
-    PENDING(0),
-    SENDING(1),
-    SENT(2),
-    DELIVERED(3),
-    FAILED(4),
-    RETRYING(5),
+@Immutable
+@Serializable
+enum class DmDeliveryStatus {
+    PENDING,
+    SENT,
+    DELIVERED,
+    FAILED,
     ;
 
+    val isPending: Boolean get() = this == PENDING
+    val isSent: Boolean get() = this == SENT
+    val isDelivered: Boolean get() = this == DELIVERED
+    val hasFailed: Boolean get() = this == FAILED
+}
+
+@Immutable
+@Serializable
+enum class BroadcastDeliveryStatus {
+    PENDING,
+    SENT,
+    FAILED,
+    ;
+
+    val isPending: Boolean get() = this == PENDING
+    val isSent: Boolean get() = this == SENT
+    val hasFailed: Boolean get() = this == FAILED
+}
+
+@Immutable
+@Serializable
+sealed interface MessageStatus {
+    @Immutable
+    @Serializable
+    data object Received : MessageStatus
+
+    @Immutable
+    @Serializable
+    data class DmOutgoing(val delivery: DmDeliveryStatus) : MessageStatus
+
+    @Immutable
+    @Serializable
+    data class ChannelOutgoing(val delivery: BroadcastDeliveryStatus) : MessageStatus
+
+    val isReceived: Boolean get() = this is Received
+    val isOutgoing: Boolean get() = !isReceived
+    val isPending: Boolean
+        get() = when (this) {
+            Received -> false
+            is DmOutgoing -> delivery.isPending
+            is ChannelOutgoing -> delivery.isPending
+        }
+    val isSent: Boolean
+        get() = when (this) {
+            Received -> false
+            is DmOutgoing -> delivery.isSent
+            is ChannelOutgoing -> delivery.isSent
+        }
+    val isDelivered: Boolean
+        get() = this is DmOutgoing && delivery.isDelivered
+    val hasFailed: Boolean
+        get() = when (this) {
+            Received -> false
+            is DmOutgoing -> delivery.hasFailed
+            is ChannelOutgoing -> delivery.hasFailed
+        }
+
     companion object {
-        fun fromRaw(raw: Int): MessageStatus? = entries.firstOrNull { it.raw == raw }
+        val DM_PENDING: MessageStatus = DmOutgoing(DmDeliveryStatus.PENDING)
+        val DM_SENT: MessageStatus = DmOutgoing(DmDeliveryStatus.SENT)
+        val DM_DELIVERED: MessageStatus = DmOutgoing(DmDeliveryStatus.DELIVERED)
+        val DM_FAILED: MessageStatus = DmOutgoing(DmDeliveryStatus.FAILED)
+
+        val CHANNEL_PENDING: MessageStatus = ChannelOutgoing(BroadcastDeliveryStatus.PENDING)
+        val CHANNEL_SENT: MessageStatus = ChannelOutgoing(BroadcastDeliveryStatus.SENT)
+        val CHANNEL_FAILED: MessageStatus = ChannelOutgoing(BroadcastDeliveryStatus.FAILED)
+
+        fun defaultFor(direction: MessageDirection, isChannelMessage: Boolean): MessageStatus = when {
+            direction == MessageDirection.INCOMING -> Received
+            isChannelMessage -> CHANNEL_PENDING
+            else -> DM_PENDING
+        }
+
+        fun pendingFor(isChannelMessage: Boolean): MessageStatus = if (isChannelMessage) CHANNEL_PENDING else DM_PENDING
+
+        fun sentFor(isChannelMessage: Boolean): MessageStatus = if (isChannelMessage) CHANNEL_SENT else DM_SENT
+
+        fun failedFor(isChannelMessage: Boolean): MessageStatus = if (isChannelMessage) CHANNEL_FAILED else DM_FAILED
     }
 }
 
-object MessageStatusSerializer :
-    IntEnumSerializer<MessageStatus>("MessageStatus", MessageStatus::fromRaw, { it.raw })
+@Immutable
+@Serializable
+sealed interface RoomMessageStatus {
+    @Immutable
+    @Serializable
+    data object Received : RoomMessageStatus
+
+    @Immutable
+    @Serializable
+    data class Outgoing(val delivery: BroadcastDeliveryStatus) : RoomMessageStatus
+
+    val isReceived: Boolean get() = this is Received
+    val isOutgoing: Boolean get() = this is Outgoing
+    val isPending: Boolean get() = this is Outgoing && delivery.isPending
+    val isSent: Boolean get() = this is Outgoing && delivery.isSent
+    val hasFailed: Boolean get() = this is Outgoing && delivery.hasFailed
+
+    companion object {
+        val PENDING: RoomMessageStatus = Outgoing(BroadcastDeliveryStatus.PENDING)
+        val SENT: RoomMessageStatus = Outgoing(BroadcastDeliveryStatus.SENT)
+        val FAILED: RoomMessageStatus = Outgoing(BroadcastDeliveryStatus.FAILED)
+    }
+}
 
 @Serializable(with = TextTypeSerializer::class)
 enum class TextType(val raw: Int) {

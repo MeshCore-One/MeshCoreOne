@@ -461,14 +461,15 @@ struct ChatViewModelAdmissionTests {
       timestamp: 1000,
       createdAt: Date(timeIntervalSince1970: 1000),
       direction: direction,
-      status: direction == .outgoing ? .pending : .delivered,
+      status: direction == .outgoing
+        ? (channel == nil ? .dmOutgoing(.pending) : .channelOutgoing(.pending))
+        : .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: nil,
       senderNodeName: direction == .incoming ? "Sender" : nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,

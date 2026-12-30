@@ -313,7 +313,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_100,
             sort_date: 1_700_000_100,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "Alice",
             is_read: true,
             link_preview_url: "https://meshcore.one/legacy",
@@ -334,7 +334,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_200,
             sort_date: 1_700_000_200,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "Alice",
             is_read: true,
             link_preview_url: "https://meshcore.one/modern",
@@ -498,7 +498,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_100,
             sort_date: 1_700_000_100,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "Scout",
             is_read: true,
             link_preview_url: nil,
@@ -519,7 +519,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_200,
             sort_date: 1_700_000_200,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "Dispatch",
             is_read: false,
             link_preview_url: nil,
@@ -540,7 +540,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_300,
             sort_date: 1_700_000_300,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "MedicOne",
             is_read: false,
             link_preview_url: nil,
@@ -561,7 +561,7 @@ struct RustDataStoreTests {
             created_at: 1_700_000_400,
             sort_date: 1_700_000_400,
             direction_raw_value: Int64(MessageDirection.incoming.rawValue),
-            status_raw_value: Int64(MessageStatus.delivered.rawValue),
+            status_raw_value: 3,
             sender_node_name: "CameraNode",
             is_read: true,
             link_preview_url: nil,
@@ -836,7 +836,7 @@ struct RustDataStoreTests {
     #expect(!imgTarget.messageHash.isEmpty)
 
     try await waitUntil("MCOImage datagram should reach sent status") {
-      try await store.fetchMessage(id: imgMessage.id)?.status == .sent
+      try await store.fetchMessage(id: imgMessage.id)?.status == .channelOutgoing(.sent)
     }
 
     let resendEnvelope = ChannelMessageEnvelope(
@@ -940,7 +940,7 @@ struct RustDataStoreTests {
       to: peer
     )
     try await waitUntil("target DM should reach delivered") {
-      try await store.fetchMessage(id: targetMessage.id)?.status == .delivered
+      try await store.fetchMessage(id: targetMessage.id)?.status == .dmOutgoing(.delivered)
     }
 
     let statusStream = container.messageService.statusEvents()
@@ -1010,5 +1010,112 @@ struct RustDataStoreTests {
       }
     }
     #expect(try await store.fetchReactionSummary(for: targetMessage.id).isEmpty)
+  }
+
+  @Test
+  func `watermarks, admittedSeq, split room status, and clearRoomConversation round-trip`() async throws {
+    let radioID = UUID()
+    let contactID = UUID()
+    let channelID = UUID()
+    let sessionID = UUID()
+    let dmFirstID = UUID()
+    let dmSecondID = UUID()
+    let roomIncomingID = UUID()
+    let roomOutgoingID = UUID()
+
+    let (runtime, store) = try TestRustSeed.open(
+      devices: [.init(radioID: radioID)],
+      contacts: [.init(id: contactID, radioID: radioID, name: "Peer")],
+      channels: [.init(id: channelID, radioID: radioID, index: 0, name: "Public")],
+      messages: [
+        .init(
+          id: dmFirstID,
+          radioID: radioID,
+          contactID: contactID,
+          text: "first",
+          timestamp: 1_700_000_100,
+          direction: .incoming,
+          status: .received
+        ),
+        .init(
+          id: dmSecondID,
+          radioID: radioID,
+          contactID: contactID,
+          text: "second",
+          timestamp: 1_700_000_200,
+          direction: .outgoing,
+          status: .dmOutgoing(.delivered)
+        )
+      ],
+      remoteNodeSessions: [.init(id: sessionID, radioID: radioID, name: "Room", role: .roomServer)],
+      roomMessages: [
+        .init(
+          id: roomIncomingID,
+          sessionID: sessionID,
+          text: "incoming room post",
+          timestamp: 1_700_000_150,
+          isFromSelf: false,
+          status: .received
+        ),
+        .init(
+          id: roomOutgoingID,
+          sessionID: sessionID,
+          text: "outgoing room post",
+          timestamp: 1_700_000_250,
+          isFromSelf: true,
+          status: .outgoing(.sent)
+        )
+      ]
+    )
+    defer { runtime.shutdown() }
+
+    let dmFirst = try #require(try await store.fetchMessage(id: dmFirstID))
+    let dmSecond = try #require(try await store.fetchMessage(id: dmSecondID))
+    #expect(dmFirst.status == .received)
+    #expect(dmSecond.status == .dmOutgoing(.delivered))
+    #expect(dmFirst.admittedSeq > 0)
+    #expect(dmSecond.admittedSeq > dmFirst.admittedSeq)
+
+    try await store.setContactReadState(contactID, isRead: false)
+    let unreadContact = try #require(try await store.fetchContact(id: contactID))
+    #expect(unreadContact.hasUnreadReminder)
+    try await store.clearUnreadCount(contactID: contactID)
+    let readContact = try #require(try await store.fetchContact(id: contactID))
+    #expect(!readContact.hasUnreadReminder)
+    #expect(readContact.lastReadWatermark == dmSecond.admittedSeq)
+
+    try await store.setChannelReadState(channelID, isRead: false)
+    let unreadChannel = try #require(try await store.fetchChannel(id: channelID))
+    #expect(unreadChannel.hasUnreadReminder)
+    try await store.clearChannelUnreadCount(channelID: channelID)
+    let readChannel = try #require(try await store.fetchChannel(id: channelID))
+    #expect(!readChannel.hasUnreadReminder)
+
+    let roomMessages = try await store.fetchRoomMessages(radioID: radioID, sessionID: sessionID)
+    let roomIncoming = try #require(roomMessages.first { $0.id == roomIncomingID })
+    let roomOutgoing = try #require(roomMessages.first { $0.id == roomOutgoingID })
+    #expect(roomIncoming.status == .received)
+    #expect(roomOutgoing.status == .outgoing(.sent))
+    #expect(roomIncoming.admittedSeq > 0)
+    #expect(roomOutgoing.admittedSeq > roomIncoming.admittedSeq)
+
+    try await store.setRoomReadState(sessionID, isRead: false)
+    let unreadSession = try #require(try await store.fetchRemoteNodeSession(id: sessionID))
+    #expect(unreadSession.hasUnreadReminder)
+    try await store.resetRoomUnreadCount(sessionID)
+    let readSession = try #require(try await store.fetchRemoteNodeSession(id: sessionID))
+    #expect(!readSession.hasUnreadReminder)
+    #expect(readSession.lastReadWatermark == roomOutgoing.admittedSeq)
+
+    try await store.clearRoomConversation(sessionID: sessionID)
+    let afterClear = try await store.fetchRoomMessages(radioID: radioID, sessionID: sessionID)
+    #expect(afterClear.isEmpty)
+  }
+
+  @Test
+  func `channelSenderDisplayName helper normalizes and matches names`() {
+    let normalized = MC1Services.ChannelSenderDisplayName.normalize("  Alice  ")
+    #expect(normalized?.display == "Alice")
+    #expect(MC1Services.ChannelSenderDisplayName.matches("Alice", "  Alice  "))
   }
 }

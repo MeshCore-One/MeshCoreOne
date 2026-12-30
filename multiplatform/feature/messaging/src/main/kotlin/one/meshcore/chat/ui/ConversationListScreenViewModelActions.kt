@@ -27,7 +27,6 @@ import one.meshcore.chat.reconciledPendingRemovals
 import one.meshcore.chat.renderConversationPreviewText
 import one.meshcore.chat.shouldRefreshFailedSendIndicators
 import one.meshcore.model.MessageDirection
-import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 import one.meshcore.room.RoomServerEvent
@@ -100,15 +99,23 @@ private fun ConversationListScreenViewModel.applyReadState(conversation: Convers
     conversation,
     contact = { contact ->
         val next = ReadStateCounts(contact.unreadCount, contact.unreadMentionCount).after(isRead)
-        contact.copy(unreadCount = next.unreadCount, unreadMentionCount = next.unreadMentionCount)
+        contact.copy(
+            unreadCount = next.unreadCount,
+            unreadMentionCount = next.unreadMentionCount,
+            hasUnreadReminder = !isRead,
+        )
     },
     channel = { channel ->
         val next = ReadStateCounts(channel.unreadCount, channel.unreadMentionCount).after(isRead)
-        channel.copy(unreadCount = next.unreadCount, unreadMentionCount = next.unreadMentionCount)
+        channel.copy(
+            unreadCount = next.unreadCount,
+            unreadMentionCount = next.unreadMentionCount,
+            hasUnreadReminder = !isRead,
+        )
     },
     room = { room ->
         val next = ReadStateCounts(room.unreadCount, unreadMentionCount = 0).after(isRead)
-        room.copy(unreadCount = next.unreadCount)
+        room.copy(unreadCount = next.unreadCount, hasUnreadReminder = !isRead)
     },
 )
 
@@ -199,7 +206,7 @@ private fun ConversationListScreenViewModel.applyPreviewUpdates(updates: Map<Uui
 
 private fun ConversationListScreenViewModel.isSkippedReaction(message: MessageDto): Boolean {
     if (message.direction != MessageDirection.OUTGOING) return false
-    if (message.status == MessageStatus.FAILED) return false
+    if (message.status.hasFailed) return false
     return isReaction(message)
 }
 

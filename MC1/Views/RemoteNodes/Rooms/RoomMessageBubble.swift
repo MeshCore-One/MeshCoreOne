@@ -156,7 +156,7 @@ struct RoomMessageBubble: View {
   }
 
   var accessibilityShowsRetryAction: Bool {
-    message.status == .failed && onRetry != nil
+    message.status.isFailed && onRetry != nil
   }
 
   func performAccessibilityRetry() {
@@ -254,7 +254,7 @@ private struct BubbleContent: View {
 
   private var bubbleBackground: Color {
     if isFromSelf {
-      if message.status == .failed {
+      if message.status.isFailed {
         return AppColors.Message.outgoingBubbleFailed(highContrast: highContrast)
       }
       return theme.accentColor // matches UnifiedMessageBubble.resolvedBubbleColor
@@ -362,7 +362,7 @@ private struct StatusIndicator: View {
   var body: some View {
     if isFromSelf {
       HStack(spacing: 4) {
-        if message.status == .failed, let onRetry {
+        if message.status.isFailed, let onRetry {
           Button {
             onRetry()
           } label: {
@@ -382,7 +382,7 @@ private struct StatusIndicator: View {
           .font(.caption2)
           .foregroundStyle(.secondary)
 
-        if message.status == .failed {
+        if message.status.isFailed {
           Image(systemName: "exclamationmark.circle")
             .font(.caption2)
             .foregroundStyle(.red)
@@ -436,7 +436,7 @@ private struct StatusIndicator: View {
       text: "Sending...",
       timestamp: UInt32(Date().timeIntervalSince1970),
       isFromSelf: true,
-      status: .pending
+      status: .outgoing(.pending)
     ),
     showTimestamp: true,
     showSenderName: false,
@@ -453,7 +453,7 @@ private struct StatusIndicator: View {
       text: "This failed to send",
       timestamp: UInt32(Date().timeIntervalSince1970),
       isFromSelf: true,
-      status: .failed
+      status: .outgoing(.failed)
     ),
     showTimestamp: true,
     showSenderName: false,

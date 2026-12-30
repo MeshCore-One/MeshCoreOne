@@ -36,7 +36,7 @@ struct RoomConversationViewModelOfflineTests {
       timestamp: 1_700_000_000,
       createdAt: Date(timeIntervalSince1970: 1_700_000_000),
       isFromSelf: false,
-      status: .delivered,
+      status: .received,
       failureSeen: false
     ))
 
@@ -84,7 +84,7 @@ struct RoomConversationViewModelOfflineTests {
       timestamp: 1_700_000_030,
       createdAt: Date(timeIntervalSince1970: 1_700_000_030),
       isFromSelf: false,
-      status: .delivered,
+      status: .received,
       failureSeen: false
     ))
 

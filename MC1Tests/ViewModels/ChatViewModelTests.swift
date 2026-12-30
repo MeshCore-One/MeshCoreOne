@@ -37,14 +37,17 @@ private func createTestContact(
 }
 
 private func createTestMessage(
+  admittedSeq: Int64 = 0,
   timestamp: UInt32,
   createdAt: Date? = nil,
   sortDate: Date? = nil,
+  direction: MessageDirection = .outgoing,
   text: String = "Test message"
 ) -> MessageDTO {
   let resolvedCreatedAt = createdAt ?? Date(timeIntervalSince1970: TimeInterval(timestamp))
   return MessageDTO(
     id: UUID(),
+    admittedSeq: admittedSeq,
     radioID: UUID(),
     contactID: UUID(),
     channelID: nil,
@@ -52,15 +55,14 @@ private func createTestMessage(
     timestamp: timestamp,
     createdAt: resolvedCreatedAt,
     sortDate: sortDate,
-    direction: .outgoing,
-    status: .sent,
+    direction: direction,
+    status: direction == .outgoing ? .dmOutgoing(.sent) : .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil,
     senderNodeName: nil,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -85,14 +87,13 @@ private func createChannelMessage(
     timestamp: timestamp,
     createdAt: createdAt ?? Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: isOutgoing ? .outgoing : .incoming,
-    status: isOutgoing ? .sent : .delivered,
+    status: isOutgoing ? .channelOutgoing(.sent) : .received,
     textType: .plain,
     ackCode: nil,
     pathLength: 0,
     snr: nil,
     senderKeyPrefix: nil, // Always nil for channel messages per MeshCore protocol
     senderNodeName: senderName,
-    isRead: false,
     replyToID: nil,
     roundTripTime: nil,
     heardRepeats: 0,
@@ -199,10 +200,6 @@ struct ChatViewModelTests {
   @Test
   @MainActor
   func `Unread divider lands on the first unread row of the recent block`() {
-    // Block-at-reconnect layout: older already-read rows, then a recent unread block
-    // at the tail. The positional divider must land on the block's first row. This also
-    // guards against a regression to a first(where: { !$0.isRead }) scan — every row here
-    // has the default isRead == false, so such a scan would wrongly pick index 0.
     let vm = ChatViewModel()
     let readCount = 8
     let unreadCount = 12
@@ -210,41 +207,61 @@ struct ChatViewModelTests {
     let readBase = Date(timeIntervalSince1970: 1_000_000)
     for i in 0..<readCount {
       messages.append(createTestMessage(
+        admittedSeq: Int64(i + 1),
         timestamp: UInt32(1000 + i),
         sortDate: readBase.addingTimeInterval(TimeInterval(i)),
+        direction: .incoming,
         text: "read \(i)"
       ))
     }
     let anchor = Date(timeIntervalSince1970: 2_000_000)
     for i in 0..<unreadCount {
       messages.append(createTestMessage(
+        admittedSeq: Int64(readCount + i + 1),
         timestamp: UInt32(5000 + i),
         sortDate: anchor,
+        direction: .incoming,
         text: "unread \(i)"
       ))
     }
     let firstUnread = messages[readCount]
 
-    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount)
+    vm.bake.computeDividerPosition(
+      from: messages,
+      lastReadWatermark: Int64(readCount),
+      unreadCount: unreadCount
+    )
 
     #expect(vm.bake.newMessagesDividerMessageID == firstUnread.id)
   }
 
   @Test(arguments: [
-    (5, 0, nil as Int?),
-    (5, 1, 4),
-    (30, 50, 0)
+    (5, 0, Int64(5) as Int64?, nil as Int?),
+    (5, 1, Int64(4) as Int64?, 4 as Int?),
+    (30, 50, nil as Int64?, 0 as Int?)
   ])
   @MainActor
   func `Divider position handles zero, single, and clamped-overflow unread counts`(
     messageCount: Int,
     unreadCount: Int,
+    lastReadWatermark: Int64?,
     expectedIndex: Int?
   ) {
     let vm = ChatViewModel()
-    let messages = (0..<messageCount).map { createTestMessage(timestamp: UInt32(1000 + $0), text: "m\($0)") }
+    let messages = (0..<messageCount).map {
+      createTestMessage(
+        admittedSeq: Int64($0 + 1),
+        timestamp: UInt32(1000 + $0),
+        direction: .incoming,
+        text: "m\($0)"
+      )
+    }
 
-    vm.bake.computeDividerPosition(from: messages, unreadCount: unreadCount)
+    vm.bake.computeDividerPosition(
+      from: messages,
+      lastReadWatermark: lastReadWatermark,
+      unreadCount: unreadCount
+    )
 
     #expect(vm.bake.newMessagesDividerMessageID == expectedIndex.map { messages[$0].id })
   }
@@ -484,14 +501,13 @@ struct ChatViewModelTests {
       timestamp: 1_700_000_000,
       createdAt: Date(timeIntervalSince1970: 1_700_000_000),
       direction: .incoming,
-      status: .delivered,
+      status: .received,
       textType: .plain,
       ackCode: nil,
       pathLength: 0,
       snr: nil,
       senderKeyPrefix: prefixBytes,
       senderNodeName: nil,
-      isRead: false,
       replyToID: nil,
       roundTripTime: nil,
       heardRepeats: 0,

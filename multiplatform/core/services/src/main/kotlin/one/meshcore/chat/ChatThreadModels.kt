@@ -18,6 +18,7 @@ import one.meshcore.chat.linkpreview.previewIconBytes
 import one.meshcore.chat.linkpreview.previewImageBytes
 import one.meshcore.chat.linkpreview.previewState
 import one.meshcore.chat.linkpreview.routesToInlineImage
+import one.meshcore.chat.text.ChannelSenderDisplay
 import one.meshcore.chat.text.MessageTextLinkifier
 import one.meshcore.map.MapSnapshotRequest
 import one.meshcore.map.MapSnapshotStore
@@ -108,7 +109,7 @@ data class ChatThreadRenderState(
     val errorBannerMessage: String? = null,
     val firstSnapshot: ChatInitialScrollPolicy.FirstSnapshotDecision =
         ChatInitialScrollPolicy.FirstSnapshotDecision.Present(null),
-    val channelSenders: List<ContactDto> = emptyList(),
+    val channelSenders: List<ChannelSenderDisplay> = emptyList(),
     val channelSenderOrder: Map<String, UInt> = emptyMap(),
     val hasNewerMessages: Boolean = false,
     val isLoadingNewer: Boolean = false,
@@ -155,9 +156,9 @@ sealed interface Conversation {
 
     val isUnread: Boolean
         get() = when (this) {
-            is Direct -> contact.unreadCount > 0 || contact.unreadMentionCount > 0
-            is Channel -> channel.unreadCount > 0 || channel.unreadMentionCount > 0
-            is Room -> session.unreadCount > 0
+            is Direct -> contact.unreadCount > 0 || contact.unreadMentionCount > 0 || contact.hasUnreadReminder
+            is Channel -> channel.unreadCount > 0 || channel.unreadMentionCount > 0 || channel.hasUnreadReminder
+            is Room -> session.unreadCount > 0 || session.hasUnreadReminder
         }
 
     val requiresDeleteConfirmation: Boolean

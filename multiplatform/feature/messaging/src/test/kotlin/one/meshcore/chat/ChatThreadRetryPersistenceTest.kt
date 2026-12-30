@@ -34,7 +34,7 @@ class ChatThreadRetryPersistenceTest {
         val failed = ChatFixtures.message(
             id = ids.next(),
             text = "hi",
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
             contactID = contact.id,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
@@ -59,7 +59,7 @@ class ChatThreadRetryPersistenceTest {
         assertEquals(harness.messageID, input.messageId)
         assertEquals(harness.contact.id, input.contactId)
         assertEquals(false, input.isResend, "failed-bubble Retry is a first-send retry, not Send Again")
-        assertEquals(MessageStatus.PENDING, harness.viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_PENDING, harness.viewModel.renderState.value.items.single().footer.status)
     }
 
     @Test
@@ -70,7 +70,7 @@ class ChatThreadRetryPersistenceTest {
         val delivered = ChatFixtures.message(
             id = ids.next(),
             text = "dm delivered",
-            status = MessageStatus.DELIVERED,
+            status = MessageStatus.DM_DELIVERED,
             contactID = contact.id,
         )
         val store = FakeChatThreadStore(rows = listOf(delivered))
@@ -86,7 +86,7 @@ class ChatThreadRetryPersistenceTest {
         viewModel.retryMessage(delivered.id, isResend = true)
         runCurrent()
 
-        assertEquals(MessageStatus.DELIVERED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_DELIVERED, viewModel.renderState.value.items.single().footer.status)
         val input = assertIs<RecordedRustSend.Dm>(stepper.sends.single())
         assertEquals(true, input.isResend)
     }
@@ -106,7 +106,7 @@ class ChatThreadRetryPersistenceTest {
         val failed = ChatFixtures.message(
             id = ids.next(),
             text = "chan",
-            status = MessageStatus.FAILED,
+            status = MessageStatus.CHANNEL_FAILED,
             contactID = null,
             channelID = ChatFixtures.CHANNEL,
         )
@@ -126,7 +126,7 @@ class ChatThreadRetryPersistenceTest {
         val input = assertIs<RecordedRustSend.Channel>(stepper.sends.single())
         assertEquals(failed.id, input.messageId)
         assertEquals(true, input.isResend)
-        assertEquals(MessageStatus.PENDING, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.CHANNEL_PENDING, viewModel.renderState.value.items.single().footer.status)
     }
 
     @Test
@@ -136,7 +136,7 @@ class ChatThreadRetryPersistenceTest {
         val sent = ChatFixtures.message(
             id = ids.next(),
             text = "chan",
-            status = MessageStatus.SENT,
+            status = MessageStatus.CHANNEL_SENT,
             contactID = null,
             channelID = ChatFixtures.CHANNEL,
         )
@@ -154,7 +154,7 @@ class ChatThreadRetryPersistenceTest {
         runCurrent()
 
         assertEquals(
-            MessageStatus.SENT,
+            MessageStatus.CHANNEL_SENT,
             viewModel.renderState.value.items.single().footer.status,
             "Send Again must not clobber terminal .sent so a later drain cannot fail an already-broadcast packet",
         )
@@ -165,7 +165,7 @@ class ChatThreadRetryPersistenceTest {
     @Test
     fun `channel send again without a send queue reports unable to send`() = runTest {
         val sent = ChatFixtures.message(
-            status = MessageStatus.SENT,
+            status = MessageStatus.CHANNEL_SENT,
             contactID = null,
             channelID = ChatFixtures.CHANNEL,
         )
@@ -180,7 +180,7 @@ class ChatThreadRetryPersistenceTest {
         viewModel.retryMessage(sent.id, isResend = true)
         runCurrent()
 
-        assertEquals(MessageStatus.SENT, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.CHANNEL_SENT, viewModel.renderState.value.items.single().footer.status)
         assertEquals(
             ChatErrorMessages.developerEnglish().unableToSend,
             viewModel.renderState.value.sendErrorMessage,
@@ -190,7 +190,7 @@ class ChatThreadRetryPersistenceTest {
     @Test
     fun `retry without a live send queue leaves the failed DM unparked`() = runTest {
         val failed = ChatFixtures.message(
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
             contactID = ChatFixtures.CONTACT,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
@@ -205,14 +205,14 @@ class ChatThreadRetryPersistenceTest {
         runCurrent()
 
         assertEquals(0, store.retriedPendingSends.size)
-        assertEquals(MessageStatus.FAILED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_FAILED, viewModel.renderState.value.items.single().footer.status)
         assertEquals(null, viewModel.renderState.value.sendErrorMessage)
     }
 
     @Test
     fun `send again without a live send queue leaves the failed DM unparked`() = runTest {
         val failed = ChatFixtures.message(
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
             contactID = ChatFixtures.CONTACT,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
@@ -227,7 +227,7 @@ class ChatThreadRetryPersistenceTest {
         runCurrent()
 
         assertEquals(0, store.retriedPendingSends.size)
-        assertEquals(MessageStatus.FAILED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_FAILED, viewModel.renderState.value.items.single().footer.status)
         assertEquals(
             ChatErrorMessages.developerEnglish().unableToSend,
             viewModel.renderState.value.sendErrorMessage,
@@ -237,7 +237,7 @@ class ChatThreadRetryPersistenceTest {
     @Test
     fun `retry without a live send queue leaves the failed channel unparked`() = runTest {
         val failed = ChatFixtures.message(
-            status = MessageStatus.FAILED,
+            status = MessageStatus.CHANNEL_FAILED,
             contactID = null,
             channelID = ChatFixtures.CHANNEL,
         )
@@ -253,14 +253,14 @@ class ChatThreadRetryPersistenceTest {
         runCurrent()
 
         assertEquals(0, store.retriedPendingSends.size)
-        assertEquals(MessageStatus.FAILED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.CHANNEL_FAILED, viewModel.renderState.value.items.single().footer.status)
         assertEquals(null, viewModel.renderState.value.sendErrorMessage)
     }
 
     @Test
     fun `a second retry while the first is in flight is ignored`() = runTest {
         val failed = ChatFixtures.message(
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
             contactID = ChatFixtures.CONTACT,
         )
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
@@ -295,7 +295,7 @@ class ChatThreadRetryPersistenceTest {
     @Test
     fun `retry persist fault keeps failed and reports error`() = runTest {
         val failed = ChatFixtures.message(
-            status = MessageStatus.FAILED,
+            status = MessageStatus.DM_FAILED,
             contactID = ChatFixtures.CONTACT,
         )
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
@@ -317,7 +317,7 @@ class ChatThreadRetryPersistenceTest {
         runCurrent()
 
         assertEquals(1, stepCalls)
-        assertEquals(MessageStatus.FAILED, viewModel.renderState.value.items.single().footer.status)
+        assertEquals(MessageStatus.DM_FAILED, viewModel.renderState.value.items.single().footer.status)
         assertEquals(
             ChatErrorMessages.developerEnglish().sendQueuePersistFailed,
             viewModel.renderState.value.sendErrorMessage,
