@@ -830,7 +830,10 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 #[allow(dead_code)]
 pub fn make_clamped_key64(fill: u8) -> [u8; 64] {
     let mut k = [fill; 64];
-    (k[0], k[31]) = (k[0] & 0xF8, (k[31] & 0x7F) | 0x40);
+    (k[0], k[31]) = (k[0] & 0xF8, (k[31] & 0x3F) | 0x40);
+    while matches!(ed25519_public_key_from_expanded(&k)[0], 0x00 | 0xFF) {
+        k[1] = k[1].wrapping_add(1);
+    }
     k
 }
 

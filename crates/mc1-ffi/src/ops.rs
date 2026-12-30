@@ -1,4 +1,4 @@
-use crate::custom_types::UuidBytes;
+use crate::custom_types::{MeshContact, PathInfo, UuidBytes};
 use crate::error::{FfiError, parse_key64};
 use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
 use mc1_app::{
@@ -16,9 +16,8 @@ use mc1_app::{
 use mc1_codecs::{ChannelId, ChannelSecret16, LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::MessagePayloadKind;
 use meshcore::{
-    AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MeshContact, MessageSentInfo,
-    OwnerInfoResponse, PathInfo, RadioStats, RoutingHashWidth, SelfInfo, StatusResponse,
-    TraceHashWidth,
+    AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MessageSentInfo,
+    OwnerInfoResponse, RadioStats, RoutingHashWidth, SelfInfo, StatusResponse, TraceHashWidth,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -531,10 +530,8 @@ impl FfiRadioWrite {
                         contact.contact_type.as_byte()
                     )));
                 }
-                contact
-                    .out_path
-                    .validate()
-                    .map_err(|e| bad_arg(e.to_string()))?;
+                let contact =
+                    meshcore::MeshContact::try_from(contact).map_err(|e| bad_arg(e.to_string()))?;
                 return Ok(Ei::AddContact {
                     op_id,
                     contact: Box::new(contact),
@@ -1518,7 +1515,7 @@ impl Mc1Runtime {
                 priority: prio(is_background),
             },
             |r| match r {
-                Ao::PathDiscovered(p) => Ok(p),
+                Ao::PathDiscovered(p) => Ok(p.into()),
                 _ => Err(bad_resp()),
             },
         )

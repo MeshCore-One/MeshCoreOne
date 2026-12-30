@@ -17,7 +17,7 @@ bindgen-cli = ["uniffi/cli"]
 mc1-app = { path = "../mc1-app", features = ["uniffi"] }
 mc1-codecs = { path = "../mc1-codecs", features = ["uniffi"] }
 mc1-store = { path = "../mc1-store", features = ["uniffi"] }
-meshcore = { workspace = true, features = ["uniffi"] }
+meshcore = { workspace = true }
 serde = "1"
 serde_json = "1"
 thiserror = "2"

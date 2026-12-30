@@ -1,20 +1,22 @@
 use std::collections::BTreeMap;
 
-use meshcore::lpp::{LppDataPoint, LppSensorType, LppValue, decode_lpp};
+use meshcore::lpp::{LppDataPoint, LppSensorType, LppValue, decode_lpp, encode_lpp_data_float};
 use meshcore::{
-    AutoAddConfig, BatteryInfo, BatteryStorage, ChannelDatagram, ChannelInfo, ChannelMessage,
-    Command, CommandCode, ContactFlags, ContactMessage, ContactType, ControlDataPacket, CoreStats,
-    DefaultFloodScope, DeviceCapabilities, DiscoverResponse, ErrorCode, ExpectedReply,
-    FLOOD_PATH_LEN_SENTINEL, FloodScopeKey, INBOUND_DIRECT_PATH_LEN_SENTINEL, InboundPacket,
-    LocalReplyMatch, LoginInfo, MAX_DM_TEXT_BYTES, MAX_FRAME_PAYLOAD_LEN, MAX_HOP_COUNT,
+    AllowedRepeatFreqRange, AutoAddConfig, BatteryInfo, BatteryStorage, ChannelDatagram,
+    ChannelInfo, ChannelMessage, Command, CommandCode, ContactFlags, ContactMessage, ContactType,
+    ControlDataPacket, CoreStats, DefaultFloodScope, DeviceCapabilities, DiscoverResponse,
+    ErrorCode, ExpectedReply, FLOOD_PATH_LEN_SENTINEL, FloodScopeKey,
+    INBOUND_DIRECT_PATH_LEN_SENTINEL, InboundPacket, LocalReplyMatch, LoginInfo,
+    MAX_CHANNEL_MESSAGE_TEXT_BYTES, MAX_DM_TEXT_BYTES, MAX_FRAME_PAYLOAD_LEN, MAX_HOP_COUNT,
     MeshContact, MeshPath, MessageSentInfo, Neighbour, NeighboursResponse, OtherParamsConfig,
     OutboundRoute, PERM_ACL_ADMIN, PacketPath, PacketStats, ParsedRxLogData, PathInfo, PayloadType,
     RadioStats, RawDataPacket, ResponseCode, RouteType, RoutingHashWidth, RxLogPacketSummary,
     RxLogPath, Secret, SelfInfo, StatsType, StatusTail, StreamFramer, TelemetryResponse, TextType,
     TraceHashWidth, TraceHopEntry, TraceInfo, WireError, decode_hex, decode_path_len,
-    encode_command, encode_hex_lower, encode_outbound_frame, match_local_reply, parse_neighbours,
-    parse_owner_info, parse_packet, parse_regions, parse_rx_log, parse_rx_log_packet_summary,
-    parse_rx_log_packet_summary_for_entry, parse_status_body, response_code,
+    encode_command, encode_hex_lower, encode_outbound_frame, match_local_reply, parse_avg_min_max,
+    parse_neighbours, parse_owner_info, parse_packet, parse_regions, parse_rx_log,
+    parse_rx_log_packet_summary, parse_rx_log_packet_summary_for_entry, parse_status_body,
+    response_code,
 };
 use proptest::prelude::*;
 use serde_json::Value;
@@ -223,7 +225,6 @@ fn inbound_packet_vectors_and_parsed_getters() {
         if matches!(
             name.as_str(),
             "advertPathResponseHex"
-                | "allowedRepeatFreqHex"
                 | "contactURIHex"
                 | "logDataRawHex"
                 | "signStartHex"
@@ -238,11 +239,22 @@ fn inbound_packet_vectors_and_parsed_getters() {
             &entry["fields"],
         );
         if kind == "parseFailure" {
-            assert_eq!(
-                parse_packet(&raw),
-                Err(WireError::UnknownResponseCode(raw[0])),
-                "{name}"
-            );
+            if raw[0] >= 0x80 {
+                assert_eq!(
+                    parse_packet(&raw),
+                    Ok(InboundPacket::UnknownPush {
+                        code: raw[0],
+                        payload: raw[1..].to_vec(),
+                    }),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(
+                    parse_packet(&raw),
+                    Err(WireError::UnknownResponseCode(raw[0])),
+                    "{name}"
+                );
+            }
             continue;
         }
         let parsed = parse_packet(&raw).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -255,6 +267,18 @@ fn inbound_packet_vectors_and_parsed_getters() {
             "pathUpdate" => assert_eq!(parsed, P::PathUpdate(ha(f, "publicKeyHex")), "{name}"),
             "contactDeleted" => assert_eq!(parsed, P::ContactDeleted(ha(f, "publicKeyHex")), "{name}"),
             "autoAddConfig" => assert_eq!(parsed, P::AutoAddConfig(AutoAddConfig { bitmask: u8f(f, "bitmask"), max_hops: u8f(f, "maxHops") }), "{name}"),
+            "allowedRepeatFreq" => {
+                let expected: Vec<AllowedRepeatFreqRange> = f["ranges"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| AllowedRepeatFreqRange {
+                        lower_freq_khz: u32f(r, "lowerKHz"),
+                        upper_freq_khz: u32f(r, "upperKHz"),
+                    })
+                    .collect();
+                assert_eq!(parsed, P::AllowedRepeatFreq(expected), "{name}");
+            },
             "battery" => assert_eq!(parsed, P::Battery(BatteryInfo { level_mv: u16f(f, "level"), storage: f["usedStorageKB"].as_u64().zip(f["totalStorageKB"].as_u64()).map(|(u, t)| BatteryStorage { used_kb: u as u32, total_kb: t as u32 }) }), "{name}"),
             "binaryResponse" => assert_eq!(parsed, P::BinaryResponse { tag: ha(f, "tagHex"), data: hb(f, "dataHex") }, "{name}"),
             "channelDataReceived" => {
@@ -832,7 +856,7 @@ fn framer_path_len_lpp_and_wire_validation_invariants() {
         },
         Command::SendChannelMessage {
             channel: 0,
-            text: Secret::new("a".repeat(MAX_DM_TEXT_BYTES + 1)),
+            text: Secret::new("a".repeat(MAX_CHANNEL_MESSAGE_TEXT_BYTES + 1)),
             timestamp_secs: 1
         },
         Command::SendLogin {
@@ -895,7 +919,7 @@ fn framer_path_len_lpp_and_wire_validation_invariants() {
     assert!(
         encode_command(&Command::SendChannelMessage {
             channel: 0,
-            text: Secret::new("a".repeat(MAX_DM_TEXT_BYTES)),
+            text: Secret::new("a".repeat(MAX_CHANNEL_MESSAGE_TEXT_BYTES)),
             timestamp_secs: 1,
         })
         .is_ok()
@@ -1549,66 +1573,14 @@ fn packet_path_resolves_0xff_polarity_between_inbound_messages_and_outbound_cont
     );
 }
 
-#[cfg(feature = "uniffi")]
 #[test]
-fn encode_command_rejects_malformed_uniffi_mesh_path() {
-    use meshcore::{ContactFlags, UniFfiTag};
-    use uniffi::{Lift, RustBuffer};
-
-    fn lift_path(hash_size: u8, bytes: &[u8]) -> MeshPath {
-        let mut buf = Vec::with_capacity(5 + bytes.len());
-        buf.push(hash_size);
-        buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
-        buf.extend_from_slice(bytes);
-        <MeshPath as Lift<UniFfiTag>>::try_lift(RustBuffer::from_vec(buf)).unwrap()
-    }
-
-    let cases: &[(u8, &[u8])] = &[
-        (0, &[0x11]),
-        (4, &[0x11, 0x22, 0x33, 0x44]),
-        (2, &[0x11, 0x22, 0x33]),
-        (1, &[0xAA; 64]),
-        (2, &[0xAA; 66]),
-    ];
-
-    for &(hash_size, bytes) in cases {
-        let bad = lift_path(hash_size, bytes);
-        assert!(
-            bad.validate().is_err(),
-            "hash_size={hash_size}, len={}",
-            bytes.len()
-        );
-        assert!(
-            encode_command(&Command::SendChannelData {
-                channel_index: 1,
-                data_type: 0x0102,
-                payload: Secret::new(vec![0xAA]),
-                path: bad.clone(),
-            })
-            .is_err()
-        );
-        assert!(
-            encode_command(&Command::UpdateContact(MeshContact {
-                public_key: [0x11; 32],
-                contact_type: ContactType::Chat,
-                flags: ContactFlags(0),
-                out_path: bad.clone(),
-                advertised_name: "Bad".into(),
-                last_advertisement_secs: 0,
-                latitude_e6: 0,
-                longitude_e6: 0,
-                last_modified_secs: 0,
-            }))
-            .is_err()
-        );
-        assert!(
-            encode_command(&Command::RequestRegions {
-                public_key: [0x22; 32],
-                path: bad,
-            })
-            .is_err()
-        );
-    }
+fn mesh_path_direct_rejects_malformed_inputs() {
+    assert!(MeshPath::direct(0, vec![0x11]).is_err());
+    assert!(MeshPath::direct(4, vec![0x11, 0x22, 0x33, 0x44]).is_err());
+    assert!(MeshPath::direct(2, vec![0x11, 0x22, 0x33]).is_err());
+    assert!(MeshPath::direct(1, vec![0xAA; 64]).is_err());
+    assert!(MeshPath::direct(2, vec![0xAA; 66]).is_err());
+    assert!(MeshPath::direct(1, vec![0xAA; 63]).is_ok());
 }
 
 #[test]
@@ -1639,10 +1611,155 @@ fn packet_path_from_message_wire_distinguishes_flood_sentinel_from_direct() {
     );
 }
 
+#[test]
+fn allowed_repeat_freq_unknown_push_and_sensor_avg_min_max_parity() {
+    let (cmd_bytes, expected) = encode_command(&Command::GetAllowedRepeatFreq).unwrap();
+    assert_eq!(cmd_bytes, vec![CommandCode::GetAllowedRepeatFreq.as_byte()]);
+    assert_eq!(cmd_bytes, vec![60]);
+    assert_eq!(
+        expected,
+        ExpectedReply::Response(ResponseCode::AllowedRepeatFreq)
+    );
+
+    let mut resp_bytes = vec![ResponseCode::AllowedRepeatFreq.as_byte()];
+    for (lo, hi) in [
+        (433_000u32, 433_000u32),
+        (869_495, 869_495),
+        (918_000, 918_000),
+    ] {
+        resp_bytes.extend_from_slice(&lo.to_le_bytes());
+        resp_bytes.extend_from_slice(&hi.to_le_bytes());
+    }
+    let parsed_freq = parse_packet(&resp_bytes).unwrap();
+    assert_eq!(
+        response_code(&parsed_freq),
+        Some(ResponseCode::AllowedRepeatFreq)
+    );
+    assert_eq!(
+        match_local_reply(&expected, None, &parsed_freq),
+        Some(LocalReplyMatch::Packet(InboundPacket::AllowedRepeatFreq(
+            vec![
+                AllowedRepeatFreqRange {
+                    lower_freq_khz: 433_000,
+                    upper_freq_khz: 433_000,
+                },
+                AllowedRepeatFreqRange {
+                    lower_freq_khz: 869_495,
+                    upper_freq_khz: 869_495,
+                },
+                AllowedRepeatFreqRange {
+                    lower_freq_khz: 918_000,
+                    upper_freq_khz: 918_000,
+                },
+            ]
+        )))
+    );
+    assert!(matches!(
+        parse_packet(&[ResponseCode::AllowedRepeatFreq.as_byte(), 1, 2, 3]),
+        Err(WireError::InvalidPacketLength {
+            context: "allowed_repeat_freq",
+            expected: 0,
+            actual: 3
+        })
+    ));
+
+    for push_code in [0x91u8, 0xA5, 0xFF] {
+        assert_eq!(
+            ResponseCode::from_byte(push_code),
+            Some(ResponseCode::UnknownPush(push_code))
+        );
+        let pkt = parse_packet(&[push_code, 0xDE, 0xAD]).unwrap();
+        assert_eq!(
+            pkt,
+            InboundPacket::UnknownPush {
+                code: push_code,
+                payload: vec![0xDE, 0xAD],
+            }
+        );
+        assert_eq!(match_local_reply(&expected, None, &pkt), None);
+    }
+    for unknown_resp in [0x1Eu8, 0x55, 0x7F] {
+        assert_eq!(ResponseCode::from_byte(unknown_resp), None);
+        assert_eq!(
+            parse_packet(&[unknown_resp, 0x01]),
+            Err(WireError::UnknownResponseCode(unknown_resp))
+        );
+    }
+
+    let server_now = 1_700_123_456u32;
+    let mut sensor_body = Vec::from(server_now.to_le_bytes());
+    sensor_body.extend_from_slice(&[1, LppSensorType::Voltage as u8]);
+    encode_lpp_data_float(3.52, LppSensorType::Voltage as u8, &mut sensor_body);
+    encode_lpp_data_float(4.18, LppSensorType::Voltage as u8, &mut sensor_body);
+    encode_lpp_data_float(3.85, LppSensorType::Voltage as u8, &mut sensor_body);
+    sensor_body.extend_from_slice(&[2, LppSensorType::Temperature as u8]);
+    encode_lpp_data_float(-5.4, LppSensorType::Temperature as u8, &mut sensor_body);
+    encode_lpp_data_float(22.5, LppSensorType::Temperature as u8, &mut sensor_body);
+    encode_lpp_data_float(11.0, LppSensorType::Temperature as u8, &mut sensor_body);
+    sensor_body.extend_from_slice(&[3, LppSensorType::Humidity as u8]);
+    encode_lpp_data_float(41.5, LppSensorType::Humidity as u8, &mut sensor_body);
+    encode_lpp_data_float(88.2, LppSensorType::Humidity as u8, &mut sensor_body);
+    encode_lpp_data_float(63.7, LppSensorType::Humidity as u8, &mut sensor_body);
+    sensor_body.extend_from_slice(&[4, LppSensorType::Current as u8]);
+    encode_lpp_data_float(1.250, LppSensorType::Current as u8, &mut sensor_body);
+    encode_lpp_data_float(40.000, LppSensorType::Current as u8, &mut sensor_body);
+    encode_lpp_data_float(12.500, LppSensorType::Current as u8, &mut sensor_body);
+    let mut single_pad = sensor_body.clone();
+    single_pad.push(0x00);
+    let mut block_padded = sensor_body;
+    block_padded.extend_from_slice(&[0x00; 7]);
+
+    for payload in [&single_pad, &block_padded] {
+        let decoded = parse_avg_min_max(payload).unwrap();
+        assert_eq!(decoded.server_time_secs, server_now);
+        assert_eq!(decoded.entries.len(), 4);
+        assert_eq!(decoded.entries[0].channel, 1);
+        assert_eq!(decoded.entries[0].sensor_type, Some(LppSensorType::Voltage));
+        assert!(close(decoded.entries[0].min, 3.52));
+        assert!(close(decoded.entries[0].max, 4.18));
+        assert!(close(decoded.entries[0].avg, 3.85));
+
+        assert_eq!(decoded.entries[1].channel, 2);
+        assert_eq!(
+            decoded.entries[1].sensor_type,
+            Some(LppSensorType::Temperature)
+        );
+        assert!(close(decoded.entries[1].min, -5.4));
+        assert!(close(decoded.entries[1].max, 22.5));
+        assert!(close(decoded.entries[1].avg, 11.0));
+
+        assert_eq!(decoded.entries[2].channel, 3);
+        assert_eq!(
+            decoded.entries[2].sensor_type,
+            Some(LppSensorType::Humidity)
+        );
+        assert!(close(decoded.entries[2].min, 41.5));
+        assert!(close(decoded.entries[2].max, 88.2));
+        assert!(close(decoded.entries[2].avg, 63.7));
+
+        assert_eq!(decoded.entries[3].channel, 4);
+        assert_eq!(decoded.entries[3].sensor_type, Some(LppSensorType::Current));
+        assert!(close(decoded.entries[3].min, 1.25));
+        assert!(close(decoded.entries[3].max, 40.0));
+        assert!(close(decoded.entries[3].avg, 12.5));
+    }
+
+    assert_eq!(parse_avg_min_max(&[1, 2, 3]), Err(WireError::Truncated));
+    assert_eq!(
+        parse_avg_min_max(&[1, 2, 3, 4, 0x01]),
+        Err(WireError::Truncated)
+    );
+    assert_eq!(
+        parse_avg_min_max(&[1, 2, 3, 4, 0x01, LppSensorType::Voltage as u8, 0x01, 0x60]),
+        Err(WireError::Truncated)
+    );
+}
+
 proptest! {
     #[test]
     fn parsers_never_panic(data in prop::collection::vec(any::<u8>(), 0..256)) {
         let _ = parse_packet(&data);
+        let _ = parse_avg_min_max(&data);
         let _ = parse_rx_log(Some(0), Some(0), &data);
         let _ = parse_regions(&data);
         let _ = decode_lpp(&data);

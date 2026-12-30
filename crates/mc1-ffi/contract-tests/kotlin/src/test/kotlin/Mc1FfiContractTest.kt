@@ -10,7 +10,6 @@ import uniffi.mc1_app.*
 import uniffi.mc1_codecs.*
 import uniffi.mc1_ffi.*
 import uniffi.mc1_store.*
-import uniffi.meshcore.*
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer

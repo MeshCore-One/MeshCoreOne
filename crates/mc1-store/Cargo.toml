@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 default = []
 apple-swiftdata-migration = []
-uniffi = ["dep:uniffi", "meshcore/uniffi"]
+uniffi = ["dep:uniffi", "mc1-codecs/uniffi"]
 
 [dependencies]
 base64 = "0.22.1"

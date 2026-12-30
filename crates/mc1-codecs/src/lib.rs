@@ -3,6 +3,9 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+#[cfg(feature = "uniffi")]
+pub mod uniffi_meshcore;
+
 pub mod channel_sender;
 pub mod dedup;
 pub mod grapheme;

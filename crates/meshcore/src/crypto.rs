@@ -108,10 +108,25 @@ impl ExpandedPrivateKey {
         if (raw[0] & 0x07) != 0 || (raw[31] & 0xC0) != 0x40 {
             return Err(CryptoError::InvalidPrivateKey);
         }
+        let mut scalar = Zeroizing::new([0u8; 32]);
+        scalar.copy_from_slice(&raw[..32]);
+        let pk = EdwardsPoint::mul_base_clamped(*scalar)
+            .compress()
+            .to_bytes();
+        if matches!(pk[0], 0x00 | 0xFF) {
+            return Err(CryptoError::InvalidPrivateKey);
+        }
         Ok(Self(Secret::new(raw)))
     }
     pub fn as_bytes(&self) -> &[u8; 64] {
         &self.0
+    }
+    pub fn public_key(&self) -> [u8; 32] {
+        let mut scalar = Zeroizing::new([0u8; 32]);
+        scalar.copy_from_slice(&self.0[..32]);
+        EdwardsPoint::mul_base_clamped(*scalar)
+            .compress()
+            .to_bytes()
     }
     pub fn x25519_secret(&self) -> X25519SecretKey {
         X25519SecretKey(Secret::new(
@@ -355,5 +370,53 @@ pub fn calc_transport_code(scope_key: &[u8; 16], payload_type_bits: u8, payload:
         0 => 1,
         0xFFFF => 0xFFFE,
         raw => raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find_clamped_key_with_pub_prefix(target_prefix: u8) -> ([u8; 64], [u8; 32]) {
+        for counter in 0u32..100_000 {
+            let digest = Sha512::digest(counter.to_le_bytes());
+            let mut raw = [0u8; 64];
+            raw.copy_from_slice(&digest);
+            raw[0] &= 0xF8;
+            raw[31] = (raw[31] & 0x3F) | 0x40;
+            let mut scalar = [0u8; 32];
+            scalar.copy_from_slice(&raw[..32]);
+            let pk = EdwardsPoint::mul_base_clamped(scalar).compress().to_bytes();
+            if pk[0] == target_prefix {
+                return (raw, pk);
+            }
+        }
+        panic!("failed to find clamped key with derived pubkey prefix {target_prefix:#04x}");
+    }
+
+    #[test]
+    fn expanded_private_key_rejects_reserved_00_and_ff_derived_pubkey_prefixes() {
+        let (raw_00, pk_00) = find_clamped_key_with_pub_prefix(0x00);
+        assert_eq!(pk_00[0], 0x00);
+        assert_eq!(raw_00[0] & 0x07, 0);
+        assert_eq!(raw_00[31] & 0xC0, 0x40);
+        assert_eq!(
+            ExpandedPrivateKey::from_slice(&raw_00).unwrap_err(),
+            CryptoError::InvalidPrivateKey
+        );
+
+        let (raw_ff, pk_ff) = find_clamped_key_with_pub_prefix(0xFF);
+        assert_eq!(pk_ff[0], 0xFF);
+        assert_eq!(raw_ff[0] & 0x07, 0);
+        assert_eq!(raw_ff[31] & 0xC0, 0x40);
+        assert_eq!(
+            ExpandedPrivateKey::from_slice(&raw_ff).unwrap_err(),
+            CryptoError::InvalidPrivateKey
+        );
+
+        let (raw_ok, pk_ok) = find_clamped_key_with_pub_prefix(0x42);
+        assert_eq!(pk_ok[0], 0x42);
+        let accepted = ExpandedPrivateKey::from_slice(&raw_ok).expect("valid non-reserved prefix");
+        assert_eq!(accepted.public_key(), pk_ok);
     }
 }

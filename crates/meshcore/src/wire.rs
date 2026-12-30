@@ -1,6 +1,18 @@
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
-use crate::{crypto::Secret, types::*};
+use crate::{
+    crypto::Secret,
+    lpp::{AvgMinMaxResponse, parse_avg_min_max as decode_avg_min_max},
+    types::*,
+};
+
+pub use crate::lpp::{
+    AvgMinMaxEntry as SensorAvgMinMaxEntry, AvgMinMaxResponse as SensorAvgMinMaxResponse,
+};
+
+pub fn parse_avg_min_max(data: &[u8]) -> Result<AvgMinMaxResponse, WireError> {
+    decode_avg_min_max(data)
+}
 
 pub fn decode_path_len(encoded: u8) -> Option<PathLenDecoded> {
     let (m, hop_count) = (encoded >> 6, encoded & 0x3F);
@@ -143,6 +155,7 @@ pub fn response_code(pkt: &InboundPacket) -> Option<ResponseCode> {
         P::Battery(_) => C::Battery,
         P::CurrentTime(_) => C::CurrentTime,
         P::AutoAddConfig(_) => C::AutoAddConfig,
+        P::AllowedRepeatFreq(_) => C::AllowedRepeatFreq,
         P::CustomVars(_) => C::CustomVars,
         P::DefaultFloodScope(_) => C::DefaultFloodScope,
         P::MessageSent(_) => C::MessageSent,
@@ -295,6 +308,23 @@ pub fn parse_packet(bytes: &[u8]) -> Result<InboundPacket, WireError> {
             bitmask: r.u8()?,
             max_hops: if r.0.is_empty() { 0 } else { r.u8()? },
         }),
+        C::AllowedRepeatFreq => {
+            if !payload.len().is_multiple_of(8) {
+                return Err(bad_len(
+                    "allowed_repeat_freq",
+                    (payload.len() / 8) * 8,
+                    payload.len(),
+                ));
+            }
+            let mut ranges = Vec::with_capacity(payload.len() / 8);
+            while !r.0.is_empty() {
+                ranges.push(AllowedRepeatFreqRange {
+                    lower_freq_khz: r.u32()?,
+                    upper_freq_khz: r.u32()?,
+                });
+            }
+            P::AllowedRepeatFreq(ranges)
+        }
         C::DefaultFloodScope => P::DefaultFloodScope(
             (!payload.is_empty())
                 .then(|| {
@@ -541,6 +571,10 @@ pub fn parse_packet(bytes: &[u8]) -> Result<InboundPacket, WireError> {
                 path,
             })
         }
+        C::UnknownPush(code) => P::UnknownPush {
+            code,
+            payload: r.take_rest().to_vec(),
+        },
     })
 }
 

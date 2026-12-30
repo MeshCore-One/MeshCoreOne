@@ -20,6 +20,7 @@ pub const PERM_ACL_ADMIN: u8 = 3;
 pub mod protocol_limits {
     pub const MAX_DIRECT_MESSAGE_LENGTH: usize = 160;
     pub const MAX_DM_TEXT_BYTES: usize = MAX_DIRECT_MESSAGE_LENGTH - 2;
+    pub const MAX_CHANNEL_MESSAGE_TEXT_BYTES: usize = MAX_DIRECT_MESSAGE_LENGTH - 3;
     pub const MAX_REMOTE_PASSWORD_BYTES: usize = 15;
     pub const MAX_USABLE_NAME_BYTES: usize = 31;
     pub const MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES: usize = 30;
@@ -33,7 +34,7 @@ pub mod protocol_limits {
     }
 }
 
-pub use protocol_limits::MAX_DM_TEXT_BYTES;
+pub use protocol_limits::{MAX_CHANNEL_MESSAGE_TEXT_BYTES, MAX_DM_TEXT_BYTES};
 
 macro_rules! define_error {
     ($($name:ident { $($var:ident $( ( $($t:ty),+ ) )? $( { $($f:ident: $ft:ty),+ } )? $(=> |$($bp:ident),+| $tfmt:literal)? $(=> $msg:literal)?),+ $(,)? })+) => {$(
@@ -95,23 +96,9 @@ wire_u8_enum! {
         SetDevicePin = 0x25, SetOtherParams = 0x26, SendTelemetryReq = 0x27, GetCustomVars = 0x28,
         SetCustomVar = 0x29, BinaryRequest = 0x32, FactoryReset = 0x33, PathDiscovery = 0x34,
         SetFloodScope = 0x36, SendControlData = 0x37, GetStats = 0x38, SendAnonReq = 0x39,
-        SetAutoAddConfig = 0x3A, GetAutoAddConfig = 0x3B,
+        SetAutoAddConfig = 0x3A, GetAutoAddConfig = 0x3B, GetAllowedRepeatFreq = 0x3C,
         SetPathHashMode = 0x3D, SendChannelData = 0x3E, SetDefaultFloodScope = 0x3F,
         GetDefaultFloodScope = 0x40, RunCliCommand = 0x42,
-    }
-    ResponseCode {
-        Ok = 0x00, Error = 0x01, ContactStart = 0x02, Contact = 0x03, ContactEnd = 0x04,
-        SelfInfo = 0x05, MessageSent = 0x06, ContactMessageReceived = 0x07,
-        ChannelMessageReceived = 0x08, CurrentTime = 0x09, NoMoreMessages = 0x0A,
-        Battery = 0x0C, DeviceInfo = 0x0D, PrivateKey = 0x0E, Disabled = 0x0F,
-        ContactMessageReceivedV3 = 0x10, ChannelMessageReceivedV3 = 0x11, ChannelInfo = 0x12,
-        CustomVars = 0x15, Stats = 0x18, AutoAddConfig = 0x19,
-        ChannelDataReceived = 0x1B, DefaultFloodScope = 0x1C, CliReply = 0x1D,
-        Advertisement = 0x80, PathUpdate = 0x81, Ack = 0x82, MessagesWaiting = 0x83,
-        RawData = 0x84, LoginSuccess = 0x85, LoginFailed = 0x86, StatusResponse = 0x87,
-        LogData = 0x88, TraceData = 0x89, NewAdvertisement = 0x8A, TelemetryResponse = 0x8B,
-        BinaryResponse = 0x8C, PathDiscoveryResponse = 0x8D, ControlData = 0x8E,
-        ContactDeleted = 0x8F, ContactsFull = 0x90,
     }
     BinaryRequestType {
         GetAvgMinMax = 0x04, GetAccessList = 0x05, Neighbours = 0x06, OwnerInfo = 0x07,
@@ -120,6 +107,48 @@ wire_u8_enum! {
     StatsType { Core = 0x00, Radio = 0x01, Packets = 0x02 }
     TextType { PlainText = 0x00, CliData = 0x01, Signed = 0x02, CliCommand = 0x03 }
     RouteType { TcFlood = 0, Flood = 1, Direct = 2, TcDirect = 3 }
+}
+
+macro_rules! wire_response_code_enum {
+    ($name:ident { $($variant:ident = $val:expr),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant,)+
+            UnknownPush(u8),
+        }
+        impl $name {
+            pub const fn from_byte(byte: u8) -> Option<Self> {
+                match byte {
+                    $($val => Some(Self::$variant),)+
+                    b if b >= 0x80 => Some(Self::UnknownPush(b)),
+                    _ => None,
+                }
+            }
+            pub const fn as_byte(self) -> u8 {
+                match self {
+                    $(Self::$variant => $val,)+
+                    Self::UnknownPush(b) => b,
+                }
+            }
+        }
+    };
+}
+
+wire_response_code_enum! {
+    ResponseCode {
+        Ok = 0x00, Error = 0x01, ContactStart = 0x02, Contact = 0x03, ContactEnd = 0x04,
+        SelfInfo = 0x05, MessageSent = 0x06, ContactMessageReceived = 0x07,
+        ChannelMessageReceived = 0x08, CurrentTime = 0x09, NoMoreMessages = 0x0A,
+        Battery = 0x0C, DeviceInfo = 0x0D, PrivateKey = 0x0E, Disabled = 0x0F,
+        ContactMessageReceivedV3 = 0x10, ChannelMessageReceivedV3 = 0x11, ChannelInfo = 0x12,
+        CustomVars = 0x15, Stats = 0x18, AutoAddConfig = 0x19, AllowedRepeatFreq = 0x1A,
+        ChannelDataReceived = 0x1B, DefaultFloodScope = 0x1C, CliReply = 0x1D,
+        Advertisement = 0x80, PathUpdate = 0x81, Ack = 0x82, MessagesWaiting = 0x83,
+        RawData = 0x84, LoginSuccess = 0x85, LoginFailed = 0x86, StatusResponse = 0x87,
+        LogData = 0x88, TraceData = 0x89, NewAdvertisement = 0x8A, TelemetryResponse = 0x8B,
+        BinaryResponse = 0x8C, PathDiscoveryResponse = 0x8D, ControlData = 0x8E,
+        ContactDeleted = 0x8F, ContactsFull = 0x90,
+    }
 }
 
 macro_rules! wire_open_u8_enum {
@@ -139,7 +168,6 @@ macro_rules! wire_open_u8_enum {
 }
 
 wire_open_u8_enum! {
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
     ContactType (0xFF) {
         None = 0x00, Chat = 0x01, Repeater = 0x02, Room = 0x03, Sensor = 0x04,
     }
@@ -217,7 +245,6 @@ impl fmt::Debug for FloodScopeKey {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RoutingHashWidth {
     #[default]
     OneByte = 1,
@@ -267,7 +294,6 @@ impl RoutingHashWidth {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TraceHashWidth {
     #[default]
     OneByte = 1,
@@ -349,7 +375,6 @@ fn split_hops_lossy(width: RoutingHashWidth, max_byte_len: usize, bytes: &[u8]) 
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum OutboundRoute {
     Flood,
     Direct {
@@ -453,7 +478,6 @@ impl OutboundRoute {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PacketPath {
     TraversedFloodHops {
         hash_width: RoutingHashWidth,
@@ -610,7 +634,6 @@ impl PacketPath {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum TraceHopEntry {
     Intermediate {
         hop_hash: Option<Vec<u8>>,
@@ -647,7 +670,6 @@ impl TraceHopEntry {
 
 // hash_size == 0 encodes Flood (bytes always empty); 1..=3 encodes Direct.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MeshPath {
     hash_size: u8,
     bytes: Vec<u8>,
@@ -777,14 +799,12 @@ wire_structs! {
     PathLenDecoded { hash_size: u8, hop_count: u8, byte_length: usize }
 
     #[derive(Copy, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     OtherParamsConfig {
         manual_add_contacts: bool, telemetry_mode_base: u8, telemetry_mode_location: u8,
         telemetry_mode_environment: u8, advertisement_location_policy: u8, multi_acks: u8,
     }
 
     #[derive(Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     DeviceCapabilities {
         firmware_version: u8, max_contacts: u16, max_channels: u8, ble_pin: u32,
         firmware_build: String, model: String, version: String, client_repeat: bool,
@@ -792,33 +812,30 @@ wire_structs! {
     }
 
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     BatteryStorage { used_kb: u32, total_kb: u32 }
 
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     BatteryInfo { level_mv: u16, storage: Option<BatteryStorage> }
 
     #[derive(Copy, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     AutoAddConfig { bitmask: u8, max_hops: u8 }
+
+    #[derive(Copy)]
+    AllowedRepeatFreqRange { lower_freq_khz: u32, upper_freq_khz: u32 }
 
     DefaultFloodScope { name: String, scope_key: Secret<[u8; 16]> }
 
     ChannelInfo { index: u8, name: String, secret: Secret<[u8; 16]> }
 
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     MessageSentInfo { route: u8, expected_ack: [u8; 4], suggested_timeout_ms: u32 }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     MeshContact {
         public_key: [u8; 32], contact_type: ContactType, flags: ContactFlags, out_path: MeshPath,
         advertised_name: String, last_advertisement_secs: u32, latitude_e6: i32, longitude_e6: i32,
         last_modified_secs: u32,
     }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     SelfInfo {
         advertisement_type: ContactType, tx_power: i8, max_tx_power: i8, public_key: [u8; 32],
         latitude_e6: i32, longitude_e6: i32, other_params: OtherParamsConfig,
@@ -854,7 +871,6 @@ wire_structs! {
     }
 
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     StatusResponse {
         public_key_prefix: [u8; 6], battery_mv: u16, tx_queue_length: u16, noise_floor: i16,
         last_rssi: i16, packets_received: u32, packets_sent: u32, airtime: u32, uptime: u32,
@@ -863,31 +879,24 @@ wire_structs! {
         tail: StatusTail,
     }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     TelemetryResponse { public_key_prefix: [u8; 6], tag: Option<[u8; 4]>, raw_data: Vec<u8> }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     OwnerInfoResponse { firmware_version: String, node_name: String, owner_info: String }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     Neighbour { public_key_prefix: Vec<u8>, seconds_ago: u32, snr_quarter_db: i8 }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     NeighboursResponse {
         public_key_prefix: [u8; 6], tag: [u8; 4], total_count: i16, neighbours: Vec<Neighbour>,
     }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     TraceInfo { tag: u32, auth_code: u32, flags: u8, path_length: u8, path: Vec<TraceHopEntry> }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     PathInfo { public_key_prefix: [u8; 6], out_path: MeshPath, in_path: MeshPath }
 
     #[derive(Copy)]
     CoreStats { battery_mv: u16, uptime_seconds: u32, errors: u16, queue_length: u8 }
 
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     RadioStats {
         noise_floor: i16, last_rssi: i8, last_snr_quarter_db: i8, tx_airtime_seconds: u32,
         rx_airtime_seconds: u32,
@@ -905,14 +914,12 @@ wire_structs! {
 
     RawDataPacket { snr_quarter_db: i8, rssi: i8, payload: Vec<u8> }
 
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     DiscoverResponse {
         node_type: ContactType, snr_in_quarter_db: i8, snr_quarter_db: i8, rssi: i8,
         path_length: u8, tag: [u8; 4], public_key: Vec<u8>,
     }
 
     #[derive(Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     RxLogPacketSummary {
         path_hash_size: u8,
         hop_count: u8,
@@ -1151,7 +1158,6 @@ impl LoginInfo {
 
 wire_enum! {
     #[derive(Copy)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
     pub enum StatusTail {
         Legacy48,
         Unresolved([u8; 8]),
@@ -1245,7 +1251,8 @@ wire_enum! {
     pub enum InboundPacket {
         Ok, Error(Option<ErrorCode>), Battery(BatteryInfo), CurrentTime(u32), Disabled,
         SelfInfo(SelfInfo), DeviceInfo(DeviceCapabilities), PrivateKey(Secret<[u8; 64]>),
-        AutoAddConfig(AutoAddConfig), DefaultFloodScope(Option<DefaultFloodScope>),
+        AutoAddConfig(AutoAddConfig), AllowedRepeatFreq(Vec<AllowedRepeatFreqRange>),
+        DefaultFloodScope(Option<DefaultFloodScope>),
         CliReply(String), ContactsStart { count: u32 }, Contact(MeshContact),
         ContactsEnd { last_modified_secs: Option<u32> }, MessageSent(MessageSentInfo),
         NoMoreMessages, ContactMessageReceived(ContactMessage),
@@ -1259,5 +1266,6 @@ wire_enum! {
         LoginFailed { public_key_prefix: Option<[u8; 6]> }, StatsCore(CoreStats),
         StatsRadio(RadioStats), StatsPackets(PacketStats), ChannelInfo(ChannelInfo),
         CustomVars(BTreeMap<String, String>), RxLogData(ParsedRxLogData), TraceData(TraceInfo),
+        UnknownPush { code: u8, payload: Vec<u8> },
     }
 }

@@ -19,7 +19,7 @@ wire_enum! {
         },
         SetDevicePin { pin: Secret<u32> },
         SetOtherParams { config: OtherParamsConfig },
-        GetAutoAddConfig, SetAutoAddConfig(AutoAddConfig),
+        GetAutoAddConfig, SetAutoAddConfig(AutoAddConfig), GetAllowedRepeatFreq,
         GetSelfTelemetry, GetCustomVars, SetCustomVar { key: String, value: Secret<String> },
         ExportPrivateKey, ImportPrivateKey(Secret<[u8; 64]>), GetStats(StatsType),
         SendAdvertisement { flood: bool }, Reboot, FactoryReset,
@@ -169,6 +169,7 @@ pub fn encode_command(cmd: &Command) -> Result<(Vec<u8>, ExpectedReply), WireErr
         C::SetDevicePin { pin } => ok(SetDevicePin: **pin),
         C::GetAutoAddConfig => resp(GetAutoAddConfig => R::AutoAddConfig),
         C::SetAutoAddConfig(v) => ok(SetAutoAddConfig: v.bitmask, v.max_hops),
+        C::GetAllowedRepeatFreq => resp(GetAllowedRepeatFreq => R::AllowedRepeatFreq),
         C::GetSelfTelemetry => raw(SendTelemetryReq: &[0u8; 3] => E::SelfTelemetry),
         C::GetCustomVars => resp(GetCustomVars => R::CustomVars),
         C::ExportPrivateKey => resp(ExportPrivateKey => R::PrivateKey),
@@ -232,7 +233,7 @@ pub fn encode_command(cmd: &Command) -> Result<(Vec<u8>, ExpectedReply), WireErr
         },
         C::SendChannelMessage { channel: ch, text, timestamp_secs: ts } => {
             no_nul(text.as_bytes(), "send_channel_message contains NUL")?;
-            max_len(text.len(), protocol_limits::MAX_DM_TEXT_BYTES)?;
+            max_len(text.len(), protocol_limits::MAX_CHANNEL_MESSAGE_TEXT_BYTES)?;
             ok(pkt!(SendChannelMessage: TextType::PlainText.as_byte(), *ch, *ts, text.as_str()))
         },
         C::RequestNeighbours { public_key: k, count, offset, order_by, pubkey_prefix_length: pl, tag } => {

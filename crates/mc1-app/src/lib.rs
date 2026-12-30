@@ -8,9 +8,29 @@ mod uniffi_types {
     use crate::link_types::WriteId;
     use crate::types::{DirtyScopes, SecretString};
     use mc1_codecs::ChannelSlotIndex;
+    use mc1_codecs::uniffi_meshcore::MeshAckCode4;
     use mc1_store::store::RxLogEntryDto;
+    use meshcore::{
+        BatteryInfo, BatteryStorage, ContactType, DiscoverResponse, Neighbour, RoutingHashWidth,
+        TelemetryResponse, TraceHopEntry, TraceInfo,
+        lpp::{LppDataPoint, LppSensorType, LppValue},
+    };
     use std::collections::BTreeSet;
     use zeroize::{Zeroize, Zeroizing};
+
+    uniffi::use_remote_type!(mc1_codecs::MeshAckCode4);
+    uniffi::use_remote_type!(mc1_codecs::ContactType);
+    uniffi::use_remote_type!(mc1_codecs::RoutingHashWidth);
+    uniffi::use_remote_type!(mc1_codecs::TraceHopEntry);
+    uniffi::use_remote_type!(mc1_codecs::TraceInfo);
+    uniffi::use_remote_type!(mc1_codecs::LppSensorType);
+    uniffi::use_remote_type!(mc1_codecs::LppValue);
+    uniffi::use_remote_type!(mc1_codecs::LppDataPoint);
+    uniffi::use_remote_type!(mc1_codecs::BatteryStorage);
+    uniffi::use_remote_type!(mc1_codecs::BatteryInfo);
+    uniffi::use_remote_type!(mc1_codecs::TelemetryResponse);
+    uniffi::use_remote_type!(mc1_codecs::Neighbour);
+    uniffi::use_remote_type!(mc1_codecs::DiscoverResponse);
 
     type AppUuidBytes = [u8; 16];
     type AppPublicKeyPrefix6 = [u8; 6];

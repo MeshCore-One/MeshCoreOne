@@ -1,5 +1,7 @@
 use alloc::vec::Vec;
 
+use crate::WireError;
+
 const LPP_AES_ZERO_PAD_END_CHANNEL: u8 = 0;
 
 enum Kind {
@@ -17,7 +19,6 @@ enum Kind {
 macro_rules! lpp_types {
     ($( $variant:ident = ($code:tt, $size:expr, $name:expr, $kind:expr), )+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
         #[repr(u8)]
         pub enum LppSensorType {
             $($variant = $code,)+
@@ -71,7 +72,6 @@ lpp_types! {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum LppValue {
     Digital(bool),
     Integer(i64),
@@ -96,7 +96,6 @@ pub enum LppValue {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LppDataPoint {
     pub channel: u8,
     pub sensor_type: LppSensorType,
@@ -165,4 +164,119 @@ fn signed_scaled(bytes: &[u8], div: f64) -> f64 {
 fn unsigned_scaled(bytes: &[u8], div: f64) -> f64 {
     let raw = bytes.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
     (raw as f64) / div
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvgMinMaxEntry {
+    pub channel: u8,
+    pub lpp_type: u8,
+    pub sensor_type: Option<LppSensorType>,
+    pub min: f64,
+    pub max: f64,
+    pub avg: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvgMinMaxResponse {
+    pub server_time_secs: u32,
+    pub entries: Vec<AvgMinMaxEntry>,
+}
+
+pub const fn lpp_data_size(lpp_type: u8) -> usize {
+    match lpp_type {
+        136 => 9,
+        240 => 8,
+        113 | 134 => 6,
+        100 | 118 | 130 | 131 | 133 => 4,
+        135 => 3,
+        2 | 3 | 101 | 103 | 104 | 115 | 116 | 117 | 121 | 125 | 128 | 132 => 2,
+        _ => 1,
+    }
+}
+
+pub const fn lpp_data_multiplier(lpp_type: u8) -> u32 {
+    match lpp_type {
+        117 | 130 | 131 => 1000,
+        2 | 3 | 116 => 100,
+        103 | 104 | 115 => 10,
+        _ => 1,
+    }
+}
+
+pub const fn lpp_data_is_signed(lpp_type: u8) -> bool {
+    matches!(lpp_type, 2 | 3 | 103 | 113 | 121 | 134 | 136)
+}
+
+fn lpp_data_get_float(bytes: &[u8], multiplier: u32, is_signed: bool) -> f64 {
+    let raw = bytes.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b));
+    let div = f64::from(multiplier);
+    if is_signed && !bytes.is_empty() && bytes.len() <= 4 {
+        let bits = bytes.len() * 8;
+        let sign_bit = 1u64 << (bits - 1);
+        if (raw & sign_bit) != 0 {
+            let mag = (1u64 << bits) - raw;
+            return -(mag as f64) / div;
+        }
+    }
+    (raw as f64) / div
+}
+
+pub fn encode_lpp_data_float(value: f64, lpp_type: u8, out: &mut Vec<u8>) {
+    let size = lpp_data_size(lpp_type);
+    let mult = f64::from(lpp_data_multiplier(lpp_type));
+    let is_signed = lpp_data_is_signed(lpp_type);
+    let sign = value < 0.0;
+    let abs_val = if sign { -value } else { value };
+    let mut v = (abs_val * mult) as u32;
+    if is_signed && sign && size < 4 {
+        let mask = (1u32 << (size * 8)) - 1;
+        v &= mask;
+        v = mask.wrapping_sub(v).wrapping_add(1);
+    } else if is_signed && sign && size == 4 {
+        v = (!v).wrapping_add(1);
+    }
+    for shift_idx in (0..size).rev() {
+        let byte = if shift_idx < 4 {
+            ((v >> (shift_idx * 8)) & 0xFF) as u8
+        } else {
+            0
+        };
+        out.push(byte);
+    }
+}
+
+pub fn parse_avg_min_max(data: &[u8]) -> Result<AvgMinMaxResponse, WireError> {
+    let (&rtc_bytes, mut cursor) = data.split_first_chunk::<4>().ok_or(WireError::Truncated)?;
+    let server_time_secs = u32::from_le_bytes(rtc_bytes);
+    let mut entries = Vec::new();
+    while !cursor.is_empty() {
+        if cursor[0] == LPP_AES_ZERO_PAD_END_CHANNEL {
+            break;
+        }
+        let (&[channel, lpp_type], rest) = cursor
+            .split_first_chunk::<2>()
+            .ok_or(WireError::Truncated)?;
+        let sz = lpp_data_size(lpp_type);
+        let mult = lpp_data_multiplier(lpp_type);
+        let is_signed = lpp_data_is_signed(lpp_type);
+        let (triple_bytes, next) = rest
+            .split_at_checked(sz.saturating_mul(3))
+            .ok_or(WireError::Truncated)?;
+        let min = lpp_data_get_float(&triple_bytes[..sz], mult, is_signed);
+        let max = lpp_data_get_float(&triple_bytes[sz..2 * sz], mult, is_signed);
+        let avg = lpp_data_get_float(&triple_bytes[2 * sz..3 * sz], mult, is_signed);
+        entries.push(AvgMinMaxEntry {
+            channel,
+            lpp_type,
+            sensor_type: LppSensorType::from_byte(lpp_type),
+            min,
+            max,
+            avg,
+        });
+        cursor = next;
+    }
+    Ok(AvgMinMaxResponse {
+        server_time_secs,
+        entries,
+    })
 }

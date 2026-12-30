@@ -3,6 +3,21 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+#[cfg(feature = "uniffi")]
+mod uniffi_types {
+    use meshcore::{
+        OutboundRoute, PacketPath, RoutingHashWidth, RxLogPacketSummary, TraceHashWidth,
+        lpp::LppSensorType,
+    };
+
+    uniffi::use_remote_type!(mc1_codecs::RoutingHashWidth);
+    uniffi::use_remote_type!(mc1_codecs::TraceHashWidth);
+    uniffi::use_remote_type!(mc1_codecs::OutboundRoute);
+    uniffi::use_remote_type!(mc1_codecs::PacketPath);
+    uniffi::use_remote_type!(mc1_codecs::RxLogPacketSummary);
+    uniffi::use_remote_type!(mc1_codecs::LppSensorType);
+}
+
 pub mod backup;
 pub mod backup_mapping;
 pub mod channel_slots;

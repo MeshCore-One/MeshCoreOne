@@ -5,7 +5,6 @@ const ECHO_SEPARATOR: u8 = b'|';
 pub const MIN_PREFIXED_CLI_BYTES: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CliResponse {
     Ok,
     Error(String),

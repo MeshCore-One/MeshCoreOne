@@ -660,7 +660,6 @@ dependencies = [
  "proptest",
  "serde_json",
  "sha2",
- "uniffi",
  "zeroize",
 ]
 

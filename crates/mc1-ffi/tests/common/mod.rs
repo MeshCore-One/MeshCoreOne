@@ -475,7 +475,7 @@ impl TestEnv {
         mono: u64,
         unix: u32,
     ) {
-        let contact = mesh_contact(key, kind, name, path);
+        let contact = mesh_contact(key, kind, name, path).into();
         self.run_async(
             move |rt| async move {
                 rt.apply_radio_write(FfiRadioWrite::AddContact { contact }, clk(mono, unix))

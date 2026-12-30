@@ -44,22 +44,25 @@ fn ffi_radio_write_validation_apply_preset_and_drop_cancel() {
     env.clear();
 
     assert!(matches!(
-        block_on(env.rt.apply_radio_write(
-            FfiRadioWrite::AddContact {
-                contact: MeshContact {
-                    public_key: pk(0x98),
-                    contact_type: ContactType::Unknown(0xFF),
-                    flags: ContactFlags(0),
-                    out_path: MeshPath::flood(),
-                    advertised_name: "BadType".into(),
-                    last_advertisement_secs: 0,
-                    latitude_e6: 0,
-                    longitude_e6: 0,
-                    last_modified_secs: 0,
+        block_on(
+            env.rt.apply_radio_write(
+                FfiRadioWrite::AddContact {
+                    contact: MeshContact {
+                        public_key: pk(0x98),
+                        contact_type: ContactType::Unknown(0xFF),
+                        flags: ContactFlags(0),
+                        out_path: MeshPath::flood(),
+                        advertised_name: "BadType".into(),
+                        last_advertisement_secs: 0,
+                        latitude_e6: 0,
+                        longitude_e6: 0,
+                        last_modified_secs: 0,
+                    }
+                    .into(),
                 },
-            },
-            clk(5_010, UNIX + 1004),
-        )),
+                clk(5_010, UNIX + 1004),
+            )
+        ),
         Err(FfiError::InvalidArgument { .. })
     ));
     assert!(matches!(
@@ -1890,7 +1893,7 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         env.run_async(
             move |rt| async move {
                 rt.apply_radio_write(
-                    FfiRadioWrite::AddContact { contact: c },
+                    FfiRadioWrite::AddContact { contact: c.into() },
                     clk(mono, UNIX + 5),
                 )
                 .await
@@ -2721,6 +2724,7 @@ fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
         let mut contact = common::mesh_contact(key, ContactType::Chat, name, vec![]);
         contact.flags = meshcore::ContactFlags::TELEMETRY_LOCATION;
         let mono = 3_010 + (i as u64) * 20;
+        let contact = contact.into();
         env.run_async(
             move |rt| async move {
                 rt.apply_radio_write(FfiRadioWrite::AddContact { contact }, clk(mono, UNIX + 39))

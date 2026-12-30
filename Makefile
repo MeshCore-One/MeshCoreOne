@@ -176,14 +176,19 @@ RUST_SIM_TIMEOUT ?= 600s
 RUST_TIMEOUT = $(if $(shell command -v timeout 2>/dev/null),timeout $(RUST_TEST_TIMEOUT),)
 RUST_SIM_TIMEOUT_CMD = $(if $(shell command -v timeout 2>/dev/null),timeout $(RUST_SIM_TIMEOUT),)
 
-rust-check: ## Format, clippy, cargo-deny, cargo tree boundaries, and unit tests
+rust-check: ## Format, clippy, cargo-deny, no_std targets, cargo tree boundaries, and unit tests
 	cargo fmt --all -- --check
+	cargo check -p meshcore --target aarch64-unknown-none
+	cargo check -p meshcore --target wasm32-unknown-unknown
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy -p mc1-store -p mc1-ffi --features apple-swiftdata-migration --all-targets -- -D warnings
 	@if grep -rn --include='*.rs' -E '(^|[^a-zA-Z0-9_])event!\s*\(' crates/ | grep -v '^crates/mc1-store/src/lib.rs:'; then \
 		echo "ERROR: direct tracing::event! outside mc1_log macro definition" >&2; exit 1; \
 	fi
 	cargo deny --offline check
+	@if cargo tree -p meshcore -e no-dev,no-build,no-proc-macro | grep -qE '\b(uniffi|getrandom|rusqlite|tokio|serde|thiserror|tracing|mc1-codecs|mc1-store|mc1-app|mc1-ffi|mc1-cli)\b'; then \
+		echo "ERROR: forbidden dependency in meshcore" >&2; exit 1; \
+	fi
 	@if cargo tree -p mc1-codecs -e no-dev,no-build,no-proc-macro | grep -qE '\b(rusqlite|tokio|mc1-store|mc1-app|mc1-ffi|regex|fancy-regex|html5ever|scraper|chrono-tz|unicode-normalization)\b|\bicu_'; then \
 		echo "ERROR: forbidden dependency in mc1-codecs" >&2; exit 1; \
 	fi
