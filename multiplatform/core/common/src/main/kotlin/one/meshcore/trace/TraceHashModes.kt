@@ -8,8 +8,8 @@ fun ByteArray?.contentEqualsNullable(other: ByteArray?): Boolean = when {
     else -> contentEquals(other)
 }
 
-private const val MAX_PATH_BYTES = 63
-private const val MAX_ONE_BYTE_HOPS = 64
+private const val MAX_PATH_BYTES = 64
+private const val MAX_ONE_BYTE_HOPS = 63
 
 @Immutable
 enum class RoutingHashWidth(val byteCount: Int, val wireMode: Int) {
@@ -43,6 +43,7 @@ enum class TraceHashWidth(val byteCount: Int, val wireFlags: Int) {
     ONE_BYTE(byteCount = 1, wireFlags = 0),
     TWO_BYTE(byteCount = 2, wireFlags = 1),
     FOUR_BYTE(byteCount = 4, wireFlags = 2),
+    EIGHT_BYTE(byteCount = 8, wireFlags = 3),
     ;
 
     companion object {

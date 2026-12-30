@@ -124,6 +124,7 @@ class TraceHashSizeTest {
         assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = null))
         assertEquals(0, effectiveTraceMode(override = 0, devicePathHashMode = 2))
         assertEquals(2, effectiveTraceMode(override = 2, devicePathHashMode = 0))
+        assertEquals(3, effectiveTraceMode(override = 3, devicePathHashMode = 0))
         assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 3))
         assertEquals(0, effectiveTraceMode(override = null, devicePathHashMode = 4))
     }
@@ -149,6 +150,13 @@ class TraceHashSizeTest {
                 deviceRoutingWidth = RoutingHashWidth.THREE_BYTE,
             ),
         )
+        assertEquals(
+            TraceHashWidth.EIGHT_BYTE,
+            effectiveTraceHashWidth(
+                override = TraceHashWidth.EIGHT_BYTE,
+                deviceRoutingWidth = RoutingHashWidth.THREE_BYTE,
+            ),
+        )
     }
 
     @Test
@@ -156,5 +164,6 @@ class TraceHashSizeTest {
         assertEquals(2, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 1)))
         assertEquals(1, traceHashSize(effectiveTraceMode(override = null, devicePathHashMode = 2)))
         assertEquals(4, traceHashSize(effectiveTraceMode(override = 2, devicePathHashMode = 2)))
+        assertEquals(8, traceHashSize(effectiveTraceMode(override = 3, devicePathHashMode = 0)))
     }
 }

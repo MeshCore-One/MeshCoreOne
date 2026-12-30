@@ -8,6 +8,7 @@ import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.SelfInfo
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.NodeCliCoordinator
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RemoteContactLoginOptions
 import one.meshcore.remotenode.RemoteNodeService
@@ -202,14 +203,15 @@ class ServiceToolsCliRemoteBridge(
 
     override suspend fun radioId(): Uuid? = radioIdProvider()
 
-    override suspend fun retrievePassword(publicKey: ByteArray): String? = passwordStore.retrievePassword(publicKey)
+    override suspend fun retrievePassword(publicKey: ByteArray): String? =
+        passwordStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey)
 
     override suspend fun deletePassword(publicKey: ByteArray) {
-        passwordStore.deletePassword(publicKey)
+        passwordStore.deletePassword(NodePasswordScope.REMOTE_ADMIN, publicKey)
     }
 
     override suspend fun storePassword(password: String, publicKey: ByteArray) {
-        passwordStore.storePassword(publicKey, password)
+        passwordStore.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, password)
     }
 
     override suspend fun login(sessionID: Uuid, password: String): Boolean = remoteNodeService.login(

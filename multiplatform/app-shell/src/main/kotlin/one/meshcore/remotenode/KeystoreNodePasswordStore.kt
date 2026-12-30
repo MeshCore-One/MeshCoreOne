@@ -53,15 +53,6 @@ class KeystoreNodePasswordStore internal constructor(
         onKeyDestroyed = onKeyDestroyed,
     )
 
-    override suspend fun storePassword(publicKey: ByteArray, password: String) {
-        val key = NodePasswordStorageKeys.legacyKey(publicKey)
-        prefsMutex.withLock {
-            putEncryptedLocked(key = key, aad = publicKey, password = password)
-            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey))
-            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey))
-        }
-    }
-
     override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) {
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
         prefsMutex.withLock {
@@ -111,33 +102,6 @@ class KeystoreNodePasswordStore internal constructor(
         }
     }
 
-    override suspend fun retrievePassword(publicKey: ByteArray): String? =
-        when (val outcome = retrievePasswordOutcome(publicKey)) {
-            is NodePasswordLoadOutcome.Found -> outcome.password
-            NodePasswordLoadOutcome.NotFound,
-            NodePasswordLoadOutcome.DeviceLocked,
-            is NodePasswordLoadOutcome.IoError,
-            -> null
-        }
-
-    override suspend fun retrievePasswordOutcome(publicKey: ByteArray): NodePasswordLoadOutcome {
-        val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
-        val adminKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)
-        val roomKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey)
-        return prefsMutex.withLock {
-            when (val legacy = retrieveEntryLocked(legacyKey, aad = publicKey)) {
-                NodePasswordLoadOutcome.NotFound -> {
-                    when (val admin = retrieveEntryLocked(adminKey, aad = adminKey.encodeToByteArray())) {
-                        NodePasswordLoadOutcome.NotFound ->
-                            retrieveEntryLocked(roomKey, aad = roomKey.encodeToByteArray())
-                        else -> admin
-                    }
-                }
-                else -> legacy
-            }
-        }
-    }
-
     override suspend fun retrievePasswordOutcome(
         scope: NodePasswordScope,
         publicKey: ByteArray,
@@ -176,14 +140,6 @@ class KeystoreNodePasswordStore internal constructor(
         }
     }
 
-    override suspend fun deletePassword(publicKey: ByteArray) {
-        prefsMutex.withLock {
-            prefs.remove(NodePasswordStorageKeys.legacyKey(publicKey))
-            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey))
-            prefs.remove(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey))
-        }
-    }
-
     override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
         prefsMutex.withLock {
@@ -199,12 +155,6 @@ class KeystoreNodePasswordStore internal constructor(
                 deleteLegacy = { prefs.remove(legacyKey) },
             )
         }
-    }
-
-    override suspend fun hasPassword(publicKey: ByteArray): Boolean = prefsMutex.withLock {
-        prefs.getString(NodePasswordStorageKeys.legacyKey(publicKey)) != null ||
-            prefs.getString(NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)) != null ||
-            prefs.getString(NodePasswordStorageKeys.scopedKey(NodePasswordScope.ROOM_MEMBER, publicKey)) != null
     }
 
     override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = prefsMutex.withLock {

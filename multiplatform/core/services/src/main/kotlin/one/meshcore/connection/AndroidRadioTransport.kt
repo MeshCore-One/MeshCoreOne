@@ -441,8 +441,7 @@ class AndroidRadioTransport(
     private suspend fun startSerializedOperation(block: suspend (Long) -> Unit): SerializedOperation =
         transitionMutex.withLock {
             cancelActiveAndReconnectLocked()
-            val gen = sessionGenerationCounter.incrementAndGet()
-            tearDownLocked(stopSession = true, notifyRustDisconnect = true)
+            val gen = tearDownLocked(stopSession = true, notifyRustDisconnect = true)
             val result = CompletableDeferred<Result<Unit>>()
             lateinit var job: Job
             job = scope.launch(start = CoroutineStart.LAZY) {
@@ -474,8 +473,8 @@ class AndroidRadioTransport(
         oldOp?.cancelAndJoin()
     }
 
-    private suspend fun tearDownLocked(stopSession: Boolean, notifyRustDisconnect: Boolean) {
-        val oldServices = activeSession.services
+    private suspend fun tearDownLocked(stopSession: Boolean, notifyRustDisconnect: Boolean): Long {
+        val nextGen = sessionGenerationCounter.incrementAndGet()
         val oldLink = link
         val prevAttempt = synchronized(eventLock) {
             activeAttempt.also { activeAttempt = null }
@@ -484,16 +483,20 @@ class AndroidRadioTransport(
         prevAttempt?.engineGenDeferred?.cancel()
         rustSyncActivityActive = false
         val hadActive = prevAttempt != null || oldLink != null
-        activeSession.mutableServices.value = null
-        activeSession.mutableActiveRadioId.value = null
         link = null
         withContext(NonCancellable) {
-            suspendRunCatchingException { oldServices?.deactivateSession() }
+            publishSessionMutex.withLock {
+                val oldServices = activeSession.services
+                activeSession.mutableServices.value = null
+                activeSession.mutableActiveRadioId.value = null
+                suspendRunCatchingException { oldServices?.deactivateSession() }
+            }
             if (notifyRustDisconnect && (stopSession || hadActive)) {
                 suspendRunCatchingException { rustBridgeProvider.awaitBridge().disconnectRequested() }
             }
             if (oldLink != null) suspendRunCatchingException { oldLink.disconnect() }
         }
+        return nextGen
     }
 
     private suspend fun runBleConnect(endpoint: RadioEndpoint.Ble, forceFullSync: Boolean, autoReconnect: Boolean) {
@@ -528,8 +531,8 @@ class AndroidRadioTransport(
         val definitiveBond = error is BondLostException
         withContext(NonCancellable) {
             if (sessionGenerationCounter.get() == gen) {
-                tearDownLocked(stopSession = false, notifyRustDisconnect = true)
-                if (currentEndpoint == endpoint) {
+                val afterTearDownGen = tearDownLocked(stopSession = false, notifyRustDisconnect = true)
+                if (sessionGenerationCounter.get() == afterTearDownGen && currentEndpoint == endpoint) {
                     activeSession.mutableConnectionState.value = if (definitiveBond) {
                         RadioConnectionState.BondLost(endpoint.mac)
                     } else {
@@ -570,8 +573,8 @@ class AndroidRadioTransport(
             lastWifiReconnectFailureSeconds = now
             withContext(NonCancellable) {
                 if (sessionGenerationCounter.get() == gen) {
-                    tearDownLocked(stopSession = false, notifyRustDisconnect = true)
-                    if (sessionGenerationCounter.get() == gen && currentEndpoint == endpoint) {
+                    val afterTearDownGen = tearDownLocked(stopSession = false, notifyRustDisconnect = true)
+                    if (sessionGenerationCounter.get() == afterTearDownGen && currentEndpoint == endpoint) {
                         activeSession.mutableConnectionState.value = disconnectedState()
                     }
                 }
@@ -611,21 +614,26 @@ class AndroidRadioTransport(
                     FAILED_PERSIST_LAST_CONNECTION,
                 )
                 val shared = hostServicesFor(host)
-                shared.activateSession(
-                    ConnectedRadioIdentity(
-                        radioId = device.radioID,
-                        selfPublicKey = device.publicKey,
-                        selfNodeName = device.nodeName,
-                        maxContacts = device.maxContacts,
-                        maxChannels = device.maxChannels,
-                    ),
-                )
-                if (sessionGenerationCounter.get() != gen) {
-                    withContext(NonCancellable) { shared.deactivateSession() }
-                    return@suspendRunCatching
+                val published = publishSessionMutex.withLock {
+                    if (sessionGenerationCounter.get() != gen) return@withLock false
+                    shared.activateSession(
+                        ConnectedRadioIdentity(
+                            radioId = device.radioID,
+                            selfPublicKey = device.publicKey,
+                            selfNodeName = device.nodeName,
+                            maxContacts = device.maxContacts,
+                            maxChannels = device.maxChannels,
+                        ),
+                    )
+                    if (sessionGenerationCounter.get() != gen) {
+                        withContext(NonCancellable) { shared.deactivateSession() }
+                        return@withLock false
+                    }
+                    activeSession.mutableServices.value = shared
+                    activeSession.mutableActiveRadioId.value = device.radioID
+                    true
                 }
-                activeSession.mutableServices.value = shared
-                activeSession.mutableActiveRadioId.value = device.radioID
+                if (!published) return@suspendRunCatching
                 notifyDataChanged()
                 markReady(spec.handle)
                 onDeviceSynced()
@@ -637,8 +645,10 @@ class AndroidRadioTransport(
         outcome.onFailure {
             withContext(NonCancellable) {
                 if (sessionGenerationCounter.get() == gen) {
-                    tearDownLocked(stopSession = false, notifyRustDisconnect = true)
-                    activeSession.mutableConnectionState.value = disconnectedState()
+                    val afterTearDownGen = tearDownLocked(stopSession = false, notifyRustDisconnect = true)
+                    if (sessionGenerationCounter.get() == afterTearDownGen) {
+                        activeSession.mutableConnectionState.value = disconnectedState()
+                    }
                 }
             }
         }.getOrThrow()
@@ -710,8 +720,8 @@ class AndroidRadioTransport(
     private suspend fun abandonCancelledConnect(gen: Long) {
         if (sessionGenerationCounter.get() != gen || state.value.isReady) return
         withContext(NonCancellable) {
-            tearDownLocked(stopSession = false, notifyRustDisconnect = true)
-            if (sessionGenerationCounter.get() == gen && services == null && link == null) {
+            val afterTearDownGen = tearDownLocked(stopSession = false, notifyRustDisconnect = true)
+            if (sessionGenerationCounter.get() == afterTearDownGen && services == null && link == null) {
                 activeSession.mutableConnectionState.value = disconnectedState()
             }
         }
@@ -901,6 +911,7 @@ class AndroidRadioTransport(
         publicKeyOverride: ByteArray? = null,
         capabilities: RadioCapabilities? = null,
     ) = publishSessionMutex.withLock {
+        if (sessionGenerationCounter.get() != sessionGen) return@withLock
         val existing = activeSession.services
         val sameSession = existing != null &&
             existing.host === host &&
@@ -954,7 +965,6 @@ class AndroidRadioTransport(
                     "device=${endpoint.handle}, intent=${connectionIntentSummary()}",
             )
             if (sessionGenerationCounter.get() != expectedSessionGen || currentEndpoint != endpoint) return
-            sessionGenerationCounter.incrementAndGet()
             tearDownLocked(stopSession = false, notifyRustDisconnect = notifyRustDisconnect)
             if (reason == LinkDropReason.BOND_LOST && endpoint is RadioEndpoint.Ble) {
                 activeSession.mutableConnectionState.value = RadioConnectionState.BondLost(endpoint.mac)
@@ -1055,7 +1065,6 @@ class AndroidRadioTransport(
         if (stopLoop) return false
         transitionMutex.withLock {
             if (sessionGenerationCounter.get() != gen) return false
-            sessionGenerationCounter.incrementAndGet()
             tearDownLocked(stopSession = false, notifyRustDisconnect = true)
         }
         if (error is BondLostException) {
@@ -1131,8 +1140,7 @@ class AndroidRadioTransport(
                     lastWifiReconnectFailureSeconds = nowEpochSeconds()
                     transitionMutex.withLock {
                         if (sessionGenerationCounter.get() != gen) return@launch
-                        gen = sessionGenerationCounter.incrementAndGet()
-                        tearDownLocked(stopSession = false, notifyRustDisconnect = true)
+                        gen = tearDownLocked(stopSession = false, notifyRustDisconnect = true)
                     }
                     val postAttemptElapsed = (nowEpochSeconds() - start) > WIFI_FAST_WINDOW_SECONDS
                     val backoff = when {
@@ -1305,7 +1313,6 @@ class AndroidRadioTransport(
             return@withLock false
         }
         cancelActiveAndReconnectLocked()
-        sessionGenerationCounter.incrementAndGet()
         tearDownLocked(stopSession = false, notifyRustDisconnect = true)
         lastWifiReconnectStartSeconds = null
         startWifiReconnectLocked(endpoint)

@@ -28,6 +28,8 @@ import one.meshcore.notification.PlatformNotificationPosts
 import one.meshcore.notification.PlatformNotificationTray
 import one.meshcore.settings.PersistentLogger
 import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -35,7 +37,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 @SingleIn(AppScope::class)
 class AndroidNotificationPoster private constructor(
@@ -101,17 +102,37 @@ internal fun <T : Any> quickReplyReadiness(
 }
 
 internal sealed interface NotificationRequestKey {
-    data class Tap(val key: ConversationKey) : NotificationRequestKey
+    val stableKey: String
 
-    data class ReactionTap(val key: ConversationKey, val messageID: Uuid) : NotificationRequestKey
+    data class Tap(val key: ConversationKey) : NotificationRequestKey {
+        override val stableKey: String get() = "tap:${key.value}"
+    }
 
-    data class ContactDetail(val contactID: Uuid) : NotificationRequestKey
+    data class ReactionTap(val key: ConversationKey, val messageID: Uuid) : NotificationRequestKey {
+        override val stableKey: String get() = "tap-reaction:${key.value}:${messageID.value}"
+    }
 
-    data object OpenApp : NotificationRequestKey
+    data class ContactDetail(val contactID: Uuid) : NotificationRequestKey {
+        override val stableKey: String get() = "contact:${contactID.value}"
+    }
 
-    data class Reply(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey
+    data object OpenApp : NotificationRequestKey {
+        override val stableKey: String get() = "open-app"
+    }
 
-    data class MarkRead(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey
+    data class Reply(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey {
+        override val stableKey: String get() = if (isRetry) "reply:failed:${key.value}" else "reply:${key.value}"
+    }
+
+    data class MarkRead(val key: ConversationKey, val isRetry: Boolean) : NotificationRequestKey {
+        override val stableKey: String
+            get() = if (isRetry) "mark-read:failed:${key.value}" else "mark-read:${key.value}"
+    }
+}
+
+internal fun deterministicNotificationRequestCode(key: NotificationRequestKey): Int {
+    val digest = MessageDigest.getInstance("SHA-256").digest(key.stableKey.encodeToByteArray())
+    return ByteBuffer.wrap(digest).int and Int.MAX_VALUE
 }
 
 internal class AndroidNotificationHost(
@@ -122,8 +143,6 @@ internal class AndroidNotificationHost(
 ) {
     internal val manager = NotificationManagerCompat.from(context)
     private val conversationLocks = ConcurrentHashMap<String, Mutex>()
-    private val requestCodes = ConcurrentHashMap<NotificationRequestKey, Int>()
-    private val nextRequestCode = AtomicInteger(1)
     private val logger = PersistentLogger(scope, category = "Notifications")
     private val publication = NotificationPublication(
         scope = scope,
@@ -135,8 +154,7 @@ internal class AndroidNotificationHost(
         MessageNotificationChannels.ensureChannels(context)
     }
 
-    internal fun requestCodeFor(key: NotificationRequestKey): Int =
-        requestCodes.computeIfAbsent(key) { nextRequestCode.getAndIncrement() }
+    internal fun requestCodeFor(key: NotificationRequestKey): Int = deterministicNotificationRequestCode(key)
 
     internal suspend fun publish(operation: suspend () -> Unit) {
         publication.submit(operation)

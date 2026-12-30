@@ -2,6 +2,7 @@ package one.meshcore.android
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
@@ -10,22 +11,16 @@ import one.meshcore.notification.ConversationKey
 import one.meshcore.core.resources.R as CoreR
 
 internal fun AndroidNotificationHost.tapIntent(key: ConversationKey, scrollToMessageID: Uuid? = null): PendingIntent {
-    val intent = Intent(context, NotificationTapActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            identifier = if (scrollToMessageID != null) {
-                "tap-reaction:${key.value}:${scrollToMessageID.value}"
-            } else {
-                "tap:${key.value}"
-            }
-        }
-        putExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY, key.value)
-        scrollToMessageID?.let { putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, it.value) }
-    }
     val requestKey = if (scrollToMessageID != null) {
         NotificationRequestKey.ReactionTap(key, scrollToMessageID)
     } else {
         NotificationRequestKey.Tap(key)
+    }
+    val intent = Intent(context, NotificationTapActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        applyRequestIdentity(requestKey)
+        putExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY, key.value)
+        scrollToMessageID?.let { putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, it.value) }
     }
     return PendingIntent.getActivity(
         context,
@@ -36,16 +31,15 @@ internal fun AndroidNotificationHost.tapIntent(key: ConversationKey, scrollToMes
 }
 
 internal fun AndroidNotificationHost.contactDetailIntent(contactID: Uuid): PendingIntent {
+    val requestKey = NotificationRequestKey.ContactDetail(contactID)
     val intent = Intent(context, NotificationTapActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            identifier = "contact:${contactID.value}"
-        }
+        applyRequestIdentity(requestKey)
         putExtra(NotificationActionReceiver.EXTRA_CONTACT_ID, contactID.value)
     }
     return PendingIntent.getActivity(
         context,
-        requestCodeFor(NotificationRequestKey.ContactDetail(contactID)),
+        requestCodeFor(requestKey),
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -74,10 +68,11 @@ internal suspend fun AndroidNotificationHost.replyAction(
         .setLabel(placeholder)
         .build()
     // Reply must be mutable so the system can inject the typed RemoteInput text into the intent.
+    val requestKey = NotificationRequestKey.Reply(key, isRetry)
     val pending = PendingIntent.getBroadcast(
         context,
-        requestCodeFor(NotificationRequestKey.Reply(key, isRetry)),
-        actionIntent(NotificationActionReceiver.ACTION_REPLY, key, messageID, isRetry),
+        requestCodeFor(requestKey),
+        actionIntent(NotificationActionReceiver.ACTION_REPLY, requestKey, key, messageID),
         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
     return NotificationCompat.Action.Builder(0, replyTitle, pending)
@@ -93,10 +88,11 @@ internal suspend fun AndroidNotificationHost.markReadAction(
     messageID: Uuid? = null,
     isRetry: Boolean = false,
 ): NotificationCompat.Action {
+    val requestKey = NotificationRequestKey.MarkRead(key, isRetry)
     val pending = PendingIntent.getBroadcast(
         context,
-        requestCodeFor(NotificationRequestKey.MarkRead(key, isRetry)),
-        actionIntent(NotificationActionReceiver.ACTION_MARK_READ, key, messageID, isRetry),
+        requestCodeFor(requestKey),
+        actionIntent(NotificationActionReceiver.ACTION_MARK_READ, requestKey, key, messageID),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
     val title = context.getString(CoreR.string.localizable_notifications_action_mark_as_read)
@@ -108,14 +104,27 @@ internal suspend fun AndroidNotificationHost.markReadAction(
 
 private fun AndroidNotificationHost.actionIntent(
     action: String,
+    requestKey: NotificationRequestKey,
     key: ConversationKey,
     messageID: Uuid?,
-    isRetry: Boolean = false,
 ): Intent = Intent(context, NotificationActionReceiver::class.java).apply {
     this.action = action
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        identifier = if (isRetry) "$action:failed:${key.value}" else "$action:${key.value}"
-    }
+    applyRequestIdentity(requestKey)
     putExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY, key.value)
     messageID?.let { putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, it.value) }
 }
+
+private fun Intent.applyRequestIdentity(requestKey: NotificationRequestKey) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        identifier = requestKey.stableKey
+    } else {
+        data = Uri.Builder()
+            .scheme(NOTIFICATION_INTENT_SCHEME)
+            .authority(NOTIFICATION_INTENT_AUTHORITY)
+            .appendPath(requestKey.stableKey)
+            .build()
+    }
+}
+
+private const val NOTIFICATION_INTENT_SCHEME = "mc1-notification"
+private const val NOTIFICATION_INTENT_AUTHORITY = "request"

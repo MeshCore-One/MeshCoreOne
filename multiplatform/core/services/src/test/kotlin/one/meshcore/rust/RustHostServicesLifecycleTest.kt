@@ -24,16 +24,22 @@ import one.meshcore.notification.ActiveConversationState
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.NotificationCoordinatorEdges
 import one.meshcore.notification.UnreadCounts
+import one.meshcore.remotenode.RemoteNodeEvent
+import one.meshcore.remotenode.startSessionKeepAlive
 import one.meshcore.rust.backup.toBackupError
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.settings.RadioWifiState
 import one.meshcore.settings.RadioWifiStateStore
 import one.meshcore.settings.SettingsServiceError
 import one.meshcore.settings.toSettingsServiceError
+import uniffi.mc1_app.CoordinateField
 import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.IdentityReceiptFailure
 import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.RadioField
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.SyncResult
 import uniffi.mc1_ffi.DirectOrChannelTarget
@@ -510,6 +516,132 @@ class RustHostServicesLifecycleTest {
                 rt.host.close()
                 assertIs<EngineConnectionState.Disconnected>(rt.host.connectionState.value)
             } finally {
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun opErrorMappingProducesReadableMessagesWithoutKotlinClassLeaks() {
+        val allOpErrors = listOf(
+            OpError.NotConnected to BridgeErrorCode.NOT_CONNECTED,
+            OpError.ConnectionLost to BridgeErrorCode.CONNECTION_LOST,
+            OpError.DeviceLocked to BridgeErrorCode.DEVICE_LOCKED,
+            OpError.Cancelled to BridgeErrorCode.CANCELLED,
+            OpError.Timeout to BridgeErrorCode.TIMEOUT,
+            OpError.Busy to BridgeErrorCode.COMMAND_FAILED,
+            OpError.InvalidInput to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidResponse to BridgeErrorCode.INVALID_RESPONSE,
+            OpError.ParseError to BridgeErrorCode.PARSE_ERROR,
+            OpError.FeatureDisabled to BridgeErrorCode.FEATURE_DISABLED,
+            OpError.PowerOffUnsupported to BridgeErrorCode.FEATURE_DISABLED,
+            OpError.WriteRejected to BridgeErrorCode.TRANSPORT_SEND_FAILED,
+            OpError.WriteFailed to BridgeErrorCode.TRANSPORT_SEND_FAILED,
+            OpError.DeviceError(code = 6u) to BridgeErrorCode.DEVICE_ERROR,
+            OpError.DataTooLarge(max = 100u, len = 120u) to BridgeErrorCode.DATA_TOO_LARGE,
+            OpError.StorageError("disk busy") to BridgeErrorCode.COMMAND_FAILED,
+            OpError.SessionNotFound to BridgeErrorCode.SESSION_NOT_STARTED,
+            OpError.ContactNotFound to BridgeErrorCode.CONTACT_NOT_FOUND,
+            OpError.ChannelNotSlotted to BridgeErrorCode.INVALID_INPUT,
+            OpError.PermissionDenied to BridgeErrorCode.COMMAND_FAILED,
+            OpError.InvalidPasswordLength to BridgeErrorCode.INVALID_INPUT,
+            OpError.PasswordNotFound to BridgeErrorCode.COMMAND_FAILED,
+            OpError.MessageTooLong to BridgeErrorCode.DATA_TOO_LARGE,
+            OpError.RadioContactsFull to BridgeErrorCode.COMMAND_FAILED,
+            OpError.LoginFailed("bad secret") to BridgeErrorCode.COMMAND_FAILED,
+            OpError.FloodRouted to BridgeErrorCode.COMMAND_FAILED,
+            OpError.Preempted(afterHandOff = true) to BridgeErrorCode.PREEMPTED,
+            OpError.InvalidSensorSetting to BridgeErrorCode.INVALID_INPUT,
+            OpError.SensorSettingRejected to BridgeErrorCode.COMMAND_FAILED,
+            OpError.SensorOutcomeUnknown to BridgeErrorCode.INVALID_RESPONSE,
+            OpError.RemoveFromWatchlistBeforeUnfavorite to BridgeErrorCode.INVALID_INPUT,
+            OpError.VirtualLocalCliNotAllowed to BridgeErrorCode.INVALID_INPUT,
+            OpError.RadioCliRejected("unknown cmd") to BridgeErrorCode.COMMAND_FAILED,
+            OpError.InvalidChannelSecret(index = 1u, hexLength = 10u) to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidContactPublicKey(name = "Alice") to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidPathHashMode(name = "Bob", mode = 9u) to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidPrivateKey(hexLength = 12u) to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidRadioSettings(RadioField.FREQUENCY) to BridgeErrorCode.INVALID_INPUT,
+            OpError.NoAvailableChannelSlot(name = "Ops") to BridgeErrorCode.COMMAND_FAILED,
+            OpError.InvalidCoordinate(CoordinateField.ContactLatitude("Alice")) to BridgeErrorCode.INVALID_INPUT,
+            OpError.InvalidOutPath(name = "Relay") to BridgeErrorCode.INVALID_INPUT,
+            OpError.ContactCapacityExceeded(needed = 5u, available = 2u) to BridgeErrorCode.COMMAND_FAILED,
+            OpError.IdentityImportFailed(IdentityReceiptFailure.StaleSource) to BridgeErrorCode.COMMAND_FAILED,
+        )
+        for ((error, expectedCode) in allOpErrors) {
+            val mapped = error.toMeshBridgeException()
+            assertEquals(expectedCode, mapped.code, "unexpected BridgeErrorCode for ${error::class.simpleName}")
+            assertTrue(mapped.detail.isNotBlank(), "detail must not be blank for ${error::class.simpleName}")
+            assertFalse(
+                mapped.detail.contains("uniffi.mc1_app.OpError$"),
+                "detail leaked Kotlin class name for ${error::class.simpleName}: ${mapped.detail}",
+            )
+            assertFalse(
+                mapped.detail.contains("OpError@"),
+                "detail leaked object toString for ${error::class.simpleName}: ${mapped.detail}",
+            )
+        }
+        assertEquals("Contact not found", OpError.ContactNotFound.toMeshBridgeException().detail)
+        assertEquals("Radio contact table is full", OpError.RadioContactsFull.toMeshBridgeException().detail)
+        assertEquals("Password not found", OpError.PasswordNotFound.toMeshBridgeException().detail)
+    }
+
+    @Test
+    fun roomMembershipRemovedAndDisconnectedUpdateEmitSessionStateAndClearMatchingKeepAlive() = runTest {
+        TestRustRuntime("mc1-host-room-cleanup-").use { rt ->
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+            )
+            val observed = mutableListOf<RemoteNodeEvent>()
+            val collectJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                services.remoteNodeService.events.collect { observed += it }
+            }
+            try {
+                val roomA = Uuid.random()
+                val roomB = Uuid.random()
+                val unrelated = Uuid.random()
+
+                services.remoteNodeService.startSessionKeepAlive(roomA, ByteArray(32) { 0x0A })
+                assertEquals(roomA, services.remoteNodeService.activeKeepAliveSessionId)
+
+                services.dispatchRustEvent(PushEvent.RoomMembershipRemoved(roomA.toFfiBytes()))
+                assertNull(services.remoteNodeService.activeKeepAliveSessionId)
+
+                services.remoteNodeService.startSessionKeepAlive(roomB, ByteArray(32) { 0x0B })
+                services.dispatchRustEvent(
+                    PushEvent.RoomMembershipUpdated(
+                        roomMembershipId = unrelated.toFfiBytes(),
+                        isConnected = false,
+                        permissionLevel = 0u,
+                    ),
+                )
+                assertEquals(roomB, services.remoteNodeService.activeKeepAliveSessionId)
+
+                services.dispatchRustEvent(
+                    PushEvent.RoomMembershipUpdated(
+                        roomMembershipId = roomB.toFfiBytes(),
+                        isConnected = false,
+                        permissionLevel = 0u,
+                    ),
+                )
+                assertNull(services.remoteNodeService.activeKeepAliveSessionId)
+
+                assertEquals(
+                    listOf<RemoteNodeEvent>(
+                        RemoteNodeEvent.SessionStateChanged(roomA, isConnected = false),
+                        RemoteNodeEvent.SessionStateChanged(unrelated, isConnected = false),
+                        RemoteNodeEvent.SessionStateChanged(roomB, isConnected = false),
+                    ),
+                    observed,
+                )
+            } finally {
+                collectJob.cancel()
                 services.close()
                 serviceScope.cancel()
             }

@@ -514,11 +514,12 @@ internal fun TraceHashSizeRow(hashSize: Int, enabled: Boolean, onSelect: (Int) -
 internal fun traceHashSizeFooterVisible(hashSize: Int): Boolean = hashSize > HASH_SIZE_ONE
 
 @Composable
-private fun hashSizeLabel(size: Int): String = when (size) {
-    HASH_SIZE_ONE -> stringResource(R.string.contacts_trace_list_hash_size_one_byte)
-    HASH_SIZE_TWO -> stringResource(R.string.contacts_trace_list_hash_size_two_bytes)
-    HASH_SIZE_FOUR -> stringResource(R.string.contacts_trace_list_hash_size_four_bytes)
-    else -> "$size B"
+private fun hashSizeLabel(size: Int): String = when (TraceHashWidth.fromByteCount(size)) {
+    TraceHashWidth.ONE_BYTE -> stringResource(R.string.contacts_trace_list_hash_size_one_byte)
+    TraceHashWidth.TWO_BYTE -> stringResource(R.string.contacts_trace_list_hash_size_two_bytes)
+    TraceHashWidth.FOUR_BYTE -> stringResource(R.string.contacts_trace_list_hash_size_four_bytes)
+    TraceHashWidth.EIGHT_BYTE -> stringResource(R.string.contacts_trace_list_hash_size_eight_bytes)
+    null -> "$size B"
 }
 
 @Composable
@@ -632,8 +633,6 @@ private fun traceRunButtonAccessibility(
 }
 
 private const val HASH_SIZE_ONE = 1
-private const val HASH_SIZE_TWO = 2
-private const val HASH_SIZE_FOUR = 4
 internal const val MIN_BATCH_COUNT = 3
 internal const val MAX_BATCH_COUNT = 5
 

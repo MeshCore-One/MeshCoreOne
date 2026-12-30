@@ -16,6 +16,8 @@ import kotlinx.coroutines.withTimeout
 import one.meshcore.channel.ChannelSlotOccupantChanged
 import one.meshcore.model.Uuid
 import one.meshcore.prefs.InMemoryPreferencesStore
+import one.meshcore.prefs.PersistenceKeys
+import one.meshcore.prefs.PreferencesStore
 import one.meshcore.rust.HandshakeBehavior
 import one.meshcore.rust.HostServicesRuntime
 import one.meshcore.rust.RustHostServices
@@ -873,6 +875,66 @@ class ConnectionManagerConfinementTest {
         } finally {
             actorScope.cancel()
             runtime.close()
+        }
+    }
+
+    @Test
+    fun disconnectAndDisconnectForPairingDoNotLeakServicesWhenPublishRadioSessionIsSuspended() = runBlocking {
+        for (forPairing in listOf(false, true)) {
+            val runtime = TestRustRuntime("conn-publish-race-$forPairing-")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val enteredPublish = CompletableDeferred<Unit>()
+            val releasePublish = CompletableDeferred<Unit>()
+            val backingPrefs = InMemoryPreferencesStore()
+            val gatedPrefs = object : PreferencesStore by backingPrefs {
+                override suspend fun putString(key: String, value: String) {
+                    if (key == PersistenceKeys.LAST_CONNECTED_RADIO_ID && enteredPublish.complete(Unit)) {
+                        releasePublish.await()
+                    }
+                    backingPrefs.putString(key, value)
+                }
+            }
+            val activeSession = MutableActiveSessionProvider()
+            try {
+                val transport = AndroidRadioTransport(
+                    scope = scope,
+                    links = meshLinkFactory(
+                        ble = { TestMeshLink(publicKey = ByteArray(32) { 0x51 }, nodeName = "RaceRadio") },
+                    ),
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                    preferences = gatedPrefs,
+                    activeSession = activeSession,
+                    rustHostProvider = runtime.hostProvider,
+                    rustBridgeProvider = runtime.bridgeProvider,
+                )
+
+                val connectJob = async(Dispatchers.IO) {
+                    runCatching { transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:51")) }
+                }
+                withTimeout(5_000L) { enteredPublish.await() }
+                val genBeforeDisconnect = transport.sessionGeneration
+
+                val disconnectJob = async(Dispatchers.IO) {
+                    if (forPairing) transport.disconnectForPairing() else transport.disconnect()
+                }
+                withTimeout(5_000L) {
+                    while (transport.sessionGeneration == genBeforeDisconnect) delay(5)
+                }
+                releasePublish.complete(Unit)
+
+                withTimeout(5_000L) { disconnectJob.await() }
+                withTimeout(5_000L) { connectJob.await() }
+
+                assertIs<RadioConnectionState.Disconnected>(transport.state.value)
+                assertNull(activeSession.services)
+                assertNull(activeSession.activeRadioId.value)
+                assertNull(transport.services)
+                assertNull(transport.radioId)
+            } finally {
+                releasePublish.complete(Unit)
+                scope.cancel()
+                runtime.close()
+            }
         }
     }
 }

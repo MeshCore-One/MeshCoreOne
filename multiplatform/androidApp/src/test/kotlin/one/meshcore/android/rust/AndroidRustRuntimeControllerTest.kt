@@ -25,6 +25,7 @@ import one.meshcore.connection.RadioEndpoint
 import one.meshcore.di.HostTransportCapabilities
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.NodePasswordLoadOutcome
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.rust.RustRuntimeHost
@@ -562,7 +563,7 @@ private class FakeCompanionDeviceRegistry(private val onDisassociate: (String) -
 }
 
 private class RecordingPasswordStore : NodePasswordStore {
-    private val map = ConcurrentHashMap<String, String>()
+    private val map = ConcurrentHashMap<Pair<NodePasswordScope, String>, String>()
     val loadCalls = AtomicInteger(0)
     val saveCalls = AtomicInteger(0)
     val deleteCalls = AtomicInteger(0)
@@ -570,29 +571,31 @@ private class RecordingPasswordStore : NodePasswordStore {
     @Volatile
     var nextSaveError: Throwable? = null
 
-    private fun key(pk: ByteArray): String = pk.joinToString("") { "%02x".format(it) }
+    private fun key(scope: NodePasswordScope, pk: ByteArray): Pair<NodePasswordScope, String> =
+        scope to pk.joinToString("") { "%02x".format(it) }
 
-    override suspend fun storePassword(publicKey: ByteArray, password: String) {
+    override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) {
         saveCalls.incrementAndGet()
         nextSaveError?.let {
             nextSaveError = null
             throw it
         }
-        map[key(publicKey)] = password
+        map[key(scope, publicKey)] = password
     }
 
-    override suspend fun retrievePassword(publicKey: ByteArray): String? {
+    override suspend fun retrievePasswordOutcome(
+        scope: NodePasswordScope,
+        publicKey: ByteArray,
+    ): NodePasswordLoadOutcome {
         loadCalls.incrementAndGet()
-        return map[key(publicKey)]
+        return map[key(scope, publicKey)]?.let(NodePasswordLoadOutcome::Found) ?: NodePasswordLoadOutcome.NotFound
     }
 
-    override suspend fun retrievePasswordOutcome(publicKey: ByteArray): NodePasswordLoadOutcome =
-        retrievePassword(publicKey)?.let(NodePasswordLoadOutcome::Found) ?: NodePasswordLoadOutcome.NotFound
-
-    override suspend fun deletePassword(publicKey: ByteArray) {
+    override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
         deleteCalls.incrementAndGet()
-        map.remove(key(publicKey))
+        map.remove(key(scope, publicKey))
     }
 
-    override suspend fun hasPassword(publicKey: ByteArray): Boolean = map.containsKey(key(publicKey))
+    override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean =
+        map.containsKey(key(scope, publicKey))
 }

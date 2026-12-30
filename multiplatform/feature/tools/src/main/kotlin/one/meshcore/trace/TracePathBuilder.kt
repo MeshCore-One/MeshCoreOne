@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import one.meshcore.backup.ContactDto
+import one.meshcore.chat.NodeNameMatchKind
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.PrefixCandidate
@@ -47,6 +48,10 @@ import one.meshcore.remotenode.ui.NeighborPrefixResolver
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.suspendRunCatchingException
 
+enum class TraceHashModeError {
+    UNRESOLVED_HOP,
+}
+
 class TracePathBuilder internal constructor(private val parts: TracePathParts) : HopPickerSource by parts.picker {
     private var loadGeneration = 0L
     constructor(
@@ -69,6 +74,8 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
     )
 
     val traceHashMode: StateFlow<Int?> = parts.traceHashMode.asStateFlow()
+
+    val hashModeError: StateFlow<TraceHashModeError?> = parts.hashModeError.asStateFlow()
 
     val outboundPath: List<PathHop> get() = parts.editState.value.editablePath
 
@@ -143,6 +150,7 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
     }
 
     fun removeHop(index: Int) {
+        parts.hashModeError.value = null
         parts.onHopEdited()
         parts.editState.update { state ->
             state.editablePath.removingAt(index)?.let { state.copy(editablePath = it) } ?: state
@@ -150,6 +158,7 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
     }
 
     fun moveHop(from: Int, to: Int) {
+        parts.hashModeError.value = null
         parts.onHopEdited()
         parts.editState.update { state ->
             state.editablePath.moved(from, to)?.let { state.copy(editablePath = it) } ?: state
@@ -158,6 +167,7 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
 
     fun clearPath() {
         parts.traceHashMode.value = null
+        parts.hashModeError.value = null
         parts.editState.update { it.copy(editablePath = emptyList()) }
     }
 
@@ -168,6 +178,7 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
         parts.recentsJobs.forEach { it.cancel() }
         parts.recentsJobs.clear()
         parts.traceHashMode.value = null
+        parts.hashModeError.value = null
         parts.editState.value = one.meshcore.pathedit.PathEditState()
     }
 
@@ -177,6 +188,7 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
         val width = TraceHashWidth.fromByteCount(savedHashSize)
         val honorsOverride = parts.dependencies.supportsHashSizeOverride() && width != null
         parts.traceHashMode.value = if (honorsOverride) width.wireFlags else null
+        parts.hashModeError.value = null
         val loaded = savedPathLoad(fullPath, savedHashSize, isAutoReturn)
         val snapshot = parts.editState.value
         val contacts = snapshot.allContacts.map { it.asPrefixCandidate() }
@@ -189,9 +201,9 @@ class TracePathBuilder internal constructor(private val parts: TracePathParts) :
         return loaded.autoReturn
     }
 
-    fun setTraceHashMode(mode: Int) = parts.picker.setTraceHashMode(mode)
+    fun setTraceHashMode(mode: Int): Boolean = parts.picker.setTraceHashMode(mode)
 
-    fun setTraceHashWidth(width: TraceHashWidth) = parts.picker.setTraceHashMode(width.wireFlags)
+    fun setTraceHashWidth(width: TraceHashWidth): Boolean = parts.picker.setTraceHashMode(width.wireFlags)
 }
 
 internal const val TRACE_PATH_LOG = "TracePath"
@@ -227,6 +239,7 @@ internal class TracePathParts(
     val recentsJobs = mutableSetOf<Job>()
     val editState = MutableStateFlow(PathEditState())
     val traceHashMode = MutableStateFlow<Int?>(null)
+    val hashModeError = MutableStateFlow<TraceHashModeError?>(null)
     val picker = TracePathPicker(this)
 }
 
@@ -285,19 +298,49 @@ internal class TracePathPicker(private val parts: TracePathParts) : HopPickerSou
         setTraceHashMode(width.wireFlags)
     }
 
-    fun setTraceHashMode(mode: Int) {
-        val width = TraceHashWidth.fromWireFlags(mode) ?: return
-        parts.traceHashMode.value = width.wireFlags
+    fun setTraceHashMode(mode: Int): Boolean {
+        val width = TraceHashWidth.fromWireFlags(mode) ?: return false
         val byteWidth = width.byteCount
-        parts.editState.update { snapshot ->
-            snapshot.copy(
-                editablePath = snapshot.editablePath.map { hop ->
-                    val source = hop.publicKey ?: hop.hashBytes
-                    PathHop(widenedHashBytes(source, byteWidth), hop.publicKey, hop.resolvedName)
-                },
-            )
+        while (true) {
+            val snapshot = parts.editState.value
+            val contacts = snapshot.allContacts.map { it.asPrefixCandidate() }
+            val discovered = snapshot.discoveredNodes.map { it.asPrefixCandidate() }
+            val updatedHops = resolveHopsForWidth(snapshot.editablePath, byteWidth, contacts, discovered)
+                ?: run {
+                    parts.hashModeError.value = TraceHashModeError.UNRESOLVED_HOP
+                    return false
+                }
+            if (parts.editState.compareAndSet(snapshot, snapshot.copy(editablePath = updatedHops))) {
+                parts.traceHashMode.value = width.wireFlags
+                parts.hashModeError.value = null
+                parts.onTraceHashModeSet()
+                return true
+            }
         }
-        parts.onTraceHashModeSet()
+    }
+
+    private fun resolveHopsForWidth(
+        hops: List<PathHop>,
+        byteWidth: Int,
+        contacts: List<PrefixCandidate>,
+        discovered: List<PrefixCandidate>,
+    ): List<PathHop>? = buildList(hops.size) {
+        for (hop in hops) {
+            val publicKey = hop.publicKey
+            if (publicKey != null) {
+                val sliced = widenedHashBytes(publicKey, byteWidth) ?: return null
+                add(PathHop(sliced, publicKey, hop.resolvedName))
+            } else if (hop.hashBytes.size >= byteWidth) {
+                val sliced = widenedHashBytes(hop.hashBytes, byteWidth) ?: return null
+                add(PathHop(sliced, null, hop.resolvedName))
+            } else {
+                val match = resolveHop(hop.hashBytes, contacts, discovered)
+                    ?.takeIf { it.matchKind == NodeNameMatchKind.EXACT }
+                    ?: return null
+                val sliced = widenedHashBytes(match.publicKey, byteWidth) ?: return null
+                add(PathHop(sliced, match.publicKey, hop.resolvedName ?: match.displayName))
+            }
+        }
     }
 
     fun resolveHop(hash: ByteArray, contacts: List<PrefixCandidate>, discovered: List<PrefixCandidate>) =

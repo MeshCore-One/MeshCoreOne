@@ -27,8 +27,6 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import one.meshcore.backup.BlockedChannelSenderDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
@@ -73,6 +71,7 @@ import one.meshcore.remotenode.SnapshotSampleKind
 import one.meshcore.remotenode.toDomainSensorType
 import one.meshcore.remotenode.toFfiSensorType
 import one.meshcore.room.RoomMembershipStore
+import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.ffi.toDomainBleMac
 import one.meshcore.rust.ffi.toFfiBleMacBytes
@@ -81,6 +80,7 @@ import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.observeDistinct
+import one.meshcore.rustffi.RadioId
 import one.meshcore.settings.DebugLogEntryDto
 import one.meshcore.settings.DebugLogLevel
 import one.meshcore.settings.DebugLogStore
@@ -323,12 +323,14 @@ fun RustTraceHashWidth.toDomain(): TraceHashWidth = when (this) {
     RustTraceHashWidth.ONE_BYTE -> TraceHashWidth.ONE_BYTE
     RustTraceHashWidth.TWO_BYTE -> TraceHashWidth.TWO_BYTE
     RustTraceHashWidth.FOUR_BYTE -> TraceHashWidth.FOUR_BYTE
+    RustTraceHashWidth.EIGHT_BYTE -> TraceHashWidth.EIGHT_BYTE
 }
 
 fun TraceHashWidth.toFfi(): RustTraceHashWidth = when (this) {
     TraceHashWidth.ONE_BYTE -> RustTraceHashWidth.ONE_BYTE
     TraceHashWidth.TWO_BYTE -> RustTraceHashWidth.TWO_BYTE
     TraceHashWidth.FOUR_BYTE -> RustTraceHashWidth.FOUR_BYTE
+    TraceHashWidth.EIGHT_BYTE -> RustTraceHashWidth.EIGHT_BYTE
 }
 
 fun RustOutboundRoute.toDomain(): OutboundRoute = when (this) {
@@ -597,6 +599,30 @@ class RustRxLogStore(
         }
     }
 
+    private sealed interface PacketRateEvent {
+        data class Pulse(val pulse: RxPacketPulse) : PacketRateEvent
+        data object DirtyReseed : PacketRateEvent
+        data object DecayTick : PacketRateEvent
+    }
+
+    private suspend fun fetchRxWindow(host: RustRuntimeHost, rid: RadioId, cutoff: Long): List<Pair<Uuid, Long>> =
+        host.runBlockingIo { rt ->
+            val pageSize = defaultLimit.coerceAtLeast(1)
+            val collected = ArrayList<Pair<Uuid, Long>>()
+            var offset = 0
+            var hasMore = true
+            while (hasMore) {
+                val page = rt.fetchRxLogEntries(rid, pageSize.toUInt(), offset.toUInt())
+                val withinWindow = page
+                    .map { row -> row.id.toMc1Uuid() to (row.receivedAt * MILLIS_PER_SECOND).roundToLong() }
+                    .takeWhile { (_, ts) -> ts >= cutoff }
+                collected.addAll(withinWindow)
+                offset += page.size
+                hasMore = page.size == pageSize && withinWindow.size == page.size
+            }
+            collected
+        }
+
     private fun observeRadioPacketsPerMinute(
         radioID: Uuid,
         nowMsProvider: () -> Long,
@@ -604,13 +630,14 @@ class RustRxLogStore(
         decayTickMs: Long,
     ): Flow<Int> = channelFlow {
         val host = hostProvider.awaitHost()
+        val rid = radioID.toFfiRadioId()
+        val events = Channel<PacketRateEvent>(Channel.UNLIMITED)
         val entries = ArrayDeque<Pair<Uuid, Long>>()
         val seenIds = HashSet<Uuid>()
-        val stateLock = Mutex()
         var lastEmitted = -1
         var decayJob: Job? = null
 
-        suspend fun emitCurrentRateLocked() {
+        suspend fun emitCurrentRate() {
             val cutoff = nowMsProvider() - windowMs
             val iter = entries.iterator()
             while (iter.hasNext()) {
@@ -627,36 +654,30 @@ class RustRxLogStore(
             }
         }
 
-        fun ensureDecayLoopLocked() {
-            if (decayJob?.isActive == true || entries.isEmpty()) return
+        fun syncDecayLoop() {
+            if (entries.isEmpty()) {
+                decayJob?.cancel()
+                decayJob = null
+                return
+            }
+            if (decayJob?.isActive == true) return
             decayJob = launch {
                 while (isActive) {
                     delay(decayTickMs)
-                    val empty = stateLock.withLock {
-                        emitCurrentRateLocked()
-                        entries.isEmpty()
-                    }
-                    if (empty) break
+                    events.trySend(PacketRateEvent.DecayTick)
                 }
             }
         }
 
-        fun recordLocked(item: RxPacketPulse, cutoff: Long): Boolean {
-            if (item.receivedAtEpochMs < cutoff || !seenIds.add(item.entryId)) return false
-            entries.addLast(item.entryId to item.receivedAtEpochMs)
+        fun record(entryId: Uuid, receivedAtEpochMs: Long, cutoff: Long): Boolean {
+            if (receivedAtEpochMs < cutoff || !seenIds.add(entryId)) return false
+            entries.addLast(entryId to receivedAtEpochMs)
             return true
         }
 
         val pulseJob = launch(start = CoroutineStart.UNDISPATCHED) {
             host.rxPacketPulses.collect { pulse ->
-                if (pulse.radioID != radioID) return@collect
-                stateLock.withLock {
-                    val cutoff = nowMsProvider() - windowMs
-                    if (recordLocked(pulse, cutoff)) {
-                        emitCurrentRateLocked()
-                        ensureDecayLoopLocked()
-                    }
-                }
+                if (pulse.radioID == radioID) events.trySend(PacketRateEvent.Pulse(pulse))
             }
         }
         val dirtyJob = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -664,23 +685,42 @@ class RustRxLogStore(
                 .map { it.rxLog }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
-                    stateLock.withLock {
-                        entries.clear()
-                        seenIds.clear()
-                        decayJob?.cancel()
-                        decayJob = null
-                        emitCurrentRateLocked()
-                    }
-                }
+                .collect { events.trySend(PacketRateEvent.DirtyReseed) }
         }
         try {
-            stateLock.withLock { emitCurrentRateLocked() }
-            pulseJob.join()
+            emitCurrentRate()
+            for (event in events) {
+                when (event) {
+                    is PacketRateEvent.Pulse -> {
+                        val cutoff = nowMsProvider() - windowMs
+                        if (record(event.pulse.entryId, event.pulse.receivedAtEpochMs, cutoff)) {
+                            emitCurrentRate()
+                            syncDecayLoop()
+                        }
+                    }
+                    PacketRateEvent.DirtyReseed -> {
+                        val snapshot = fetchRxWindow(host, rid, nowMsProvider() - windowMs)
+                        entries.clear()
+                        seenIds.clear()
+                        val cutoff = nowMsProvider() - windowMs
+                        for (i in snapshot.lastIndex downTo 0) {
+                            val (id, ts) = snapshot[i]
+                            record(id, ts, cutoff)
+                        }
+                        emitCurrentRate()
+                        syncDecayLoop()
+                    }
+                    PacketRateEvent.DecayTick -> {
+                        emitCurrentRate()
+                        syncDecayLoop()
+                    }
+                }
+            }
         } finally {
             pulseJob.cancel()
             dirtyJob.cancel()
             decayJob?.cancel()
+            events.cancel()
         }
     }
 

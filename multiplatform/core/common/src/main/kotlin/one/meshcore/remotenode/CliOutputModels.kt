@@ -354,19 +354,7 @@ sealed interface NodePasswordLoadOutcome {
 }
 
 interface NodePasswordStore {
-    suspend fun storePassword(publicKey: ByteArray, password: String)
-
-    suspend fun retrievePassword(publicKey: ByteArray): String?
-
-    suspend fun retrievePasswordOutcome(publicKey: ByteArray): NodePasswordLoadOutcome =
-        retrievePassword(publicKey)?.let(NodePasswordLoadOutcome::Found) ?: NodePasswordLoadOutcome.NotFound
-
-    suspend fun deletePassword(publicKey: ByteArray)
-
-    suspend fun hasPassword(publicKey: ByteArray): Boolean
-
-    suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) =
-        storePassword(publicKey, password)
+    suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String)
 
     suspend fun retrievePassword(scope: NodePasswordScope, publicKey: ByteArray): String? =
         when (val outcome = retrievePasswordOutcome(scope, publicKey)) {
@@ -377,12 +365,11 @@ interface NodePasswordStore {
             -> null
         }
 
-    suspend fun retrievePasswordOutcome(scope: NodePasswordScope, publicKey: ByteArray): NodePasswordLoadOutcome =
-        retrievePasswordOutcome(publicKey)
+    suspend fun retrievePasswordOutcome(scope: NodePasswordScope, publicKey: ByteArray): NodePasswordLoadOutcome
 
-    suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) = deletePassword(publicKey)
+    suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray)
 
-    suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = hasPassword(publicKey)
+    suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean
 }
 
 const val PUBLIC_KEY_PREFIX_LENGTH: Int = 6

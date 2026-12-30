@@ -44,13 +44,15 @@ class KeystoreNodePasswordStoreTest {
         val key = aesKey()
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
 
-        store.storePassword(publicKey, "secret-123")
-        assertEquals("secret-123", store.retrievePassword(publicKey))
+        store.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, "secret-123")
+        assertEquals("secret-123", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
-        val storedForOriginal = prefs.getString("nodepw." + publicKey.toUppercaseHex())!!
-        prefs.putString("nodepw." + otherKey.toUppercaseHex(), storedForOriginal)
-        assertNull(store.retrievePassword(otherKey))
-        assertFalse(store.hasPassword(otherKey))
+        val originalKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, publicKey)
+        val otherScopedKey = NodePasswordStorageKeys.scopedKey(NodePasswordScope.REMOTE_ADMIN, otherKey)
+        val storedForOriginal = prefs.getString(originalKey)!!
+        prefs.putString(otherScopedKey, storedForOriginal)
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
     }
 
     @Test
@@ -65,8 +67,8 @@ class KeystoreNodePasswordStoreTest {
         prefs.putString("nodepw." + publicKey.toUppercaseHex(), legacyRecord)
 
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
-        assertNull(store.retrievePassword(publicKey))
-        assertFalse(store.hasPassword(publicKey))
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     @Test
@@ -75,8 +77,8 @@ class KeystoreNodePasswordStoreTest {
         prefs.putString("nodepw." + publicKey.toUppercaseHex(), "c29tZS1kYXRhLWZvci1hbGlhcw==")
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(null))
 
-        assertNull(store.retrievePassword(publicKey))
-        assertFalse(store.hasPassword(publicKey))
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     @Test
@@ -86,13 +88,13 @@ class KeystoreNodePasswordStoreTest {
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
 
         prefs.putString("nodepw." + publicKey.toUppercaseHex(), "not!valid!base64!")
-        assertNull(store.retrievePassword(publicKey))
-        assertFalse(store.hasPassword(publicKey))
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
         val truncated = ByteArray(KeystoreNodePasswordStore.IV_BYTES)
         prefs.putString("nodepw." + publicKey.toUppercaseHex(), Base64.encode(truncated))
-        assertNull(store.retrievePassword(publicKey))
-        assertFalse(store.hasPassword(publicKey))
+        assertNull(store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertFalse(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     @Test
@@ -100,9 +102,9 @@ class KeystoreNodePasswordStoreTest {
         val prefs = InMemoryPreferencesStore()
         val key = aesKey()
         val workingStore = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
-        workingStore.storePassword(publicKey, "keep-me")
-        workingStore.storePassword(otherKey, "")
-        assertEquals("", workingStore.retrievePassword(otherKey))
+        workingStore.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, "keep-me")
+        workingStore.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "")
+        assertEquals("", workingStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
 
         var evicted = 0
         var deleted = 0
@@ -121,12 +123,12 @@ class KeystoreNodePasswordStoreTest {
                 }
             },
         )
-        assertNull(transientLookupStore.retrievePassword(publicKey))
+        assertNull(transientLookupStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
         assertEquals(1, evicted)
         assertEquals(0, deleted)
-        assertTrue(transientLookupStore.hasPassword(publicKey))
-        assertTrue(transientLookupStore.hasPassword(otherKey))
-        assertEquals("keep-me", workingStore.retrievePassword(publicKey))
+        assertTrue(transientLookupStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertTrue(transientLookupStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+        assertEquals("keep-me", workingStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     @Test
@@ -168,8 +170,8 @@ class KeystoreNodePasswordStoreTest {
         val prefs = InMemoryPreferencesStore()
         val key = aesKey()
         val workingStore = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
-        workingStore.storePassword(publicKey, "existing")
-        assertTrue(workingStore.hasPassword(publicKey))
+        workingStore.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, "existing")
+        assertTrue(workingStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
         val failingKeyStore = KeystoreNodePasswordStore(
             prefs = prefs,
@@ -180,17 +182,17 @@ class KeystoreNodePasswordStoreTest {
             },
         )
         assertFailsWith<KeyStoreException> {
-            failingKeyStore.storePassword(otherKey, "new-secret")
+            failingKeyStore.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "new-secret")
         }
-        assertTrue(workingStore.hasPassword(publicKey))
-        assertEquals("existing", workingStore.retrievePassword(publicKey))
+        assertTrue(workingStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
+        assertEquals("existing", workingStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
         val failingPrefs = object : PreferencesStore by prefs {
             override suspend fun putString(key: String, value: String) = throw IOException("disk full")
         }
         val ioFailingStore = KeystoreNodePasswordStore(failingPrefs, Dispatchers.IO, FixedKeyProvider(key))
         assertFailsWith<IOException> {
-            ioFailingStore.storePassword(otherKey, "new-secret")
+            ioFailingStore.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "new-secret")
         }
     }
 
@@ -202,13 +204,17 @@ class KeystoreNodePasswordStoreTest {
         prefs.putString(prefKey, "not!valid!base64!")
 
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
-        val read = async(Dispatchers.Default) { store.retrievePasswordOutcome(publicKey) }
-        val write = async(Dispatchers.Default) { store.storePassword(publicKey, "brand-new") }
+        val read = async(Dispatchers.Default) {
+            store.retrievePasswordOutcome(NodePasswordScope.REMOTE_ADMIN, publicKey)
+        }
+        val write = async(Dispatchers.Default) {
+            store.storePassword(NodePasswordScope.REMOTE_ADMIN, publicKey, "brand-new")
+        }
         read.await()
         write.await()
 
         val verifyStore = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
-        assertEquals("brand-new", verifyStore.retrievePassword(publicKey))
+        assertEquals("brand-new", verifyStore.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     @Test
@@ -249,7 +255,7 @@ class KeystoreNodePasswordStoreTest {
         val store = KeystoreNodePasswordStore(prefs, Dispatchers.IO, FixedKeyProvider(key))
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
 
-        store.storePassword(publicKey, "legacy-pw")
+        seedLegacyPassword(prefs, key, publicKey, "legacy-pw")
         assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, publicKey))
         assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
@@ -260,7 +266,7 @@ class KeystoreNodePasswordStoreTest {
         assertEquals("legacy-pw", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
 
         val otherLegacyKey = NodePasswordStorageKeys.legacyKey(otherKey)
-        store.storePassword(otherKey, "shared-legacy")
+        seedLegacyPassword(prefs, key, otherKey, "shared-legacy")
         store.storePassword(NodePasswordScope.ROOM_MEMBER, otherKey, "new-room")
         assertNull(prefs.getString(otherLegacyKey))
         assertEquals("new-room", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, otherKey))
@@ -269,6 +275,17 @@ class KeystoreNodePasswordStoreTest {
         store.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "new-admin")
         assertEquals("new-room", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, otherKey))
         assertEquals("new-admin", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+    }
+
+    private suspend fun seedLegacyPassword(
+        prefs: PreferencesStore,
+        key: SecretKey,
+        publicKey: ByteArray,
+        password: String,
+    ) {
+        val ciphertext = AndroidKeystoreAead(FixedKeyProvider(key))
+            .encrypt(password.encodeToByteArray(), aad = publicKey)
+        prefs.putString(NodePasswordStorageKeys.legacyKey(publicKey), Base64.encode(ciphertext))
     }
 
     private fun aesKey(): SecretKey = KeyGenerator.getInstance("AES").apply {

@@ -264,6 +264,55 @@ class AndroidPlatformPolishTest {
     }
 
     @Test
+    @Config(sdk = [28])
+    fun deterministicRequestCodesAndApi28IntentIdentitySurviveRestartWithoutCollision() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val firstScope = CoroutineScope(SupervisorJob())
+        val secondScope = CoroutineScope(SupervisorJob())
+        try {
+            val hostA = AndroidNotificationHost(context = app, scope = firstScope)
+            val hostB = AndroidNotificationHost(context = app, scope = secondScope)
+            val radioId = Uuid.random()
+            val convoA = ConversationKey.channel(radioId, Uuid.random())
+            val convoB = ConversationKey.channel(radioId, Uuid.random())
+
+            val keyA = NotificationRequestKey.Tap(convoA)
+            val keyB = NotificationRequestKey.Tap(convoB)
+            assertEquals(hostA.requestCodeFor(keyA), hostB.requestCodeFor(keyA))
+            assertFalse(hostA.requestCodeFor(keyA) == hostB.requestCodeFor(keyB))
+            assertFalse(
+                hostA.requestCodeFor(NotificationRequestKey.Reply(convoA, isRetry = false)) ==
+                    hostB.requestCodeFor(NotificationRequestKey.Reply(convoA, isRetry = true)),
+            )
+
+            val tapA = hostA.tapIntent(convoA)
+            val tapB = hostB.tapIntent(convoB)
+            assertFalse(tapA == tapB)
+            assertFalse(shadowOf(tapA).savedIntent.filterEquals(shadowOf(tapB).savedIntent))
+            assertEquals(
+                convoA.value,
+                shadowOf(tapA).savedIntent.getStringExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY),
+            )
+            assertEquals(
+                convoB.value,
+                shadowOf(tapB).savedIntent.getStringExtra(NotificationActionReceiver.EXTRA_CONVERSATION_KEY),
+            )
+
+            val replyA = hostA.replyAction(convoA).actionIntent
+            val replyB = hostB.replyAction(convoB).actionIntent
+            val markReadA = hostA.markReadAction(convoA).actionIntent
+            val markReadB = hostB.markReadAction(convoB).actionIntent
+            assertFalse(replyA == replyB)
+            assertFalse(markReadA == markReadB)
+            assertFalse(shadowOf(replyA).savedIntent.filterEquals(shadowOf(replyB).savedIntent))
+            assertFalse(shadowOf(markReadA).savedIntent.filterEquals(shadowOf(markReadB).savedIntent))
+        } finally {
+            firstScope.cancel()
+            secondScope.cancel()
+        }
+    }
+
+    @Test
     fun postQuickReplyFailedNotificationAttachesActionsForDirectAndChannelOnly() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val scope = CoroutineScope(SupervisorJob())

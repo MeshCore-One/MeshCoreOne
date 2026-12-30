@@ -315,6 +315,89 @@ class TracePathBuilderTest {
             assertEquals(listOf("A3"), mixed.alreadyInPath)
         }
     }
+
+    @Test
+    fun wideningRefusesUnresolvedKeyLessHopsAndResolvesUniqueDirectoryMatches() = runTest {
+        withContactService { service ->
+            val unresolvableBuilder = builder(service, devicePathHashMode = 0)
+            unresolvableBuilder.load()
+            unresolvableBuilder.loadSavedPath(byteArrayOf(0xFE.toByte()), savedHashSize = 1)
+            assertNull(unresolvableBuilder.outboundPath.single().publicKey)
+            assertContentEquals(byteArrayOf(0xFE.toByte()), unresolvableBuilder.outboundPath.single().hashBytes)
+
+            assertFalse(unresolvableBuilder.setTraceHashWidth(TraceHashWidth.TWO_BYTE))
+            assertEquals(TraceHashModeError.UNRESOLVED_HOP, unresolvableBuilder.hashModeError.value)
+            assertEquals(TraceHashWidth.ONE_BYTE, unresolvableBuilder.effectiveTraceHashWidth)
+            assertEquals(0, unresolvableBuilder.traceHashMode.value)
+            assertContentEquals(byteArrayOf(0xFE.toByte()), unresolvableBuilder.outboundPath.single().hashBytes)
+
+            assertFalse(unresolvableBuilder.setTraceHashWidth(TraceHashWidth.FOUR_BYTE))
+            assertFalse(unresolvableBuilder.setTraceHashWidth(TraceHashWidth.EIGHT_BYTE))
+            assertEquals(TraceHashModeError.UNRESOLVED_HOP, unresolvableBuilder.hashModeError.value)
+            assertContentEquals(byteArrayOf(0xFE.toByte()), unresolvableBuilder.outboundPath.single().hashBytes)
+
+            assertTrue(unresolvableBuilder.setTraceHashWidth(TraceHashWidth.ONE_BYTE))
+            assertNull(unresolvableBuilder.hashModeError.value)
+
+            val knownKeyBuilder = builder(service, devicePathHashMode = 0)
+            knownKeyBuilder.load()
+            knownKeyBuilder.appendHop(PickerNode.Contact(repeaterA))
+            assertTrue(knownKeyBuilder.setTraceHashWidth(TraceHashWidth.FOUR_BYTE))
+            assertNull(knownKeyBuilder.hashModeError.value)
+            assertEquals(TraceHashWidth.FOUR_BYTE, knownKeyBuilder.effectiveTraceHashWidth)
+            assertContentEquals(
+                byteArrayOf(0x11, 0x22, 0x33, 0x44),
+                knownKeyBuilder.outboundPath.single().hashBytes,
+            )
+
+            val directoryBuilder = builder(service, devicePathHashMode = 0)
+            directoryBuilder.loadSavedPath(byteArrayOf(0x11), savedHashSize = 1)
+            assertNull(directoryBuilder.outboundPath.single().publicKey)
+            directoryBuilder.load()
+            assertTrue(directoryBuilder.setTraceHashWidth(TraceHashWidth.TWO_BYTE))
+            assertNull(directoryBuilder.hashModeError.value)
+            assertEquals(TraceHashWidth.TWO_BYTE, directoryBuilder.effectiveTraceHashWidth)
+            assertContentEquals(repeaterA.publicKey, directoryBuilder.outboundPath.single().publicKey)
+            assertContentEquals(
+                byteArrayOf(0x11, 0x22),
+                directoryBuilder.outboundPath.single().hashBytes,
+            )
+            assertNull(widenedHashBytes(byteArrayOf(0x11), 2))
+            assertContentEquals(byteArrayOf(0x11, 0x22), widenedHashBytes(byteArrayOf(0x11, 0x22, 0x33), 2))
+        }
+    }
+
+    @Test
+    fun wideningRefusesAmbiguousKeyLessHopAndAllowsShrinkingKeyLessHop() = runTest {
+        val dupA = PathEditFixtures.contact(
+            name = "DupA",
+            publicKey = PathEditFixtures.key(0x55, 0x01),
+            radioID = radio,
+            id = PathEditFixtures.uuid(311),
+        )
+        val dupB = PathEditFixtures.contact(
+            name = "DupB",
+            publicKey = PathEditFixtures.key(0x55, 0x02),
+            radioID = radio,
+            id = PathEditFixtures.uuid(312),
+        )
+        withContactService(listOf(dupA, dupB)) { service ->
+            val ambiguousBuilder = builder(service, devicePathHashMode = 0)
+            ambiguousBuilder.loadSavedPath(byteArrayOf(0x55), savedHashSize = 1)
+            ambiguousBuilder.load()
+            assertFalse(ambiguousBuilder.setTraceHashWidth(TraceHashWidth.TWO_BYTE))
+            assertEquals(TraceHashModeError.UNRESOLVED_HOP, ambiguousBuilder.hashModeError.value)
+            assertEquals(TraceHashWidth.ONE_BYTE, ambiguousBuilder.effectiveTraceHashWidth)
+            assertContentEquals(byteArrayOf(0x55), ambiguousBuilder.outboundPath.single().hashBytes)
+
+            val shrinkBuilder = builder(service, devicePathHashMode = 0)
+            shrinkBuilder.loadSavedPath(byteArrayOf(0xFE.toByte(), 0xEF.toByte()), savedHashSize = 2)
+            assertNull(shrinkBuilder.outboundPath.single().publicKey)
+            assertTrue(shrinkBuilder.setTraceHashWidth(TraceHashWidth.ONE_BYTE))
+            assertNull(shrinkBuilder.hashModeError.value)
+            assertContentEquals(byteArrayOf(0xFE.toByte()), shrinkBuilder.outboundPath.single().hashBytes)
+        }
+    }
 }
 
 private class QuietTrace(val builder: TracePathBuilder, val reads: QuietTraceReads)

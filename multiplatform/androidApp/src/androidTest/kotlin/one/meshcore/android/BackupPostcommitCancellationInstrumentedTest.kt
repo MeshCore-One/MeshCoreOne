@@ -18,6 +18,7 @@ import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.createDynamicGraphFactory
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,10 +41,14 @@ import one.meshcore.chat.ui.TimestampFormatting
 import one.meshcore.connection.lastConnectedRadioId
 import one.meshcore.core.resources.R
 import one.meshcore.di.AppCoroutineScope
+import one.meshcore.di.AppStoragePaths
+import one.meshcore.di.DataStoreScope
+import one.meshcore.di.IoDispatcher
 import one.meshcore.model.Uuid
+import one.meshcore.prefs.DataStorePreferencesStore
+import one.meshcore.prefs.PreferenceWrite
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.session.PlatformShortcutsBridge
-import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.ui.BackupSettingsScreen
 import one.meshcore.settings.ui.BackupSettingsWorkspace
 import one.meshcore.testing.backup.writeCompressedBackupJson
@@ -64,9 +69,12 @@ import kotlin.coroutines.CoroutineContext
 class BackupPostcommitCancellationInstrumentedTest {
     @get:Rule val testName = TestName()
 
-    @Test fun draftReturnCancellationReportsCommittedSuccess() = checkPostcommit(Stage.DRAFT, cancel = true)
+    @Test fun preferencesRestoreCancellationReportsCommittedSuccess() = checkPostcommit(
+        Stage.PREFERENCES,
+        cancel = true,
+    )
 
-    @Test fun draftReturnLiveImportReportsSuccess() = checkPostcommit(Stage.DRAFT, cancel = false)
+    @Test fun preferencesRestoreLiveImportReportsSuccess() = checkPostcommit(Stage.PREFERENCES, cancel = false)
 
     @Test fun postcommitRefreshCancellationReportsCommittedSuccess() = checkPostcommit(Stage.REFRESH, cancel = true)
 
@@ -323,15 +331,15 @@ internal class BackupPostcommitGate(val stage: Stage) {
         }
     }
 
-    class Drafts(private val delegate: PreferencesStore, private val gate: BackupPostcommitGate) :
+    class Preferences(private val delegate: PreferencesStore, private val gate: BackupPostcommitGate) :
         PreferencesStore by delegate {
-        override suspend fun putString(key: String, value: String) {
-            delegate.putString(key, value)
-            if (key == DraftStore.STORAGE_KEY) gate.hold(Stage.DRAFT, onCallerCoroutine = false)
-        }
+        override suspend fun putAllIfAbsent(entries: Map<String, PreferenceWrite>): List<String> =
+            delegate.putAllIfAbsent(entries).also {
+                gate.hold(Stage.PREFERENCES, onCallerCoroutine = false)
+            }
     }
 
-    enum class Stage { DRAFT, REFRESH, BEFORE }
+    enum class Stage { PREFERENCES, REFRESH, BEFORE }
 
     companion object {
         const val MARKER = "backup-postcommit-ui-origin"
@@ -388,14 +396,14 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
 
     suspend fun assertCommittedDraftSafety() {
         val durable = DraftStore.create(container.preferencesStore)
-        assertEquals(null, durable.draft(target))
+        assertEquals(TARGET_DRAFT, durable.draft(target))
         assertEquals(CONTRAST_DRAFT, durable.draft(contrast))
         assertTrue(container.deviceStore.fetchDevices().all { it.endpoints.isEmpty() })
         container.withRustSqliteSnapshot(defaultIfMissing = { error("Rust SQLite file missing") }) { db ->
             db.rawQuery("SELECT COUNT(*) FROM messages WHERE direction_raw_value != 0", null).use { c ->
                 assertTrue(c.moveToFirst() && c.getInt(0) == 0)
             }
-            db.rawQuery("SELECT COUNT(*) FROM room_messages WHERE is_from_self != 0", null).use { c ->
+            db.rawQuery("SELECT COUNT(*) FROM room_messages WHERE author_kind = 'self_local'", null).use { c ->
                 assertTrue(c.moveToFirst() && c.getInt(0) == 0)
             }
         }
@@ -481,10 +489,20 @@ internal class BackupPostcommitGraph(val gate: BackupPostcommitGate) {
 internal class BackupPostcommitTestBindings(private val gate: BackupPostcommitGate) {
     @Provides
     @SingleIn(AppScope::class)
-    fun provideDraftStore(preferences: PreferencesStore, @AppCoroutineScope scope: CoroutineScope): DraftStore {
-        val logger = PersistentLogger(scope, category = "SettingsService")
-        return DraftStore.loading(BackupPostcommitGate.Drafts(preferences, gate), scope, logger::warning)
-    }
+    fun providePreferencesStore(
+        paths: AppStoragePaths,
+        @AppCoroutineScope appScope: CoroutineScope,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        @DataStoreScope dataStoreScope: CoroutineScope,
+    ): PreferencesStore = BackupPostcommitGate.Preferences(
+        delegate = DataStorePreferencesStore.atPath(
+            producePath = { paths.preferencesPath },
+            cleanupScope = appScope,
+            cleanupDispatcher = ioDispatcher,
+            dataStoreScope = dataStoreScope,
+        ),
+        gate = gate,
+    )
 
     @Provides
     @SingleIn(AppScope::class)
@@ -508,7 +526,8 @@ internal class BackupPostcommitRows(val graph: AndroidAppGraph) {
     suspend fun snapshot(): Map<String, List<Map<String, Any?>>> =
         graph.withRustSqliteSnapshot(defaultIfMissing = { TABLES.associateWith { emptyList() } }) { db ->
             TABLES.associateWith { table ->
-                db.rawQuery("SELECT * FROM $table ORDER BY id", null).use { cursor ->
+                val orderBy = if (table == "radios") "radio_id" else "id"
+                db.rawQuery("SELECT * FROM $table ORDER BY $orderBy", null).use { cursor ->
                     buildList {
                         while (cursor.moveToNext()) {
                             add(
@@ -534,7 +553,7 @@ internal class BackupPostcommitRows(val graph: AndroidAppGraph) {
     fun assertCounts(snapshot: Map<String, List<Map<String, Any?>>>, copies: Int) {
         for (table in TABLES) {
             val expected = when (table) {
-                "pending_sends" -> 0
+                "pending_sends", "remote_admin_targets" -> 0
                 "messages" -> copies * MESSAGES
                 else -> copies
             }
@@ -546,7 +565,8 @@ internal class BackupPostcommitRows(val graph: AndroidAppGraph) {
         const val INSERTED = 13
         private const val MESSAGES = 2
         private val TABLES = listOf(
-            "devices", "contacts", "channels", "messages", "reactions", "message_repeats", "remote_node_sessions",
+            "radios", "contacts", "channels", "messages", "reactions", "message_repeats",
+            "room_memberships", "remote_admin_targets",
             "room_messages", "saved_trace_paths", "blocked_channel_senders", "node_status_snapshots",
             "discovered_nodes", "trace_path_runs", "pending_sends",
         )

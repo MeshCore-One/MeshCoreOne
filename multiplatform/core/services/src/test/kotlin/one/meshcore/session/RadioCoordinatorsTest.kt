@@ -484,11 +484,6 @@ class RadioCoordinatorsTest {
         val backingPasswords = InMemoryNodePasswordStore()
         val passwordDeleted = CompletableDeferred<Unit>()
         val passwords = object : one.meshcore.remotenode.NodePasswordStore by backingPasswords {
-            override suspend fun deletePassword(publicKey: ByteArray) {
-                backingPasswords.deletePassword(publicKey)
-                passwordDeleted.complete(Unit)
-            }
-
             override suspend fun deletePassword(
                 scope: one.meshcore.remotenode.NodePasswordScope,
                 publicKey: ByteArray,
@@ -523,7 +518,7 @@ class RadioCoordinatorsTest {
                 outPathLength = 0,
                 outPath = ByteArray(0),
             )
-            passwords.storePassword(repeaterKey, "keep-secret")
+            backingPasswords.seedLegacyPassword(repeaterKey, "keep-secret")
             rustRuntime.seedBackup(
                 devices = listOf(
                     deviceEntity(radioId, manufacturerName = "RAK 4631").copy(publicKey = selfKey),
@@ -551,7 +546,10 @@ class RadioCoordinatorsTest {
             withTimeout(10_000L) {
                 services.remoteNodeService.login(sessionID = session.id, password = null)
             }
-            assertEquals("keep-secret", passwords.retrievePassword(repeaterKey))
+            assertEquals(
+                "keep-secret",
+                passwords.retrievePassword(one.meshcore.remotenode.NodePasswordScope.REMOTE_ADMIN, repeaterKey),
+            )
 
             val neighbours = withTimeout(10_000L) {
                 services.repeaterAdminService.fetchAllNeighbors(

@@ -28,9 +28,10 @@ import one.meshcore.model.Uuid
 import one.meshcore.prefs.PersistenceKeys
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.rust.stores.RustDeviceStore
+import one.meshcore.trace.RoutingHashWidth
+import one.meshcore.trace.TraceHashWidth
+import one.meshcore.trace.effectiveTraceHashWidth
 import one.meshcore.trace.routingHashSize
-
-private const val DEFAULT_PATH_HASH_MODE = 0
 
 @Inject
 @SingleIn(AppScope::class)
@@ -123,7 +124,10 @@ class ActiveDeviceSettings(
 
     fun routingHopBytes(): Int? = otherParams?.pathHashMode?.let { routingHashSize(it) }
 
-    fun traceHashMode(): Int = otherParams?.pathHashMode ?: DEFAULT_PATH_HASH_MODE
+    fun traceHashWidth(): TraceHashWidth = effectiveTraceHashWidth(
+        override = null,
+        deviceRoutingWidth = otherParams?.pathHashMode?.let(RoutingHashWidth::fromWireMode),
+    )
 }
 
 internal fun DeviceDto.toConnectionSettingsSnapshot(transportType: TransportType?): ConnectionSettingsSnapshot {

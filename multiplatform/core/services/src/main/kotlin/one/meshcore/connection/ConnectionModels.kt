@@ -25,9 +25,7 @@ import one.meshcore.rust.RustHostServices
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.settings.RadioWifiLinkFacts
 import one.meshcore.suspendRunCatchingException
-import one.meshcore.trace.MAX_TRACE_HASH_MODE
-import one.meshcore.trace.MIN_TRACE_HASH_MODE
-import one.meshcore.trace.traceHashSize
+import one.meshcore.trace.TraceHashWidth
 import one.meshcore.transport.BluetoothUnauthorizedException
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.MeshLink
@@ -426,17 +424,16 @@ fun captureConnectionWifiDial(
 suspend fun contactZeroHopPing(
     contact: ContactDto,
     services: RustHostServices,
-    pathHashMode: Int,
+    traceHashWidth: TraceHashWidth = TraceHashWidth.ONE_BYTE,
     @Suppress("UNUSED_PARAMETER") nowMs: () -> Long,
     onHeard: suspend () -> Unit = {},
 ): ContactPingResult {
-    val mode = pathHashMode.coerceIn(MIN_TRACE_HASH_MODE, MAX_TRACE_HASH_MODE)
-    val pathData = contact.publicKey.copyOf(minOf(traceHashSize(mode), contact.publicKey.size))
+    val pathData = contact.publicKey.copyOf(minOf(traceHashWidth.byteCount, contact.publicKey.size))
     return try {
         val output = services.executeTrace(
             radioId = contact.radioID,
             tag = null,
-            flags = mode,
+            hashWidth = traceHashWidth,
             path = pathData,
             mode = TraceExecutionMode.ZERO_HOP_PING,
         )

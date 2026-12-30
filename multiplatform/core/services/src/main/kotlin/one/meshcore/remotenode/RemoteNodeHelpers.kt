@@ -89,34 +89,12 @@ class InMemoryNodePasswordStore : NodePasswordStore {
     private val legacyPasswords = mutableMapOf<String, String>()
     private val scopedPasswords = mutableMapOf<Pair<NodePasswordScope, String>, String>()
 
-    override suspend fun storePassword(publicKey: ByteArray, password: String) = mutex.withLock {
+    suspend fun seedLegacyPassword(publicKey: ByteArray, password: String) = mutex.withLock {
         val k = key(publicKey)
         legacyPasswords[k] = password
         scopedPasswords.remove(NodePasswordScope.ROOM_MEMBER to k)
         scopedPasswords.remove(NodePasswordScope.REMOTE_ADMIN to k)
         Unit
-    }
-
-    override suspend fun retrievePassword(publicKey: ByteArray): String? = mutex.withLock {
-        val k = key(publicKey)
-        legacyPasswords[k]
-            ?: scopedPasswords[NodePasswordScope.REMOTE_ADMIN to k]
-            ?: scopedPasswords[NodePasswordScope.ROOM_MEMBER to k]
-    }
-
-    override suspend fun deletePassword(publicKey: ByteArray) = mutex.withLock {
-        val k = key(publicKey)
-        legacyPasswords.remove(k)
-        scopedPasswords.remove(NodePasswordScope.ROOM_MEMBER to k)
-        scopedPasswords.remove(NodePasswordScope.REMOTE_ADMIN to k)
-        Unit
-    }
-
-    override suspend fun hasPassword(publicKey: ByteArray): Boolean = mutex.withLock {
-        val k = key(publicKey)
-        legacyPasswords.containsKey(k) ||
-            scopedPasswords.containsKey(NodePasswordScope.REMOTE_ADMIN to k) ||
-            scopedPasswords.containsKey(NodePasswordScope.ROOM_MEMBER to k)
     }
 
     override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) =

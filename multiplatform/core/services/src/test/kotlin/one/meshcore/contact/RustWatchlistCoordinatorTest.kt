@@ -24,6 +24,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.LPPSensorType
 import one.meshcore.remotenode.NodePasswordLoadOutcome
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.testOwnerInfoResponse
 import one.meshcore.remotenode.testStatusResponse
@@ -88,7 +89,7 @@ class RustWatchlistCoordinatorTest {
             ),
         )
         try {
-            passwords.storePassword(repKey, "rep-secret")
+            passwords.storePassword(NodePasswordScope.REMOTE_ADMIN, repKey, "rep-secret")
             rustRuntime.seedBackup(
                 devices = listOf(testRadioDevice(deviceId, radioId, selfKey)),
                 contacts = listOf(repContact),
@@ -128,7 +129,7 @@ class RustWatchlistCoordinatorTest {
             val updatedContact = rustRuntime.contactStore.fetchContact(repId)
             assertNotNull(updatedContact)
             assertEquals("1.16.0-rep", updatedContact.myNodeFirmwareVersion)
-            assertEquals("rep-secret", passwords.retrievePassword(repKey))
+            assertEquals("rep-secret", passwords.retrievePassword(NodePasswordScope.REMOTE_ADMIN, repKey))
             assertTrue(contactsChanged.get() >= 1)
             assertTrue(coordinator.state.value.failures.isEmpty())
             assertTrue(rustRuntime.host.fetchWatchlistFailures(radioId.toFfiRadioId()).isEmpty())
@@ -147,12 +148,14 @@ class RustWatchlistCoordinatorTest {
         val clock = AdvancingWatchlistClock()
         var locked = true
         val lockedPasswords = object : NodePasswordStore {
-            override suspend fun storePassword(publicKey: ByteArray, password: String) = Unit
-            override suspend fun retrievePassword(publicKey: ByteArray): String? = if (locked) null else "rep-secret"
-            override suspend fun retrievePasswordOutcome(publicKey: ByteArray): NodePasswordLoadOutcome =
+            override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) = Unit
+            override suspend fun retrievePasswordOutcome(
+                scope: NodePasswordScope,
+                publicKey: ByteArray,
+            ): NodePasswordLoadOutcome =
                 if (locked) NodePasswordLoadOutcome.DeviceLocked else NodePasswordLoadOutcome.Found("rep-secret")
-            override suspend fun deletePassword(publicKey: ByteArray) = Unit
-            override suspend fun hasPassword(publicKey: ByteArray): Boolean = true
+            override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) = Unit
+            override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = true
         }
         val rustRuntime = TestRustRuntime(
             prefix = "rust-watchlist-locked-",

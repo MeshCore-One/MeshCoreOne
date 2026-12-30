@@ -16,6 +16,7 @@ import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.NodePasswordLoadOutcome
 import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RepeaterAdminService
@@ -418,13 +419,16 @@ class NodeAuthViewModelTest {
         val flood = contact(floodRouted = true)
         val deleteAttempted = CompletableDeferred<Unit>()
         val passwordStore = object : NodePasswordStore {
-            override suspend fun storePassword(publicKey: ByteArray, password: String) = Unit
-            override suspend fun retrievePassword(publicKey: ByteArray): String? = "old-pw"
-            override suspend fun deletePassword(publicKey: ByteArray) {
+            override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) = Unit
+            override suspend fun retrievePasswordOutcome(
+                scope: NodePasswordScope,
+                publicKey: ByteArray,
+            ): NodePasswordLoadOutcome = NodePasswordLoadOutcome.Found("old-pw")
+            override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
                 deleteAttempted.complete(Unit)
                 error("db locked")
             }
-            override suspend fun hasPassword(publicKey: ByteArray): Boolean = true
+            override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = true
         }
         val harness = RemoteAdminTestHarness.create(
             scope = backgroundScope,
@@ -469,13 +473,16 @@ class NodeAuthViewModelTest {
         val flood = contact(floodRouted = true)
         val deleteAttempted = CompletableDeferred<Unit>()
         val passwordStore = object : NodePasswordStore {
-            override suspend fun storePassword(publicKey: ByteArray, password: String) = Unit
-            override suspend fun retrievePassword(publicKey: ByteArray): String? = "old-pw"
-            override suspend fun deletePassword(publicKey: ByteArray) {
+            override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) = Unit
+            override suspend fun retrievePasswordOutcome(
+                scope: NodePasswordScope,
+                publicKey: ByteArray,
+            ): NodePasswordLoadOutcome = NodePasswordLoadOutcome.Found("old-pw")
+            override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
                 deleteAttempted.complete(Unit)
                 throw CancellationException("superseded")
             }
-            override suspend fun hasPassword(publicKey: ByteArray): Boolean = true
+            override suspend fun hasPassword(scope: NodePasswordScope, publicKey: ByteArray): Boolean = true
         }
         val harness = RemoteAdminTestHarness.create(
             scope = backgroundScope,
@@ -581,7 +588,7 @@ class NodeAuthViewModelTest {
                     errorText = { LOCALIZED_ERROR },
                 ),
             )
-            harness.passwords.storePassword(nonFlood.publicKey, "pw")
+            harness.passwords.storePassword(NodePasswordScope.REMOTE_ADMIN, nonFlood.publicKey, "pw")
             vm.loadSavedPassword()
 
             var succeeded: AuthenticatedRemoteNode? = null
@@ -646,7 +653,7 @@ class NodeAuthViewModelTest {
         )
         try {
             val vm = floodTestViewModel(nonFlood, harness.repeater, harness.passwords)
-            harness.passwords.storePassword(nonFlood.publicKey, "pw")
+            harness.passwords.storePassword(NodePasswordScope.REMOTE_ADMIN, nonFlood.publicKey, "pw")
             vm.loadSavedPassword()
             vm.authenticate {}
             awaitRust { harness.link.sendLoginCalls.size == 1 }
@@ -720,7 +727,7 @@ class NodeAuthViewModelTest {
                     pathFallbackEnabled = { false },
                 ),
             )
-            harness.passwords.storePassword(nonFlood.publicKey, "pw")
+            harness.passwords.storePassword(NodePasswordScope.REMOTE_ADMIN, nonFlood.publicKey, "pw")
             vm.loadSavedPassword()
             vm.authenticate {}
             awaitRust { harness.link.sendLoginCalls.size == 1 }

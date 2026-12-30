@@ -825,6 +825,7 @@ class RustHostServices(
             )
             is PushEvent.RoomMembershipRemoved -> {
                 val roomMembershipId = event.roomMembershipId.toMc1Uuid()
+                remoteNodeService.emit(RemoteNodeEvent.SessionStateChanged(roomMembershipId, isConnected = false))
                 notificationCoordinator?.removeDeliveredForRoom(roomMembershipId)
                 notificationCoordinator?.removeConversationShortcuts(listOf(ConversationKey.room(roomMembershipId)))
             }

@@ -562,7 +562,7 @@ class ContactCleanupCoordinatorTest {
                 scope = this,
                 engine = runtime.host,
             )
-            passwordStore.storePassword(key, "secret")
+            passwordStore.seedLegacyPassword(key, "secret")
 
             val notifications = NotifierContactNotificationCleanup(notifier)
             val remoteCleanup = RemoteNodeServiceSessionCleanup(store, remote) { activeRadioId }
@@ -615,7 +615,7 @@ class ContactCleanupCoordinatorTest {
                 scope = this,
                 engine = runtime.host,
             )
-            passwordStore.storePassword(key, "secret")
+            passwordStore.seedLegacyPassword(key, "secret")
 
             var radioID = otherRadio
             val remoteCleanup = RemoteNodeServiceSessionCleanup(store, remote) { radioID }

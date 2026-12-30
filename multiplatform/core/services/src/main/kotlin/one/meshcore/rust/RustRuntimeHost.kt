@@ -52,12 +52,14 @@ import one.meshcore.settings.KeyGenerationService
 import one.meshcore.settings.VanityPrefix
 import one.meshcore.tools.RxLogEntry
 import one.meshcore.tools.RxPacketPulse
+import uniffi.mc1_app.CoordinateField
 import uniffi.mc1_app.EngineClock
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.IdentityReceiptFailure
 import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.RadioCapabilities
+import uniffi.mc1_app.RadioField
 import uniffi.mc1_app.TransportDirective
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiCancelToken
@@ -790,8 +792,9 @@ internal fun OpError.toMeshBridgeException(): MeshBridgeException = when (this) 
     OpError.InvalidInput -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Invalid parameter")
     OpError.InvalidResponse -> MeshBridgeException(BridgeErrorCode.INVALID_RESPONSE, "Invalid response")
     OpError.ParseError -> MeshBridgeException(BridgeErrorCode.PARSE_ERROR, "Parse error")
-    OpError.FeatureDisabled, OpError.PowerOffUnsupported ->
-        MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Feature disabled")
+    OpError.FeatureDisabled -> MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Feature disabled")
+    OpError.PowerOffUnsupported ->
+        MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Power off is not supported by this device")
     OpError.WriteRejected -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, "Write rejected")
     OpError.WriteFailed -> MeshBridgeException(BridgeErrorCode.TRANSPORT_SEND_FAILED, "Write failed")
     is OpError.DeviceError ->
@@ -802,15 +805,84 @@ internal fun OpError.toMeshBridgeException(): MeshBridgeException = when (this) 
         dataTooLargeActual = len.toInt(),
         dataTooLargeMax = max.toInt(),
     )
-    is OpError.Preempted ->
-        MeshBridgeException(BridgeErrorCode.PREEMPTED, "Preempted", afterHandOff = afterHandOff)
-    is OpError.IdentityImportFailed -> v1.toMeshBridgeException()
     is OpError.StorageError -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
-    OpError.VirtualLocalCliNotAllowed ->
-        MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Virtual local CLI contact not allowed")
+    OpError.SessionNotFound -> MeshBridgeException(BridgeErrorCode.SESSION_NOT_STARTED, "Session not found")
+    OpError.ContactNotFound -> MeshBridgeException(BridgeErrorCode.CONTACT_NOT_FOUND, "Contact not found")
     OpError.ChannelNotSlotted ->
         MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Channel is not assigned to a radio slot")
-    else -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, toString())
+    OpError.PermissionDenied -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Permission denied")
+    OpError.InvalidPasswordLength -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Invalid password length")
+    OpError.PasswordNotFound -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Password not found")
+    OpError.MessageTooLong -> MeshBridgeException(BridgeErrorCode.DATA_TOO_LARGE, "Message is too long")
+    OpError.RadioContactsFull -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Radio contact table is full")
+    is OpError.LoginFailed -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
+    OpError.FloodRouted -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Route fell back to flood")
+    is OpError.Preempted ->
+        MeshBridgeException(BridgeErrorCode.PREEMPTED, "Preempted", afterHandOff = afterHandOff)
+    OpError.InvalidSensorSetting -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Invalid sensor setting")
+    OpError.SensorSettingRejected ->
+        MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, "Sensor setting was rejected")
+    OpError.SensorOutcomeUnknown ->
+        MeshBridgeException(BridgeErrorCode.INVALID_RESPONSE, "Sensor operation outcome is unknown")
+    OpError.RemoveFromWatchlistBeforeUnfavorite -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Remove contact from watchlist before unfavoriting",
+    )
+    OpError.VirtualLocalCliNotAllowed ->
+        MeshBridgeException(BridgeErrorCode.INVALID_INPUT, "Virtual local CLI contact not allowed")
+    is OpError.RadioCliRejected -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, v1)
+    is OpError.InvalidChannelSecret -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Channel $index secret has invalid hex length ($hexLength)",
+    )
+    is OpError.InvalidContactPublicKey -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Contact $name has an invalid public key",
+    )
+    is OpError.InvalidPathHashMode -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Contact $name has an invalid path hash mode ($mode)",
+    )
+    is OpError.InvalidPrivateKey -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Private key has invalid hex length ($hexLength)",
+    )
+    is OpError.InvalidRadioSettings -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Invalid radio setting: ${field.describe()}",
+    )
+    is OpError.NoAvailableChannelSlot -> MeshBridgeException(
+        BridgeErrorCode.COMMAND_FAILED,
+        "No available channel slot for $name",
+    )
+    is OpError.InvalidCoordinate -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Invalid coordinate: ${field.describe()}",
+    )
+    is OpError.InvalidOutPath -> MeshBridgeException(
+        BridgeErrorCode.INVALID_INPUT,
+        "Contact $name has an invalid outbound path",
+    )
+    is OpError.ContactCapacityExceeded -> MeshBridgeException(
+        BridgeErrorCode.COMMAND_FAILED,
+        "Need $needed contact slots, but only $available are available",
+    )
+    is OpError.IdentityImportFailed -> v1.toMeshBridgeException()
+}
+
+private fun RadioField.describe(): String = when (this) {
+    RadioField.FREQUENCY -> "frequency"
+    RadioField.BANDWIDTH -> "bandwidth"
+    RadioField.SPREADING_FACTOR -> "spreading factor"
+    RadioField.CODING_RATE -> "coding rate"
+    RadioField.TX_POWER -> "TX power"
+}
+
+private fun CoordinateField.describe(): String = when (this) {
+    CoordinateField.PositionLatitude -> "latitude"
+    CoordinateField.PositionLongitude -> "longitude"
+    is CoordinateField.ContactLatitude -> "latitude for $name"
+    is CoordinateField.ContactLongitude -> "longitude for $name"
 }
 
 internal fun IdentityReceiptFailure.toMeshBridgeException(): MeshBridgeException = when (this) {

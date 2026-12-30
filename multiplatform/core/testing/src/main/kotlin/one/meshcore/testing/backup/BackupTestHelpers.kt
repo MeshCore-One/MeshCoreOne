@@ -153,6 +153,7 @@ private fun TraceHashWidth.toBackupWireName(): String = when (this) {
     TraceHashWidth.ONE_BYTE -> "oneByte"
     TraceHashWidth.TWO_BYTE -> "twoByte"
     TraceHashWidth.FOUR_BYTE -> "fourByte"
+    TraceHashWidth.EIGHT_BYTE -> "eightByte"
 }
 
 private fun ChannelDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {

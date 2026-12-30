@@ -396,4 +396,67 @@ class RxLogStoreTest {
             }
         }
     }
+
+    @Test
+    fun packetsPerMinuteReseedsFromSqliteOnNonClearDirtyBumpAndResetsOnClear() = runTest {
+        val clock = FixedClock()
+        val nowMs = clock.unixSeconds().toLong() * 1_000L + 1_000L
+        val countingIo = GateDispatcher(Dispatchers.IO)
+        TestRustRuntime(
+            "mc1-rx-log-ppm-reseed-",
+            ioDispatcher = countingIo,
+            writeDispatcher = Dispatchers.IO,
+            clock = clock,
+        ).use { rt ->
+            val link = TestMeshLink(publicKey = ByteArray(32) { 0x88.toByte() }, nodeName = "RxPpmReseed")
+            val radioId = rt.connectLink(link)
+            val gen = checkNotNull(rt.host.connectionState.value.generationOrNull)
+            val store = RustRxLogStore(rt.hostProvider, activeRadioId = MutableStateFlow(radioId))
+            val observedRate = MutableStateFlow(-1)
+            val ioDispatchesAtStart = countingIo.dispatches.get()
+            val rateJob = launch(Dispatchers.Default) {
+                store.observePacketsPerMinute(nowMsProvider = { nowMs }).collect { observedRate.value = it }
+            }
+            try {
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 0 } }
+                }
+                rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x81.toByte()), rt.host.currentClock()) }
+                rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x82.toByte()), rt.host.currentClock()) }
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 2 } }
+                }
+                assertEquals(ioDispatchesAtStart, countingIo.dispatches.get())
+
+                val epochBeforeDirty = rt.host.dirtyEpochs.value.rxLog
+                rt.host.eventObserver.onEvents(
+                    FfiEventBatch(
+                        transportControl = emptyList(),
+                        deadlineUpdate = FfiDeadlineUpdate.Unchanged,
+                        events = emptyList(),
+                        rxPulses = emptyList(),
+                        rxLogEntries = emptyList(),
+                        dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
+                    ),
+                )
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        rt.host.dirtyEpochs.first { it.rxLog == epochBeforeDirty + 1L }
+                    }
+                }
+                rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x83.toByte()), rt.host.currentClock()) }
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 3 } }
+                }
+                assertTrue(countingIo.dispatches.get() > ioDispatchesAtStart)
+
+                store.clear(radioId)
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 0 } }
+                }
+            } finally {
+                rateJob.cancel()
+            }
+        }
+    }
 }

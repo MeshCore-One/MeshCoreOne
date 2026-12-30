@@ -26,9 +26,7 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.toException
-import one.meshcore.trace.MAX_TRACE_HASH_MODE
-import one.meshcore.trace.MIN_TRACE_HASH_MODE
-import one.meshcore.trace.traceHashSize
+import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.zcVcontactPublicKey
@@ -110,14 +108,13 @@ data class ZeroHopPingClock(
 
 suspend fun zeroHopPing(
     publicKey: ByteArray,
-    pathHashMode: Int,
+    traceHashWidth: TraceHashWidth = TraceHashWidth.ONE_BYTE,
     events: Flow<TraceObservation>,
     sendTrace: suspend (tag: Long, flags: Int, path: ByteArray) -> TraceSentInfo,
     clock: ZeroHopPingClock,
 ): ContactPingResult {
     val tag = clock.randomTag()
-    val mode = pathHashMode.coerceIn(MIN_TRACE_HASH_MODE, MAX_TRACE_HASH_MODE)
-    val pathData = publicKey.copyOf(minOf(traceHashSize(mode), publicKey.size))
+    val pathData = publicKey.copyOf(minOf(traceHashWidth.byteCount, publicKey.size))
     val startMs = clock.nowMs()
     return try {
         coroutineScope {
@@ -125,7 +122,7 @@ suspend fun zeroHopPing(
             val wait = async(start = CoroutineStart.UNDISPATCHED) {
                 events.mapNotNull { event -> snrObservation(event, tag) }.first()
             }
-            val sent = sendTrace(tag, mode, pathData)
+            val sent = sendTrace(tag, traceHashWidth.wireFlags, pathData)
             val timeoutMs = sanitizedZeroHopTimeoutMs(sent.suggestedTimeoutMs)
             val snr = awaitZeroHopSnr(wait, timeoutMs)
             val latencyMs = (clock.nowMs() - startMs).toInt().coerceAtLeast(0)

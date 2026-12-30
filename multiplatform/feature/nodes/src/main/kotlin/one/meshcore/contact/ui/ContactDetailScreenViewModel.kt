@@ -191,7 +191,7 @@ class ContactDetailScreenViewModel(
                 contactZeroHopPing(
                     contact = contact,
                     services = services,
-                    pathHashMode = activeDeviceSettings.traceHashMode(),
+                    traceHashWidth = activeDeviceSettings.traceHashWidth(),
                     nowMs = clock::nowEpochMillis,
                     onHeard = {
                         services.activeRadioId?.let { radioId ->

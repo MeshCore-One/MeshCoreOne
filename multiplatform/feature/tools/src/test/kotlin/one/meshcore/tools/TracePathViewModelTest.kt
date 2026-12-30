@@ -28,6 +28,7 @@ import one.meshcore.testing.testDeviceDto
 import one.meshcore.tools.ui.canSaveTracePath
 import one.meshcore.trace.InMemorySavedTracePathStore
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashModeError
 import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TracePathBuilder
 import one.meshcore.trace.TraceResult
@@ -1273,7 +1274,7 @@ class TracePathViewModelTest {
     }
 
     @Test
-    fun `widening zero pads a key-less hop so the wire stays one width`() = runTest {
+    fun `widening refuses an unresolved key-less hop without zero padding`() = runTest {
         val model = model { _, _, _ -> success() }
         model.loadSavedPath(byteArrayOf(0x01, 0x02, 0x01), HASH_SIZE, isAutoReturn = true)
         val outbound = model.builder.outboundPath
@@ -1282,16 +1283,17 @@ class TracePathViewModelTest {
         assertTrue(outbound.all { it.publicKey == null })
         assertTrue(model.state.value.autoReturn)
 
-        model.builder.setTraceHashMode(FOUR_BYTE_TRACE_MODE)
+        assertFalse(model.builder.setTraceHashMode(FOUR_BYTE_TRACE_MODE))
 
-        val widened = model.builder.outboundPath
-        assertEquals(FOUR_BYTE_HASH_SIZE, model.builder.hashSize)
-        assertTrue(widened.all { it.hashBytes.size == FOUR_BYTE_HASH_SIZE })
-        assertContentEquals(byteArrayOf(0x01, 0, 0, 0), widened[0].hashBytes)
-        assertContentEquals(byteArrayOf(0x02, 0, 0, 0), widened[1].hashBytes)
+        assertEquals(TraceHashModeError.UNRESOLVED_HOP, model.builder.hashModeError.value)
+        assertEquals(HASH_SIZE, model.builder.hashSize)
+        val unchanged = model.builder.outboundPath
+        assertTrue(unchanged.all { it.hashBytes.size == HASH_SIZE })
+        assertContentEquals(byteArrayOf(0x01), unchanged[0].hashBytes)
+        assertContentEquals(byteArrayOf(0x02), unchanged[1].hashBytes)
         val wire = model.builder.fullPathBytes(model.state.value.autoReturn)
-        assertEquals(TWO_HOP_AUTO_RETURN_COUNT * FOUR_BYTE_HASH_SIZE, wire.size)
-        assertEquals(0, wire.size % FOUR_BYTE_HASH_SIZE)
+        assertEquals(TWO_HOP_AUTO_RETURN_COUNT * HASH_SIZE, wire.size)
+        assertContentEquals(byteArrayOf(0x01, 0x02, 0x01), wire)
     }
 
     @Test

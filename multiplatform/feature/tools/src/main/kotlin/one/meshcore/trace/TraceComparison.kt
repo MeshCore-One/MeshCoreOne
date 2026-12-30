@@ -117,10 +117,9 @@ fun buildFullPathBytes(outbound: List<PathHop>, autoReturnPath: Boolean): ByteAr
     return ordered.flattenBytes()
 }
 
-internal fun widenedHashBytes(source: ByteArray, hashSize: Int): ByteArray {
-    val widened = ByteArray(hashSize)
-    source.copyInto(widened, endIndex = minOf(hashSize, source.size))
-    return widened
+internal fun widenedHashBytes(source: ByteArray, hashSize: Int): ByteArray? {
+    if (hashSize <= 0 || source.size < hashSize) return null
+    return source.copyOf(hashSize)
 }
 
 fun chunkedHexPath(bytes: ByteArray, hashSize: Int): String {

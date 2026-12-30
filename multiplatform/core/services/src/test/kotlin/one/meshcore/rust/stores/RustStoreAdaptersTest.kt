@@ -803,7 +803,7 @@ class RustStoreAdaptersTest {
     fun scopedNodePasswordMigrationPreservesSiblingAndPreventsResurrection() = runBlocking {
         val key = ByteArray(32) { 0x5A }
         val store = InMemoryNodePasswordStore()
-        store.storePassword(key, "legacy-1x")
+        store.seedLegacyPassword(key, "legacy-1x")
 
         assertEquals("legacy-1x", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
         assertEquals("legacy-1x", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))
@@ -815,7 +815,7 @@ class RustStoreAdaptersTest {
         assertTrue(store.hasPassword(NodePasswordScope.REMOTE_ADMIN, key))
 
         val store2 = InMemoryNodePasswordStore()
-        store2.storePassword(key, "legacy-shared")
+        store2.seedLegacyPassword(key, "legacy-shared")
         store2.storePassword(NodePasswordScope.ROOM_MEMBER, key, "room-only")
         assertEquals("room-only", store2.retrievePassword(NodePasswordScope.ROOM_MEMBER, key))
         assertEquals("legacy-shared", store2.retrievePassword(NodePasswordScope.REMOTE_ADMIN, key))

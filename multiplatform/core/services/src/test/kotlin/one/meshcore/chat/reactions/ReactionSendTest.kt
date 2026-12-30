@@ -1,9 +1,9 @@
 package one.meshcore.chat.reactions
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -19,6 +19,7 @@ import one.meshcore.chat.MessageServiceIdentity
 import one.meshcore.chat.MessageStatusEvent
 import one.meshcore.chat.deleteReaction
 import one.meshcore.chat.enqueueReaction
+import one.meshcore.chat.retryReaction
 import one.meshcore.chat.statusEvents
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
@@ -372,24 +373,73 @@ class ReactionSendTest {
                 identity = MessageServiceIdentity(now = { NOW }, newMessageId = Uuid::random),
             )
             val reactionId = ChatFixtures.freshUuid()
-            assertTrue(messageService.enqueueReaction(target, "🔥", "Me", reactionID = reactionId))
-
-            withContext(Dispatchers.Default) {
-                withTimeout(5_000L) {
-                    while (reactionStore.fetchReactionSummary(target.id).isEmpty()) {
-                        delay(10)
+            val failedObserved = CompletableDeferred<Unit>()
+            val committedObserved = CompletableDeferred<Unit>()
+            val deletedObserved = CompletableDeferred<Unit>()
+            val watchJob = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                runtime.host.events.collect { event ->
+                    when (event) {
+                        is PushEvent.ReactionStatusResolved -> {
+                            if (event.reactionId.toMc1Uuid() == reactionId) {
+                                when (event.status) {
+                                    RustReactionStatus.OUTGOING_FAILED -> failedObserved.complete(Unit)
+                                    RustReactionStatus.OUTGOING_SENT,
+                                    RustReactionStatus.OUTGOING_DELIVERED,
+                                    -> committedObserved.complete(Unit)
+                                    RustReactionStatus.OUTGOING_PENDING,
+                                    RustReactionStatus.INCOMING,
+                                    -> Unit
+                                }
+                            }
+                        }
+                        is PushEvent.ReactionCommitted -> {
+                            if (event.messageId.toMc1Uuid() == target.id) committedObserved.complete(Unit)
+                        }
+                        is PushEvent.ReactionDeleted -> {
+                            if (event.reactionId.toMc1Uuid() == reactionId) deletedObserved.complete(Unit)
+                        }
+                        else -> Unit
                     }
                 }
             }
-            val summary = reactionStore.fetchReactionSummary(target.id)
-            assertEquals(listOf(ReactionSummary("🔥", 1)), summary)
-            assertEquals(listOf(ReactionSummary("🔥", 1)), messageStore.fetchMessage(target.id)?.reactionSummaries)
+            try {
+                link.commandInterceptor = { cmd, _ ->
+                    if (cmd == 0x03 || cmd == 0x3E) {
+                        listOf(byteArrayOf(0x01, 0x06))
+                    } else {
+                        null
+                    }
+                }
+                assertTrue(messageService.enqueueReaction(target, "🔥", "Me", reactionID = reactionId))
 
-            val active = reactionStore.fetchActiveOutgoingReactions(ChatFixtures.RADIO)
-            assertTrue(active.all { it.radioID == ChatFixtures.RADIO })
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { failedObserved.await() }
+                }
+                val activeBeforeRetry = reactionStore.fetchActiveOutgoingReactions(ChatFixtures.RADIO)
+                assertEquals(1, activeBeforeRetry.size)
+                assertEquals(reactionId, activeBeforeRetry.single().id)
+                assertEquals(ReactionStatus.OUTGOING_FAILED, activeBeforeRetry.single().status)
+                assertTrue(reactionStore.fetchReactionSummary(target.id).isEmpty())
 
-            messageService.deleteReaction(reactionId)
-            assertTrue(reactionStore.fetchReactionSummary(target.id).isEmpty())
+                link.commandInterceptor = null
+                messageService.retryReaction(reactionId)
+
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { committedObserved.await() }
+                }
+                val summary = reactionStore.fetchReactionSummary(target.id)
+                assertEquals(listOf(ReactionSummary("🔥", 1)), summary)
+                assertEquals(listOf(ReactionSummary("🔥", 1)), messageStore.fetchMessage(target.id)?.reactionSummaries)
+                assertTrue(reactionStore.fetchActiveOutgoingReactions(ChatFixtures.RADIO).isEmpty())
+
+                messageService.deleteReaction(reactionId)
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { deletedObserved.await() }
+                }
+                assertTrue(reactionStore.fetchReactionSummary(target.id).isEmpty())
+            } finally {
+                watchJob.cancel()
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import one.meshcore.connection.meshLinkFactory
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
+import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.rust.HandshakeBehavior
 import one.meshcore.rust.RustIdentityKeyGenerator
 import one.meshcore.rust.RustRuntimeHost
@@ -170,7 +171,7 @@ class RustEngineBridgeTest {
             assertEquals(4_050u.toUShort(), battInfo.levelMv)
 
             val repeaterKey = ByteArray(32) { 0x55 }
-            passwords.storePassword(repeaterKey, "ops-secret")
+            passwords.storePassword(NodePasswordScope.REMOTE_ADMIN, repeaterKey, "ops-secret")
             val loginJob = launch(Dispatchers.IO) {
                 runCatching {
                     host.runAsyncOp { rt, c ->

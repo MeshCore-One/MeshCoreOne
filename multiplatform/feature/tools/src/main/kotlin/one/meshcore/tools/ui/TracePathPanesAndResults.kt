@@ -102,6 +102,7 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.trace.HopSnrStats
 import one.meshcore.trace.RttTrend
 import one.meshcore.trace.SavedTracePathStore
+import one.meshcore.trace.TraceHashModeError
 import one.meshcore.trace.TraceHashWidth
 import one.meshcore.trace.TraceHop
 import one.meshcore.trace.TracePathBuilder
@@ -222,11 +223,16 @@ internal fun TracePathListPane(
                 )
             }
             if (context.supportsHashOverride) {
+                val unresolvedHopError = stringResource(R.string.contacts_path_management_error_hop_resize_required)
                 TraceHashSizeRow(
                     hashSize = context.hashSize,
                     enabled = true,
                     onSelect = { size ->
-                        ui.afterHopEdit { builder.setTraceHashMode(traceHashModeForSize(size)) }
+                        if (builder.setTraceHashMode(traceHashModeForSize(size))) {
+                            ui.errorMessage = null
+                        } else if (builder.hashModeError.value == TraceHashModeError.UNRESOLVED_HOP) {
+                            ui.errorMessage = unresolvedHopError
+                        }
                     },
                 )
             }

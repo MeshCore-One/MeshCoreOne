@@ -349,6 +349,9 @@ class RemoteNodeService(
     }
 
     internal fun emit(event: RemoteNodeEvent) {
+        if (event is RemoteNodeEvent.SessionStateChanged && !event.isConnected) {
+            clearActiveKeepAlive(event.sessionID)
+        }
         _events.tryEmit(event)
     }
 }
@@ -582,6 +585,14 @@ suspend fun RemoteNodeService.stopSessionKeepAlive(sessionID: Uuid) {
 suspend fun RemoteNodeService.stopAllKeepAlives() {
     synchronized(keepAliveLock) { activeKeepAliveSessionId = null }
     host.dispatch(FfiSessionAction.SetActiveRoomMembership(null))
+}
+
+internal fun RemoteNodeService.clearActiveKeepAlive(sessionID: Uuid) {
+    synchronized(keepAliveLock) {
+        if (activeKeepAliveSessionId == sessionID) {
+            activeKeepAliveSessionId = null
+        }
+    }
 }
 
 suspend fun RemoteNodeService.sendKeepAlive(sessionID: Uuid) {

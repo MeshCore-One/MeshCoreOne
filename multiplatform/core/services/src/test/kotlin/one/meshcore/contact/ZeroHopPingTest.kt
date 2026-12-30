@@ -1,18 +1,36 @@
 package one.meshcore.contact
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import one.meshcore.connection.MutableActiveSessionProvider
+import one.meshcore.connection.RadioConnectionState
 import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.model.Uuid
+import one.meshcore.prefs.InMemoryPreferencesStore
+import one.meshcore.rust.TestRustRuntime
+import one.meshcore.rust.stores.toDomain
+import one.meshcore.rust.stores.toFfi
+import one.meshcore.settings.ActiveDeviceSettings
+import one.meshcore.testing.testDeviceDto
+import one.meshcore.trace.TraceHashWidth
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import uniffi.meshcore.TraceHashWidth as RustTraceHashWidth
 
 class ZeroHopPingTest {
     @Test
@@ -21,7 +39,7 @@ class ZeroHopPingTest {
         val tag = 42L
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xAB.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = events,
             sendTrace = { sentTag, _, _ ->
                 events.tryEmit(
@@ -54,7 +72,7 @@ class ZeroHopPingTest {
         var heard = 0
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xAB.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = events,
             sendTrace = { sentTag, _, _ ->
                 events.tryEmit(
@@ -85,7 +103,7 @@ class ZeroHopPingTest {
         val tag = 0x01020304L
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xCD.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = events,
             sendTrace = { _, _, _ ->
                 events.tryEmit(TraceObservation.Snr(tag = tag, localSnr = 3.0, remoteSnr = 5.5))
@@ -99,13 +117,13 @@ class ZeroHopPingTest {
     }
 
     @Test
-    fun traceWidthAndFlagsFollowTheDeviceHashMode() = runTest {
+    fun traceWidthAndFlagsFollowExplicitTraceHashWidth() = runTest {
         val key = ByteArray(32) { (it + 1).toByte() }
         val sent = mutableListOf<Pair<Int, ByteArray>>()
-        for ((mode, width) in listOf(0 to 1, 1 to 2, 2 to 4)) {
+        for (width in TraceHashWidth.entries) {
             zeroHopPing(
                 publicKey = key,
-                pathHashMode = mode,
+                traceHashWidth = width,
                 events = MutableSharedFlow(),
                 sendTrace = { _, flags, path ->
                     sent += flags to path
@@ -114,9 +132,64 @@ class ZeroHopPingTest {
                 clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 7L }),
             )
             val (flags, path) = sent.last()
-            assertEquals(mode, flags, "flags must declare the device hash mode")
-            assertEquals(width, path.size, "hop width for mode $mode")
-            assertContentEquals(key.copyOf(width), path)
+            assertEquals(width.wireFlags, flags, "flags must match $width")
+            assertEquals(width.byteCount, path.size, "hop width for $width")
+            assertContentEquals(key.copyOf(width.byteCount), path)
+        }
+        assertEquals(TraceHashWidth.EIGHT_BYTE, RustTraceHashWidth.EIGHT_BYTE.toDomain())
+        assertEquals(RustTraceHashWidth.EIGHT_BYTE, TraceHashWidth.EIGHT_BYTE.toFfi())
+    }
+
+    @Test
+    fun threeByteAndReservedRoutingModesComputeOneByteZeroHopTraceWidth() = runTest {
+        val targetKey = ByteArray(32) { (0x40 + it).toByte() }
+        for (rawPathHashMode in listOf(2, 3)) {
+            val radioId = Uuid.random()
+            val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            TestRustRuntime("mc1-active-trace-width-").use { runtime ->
+                val device = testDeviceDto(
+                    radioID = radioId,
+                    publicKey = ByteArray(32) { 0x21 },
+                    pathHashMode = rawPathHashMode,
+                )
+                runtime.seedBackup(devices = listOf(device))
+                val session = MutableActiveSessionProvider()
+                session.mutableConnectionState.value = RadioConnectionState.Ready("AA:BB:CC:DD:EE:01")
+                session.mutableActiveRadioId.value = radioId
+                val activeSettings = ActiveDeviceSettings(
+                    scope = settingsScope,
+                    deviceStore = runtime.deviceStore,
+                    activeSession = session,
+                    preferences = InMemoryPreferencesStore(),
+                )
+                try {
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) {
+                            activeSettings.state.first { it.otherParams?.pathHashMode == rawPathHashMode }
+                        }
+                    }
+                    val width = activeSettings.traceHashWidth()
+                    assertEquals(TraceHashWidth.ONE_BYTE, width)
+
+                    var capturedFlags: Int? = null
+                    var capturedPath: ByteArray? = null
+                    zeroHopPing(
+                        publicKey = targetKey,
+                        traceHashWidth = width,
+                        events = MutableSharedFlow(),
+                        sendTrace = { _, flags, path ->
+                            capturedFlags = flags
+                            capturedPath = path
+                            TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 1_000)
+                        },
+                        clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 17L }),
+                    )
+                    assertEquals(0, capturedFlags)
+                    assertContentEquals(targetKey.copyOf(1), capturedPath)
+                } finally {
+                    settingsScope.cancel()
+                }
+            }
         }
     }
 
@@ -130,7 +203,7 @@ class ZeroHopPingTest {
     fun aTimeoutIsNoResponseNotEnglish() = runTest {
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xEE.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = MutableSharedFlow(),
             sendTrace = { _, _, _ ->
                 TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 1_000)
@@ -144,7 +217,7 @@ class ZeroHopPingTest {
     fun aSendFailureIsDistinctFromNoResponse() = runTest {
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xEE.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = MutableSharedFlow(),
             sendTrace = { _, _, _ -> error("radio down") },
             clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 1L }),
@@ -158,7 +231,7 @@ class ZeroHopPingTest {
         val tag = 99L
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xAB.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = events,
             sendTrace = { sentTag, _, _ ->
                 assertEquals(1, events.subscriptionCount.value)
@@ -200,7 +273,7 @@ class ZeroHopPingTest {
         val cancelled = assertFailsWith<CancellationException> {
             zeroHopPing(
                 publicKey = ByteArray(32) { 0xEE.toByte() },
-                pathHashMode = 0,
+                traceHashWidth = TraceHashWidth.ONE_BYTE,
                 events = MutableSharedFlow(),
                 sendTrace = { _, _, _ -> throw CancellationException("superseded") },
                 clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 1L }),
@@ -214,7 +287,7 @@ class ZeroHopPingTest {
         val events = MutableSharedFlow<TraceObservation>(extraBufferCapacity = 4)
         val result = zeroHopPing(
             publicKey = ByteArray(32) { 0xAB.toByte() },
-            pathHashMode = 0,
+            traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = events,
             sendTrace = { sentTag, _, _ ->
                 events.tryEmit(oneHopTraceReply(sentTag))
@@ -231,7 +304,7 @@ class ZeroHopPingTest {
         val cancelled = assertFailsWith<CancellationException> {
             zeroHopPing(
                 publicKey = ByteArray(32) { 0xAB.toByte() },
-                pathHashMode = 0,
+                traceHashWidth = TraceHashWidth.ONE_BYTE,
                 events = events,
                 sendTrace = { sentTag, _, _ ->
                     events.tryEmit(oneHopTraceReply(sentTag))
