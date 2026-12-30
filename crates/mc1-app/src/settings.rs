@@ -2443,6 +2443,11 @@ impl AppEngine {
             if let Some((clock, queue)) = live_cancel.as_mut() {
                 self.cancel_session_handle_into(op.handle, *clock, queue);
             }
+            if let LaneState::RepairingTelemetryBaseGrants { repaired, .. } = &op.state
+                && !repaired.is_empty()
+            {
+                fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+            }
             if let Some(op_id) = op.op_id {
                 emit_settings_done(fx, op_id, disconnect_out.ok_or_else(|| err.clone()));
             }

@@ -167,7 +167,6 @@ extension AppState {
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
   }
 
-  /// Consumes `RxLogService.entryStream()` off the main actor to avoid per-packet `@MainActor` hops.
   func wireRxLogMonitor(snapshot: ConnectionSnapshot) {
     let context = ConnectionCallbackContext(snapshot)
     guard context.isCurrent(connectionManager) else { return }
@@ -180,12 +179,12 @@ extension AppState {
     let liveActivityManager = liveActivityManager
     let batteryMonitor = batteryMonitor
     rxLogEventsSubscriptionGeneration = snapshot.generation
-    let rxLogEntries = services.rxLogService.entryStream()
+    let rxPulses = services.rxLogService.pulseStream()
     let performBatteryFetch: @MainActor @Sendable () async -> Void = {
       await batteryMonitor.fetchDeviceBattery(services: services, device: device)
     }
     rxLogEventsTask = Self.makeRxLogMonitorTask(
-      rxLogEntries: rxLogEntries,
+      rxPulses: rxPulses,
       liveActivityManager: liveActivityManager,
       batteryMonitor: batteryMonitor,
       performBatteryFetch: performBatteryFetch
@@ -193,13 +192,13 @@ extension AppState {
   }
 
   private nonisolated static func makeRxLogMonitorTask(
-    rxLogEntries: AsyncStream<RxLogEntryDTO>,
+    rxPulses: AsyncStream<RxPacketPulse>,
     liveActivityManager: LiveActivityManager,
     batteryMonitor: BatteryMonitor,
     performBatteryFetch: @escaping @MainActor @Sendable () async -> Void
   ) -> Task<Void, Never> {
     Task(priority: .utility) {
-      for await _ in rxLogEntries {
+      for await _ in rxPulses {
         guard !Task.isCancelled else { return }
         liveActivityManager.recordPacketFromRxLog()
         batteryMonitor.requestOverdueBackgroundFetch(perform: performBatteryFetch)

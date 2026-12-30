@@ -75,7 +75,7 @@ extension ContactCleanupTests {
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
     #expect(appState.lastPublishedRecipientIDs?.count == 1)
     #expect(appState.lastPublishedRecipientIDs != publishedBeforeCleanup)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) > 0)
   }
 
   @Test
@@ -103,7 +103,7 @@ extension ContactCleanupTests {
 
     #expect(await env.radio.sentCount(for: .removeContact) == 1)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
 
     appState.updateScenePhase(.active)
@@ -119,7 +119,8 @@ extension ContactCleanupTests {
     await resumed.value
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) > 0)
+    #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
   }
 
   @Test
@@ -145,7 +146,7 @@ extension ContactCleanupTests {
     await replyError(code: ErrorCode.illegalArgument.rawValue, on: env.radio)
     await firstRun.value
 
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     let backoffDeadline = try #require(appState.staleNodeCleanupBackoffUntil[env.radioID])
     #expect(backoffDeadline > Date())
     #expect(!appState.performStaleNodeCleanup())
@@ -159,7 +160,7 @@ extension ContactCleanupTests {
     await forcedRun.value
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) > 0)
     #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
   }
 
@@ -213,7 +214,7 @@ extension ContactCleanupTests {
       #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
     } else {
       #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] != nil)
-      #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+      #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     }
   }
 
@@ -276,7 +277,7 @@ extension ContactCleanupTests {
     try await pass1Responder.value
     await pass1.value
 
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] != nil)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
     #expect(!appState.performStaleNodeCleanup())
@@ -294,7 +295,7 @@ extension ContactCleanupTests {
     await pass2.value
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) > 0)
     #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
   }
 }

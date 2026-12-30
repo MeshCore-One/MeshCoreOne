@@ -1,7 +1,10 @@
 package one.meshcore.remotenode
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import one.meshcore.settings.RadioOptions
-import one.meshcore.time.parseUtcCliClockEpochSeconds
 import uniffi.mc1_ffi.remoteNodeSettingsLimits
 import uniffi.mc1_ffi.validateRemoteBehaviorFields
 import uniffi.mc1_ffi.validateRemoteIdentityFields
@@ -52,95 +55,147 @@ sealed interface SyncTimeResult {
     data class TransportError(val error: RemoteNodeError) : SyncTimeResult
 }
 
+class NodeAdminActions(
+    val fetchClock: suspend () -> RemoteClockReading,
+    val syncClock: suspend () -> RemoteClockSyncOutcome,
+    val forceAdvert: suspend () -> RemoteAdvertOutcome,
+    val changeAdminPassword: suspend (newPassword: String) -> Unit,
+    val reboot: suspend () -> Unit,
+)
+
+data class NodeSettingsSnapshot(
+    val firmwareVersion: String? = null,
+    val deviceTimeUtc: String? = null,
+    val deviceTimeEpochSeconds: Long? = null,
+    val deviceInfoError: Boolean = false,
+    val deviceInfoFailure: RemoteNodeError? = null,
+    val clockDriftSeconds: Double? = null,
+    val name: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val originalName: String? = null,
+    val originalLatitude: Double? = null,
+    val originalLongitude: Double? = null,
+    val identityError: Boolean = false,
+    val identityFailure: RemoteNodeError? = null,
+    val identityValidation: NodeSettingsValidation.IdentityValidation? = null,
+    val frequency: Double? = null,
+    val bandwidth: Double? = null,
+    val spreadingFactor: Int? = null,
+    val codingRate: Int? = null,
+    val originalFrequency: Double? = null,
+    val originalBandwidth: Double? = null,
+    val originalSpreadingFactor: Int? = null,
+    val originalCodingRate: Int? = null,
+    val radioError: Boolean = false,
+    val radioFailure: RemoteNodeError? = null,
+    val ownerInfo: String? = null,
+    val originalOwnerInfo: String? = null,
+    val contactInfoError: Boolean = false,
+    val contactInfoFailure: RemoteNodeError? = null,
+    val newPassword: String = "",
+    val confirmPassword: String = "",
+)
+
 @OptIn(kotlin.time.ExperimentalTime::class)
 class NodeSettingsController(
     private val sendCommand: suspend (command: String, timeout: Duration) -> String,
     private val sendRawCommand: suspend (command: String, timeout: Duration) -> String,
+    private val adminActions: NodeAdminActions,
     private val nowEpochSeconds: () -> Long = { kotlin.time.Clock.System.now().epochSeconds },
 ) {
+    private val mutableSnapshot = MutableStateFlow(NodeSettingsSnapshot())
+    val snapshot: StateFlow<NodeSettingsSnapshot> = mutableSnapshot.asStateFlow()
+
     var onPreFetchNodeInfo: (suspend () -> Unit)? = null
 
-    var firmwareVersion: String? = null
-        internal set
-    private var deviceTimeUtc: String? = null
-    var deviceInfoError: Boolean = false
-        internal set
-    var deviceInfoFailure: RemoteNodeError? = null
-        internal set
-    val deviceInfoLoaded: Boolean get() = deviceTimeUtc != null
-    val deviceTimeUtcString: String? get() = deviceTimeUtc
-    val deviceTimeEpochSeconds: Long?
-        get() = deviceTimeUtc?.let { NodeSettingsResponseParser.utcEpochSeconds(it) }
-    var clockDriftSeconds: Double? = null
-        private set
+    var firmwareVersion: String?
+        get() = mutableSnapshot.value.firmwareVersion
+        internal set(value) = mutableSnapshot.update { it.copy(firmwareVersion = value) }
+    val deviceInfoError: Boolean get() = mutableSnapshot.value.deviceInfoError
+    val deviceInfoFailure: RemoteNodeError? get() = mutableSnapshot.value.deviceInfoFailure
+    val deviceInfoLoaded: Boolean get() = mutableSnapshot.value.deviceTimeUtc != null
+    val deviceTimeUtcString: String? get() = mutableSnapshot.value.deviceTimeUtc
+    val deviceTimeEpochSeconds: Long? get() = mutableSnapshot.value.deviceTimeEpochSeconds
+    val clockDriftSeconds: Double? get() = mutableSnapshot.value.clockDriftSeconds
 
-    var name: String? = null
-    var latitude: Double? = null
-    var longitude: Double? = null
-    var originalName: String? = null
-        internal set
-    var originalLatitude: Double? = null
-        internal set
-    var originalLongitude: Double? = null
-        internal set
-    var identityError: Boolean = false
-        internal set
-    var identityFailure: RemoteNodeError? = null
-        internal set
-    var identityValidation: NodeSettingsValidation.IdentityValidation? = null
-        private set
+    var name: String?
+        get() = mutableSnapshot.value.name
+        set(value) = mutableSnapshot.update { it.copy(name = value) }
+    var latitude: Double?
+        get() = mutableSnapshot.value.latitude
+        set(value) = mutableSnapshot.update { it.copy(latitude = value) }
+    var longitude: Double?
+        get() = mutableSnapshot.value.longitude
+        set(value) = mutableSnapshot.update { it.copy(longitude = value) }
+    val originalName: String? get() = mutableSnapshot.value.originalName
+    val originalLatitude: Double? get() = mutableSnapshot.value.originalLatitude
+    val originalLongitude: Double? get() = mutableSnapshot.value.originalLongitude
+    val identityError: Boolean get() = mutableSnapshot.value.identityError
+    val identityFailure: RemoteNodeError? get() = mutableSnapshot.value.identityFailure
+    val identityValidation: NodeSettingsValidation.IdentityValidation?
+        get() = mutableSnapshot.value.identityValidation
     val identityLoaded: Boolean
-        get() = originalName != null || originalLatitude != null || originalLongitude != null
+        get() = with(mutableSnapshot.value) {
+            originalName != null || originalLatitude != null || originalLongitude != null
+        }
     val identitySettingsModified: Boolean
         get() = identityLoaded &&
-            (
+            with(mutableSnapshot.value) {
                 (name != null && name != originalName) ||
                     (latitude != null && latitude != originalLatitude) ||
                     (longitude != null && longitude != originalLongitude)
-                )
+            }
 
-    var frequency: Double? = null
-    var bandwidth: Double? = null
-    var spreadingFactor: Int? = null
-    var codingRate: Int? = null
-    var radioError: Boolean = false
-        internal set
-    var radioFailure: RemoteNodeError? = null
-        internal set
+    var frequency: Double?
+        get() = mutableSnapshot.value.frequency
+        set(value) = mutableSnapshot.update { it.copy(frequency = value) }
+    var bandwidth: Double?
+        get() = mutableSnapshot.value.bandwidth
+        set(value) = mutableSnapshot.update { it.copy(bandwidth = value) }
+    var spreadingFactor: Int?
+        get() = mutableSnapshot.value.spreadingFactor
+        set(value) = mutableSnapshot.update { it.copy(spreadingFactor = value) }
+    var codingRate: Int?
+        get() = mutableSnapshot.value.codingRate
+        set(value) = mutableSnapshot.update { it.copy(codingRate = value) }
+    val radioError: Boolean get() = mutableSnapshot.value.radioError
+    val radioFailure: RemoteNodeError? get() = mutableSnapshot.value.radioFailure
     val radioSettingsModified: Boolean
         get() = radioLoaded &&
-            (
+            with(mutableSnapshot.value) {
                 (frequency != null && frequency != originalFrequency) ||
                     (bandwidth != null && bandwidth != originalBandwidth) ||
                     (spreadingFactor != null && spreadingFactor != originalSpreadingFactor) ||
                     (codingRate != null && codingRate != originalCodingRate)
-                )
+            }
     val radioLoaded: Boolean
-        get() = originalFrequency != null ||
-            originalBandwidth != null ||
-            originalSpreadingFactor != null ||
-            originalCodingRate != null
-    private var originalFrequency: Double? = null
-    private var originalBandwidth: Double? = null
-    private var originalSpreadingFactor: Int? = null
-    private var originalCodingRate: Int? = null
+        get() = with(mutableSnapshot.value) {
+            originalFrequency != null ||
+                originalBandwidth != null ||
+                originalSpreadingFactor != null ||
+                originalCodingRate != null
+        }
 
-    var ownerInfo: String? = null
-    var originalOwnerInfo: String? = null
-        internal set
-    var contactInfoError: Boolean = false
-        private set
-    var contactInfoFailure: RemoteNodeError? = null
-        private set
-    val contactInfoLoaded: Boolean get() = originalOwnerInfo != null
+    var ownerInfo: String?
+        get() = mutableSnapshot.value.ownerInfo
+        set(value) = mutableSnapshot.update { it.copy(ownerInfo = value) }
+    val originalOwnerInfo: String? get() = mutableSnapshot.value.originalOwnerInfo
+    val contactInfoError: Boolean get() = mutableSnapshot.value.contactInfoError
+    val contactInfoFailure: RemoteNodeError? get() = mutableSnapshot.value.contactInfoFailure
+    val contactInfoLoaded: Boolean get() = mutableSnapshot.value.originalOwnerInfo != null
     val contactInfoSettingsModified: Boolean
-        get() = contactInfoLoaded && ownerInfo != originalOwnerInfo
-    val ownerInfoCharCount: Int get() = ownerInfoCharacterCount(ownerInfo ?: "")
+        get() = contactInfoLoaded && with(mutableSnapshot.value) { ownerInfo != originalOwnerInfo }
+    val ownerInfoCharCount: Int get() = ownerInfoCharacterCount(mutableSnapshot.value.ownerInfo ?: "")
     val isOwnerInfoTooLong: Boolean
         get() = ownerInfoCharCount > NodeSettingsValidation.OWNER_INFO_MAX_LENGTH
 
-    var newPassword: String = ""
-    var confirmPassword: String = ""
+    var newPassword: String
+        get() = mutableSnapshot.value.newPassword
+        set(value) = mutableSnapshot.update { it.copy(newPassword = value) }
+    var confirmPassword: String
+        get() = mutableSnapshot.value.confirmPassword
+        set(value) = mutableSnapshot.update { it.copy(confirmPassword = value) }
 
     suspend fun sendAndWait(
         command: String,
@@ -161,33 +216,38 @@ class NodeSettingsController(
     ): Boolean = remoteCliCommandSucceeded { sendAndWait(command, timeout) }
 
     fun setNodeInfo(firmwareVersion: String?, name: String?, ownerInfo: String?) {
-        firmwareVersion?.let { this.firmwareVersion = it }
-        name?.let {
-            adoptSettingsReading(this.name, originalName, it) { reading ->
-                this.name = reading
-                originalName = reading
+        mutableSnapshot.update { current ->
+            var next = current
+            firmwareVersion?.let { next = next.copy(firmwareVersion = it) }
+            name?.let { reading ->
+                if (next.name == next.originalName) {
+                    next = next.copy(name = reading, originalName = reading)
+                }
             }
-        }
-        ownerInfo?.let {
-            val display = NodeSettingsResponseParser.displayOwnerInfo(it)
-            contactInfoError = false
-            contactInfoFailure = null
-            adoptSettingsReading(this.ownerInfo, originalOwnerInfo, display) { reading ->
-                this.ownerInfo = reading
-                originalOwnerInfo = reading
+            ownerInfo?.let { wire ->
+                val display = OwnerInfoFormat.display(wire)
+                next = next.copy(contactInfoError = false, contactInfoFailure = null)
+                if (next.ownerInfo == next.originalOwnerInfo) {
+                    next = next.copy(ownerInfo = display, originalOwnerInfo = display)
+                }
             }
+            next
         }
     }
 
-    fun applyDeviceTime(raw: String) {
-        val text = NodeSettingsResponseParser.clockResponseText(raw) ?: return
-        deviceTimeUtc = text
-        clockDriftSeconds = NodeSettingsResponseParser.clockDriftSeconds(text, nowEpochSeconds())
+    fun applyClockReading(reading: RemoteClockReading) {
+        val drift = (reading.utcEpochSeconds - nowEpochSeconds()).toDouble()
+        mutableSnapshot.update {
+            it.copy(
+                deviceTimeUtc = reading.formattedUtc,
+                deviceTimeEpochSeconds = reading.utcEpochSeconds,
+                clockDriftSeconds = drift,
+            )
+        }
     }
 
     suspend fun fetchDeviceInfo() {
-        deviceInfoError = false
-        deviceInfoFailure = null
+        mutableSnapshot.update { it.copy(deviceInfoError = false, deviceInfoFailure = null) }
         if (firmwareVersion == null) onPreFetchNodeInfo?.invoke()
         val versionFailure = if (firmwareVersion == null) {
             runSettingsFetchResult {
@@ -198,43 +258,43 @@ class NodeSettingsController(
             null
         }
         val clockFailure = runSettingsFetchResult {
-            val reply = parsedReply("clock")
-            (reply as? CliResponse.DeviceTime)?.let { applyDeviceTime(it.v1) }
+            applyClockReading(adminActions.fetchClock())
         }.failureOrNull()
         val failure = versionFailure ?: clockFailure
-        deviceInfoFailure = failure
-        deviceInfoError = failure != null
+        mutableSnapshot.update { it.copy(deviceInfoFailure = failure, deviceInfoError = failure != null) }
     }
 
     suspend fun syncTime(): SyncTimeResult = try {
-        val response = sendAndWait("clock sync")
-        when (val outcome = NodeSettingsResponseParser.classifyClockSyncResponse(response)) {
-            is NodeSettingsResponseParser.ClockSyncOutcome.Synced -> {
-                if (NodeSettingsResponseParser.clockResponseText(response) != null) {
-                    applyDeviceTime(response)
+        when (val outcome = adminActions.syncClock()) {
+            is RemoteClockSyncOutcome.Synced -> {
+                val clock = outcome.clock
+                if (clock != null) {
+                    applyClockReading(clock)
                 } else {
-                    clockDriftSeconds = null
+                    mutableSnapshot.update { it.copy(clockDriftSeconds = null) }
                 }
                 SyncTimeResult.Synced
             }
-            is NodeSettingsResponseParser.ClockSyncOutcome.ClockAhead -> SyncTimeResult.ClockAhead
-            is NodeSettingsResponseParser.ClockSyncOutcome.Failed -> SyncTimeResult.Failed(outcome.message)
-            is NodeSettingsResponseParser.ClockSyncOutcome.Unexpected -> SyncTimeResult.Unexpected(outcome.response)
+            RemoteClockSyncOutcome.ClockAhead -> SyncTimeResult.ClockAhead
+            is RemoteClockSyncOutcome.Failed -> SyncTimeResult.Failed(outcome.message)
+            is RemoteClockSyncOutcome.Unexpected -> SyncTimeResult.Unexpected(outcome.response)
         }
     } catch (e: RemoteNodeError) {
         SyncTimeResult.TransportError(e)
     }
 
     suspend fun fetchIdentity() {
-        identityError = false
-        identityFailure = null
+        mutableSnapshot.update { it.copy(identityError = false, identityFailure = null) }
         if (originalName == null) onPreFetchNodeInfo?.invoke()
         val nameFailure = if (originalName == null) {
             runSettingsFetchResult {
-                (parsedReply("get name") as? CliResponse.Name)?.let {
-                    adoptSettingsReading(name, originalName, it.v1) { reading ->
-                        name = reading
-                        originalName = reading
+                (parsedReply("get name") as? CliResponse.Name)?.let { reply ->
+                    mutableSnapshot.update { current ->
+                        if (current.name == current.originalName) {
+                            current.copy(name = reply.v1, originalName = reply.v1)
+                        } else {
+                            current
+                        }
                     }
                 }
             }.failureOrNull()
@@ -242,43 +302,65 @@ class NodeSettingsController(
             null
         }
         val latitudeFailure = runSettingsFetchResult {
-            (parsedReply("get lat") as? CliResponse.Latitude)?.let {
-                adoptSettingsReading(latitude, originalLatitude, it.v1) { reading ->
-                    latitude = reading
-                    originalLatitude = reading
+            (parsedReply("get lat") as? CliResponse.Latitude)?.let { reply ->
+                mutableSnapshot.update { current ->
+                    if (current.latitude == current.originalLatitude) {
+                        current.copy(latitude = reply.v1, originalLatitude = reply.v1)
+                    } else {
+                        current
+                    }
                 }
             }
         }.failureOrNull()
         val longitudeFailure = runSettingsFetchResult {
-            (parsedReply("get lon") as? CliResponse.Longitude)?.let {
-                adoptSettingsReading(longitude, originalLongitude, it.v1) { reading ->
-                    longitude = reading
-                    originalLongitude = reading
+            (parsedReply("get lon") as? CliResponse.Longitude)?.let { reply ->
+                mutableSnapshot.update { current ->
+                    if (current.longitude == current.originalLongitude) {
+                        current.copy(longitude = reply.v1, originalLongitude = reply.v1)
+                    } else {
+                        current
+                    }
                 }
             }
         }.failureOrNull()
         val failure = nameFailure ?: latitudeFailure ?: longitudeFailure
-        identityFailure = failure
-        identityError = failure != null
+        mutableSnapshot.update { it.copy(identityFailure = failure, identityError = failure != null) }
     }
 
     suspend fun applyIdentitySettings(): SettingsApplyResult {
-        val validation = NodeSettingsValidation.validateIdentityFields(name, latitude, longitude)
-        identityValidation = validation
+        val current = mutableSnapshot.value
+        val validation = NodeSettingsValidation.validateIdentityFields(
+            current.name,
+            current.latitude,
+            current.longitude,
+        )
+        mutableSnapshot.update { it.copy(identityValidation = validation) }
         if (validation.hasErrors) return SettingsApplyResult.InvalidFields
-        val currentName = name
-        val currentLat = latitude
-        val currentLon = longitude
+        val currentName = current.name
+        val currentLat = current.latitude
+        val currentLon = current.longitude
         return try {
             var allOk = true
-            if (currentName != null && currentName != originalName) {
-                if (commandSucceeded("set name $currentName")) originalName = currentName else allOk = false
+            if (currentName != null && currentName != current.originalName) {
+                if (commandSucceeded("set name $currentName")) {
+                    mutableSnapshot.update { it.copy(originalName = currentName) }
+                } else {
+                    allOk = false
+                }
             }
-            if (currentLat != null && currentLat != originalLatitude) {
-                if (commandSucceeded("set lat $currentLat")) originalLatitude = currentLat else allOk = false
+            if (currentLat != null && currentLat != current.originalLatitude) {
+                if (commandSucceeded("set lat $currentLat")) {
+                    mutableSnapshot.update { it.copy(originalLatitude = currentLat) }
+                } else {
+                    allOk = false
+                }
             }
-            if (currentLon != null && currentLon != originalLongitude) {
-                if (commandSucceeded("set lon $currentLon")) originalLongitude = currentLon else allOk = false
+            if (currentLon != null && currentLon != current.originalLongitude) {
+                if (commandSucceeded("set lon $currentLon")) {
+                    mutableSnapshot.update { it.copy(originalLongitude = currentLon) }
+                } else {
+                    allOk = false
+                }
             }
             if (allOk) SettingsApplyResult.Applied else SettingsApplyResult.PartialFailure
         } catch (e: RemoteNodeError) {
@@ -287,47 +369,54 @@ class NodeSettingsController(
     }
 
     suspend fun fetchRadioSettings() {
-        radioError = false
-        radioFailure = null
+        mutableSnapshot.update { it.copy(radioError = false, radioFailure = null) }
         val failure = runSettingsFetchResult {
             (parsedReply("get radio") as? CliResponse.Radio)?.let(::adoptRadio)
         }.failureOrNull()
-        radioFailure = failure
-        radioError = failure != null
+        mutableSnapshot.update { it.copy(radioFailure = failure, radioError = failure != null) }
     }
 
     private fun adoptRadio(radio: CliResponse.Radio) {
-        adoptSettingsReading(frequency, originalFrequency, radio.frequency) {
-            frequency = it
-            originalFrequency = it
-        }
-        adoptSettingsReading(bandwidth, originalBandwidth, RadioOptions.nearestBandwidthKHz(radio.bandwidth)) {
-            bandwidth = it
-            originalBandwidth = it
-        }
-        adoptSettingsReading(spreadingFactor, originalSpreadingFactor, radio.spreadingFactor) {
-            spreadingFactor = it
-            originalSpreadingFactor = it
-        }
-        adoptSettingsReading(codingRate, originalCodingRate, radio.codingRate) {
-            codingRate = it
-            originalCodingRate = it
+        val snappedBandwidth = RadioOptions.nearestBandwidthKHz(radio.bandwidth)
+        mutableSnapshot.update { current ->
+            var next = current
+            if (next.frequency == next.originalFrequency) {
+                next = next.copy(frequency = radio.frequency, originalFrequency = radio.frequency)
+            }
+            if (next.bandwidth == next.originalBandwidth) {
+                next = next.copy(bandwidth = snappedBandwidth, originalBandwidth = snappedBandwidth)
+            }
+            if (next.spreadingFactor == next.originalSpreadingFactor) {
+                next = next.copy(
+                    spreadingFactor = radio.spreadingFactor,
+                    originalSpreadingFactor = radio.spreadingFactor,
+                )
+            }
+            if (next.codingRate == next.originalCodingRate) {
+                next = next.copy(codingRate = radio.codingRate, originalCodingRate = radio.codingRate)
+            }
+            next
         }
     }
 
     suspend fun applyRadioSettings(): SettingsApplyResult {
-        val freq = frequency
-        val bw = bandwidth
-        val sf = spreadingFactor
-        val cr = codingRate
+        val current = mutableSnapshot.value
+        val freq = current.frequency
+        val bw = current.bandwidth
+        val sf = current.spreadingFactor
+        val cr = current.codingRate
         return when {
             freq == null || bw == null || sf == null || cr == null -> SettingsApplyResult.NotLoaded
             else -> try {
                 if (commandSucceeded("set radio $freq,$bw,$sf,$cr")) {
-                    originalFrequency = freq
-                    originalBandwidth = bw
-                    originalSpreadingFactor = sf
-                    originalCodingRate = cr
+                    mutableSnapshot.update {
+                        it.copy(
+                            originalFrequency = freq,
+                            originalBandwidth = bw,
+                            originalSpreadingFactor = sf,
+                            originalCodingRate = cr,
+                        )
+                    }
                     SettingsApplyResult.Applied
                 } else {
                     SettingsApplyResult.PartialFailure
@@ -339,34 +428,39 @@ class NodeSettingsController(
     }
 
     suspend fun fetchContactInfo() {
-        contactInfoError = false
-        contactInfoFailure = null
-        val hadOriginal = originalOwnerInfo != null
+        val hadOriginal = mutableSnapshot.value.originalOwnerInfo != null
+        mutableSnapshot.update { it.copy(contactInfoError = false, contactInfoFailure = null) }
         if (!hadOriginal) onPreFetchNodeInfo?.invoke()
-        if (!hadOriginal && originalOwnerInfo != null) return
+        if (!hadOriginal && mutableSnapshot.value.originalOwnerInfo != null) return
         val failure = runSettingsFetchResult {
             (parsedReply("get owner.info") as? CliResponse.OwnerInfo)
-                ?.let {
-                    val display = NodeSettingsResponseParser.displayOwnerInfo(it.v1)
-                    adoptSettingsReading(ownerInfo, originalOwnerInfo, display) { reading ->
-                        ownerInfo = reading
-                        originalOwnerInfo = reading
+                ?.let { reply ->
+                    val display = OwnerInfoFormat.display(reply.v1)
+                    mutableSnapshot.update { current ->
+                        if (current.ownerInfo == current.originalOwnerInfo) {
+                            current.copy(ownerInfo = display, originalOwnerInfo = display)
+                        } else {
+                            current
+                        }
                     }
                 }
         }.failureOrNull()
-        contactInfoFailure = failure
-        contactInfoError = failure != null
+        mutableSnapshot.update { it.copy(contactInfoFailure = failure, contactInfoError = failure != null) }
     }
 
     suspend fun applyContactInfoSettings(): SettingsApplyResult {
         if (isOwnerInfoTooLong) return SettingsApplyResult.InvalidFields
         return try {
-            val sent = ownerInfo ?: ""
-            val normalized = NodeSettingsResponseParser.displayOwnerInfo(sent)
-            val wire = NodeSettingsResponseParser.wireOwnerInfo(normalized)
+            val sent = mutableSnapshot.value.ownerInfo ?: ""
+            val normalized = OwnerInfoFormat.display(sent)
+            val wire = OwnerInfoFormat.wire(normalized)
             if (commandSucceeded("set owner.info $wire")) {
-                if (ownerInfo == sent) ownerInfo = normalized
-                originalOwnerInfo = normalized
+                mutableSnapshot.update { current ->
+                    current.copy(
+                        ownerInfo = if (current.ownerInfo == sent) normalized else current.ownerInfo,
+                        originalOwnerInfo = normalized,
+                    )
+                }
                 SettingsApplyResult.Applied
             } else {
                 SettingsApplyResult.PartialFailure
@@ -377,27 +471,31 @@ class NodeSettingsController(
     }
 
     suspend fun changePassword(): PasswordApplyResult {
-        if (newPassword.isEmpty()) return PasswordApplyResult.Empty
-        if (newPassword != confirmPassword) return PasswordApplyResult.Mismatch
-        val sent = newPassword
+        val current = mutableSnapshot.value
+        if (current.newPassword.isEmpty()) return PasswordApplyResult.Empty
+        if (current.newPassword != current.confirmPassword) return PasswordApplyResult.Mismatch
+        val sent = current.newPassword
         return try {
-            val response = sendAndWait("password $sent", rawMatching = true)
-            if (NodeSettingsResponseParser.isPasswordChangeSuccessful(response)) {
-                if (newPassword == sent && confirmPassword == sent) {
-                    newPassword = ""
-                    confirmPassword = ""
+            adminActions.changeAdminPassword(sent)
+            mutableSnapshot.update { latest ->
+                if (latest.newPassword == sent && latest.confirmPassword == sent) {
+                    latest.copy(newPassword = "", confirmPassword = "")
+                } else {
+                    latest
                 }
-                PasswordApplyResult.Applied
-            } else {
-                PasswordApplyResult.Failed
             }
+            PasswordApplyResult.Applied
+        } catch (_: RemoteNodeError.RadioCliRejected) {
+            PasswordApplyResult.Failed
+        } catch (_: RemoteNodeError.InvalidResponse) {
+            PasswordApplyResult.Failed
         } catch (e: RemoteNodeError) {
             PasswordApplyResult.TransportError(e)
         }
     }
 
     suspend fun reboot(): ActionResult = try {
-        sendAndWait(REBOOT_COMMAND, RemoteOperationTimeoutPolicy.FIRE_AND_FORGET_CLI)
+        adminActions.reboot()
         ActionResult.Sent
     } catch (_: RemoteNodeError.Timeout) {
         ActionResult.Sent
@@ -406,26 +504,17 @@ class NodeSettingsController(
     }
 
     suspend fun forceAdvert(): AdvertResult = try {
-        val response = sendAndWait(ADVERT_COMMAND)
-        when (val parsed = parseRemoteCliResponse(response)) {
-            is CliResponse.Ok -> AdvertResult.Sent
-            is CliResponse.Error ->
-                AdvertResult.Failed(parsed.v1.removePrefix(CLI_ERROR_PREFIX).ifBlank { parsed.v1 })
-            is CliResponse.UnknownCommand -> AdvertResult.Failed(parsed.v1)
-            else -> AdvertResult.Unexpected(response)
+        when (val outcome = adminActions.forceAdvert()) {
+            RemoteAdvertOutcome.Sent -> AdvertResult.Sent
+            is RemoteAdvertOutcome.Failed -> AdvertResult.Failed(outcome.message)
+            is RemoteAdvertOutcome.Unexpected -> AdvertResult.Unexpected(outcome.response)
         }
     } catch (e: RemoteNodeError) {
         AdvertResult.TransportError(e)
     }
-
-    private companion object {
-        const val REBOOT_COMMAND = "reboot"
-        const val ADVERT_COMMAND = "advert"
-        const val CLI_ERROR_PREFIX = "ERR: "
-    }
 }
 
-fun ownerInfoCharacterCount(text: String): Int = NodeSettingsResponseParser.wireOwnerInfo(text).encodeToByteArray().size
+fun ownerInfoCharacterCount(text: String): Int = OwnerInfoFormat.wire(text).encodeToByteArray().size
 
 fun SettingsFetchResult.failureOrNull(): RemoteNodeError? = (this as? SettingsFetchResult.Failed)?.error
 
@@ -488,72 +577,6 @@ object NodeSettingsValidation {
                 floodMaxHopsInvalid = it.floodMaxHopsInvalid,
             )
         }
-}
-
-object NodeSettingsResponseParser {
-    fun clockResponseText(text: String): String? = CLOCK_REGEX.find(text)?.value
-
-    fun utcEpochSeconds(response: String): Long? {
-        val match = CLOCK_REGEX.find(response) ?: return null
-        val (time, date) = match.destructured
-        val (hour, minute) = time.split(":").let { it[0].toInt() to it[1].toInt() }
-        val parts = date.split("/")
-        val day = parts[0].toInt()
-        val month = parts[1].toInt()
-        val year = parts[2].toInt()
-        return parseUtcCliClockEpochSeconds(year, month, day, hour, minute)
-    }
-
-    fun clockDriftSeconds(fromClockResponse: String, nowEpochSeconds: Long): Double? {
-        val node = utcEpochSeconds(fromClockResponse) ?: return null
-        return (node - nowEpochSeconds).toDouble()
-    }
-
-    sealed interface ClockSyncOutcome {
-        data object Synced : ClockSyncOutcome
-
-        data object ClockAhead : ClockSyncOutcome
-
-        data class Failed(val message: String) : ClockSyncOutcome
-
-        data class Unexpected(val response: String) : ClockSyncOutcome
-    }
-
-    fun classifyClockSyncResponse(response: String): ClockSyncOutcome =
-        when (val parsed = parseRemoteCliResponse(response)) {
-            is CliResponse.Ok -> ClockSyncOutcome.Synced
-            is CliResponse.Error ->
-                if (parsed.v1.contains(CLOCK_AHEAD_FRAGMENT)) {
-                    ClockSyncOutcome.ClockAhead
-                } else {
-                    ClockSyncOutcome.Failed(parsed.v1.replace(CLI_ERROR_PREFIX, ""))
-                }
-
-            else -> ClockSyncOutcome.Unexpected(response)
-        }
-
-    fun isPasswordChangeSuccessful(response: String): Boolean = when (val parsed = parseRemoteCliResponse(response)) {
-        is CliResponse.Ok -> true
-        is CliResponse.Raw -> parsed.v1.startsWith(PASSWORD_CHANGED_PREFIX)
-        else -> false
-    }
-
-    fun displayOwnerInfo(wire: String): String = wire
-        .replace("\r\n", OWNER_INFO_DISPLAY_SEPARATOR)
-        .replace("\r", OWNER_INFO_DISPLAY_SEPARATOR)
-        .replace(OWNER_INFO_WIRE_SEPARATOR, OWNER_INFO_DISPLAY_SEPARATOR)
-
-    fun wireOwnerInfo(display: String): String = display
-        .replace("\r\n", OWNER_INFO_DISPLAY_SEPARATOR)
-        .replace("\r", OWNER_INFO_DISPLAY_SEPARATOR)
-        .replace(OWNER_INFO_DISPLAY_SEPARATOR, OWNER_INFO_WIRE_SEPARATOR)
-
-    private val CLOCK_REGEX = Regex("""(\d{1,2}:\d{2}) - (\d{1,2}/\d{1,2}/\d{4}) UTC""")
-    private const val CLOCK_AHEAD_FRAGMENT = "clock cannot go backwards"
-    private const val CLI_ERROR_PREFIX = "ERR: "
-    private const val PASSWORD_CHANGED_PREFIX = "password now:"
-    private const val OWNER_INFO_WIRE_SEPARATOR = "|"
-    private const val OWNER_INFO_DISPLAY_SEPARATOR = "\n"
 }
 
 data class IdentitySettingsFields(

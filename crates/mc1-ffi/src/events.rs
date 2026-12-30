@@ -1,4 +1,7 @@
-pub use mc1_app::{EngineConnectionState, PushEvent, SyncResult, TransportDirective};
+pub use mc1_app::{
+    EngineConnectionState, LinkDropReason, PushEvent, RadioCapabilities, SyncResult,
+    TransportDirective,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiDeadlineUpdate {

@@ -300,21 +300,49 @@ impl From<FieldPatch<String>> for mc1_store::store::ContactNicknameUpdate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum LinkDropReason {
+    ConnectionLost,
+    AutoReconnecting,
+    BondLost,
+    PeerRemoved,
+    LocalDisconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RadioCapabilities {
+    pub firmware_version: u8,
+    pub firmware_version_string: String,
+    pub manufacturer_name: String,
+    pub max_contacts: u16,
+    pub max_channels: u8,
+    pub client_repeat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EngineConnectionState {
     Disconnected {
         generation: Option<LinkGeneration>,
+        reason: Option<LinkDropReason>,
     },
     Handshaking {
         generation: LinkGeneration,
+        endpoint: Option<RadioEndpoint>,
     },
     Syncing {
         generation: LinkGeneration,
         radio_id: RadioId,
+        public_key: PublicKey,
+        endpoint: Option<RadioEndpoint>,
+        capabilities: RadioCapabilities,
     },
     Ready {
         generation: LinkGeneration,
         radio_id: RadioId,
         public_key: PublicKey,
+        endpoint: Option<RadioEndpoint>,
+        capabilities: RadioCapabilities,
     },
 }
 
@@ -425,6 +453,7 @@ pub enum EngineInput {
     },
     TransportDisconnected {
         generation: LinkGeneration,
+        reason: LinkDropReason,
     },
     InboundFrame {
         generation: LinkGeneration,

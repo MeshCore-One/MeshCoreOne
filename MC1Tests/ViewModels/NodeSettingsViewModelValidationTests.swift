@@ -142,7 +142,7 @@ struct NodeSettingsIdentityApplyGuardTests {
       permissionLevel: .admin
     ))
     let viewModel = NodeSettingsViewModel()
-    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
+    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send, typedOperations: nil)
     return viewModel
   }
 
@@ -236,7 +236,7 @@ struct NodeSettingsRadioApplyTests {
       permissionLevel: .admin
     ))
     let viewModel = NodeSettingsViewModel()
-    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
+    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send, typedOperations: nil)
     return viewModel
   }
 
@@ -272,16 +272,31 @@ struct NodeSettingsRadioApplyTests {
 @MainActor
 struct NodeSettingsClockSyncTests {
   @MainActor
-  final class CommandRecorder {
-    private(set) var commands: [String] = []
-    var reply = "OK - clock set: 15:35 - 14/8/2026 UTC"
-    func send(_ id: UUID, _ command: String, _ timeout: Duration) async throws -> String {
-      commands.append(command)
-      return reply
+  final class ClockRecorder {
+    private(set) var calls: [String] = []
+    var fetchResult = RemoteClockReading(formattedUTC: "06:40 - 18/4/2025 UTC", utcEpochSeconds: 1_744_958_400)
+    var syncResult: RemoteClockSyncOutcome = .synced(
+      clock: RemoteClockReading(formattedUTC: "15:35 - 14/8/2026 UTC", utcEpochSeconds: 1_786_721_700)
+    )
+
+    var typedOperations: NodeSettingsViewModel.TypedOperations {
+      .init(
+        fetchClock: { _ in
+          self.calls.append("fetchClock")
+          return self.fetchResult
+        },
+        syncClock: { _ in
+          self.calls.append("syncClock")
+          return self.syncResult
+        },
+        changeAdminPassword: { _, _ in },
+        forceAdvert: { _ in .sent },
+        reboot: { _ in }
+      )
     }
   }
 
-  private func makeConfiguredViewModel(recorder: CommandRecorder) -> NodeSettingsViewModel {
+  private func makeConfiguredViewModel(recorder: ClockRecorder) -> NodeSettingsViewModel {
     let session = AuthenticatedRemoteNode.adminTarget(RemoteAdminTargetDTO(
       radioID: UUID(),
       publicKey: Data(repeating: 0x42, count: 32),
@@ -291,58 +306,62 @@ struct NodeSettingsClockSyncTests {
       permissionLevel: .admin
     ))
     let viewModel = NodeSettingsViewModel()
-    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
+    viewModel.configure(
+      session: session,
+      sendCommand: { _, _, _ in "" },
+      sendRawCommand: { _, _, _ in "" },
+      typedOperations: recorder.typedOperations
+    )
     return viewModel
   }
 
   @Test
-  func `syncTime dispatches clock sync for remote admin rewriting`() async {
-    let recorder = CommandRecorder()
+  func `syncTime dispatches typed syncClock`() async {
+    let recorder = ClockRecorder()
     let viewModel = makeConfiguredViewModel(recorder: recorder)
 
     await viewModel.syncTime()
 
-    #expect(recorder.commands == ["clock sync"])
+    #expect(recorder.calls == ["syncClock"])
   }
 
   @Test
-  func `fetchDeviceInfo records drift from clock against a fixed now`() async throws {
-    let recorder = CommandRecorder()
-    recorder.reply = "06:40 - 18/4/2025 UTC"
+  func `fetchDeviceInfo records drift from clock against a fixed now`() async {
+    let recorder = ClockRecorder()
     let viewModel = makeConfiguredViewModel(recorder: recorder)
-    let node = try #require(NodeSettingsResponseParser.utcDate(fromClockResponse: recorder.reply))
-    viewModel.now = { node.addingTimeInterval(3600) }
+    viewModel.now = { recorder.fetchResult.utcDate.addingTimeInterval(3600) }
 
     await viewModel.fetchDeviceInfo()
 
     #expect(viewModel.clockDrift == -3600)
+    #expect(recorder.calls == ["fetchClock"])
   }
 
   @Test
-  func `syncTime on OK with clock text updates device time and drift`() async throws {
-    let recorder = CommandRecorder()
-    recorder.reply = "OK - clock set: 15:35 - 14/8/2026 UTC"
+  func `syncTime with clock reading updates device time and drift`() async {
+    let recorder = ClockRecorder()
+    let reading = RemoteClockReading(formattedUTC: "15:35 - 14/8/2026 UTC", utcEpochSeconds: 1_786_721_700)
+    recorder.syncResult = .synced(clock: reading)
     let viewModel = makeConfiguredViewModel(recorder: recorder)
-    let node = try #require(NodeSettingsResponseParser.utcDate(fromClockResponse: recorder.reply))
-    viewModel.now = { node }
+    viewModel.now = { reading.utcDate }
 
     await viewModel.syncTime()
 
-    #expect(recorder.commands.count == 1)
+    #expect(recorder.calls == ["syncClock"])
     #expect(viewModel.clockDrift == 0)
     #expect(viewModel.deviceTime != nil)
   }
 
   @Test
-  func `syncTime on bare OK hides the warning without a second command`() async {
-    let recorder = CommandRecorder()
-    recorder.reply = "OK - clock set"
+  func `syncTime without clock reading hides the warning without a second command`() async {
+    let recorder = ClockRecorder()
+    recorder.syncResult = .synced(clock: nil)
     let viewModel = makeConfiguredViewModel(recorder: recorder)
     viewModel.clockDrift = -10000
 
     await viewModel.syncTime()
 
-    #expect(recorder.commands.count == 1)
+    #expect(recorder.calls == ["syncClock"])
     #expect(viewModel.clockDrift == nil)
   }
 }
@@ -370,7 +389,7 @@ struct NodeSettingsContactInfoTests {
       permissionLevel: .admin
     ))
     let viewModel = NodeSettingsViewModel()
-    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send)
+    viewModel.configure(session: session, sendCommand: recorder.send, sendRawCommand: recorder.send, typedOperations: nil)
     return viewModel
   }
 

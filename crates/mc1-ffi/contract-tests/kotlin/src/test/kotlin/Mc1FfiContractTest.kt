@@ -1292,7 +1292,11 @@ class Mc1FfiContractTest {
                 assertNull(runtime.fetchChannel(FfiChannelQuery.ById(betaId)))
                 assertEquals(1, runtime.fetchRadioChannelSlots(radioId).size)
 
-                runtime.transportDisconnected(gen, EngineClock(6_500UL, 1_700_002_050u))
+                runtime.transportDisconnected(
+                    gen,
+                    uniffi.mc1_app.LinkDropReason.LOCAL_DISCONNECT,
+                    EngineClock(6_500UL, 1_700_002_050u),
+                )
                 runBlocking {
                     runtime.applyRadioWrite(
                         FfiRadioWrite.DeleteChannel(radioId, alphaId),
@@ -1748,8 +1752,17 @@ class Mc1FfiContractTest {
                 assertNull(runtime.fetchLatestNodeStatusSnapshotByKind(pkRoom, SnapshotSampleKind.TELEMETRY))
 
                 // Disconnect and DeleteDevice: orphaned secrets in both scopes must be deleted.
-                runtime.transportDisconnected(gen, EngineClock(4_000UL, 1_700_000_040u))
-                assertNotNull(observer.waitFor { it is PushEvent.ConnectionStateChanged && it.v1 is EngineConnectionState.Disconnected })
+                runtime.transportDisconnected(
+                    gen,
+                    uniffi.mc1_app.LinkDropReason.BOND_LOST,
+                    EngineClock(4_000UL, 1_700_000_040u),
+                )
+                assertNotNull(
+                    observer.waitFor {
+                        val state = (it as? PushEvent.ConnectionStateChanged)?.v1 as? EngineConnectionState.Disconnected
+                        state != null && state.generation == gen && state.reason == uniffi.mc1_app.LinkDropReason.BOND_LOST
+                    },
+                )
                 runtime.applyEngineMutation(EngineStoreMutation.DeleteDevice(radioId), 4_100UL, 1_700_000_041u)
                 assertNull(secrets.getString(SecretScope.ROOM_MEMBER, roomPublicKey))
                 assertNull(secrets.getString(SecretScope.REMOTE_ADMIN, roomPublicKey))

@@ -118,14 +118,20 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     );
     assert_eq!(store.fetch_devices().unwrap().len(), 2);
 
-    let ready_ev = |pk| {
-        EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
-            EngineConnectionState::Ready {
-                generation: g,
-                radio_id: RadioId(g_rid),
-                public_key: PublicKey(pk),
-            },
-        ))
+    let has_ready = |v: &[EngineEffect], pk| {
+        v.iter().any(|x| {
+            matches!(
+                x,
+                EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
+                    EngineConnectionState::Ready {
+                        generation,
+                        radio_id,
+                        public_key,
+                        ..
+                    }
+                )) if *generation == g && *radio_id == RadioId(g_rid) && *public_key == PublicKey(pk)
+            )
+        })
     };
     let has_close = |v: &[EngineEffect]| {
         v.iter().any(|x| {
@@ -137,7 +143,7 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     };
 
     let rot2 = drive_switchover(&mut e, g, key2, pk2, "Radio-1-Rotated", 100, 1);
-    assert!(!has_close(&rot2) && rot2.contains(&ready_ev(pk2)));
+    assert!(!has_close(&rot2) && has_ready(&rot2, pk2));
     assert_eq!(store.fetch_devices().unwrap().len(), 1);
     assert_eq!(e.active().unwrap().public_key().unwrap().0, pk2);
     assert!(
@@ -167,7 +173,7 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     let same = drive_switchover(&mut e, g, key2, pk2, "Radio-1-SameKey", 350, 3);
     assert!(
         !has_close(&same)
-            && same.contains(&ready_ev(pk2))
+            && has_ready(&same, pk2)
             && store
                 .fetch_contact_without_avatar_by_public_key(g_rid, &vk2)
                 .unwrap()
@@ -175,7 +181,7 @@ fn parity_identity_reconciliation_and_preserved_transport_switchover() {
     );
 
     let rot3 = drive_switchover(&mut e, g, key3, pk3, "Radio-1-Final", 600, 6);
-    assert!(!has_close(&rot3) && rot3.contains(&ready_ev(pk3)));
+    assert!(!has_close(&rot3) && has_ready(&rot3, pk3));
     assert_eq!(store.fetch_devices().unwrap().len(), 1);
     assert_eq!(e.active().unwrap().public_key().unwrap().0, pk3);
 

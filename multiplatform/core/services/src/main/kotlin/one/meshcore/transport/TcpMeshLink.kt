@@ -342,12 +342,12 @@ class TcpMeshLink internal constructor(
         }
     }
 
+    @Suppress("SwallowedException")
     private fun encodeFrameOrReject(payload: ByteArray): ByteArray = try {
         encodeOutboundFrame(payload)
+    } catch (error: FfiException.FrameTooLarge) {
+        throw FrameTooLargeException(frameBytes = error.actual.toInt(), maxPayloadBytes = error.max.toInt())
     } catch (error: FfiException.InvalidArgument) {
-        if (payload.size > MAX_FRAME_PAYLOAD_BYTES) {
-            throw FrameTooLargeException(frameBytes = payload.size, maxPayloadBytes = MAX_FRAME_PAYLOAD_BYTES)
-        }
         throw IllegalArgumentException(error.message, error)
     }
 

@@ -1,6 +1,5 @@
 package one.meshcore.remotenode.ui
 
-import one.meshcore.remotenode.NodeSettingsResponseParser
 import one.meshcore.remotenode.PasswordApplyResult
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.SettingsApplyResult
@@ -30,14 +29,6 @@ class NodeSettingsBannerTest {
         val banner = SyncTimeResult.Unexpected("WAT: 17").toBanner()
 
         assertEquals(ApplyBanner.UnexpectedResponse("WAT: 17"), banner)
-    }
-
-    @Test
-    fun theParserCarriesTheReplyItCouldNotClassify() {
-        val outcome = NodeSettingsResponseParser.classifyClockSyncResponse("WAT: 17")
-
-        assertTrue(outcome is NodeSettingsResponseParser.ClockSyncOutcome.Unexpected)
-        assertEquals("WAT: 17", outcome.response)
     }
 
     @Test

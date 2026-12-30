@@ -12,7 +12,9 @@ public actor ContactService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let syncCoordinator: SyncCoordinator?
-  private let eventHub = StreamBroadcastHub<ContactServiceEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<ContactServiceEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,
@@ -715,7 +717,9 @@ public actor MessageService {
   public let host: RustRuntimeHost
   public let radioID: UUID?
   public let dataStore: RustDataStore
-  private let statusEventHub = StreamBroadcastHub<MessageStatusEvent>(bufferingPolicy: .unbounded)
+  private let statusEventHub = StreamBroadcastHub<MessageStatusEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,

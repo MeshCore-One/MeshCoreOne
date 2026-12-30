@@ -13,7 +13,9 @@ import one.meshcore.contact.utf8BytePrefix
 import one.meshcore.map.LocationService
 import one.meshcore.map.isAuthorized
 import one.meshcore.meshcore.OtherParamsIntent
+import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.stores.toFfi
 import one.meshcore.trace.RoutingHashWidth
@@ -26,13 +28,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import uniffi.mc1_app.OtherParamsIntent as RustOtherParamsIntent
 
-private const val DEVICE_GPS_VAR = "gps"
-private const val DEVICE_GPS_ON = "1"
-private const val DEVICE_GPS_OFF = "0"
-
 suspend fun RustRuntimeHost.deviceGpsState(): DeviceGpsState {
-    val value = execOp { rt, c -> rt.getCustomVars(c) }[DEVICE_GPS_VAR] ?: return DeviceGpsState.unsupported
-    return DeviceGpsState(isSupported = true, isEnabled = value == DEVICE_GPS_ON)
+    val state = execOp { rt, c -> rt.getDeviceGpsState(c) }
+    return DeviceGpsState(isSupported = state.isSupported, isEnabled = state.isEnabled)
 }
 
 internal suspend fun RustRuntimeHost.execRadioWrite(write: FfiRadioWrite) = applyRadioWrite(write)
@@ -40,6 +38,10 @@ internal suspend fun RustRuntimeHost.execRadioWrite(write: FfiRadioWrite) = appl
 suspend fun SettingsService.setDeviceGpsEnabled(enabled: Boolean) {
     host.execOp(errorMapper = { it.toSettingsServiceError() }) { rt, c -> rt.setDeviceGpsEnabled(enabled, c) }
 }
+
+suspend fun SettingsService.repairTelemetryBaseGrants(): List<Uuid> =
+    host.execOp(errorMapper = { it.toSettingsServiceError() }) { rt, c -> rt.repairTelemetryBaseGrants(c) }
+        .map { it.toMc1Uuid() }
 
 suspend fun SettingsService.setNodeName(name: String): String {
     val clamped = name.utf8BytePrefix(MAX_USABLE_NAME_BYTES)

@@ -10,16 +10,75 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RepeaterSettingsControllerTest {
-    private fun controller(sender: ScriptedCliSender): RepeaterSettingsController {
-        val helper = NodeSettingsController(sender.send, sender.send)
-        return RepeaterSettingsController(helper, sender.send, sender.send)
+    private class FakeRegionState(
+        var fetchedRegions: List<RepeaterRegionEntry> = listOf(
+            RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+        ),
+        var defaultScope: RegionDefaultScope = RegionDefaultScope.Cleared,
+        var savedToFlash: Boolean = false,
+        var onPut: ((String, String?) -> RegionMutationResult)? = null,
+        var onRemove: ((String, Boolean) -> RegionRemoveResult)? = null,
+        var onSetFlood: ((String, Boolean) -> RegionMutationResult)? = null,
+        var onSetDefaultScope: ((String?) -> RegionDefaultScope)? = null,
+        var onSave: (() -> RegionMutationResult)? = null,
+    ) {
+        val calls = mutableListOf<String>()
+
+        fun actions() = RepeaterRegionActions(
+            fetchRegions = {
+                calls += "fetchRegions"
+                fetchedRegions
+            },
+            fetchDefaultScope = {
+                calls += "fetchDefaultScope"
+                defaultScope
+            },
+            setRegionFlood = { name, allow ->
+                calls += "setFlood:$name:$allow"
+                onSetFlood?.invoke(name, allow) ?: RegionMutationResult(savedToFlash)
+            },
+            setDefaultScope = { name ->
+                calls += "setDefaultScope:$name"
+                onSetDefaultScope?.invoke(name) ?: name?.let(RegionDefaultScope::Named) ?: RegionDefaultScope.Cleared
+            },
+            putRegion = { name, parent ->
+                calls += "put:$name:$parent"
+                onPut?.invoke(name, parent) ?: RegionMutationResult(savedToFlash)
+            },
+            removeRegion = { name, clearDefault ->
+                calls += "remove:$name:$clearDefault"
+                onRemove?.invoke(name, clearDefault) ?: RegionRemoveResult.Removed(savedToFlash)
+            },
+            saveRegions = {
+                calls += "save"
+                onSave?.invoke() ?: RegionMutationResult(savedToFlash = true)
+            },
+        )
+    }
+
+    private fun controller(
+        sender: ScriptedCliSender,
+        regionState: FakeRegionState = FakeRegionState(),
+    ): RepeaterSettingsController {
+        val helper = NodeSettingsController(
+            sender.send,
+            sender.send,
+            NodeAdminActions(
+                fetchClock = { RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+                syncClock = { RemoteClockSyncOutcome.Synced(null) },
+                forceAdvert = { RemoteAdvertOutcome.Sent },
+                changeAdminPassword = {},
+                reboot = {},
+            ),
+        )
+        return RepeaterSettingsController(helper, sender.send, regionState.actions())
     }
 
     private suspend fun loaded(
-        sender: ScriptedCliSender,
+        regionState: FakeRegionState = FakeRegionState(),
         firmwareVersion: String? = "v1.15.0",
     ): RepeaterSettingsController {
-        val controller = controller(sender)
+        val controller = controller(ScriptedCliSender(), regionState)
         firmwareVersion?.let { controller.helper.setNodeInfo(it, null, null) }
         controller.fetchRegions()
         return controller
@@ -86,9 +145,14 @@ class RepeaterSettingsControllerTest {
     }
 
     @Test
-    fun fetchRegionsParsesTree() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { "* F\n eu^\n" } }
-        val controller = controller(sender)
+    fun fetchRegionsStoresTypedTree() = runTest {
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("eu", "*", 1, floodAllowed = false, isHome = true),
+            ),
+        )
+        val controller = controller(ScriptedCliSender(), state)
         controller.fetchRegions()
         assertEquals(listOf("*", "eu"), controller.regions.map { it.name })
         assertEquals("*", controller.regions[1].parentName)
@@ -96,9 +160,9 @@ class RepeaterSettingsControllerTest {
     }
 
     @Test
-    fun fetchRegionsDoesNotMarkLoadedOnEmptyParse() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { "* F\n   gta F" } }
-        val controller = controller(sender)
+    fun fetchRegionsDoesNotMarkLoadedOnEmptyResult() = runTest {
+        val state = FakeRegionState(fetchedRegions = emptyList())
+        val controller = controller(ScriptedCliSender(), state)
         controller.fetchRegions()
         assertFalse(controller.regionsLoaded)
         assertTrue(controller.regionsError)
@@ -106,25 +170,16 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun addRegionSendsNothingWhenNotLoaded() = runTest {
-        val sender = ScriptedCliSender()
-        val controller = controller(sender)
+        val state = FakeRegionState()
+        val controller = controller(ScriptedCliSender(), state)
         assertIs<RegionOpResult.NotLoaded>(controller.addRegion("Europe"))
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
     }
 
     @Test
     fun addRegionIsFloodAllowedUnderUnscoped() = runTest {
-        val controller = loaded(
-            sender = ScriptedCliSender().apply {
-                respond = { cmd ->
-                    when (cmd) {
-                        "region" -> "* F\n"
-                        "region put Europe" -> "OK - (flood allowed)"
-                        else -> "OK"
-                    }
-                }
-            },
-        )
+        val state = FakeRegionState()
+        val controller = loaded(state)
 
         assertIs<RegionOpResult.Applied>(controller.addRegion("Europe"))
         val added = controller.regions.last()
@@ -133,20 +188,14 @@ class RepeaterSettingsControllerTest {
         assertEquals(1, added.depth)
         assertTrue(added.floodAllowed)
         assertTrue(controller.hasUnsavedRegionChanges)
+        assertEquals("put:Europe:null", state.calls.last())
         assertIs<RegionOpResult.AddValidationFailed>(controller.addRegion("Europe"))
     }
 
     @Test
-    fun addRegionWithNamedParentSendsPutNameParent() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun addRegionWithNamedParentPassesParentName() = runTest {
+        val state = FakeRegionState()
+        val controller = loaded(state)
         controller.replaceRegions(
             listOf(
                 RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
@@ -155,47 +204,39 @@ class RepeaterSettingsControllerTest {
         )
 
         assertIs<RegionOpResult.Applied>(controller.addRegion("gta", RepeaterRegionEntry.Parent.Named("on")))
-        assertEquals("region put gta on", sender.sent.last())
+        assertEquals("put:gta:on", state.calls.last())
         assertEquals("on", controller.regions.last().parentName)
         assertEquals(2, controller.regions.last().depth)
         assertTrue(controller.regions.last().floodAllowed)
     }
 
     @Test
-    fun addRegionNamedWildcardSendsUnscopedPut() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun addRegionNamedWildcardPassesNullParent() = runTest {
+        val state = FakeRegionState()
+        val controller = loaded(state)
         assertIs<RegionOpResult.Applied>(
             controller.addRegion("Europe", RepeaterRegionEntry.Parent.Named(WILDCARD_REGION_NAME)),
         )
-        assertEquals("region put Europe", sender.sent.last())
+        assertEquals("put:Europe:null", state.calls.last())
         assertEquals(WILDCARD_REGION_NAME, controller.regions.last().parentName)
     }
 
     @Test
     fun addRegionNamedParentMissingDoesNotSend() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
-        sender.sent.clear()
+        val state = FakeRegionState()
+        val controller = loaded(state)
+        state.calls.clear()
 
         assertIs<RegionOpResult.AddValidationFailed>(
             controller.addRegion("gta", RepeaterRegionEntry.Parent.Named("nope")),
         )
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertFalse(controller.hasUnsavedRegionChanges)
     }
 
     @Test
     fun addRegionInsertsAfterGrandchildren() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
+        val controller = loaded()
         controller.replaceRegions(
             listOf(
                 RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
@@ -212,24 +253,23 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun addRegionUsesLiveParentDepthAfterPutReply() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
+        val state = FakeRegionState()
+        val controller = loaded(state)
         controller.replaceRegions(
             listOf(
                 RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
                 RepeaterRegionEntry("on", "*", 1, floodAllowed = true, isHome = false),
             ),
         )
-        sender.onSend = { command ->
-            if (command == "region put gta on") {
-                controller.replaceRegions(
-                    listOf(
-                        RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
-                        RepeaterRegionEntry("can", "*", 1, floodAllowed = true, isHome = false),
-                        RepeaterRegionEntry("on", "can", 2, floodAllowed = true, isHome = false),
-                    ),
-                )
-            }
+        state.onPut = { _, _ ->
+            controller.replaceRegions(
+                listOf(
+                    RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                    RepeaterRegionEntry("can", "*", 1, floodAllowed = true, isHome = false),
+                    RepeaterRegionEntry("on", "can", 2, floodAllowed = true, isHome = false),
+                ),
+            )
+            RegionMutationResult(savedToFlash = false)
         }
 
         assertIs<RegionOpResult.Applied>(controller.addRegion("gta", RepeaterRegionEntry.Parent.Named("on")))
@@ -240,137 +280,118 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun addRegionEmptyNameDoesNotSend() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
-        sender.sent.clear()
+        val state = FakeRegionState()
+        val controller = loaded(state)
+        state.calls.clear()
         assertIs<RegionOpResult.EmptyName>(controller.addRegion("   "))
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertEquals(listOf("*"), controller.regions.map { it.name })
     }
 
     @Test
     fun toggleFloodUpdatesEntry() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
+        val state = FakeRegionState()
+        val controller = loaded(state)
         controller.addRegion("us")
         val result = controller.toggleRegionFlood("us")
         assertIs<RegionOpResult.Applied>(result)
         assertFalse(controller.regions.single { it.name == "us" }.floodAllowed)
-        assertEquals("region denyf us", sender.sent.last())
+        assertEquals("setFlood:us:false", state.calls.last())
     }
 
     @Test
     fun toggleRegionFloodSendsNothingWhenNotLoaded() = runTest {
-        val sender = ScriptedCliSender()
-        val controller = controller(sender)
+        val state = FakeRegionState()
+        val controller = controller(ScriptedCliSender(), state)
         controller.replaceRegions(
             listOf(RepeaterRegionEntry("us", "*", 1, floodAllowed = true, isHome = false)),
         )
         assertIs<RegionOpResult.NotLoaded>(controller.toggleRegionFlood("us"))
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
     }
 
     @Test
-    fun setDefaultScopeSendsRegionDefault() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is <null>"
-                    "region default duckburg" -> " default scope is now duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun setDefaultScopeUpdatesNameAndMarksFloodAllowed() = runTest {
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = false, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Cleared,
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.Applied>(controller.setDefaultScope("duckburg"))
-        assertEquals(listOf("region default duckburg"), sender.sent)
+        assertEquals(listOf("setDefaultScope:duckburg"), state.calls)
         assertEquals("duckburg", controller.defaultScopeName)
         assertTrue(controller.regions.single { it.name == "duckburg" }.floodAllowed)
         assertFalse(controller.hasUnsavedRegionChanges)
     }
 
     @Test
-    fun setDefaultScopeClearsWithNullToken() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    "region default <null>" -> " default scope is now <null>"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun setDefaultScopeClearsWhenNullPassed() = runTest {
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Named("duckburg"),
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.Applied>(controller.setDefaultScope(null))
-        assertEquals("region default <null>", sender.sent.single())
+        assertEquals(listOf("setDefaultScope:null"), state.calls)
         assertNull(controller.defaultScopeName)
     }
 
     @Test
     fun setDefaultScopeDoesNotSendWildcardOrSameValue() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Named("duckburg"),
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.Applied>(controller.setDefaultScope(WILDCARD_REGION_NAME))
         assertIs<RegionOpResult.Applied>(controller.setDefaultScope("duckburg"))
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertEquals("duckburg", controller.defaultScopeName)
     }
 
     @Test
-    fun fetchDefaultScopeTreatsNullAndStarAsCleared() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n"
-                    "region default" -> " default scope is *"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun fetchDefaultScopeTreatsClearedAsNull() = runTest {
+        val state = FakeRegionState(defaultScope = RegionDefaultScope.Cleared)
+        val controller = loaded(state)
         controller.fetchDefaultScope()
         assertTrue(controller.defaultScopeLoaded)
         assertNull(controller.defaultScopeName)
     }
 
     @Test
-    fun removeRegionOfCurrentDefaultSendsClear() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    "region remove duckburg" -> "OK"
-                    "region default <null>" -> " default scope is now <null>"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun removeRegionOfCurrentDefaultRequestsClearAndUpdatesState() = runTest {
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Named("duckburg"),
+            onRemove = { _, _ -> RegionRemoveResult.Removed(savedToFlash = false) },
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.Applied>(controller.removeRegion("duckburg"))
-        assertEquals(listOf("region remove duckburg", "region default <null>"), sender.sent)
+        assertEquals(listOf("remove:duckburg:false", "setDefaultScope:null"), state.calls)
         assertEquals(listOf("*"), controller.regions.map { it.name })
         assertNull(controller.defaultScopeName)
         assertFalse(controller.hasUnsavedRegionChanges)
@@ -378,20 +399,18 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun removeRegionOfCurrentDefaultKeepsNameWhenClearFails() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    "region remove duckburg" -> "OK"
-                    "region default <null>" -> "Err - save failed"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Named("duckburg"),
+            onRemove = { _, _ -> RegionRemoveResult.Removed(savedToFlash = false) },
+            onSetDefaultScope = { throw RemoteNodeError.RadioCliRejected("save failed") },
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.UnknownRegion>(controller.removeRegion("duckburg"))
         assertEquals(listOf("*"), controller.regions.map { it.name })
@@ -400,51 +419,40 @@ class RepeaterSettingsControllerTest {
     }
 
     @Test
-    fun removeRegionReportsNotEmpty() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n"
-                    else -> "region not empty"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun removeRegionReportsNotEmptyAndUnknownRegion() = runTest {
+        val state = FakeRegionState(
+            onRemove = { name, _ ->
+                if (name == "us") RegionRemoveResult.NotEmpty else RegionRemoveResult.UnknownRegion
+            },
+        )
+        val controller = loaded(state)
         assertIs<RegionOpResult.NotEmpty>(controller.removeRegion("us"))
+        assertIs<RegionOpResult.UnknownRegion>(controller.removeRegion("missing"))
     }
 
     @Test
-    fun saveRegionsAfterTruncatedRefetchStillPersists() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+    fun saveRegionsAfterEmptyRefetchStillPersists() = runTest {
+        val state = FakeRegionState()
+        val controller = loaded(state)
         controller.addRegion("Europe")
         assertTrue(controller.hasUnsavedRegionChanges)
 
-        sender.respond = { "* F\n   gta F" }
+        state.fetchedRegions = emptyList()
         controller.fetchRegions()
         assertFalse(controller.regionsLoaded)
         assertTrue(controller.regionsError)
         assertTrue(controller.hasUnsavedRegionChanges)
         assertTrue(controller.regions.map { it.name }.contains("Europe"))
 
-        sender.sent.clear()
-        sender.respond = { "OK" }
+        state.calls.clear()
         assertIs<RegionOpResult.Applied>(controller.saveRegions())
-        assertEquals(listOf("region save"), sender.sent)
+        assertEquals(listOf("save"), state.calls)
         assertFalse(controller.hasUnsavedRegionChanges)
     }
 
     @Test
     fun saveRegionsClearsUnsavedFlag() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { if (it == "region") "* F\n" else "OK" } }
-        val controller = loaded(sender)
+        val controller = loaded()
         controller.addRegion("us")
         assertTrue(controller.hasUnsavedRegionChanges)
         assertIs<RegionOpResult.Applied>(controller.saveRegions())
@@ -453,21 +461,13 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun fetchDefaultScopeSendsNothingBeforeV115() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender, firmwareVersion = "v1.14.1")
-        sender.sent.clear()
+        val state = FakeRegionState(defaultScope = RegionDefaultScope.Named("duckburg"))
+        val controller = loaded(state, firmwareVersion = "v1.14.1")
+        state.calls.clear()
 
         controller.fetchDefaultScope()
 
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertFalse(controller.supportsRegionDefaultScope)
         assertFalse(controller.defaultScopeLoaded)
         assertNull(controller.defaultScopeName)
@@ -475,21 +475,13 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun fetchDefaultScopeSendsForCliVerBannerAtV115() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender, firmwareVersion = "MeshCore v1.15.0 (2025-04-18)")
-        sender.sent.clear()
+        val state = FakeRegionState(defaultScope = RegionDefaultScope.Named("duckburg"))
+        val controller = loaded(state, firmwareVersion = "MeshCore v1.15.0 (2025-04-18)")
+        state.calls.clear()
 
         controller.fetchDefaultScope()
 
-        assertEquals(listOf("region default"), sender.sent)
+        assertEquals(listOf("fetchDefaultScope"), state.calls)
         assertTrue(controller.supportsRegionDefaultScope)
         assertTrue(controller.defaultScopeLoaded)
         assertEquals("duckburg", controller.defaultScopeName)
@@ -497,64 +489,49 @@ class RepeaterSettingsControllerTest {
 
     @Test
     fun fetchDefaultScopeSendsNothingWhenFirmwareIsUnknown() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender, firmwareVersion = null)
-        sender.sent.clear()
+        val state = FakeRegionState(defaultScope = RegionDefaultScope.Named("duckburg"))
+        val controller = loaded(state, firmwareVersion = null)
+        state.calls.clear()
 
         controller.fetchDefaultScope()
 
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertFalse(controller.supportsRegionDefaultScope)
         assertFalse(controller.defaultScopeLoaded)
     }
 
     @Test
     fun setDefaultScopeSendsNothingBeforeV115() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default duckburg" -> " default scope is now duckburg"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender, firmwareVersion = "v1.14.1")
-        sender.sent.clear()
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+        )
+        val controller = loaded(state, firmwareVersion = "v1.14.1")
+        state.calls.clear()
 
         assertIs<RegionOpResult.NotLoaded>(controller.setDefaultScope("duckburg"))
-        assertTrue(sender.sent.isEmpty())
+        assertTrue(state.calls.isEmpty())
         assertNull(controller.defaultScopeName)
     }
 
     @Test
     fun removeRegionOfCurrentDefaultSkipsClearBeforeV115() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "region" -> "* F\n duckburg F\n"
-                    "region default" -> " default scope is duckburg"
-                    "region remove duckburg" -> "OK"
-                    "region default <null>" -> " default scope is now <null>"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = loaded(sender)
+        val state = FakeRegionState(
+            fetchedRegions = listOf(
+                RepeaterRegionEntry("*", null, 0, floodAllowed = true, isHome = false),
+                RepeaterRegionEntry("duckburg", "*", 1, floodAllowed = true, isHome = false),
+            ),
+            defaultScope = RegionDefaultScope.Named("duckburg"),
+        )
+        val controller = loaded(state)
         controller.fetchDefaultScope()
         controller.helper.setNodeInfo("v1.14.1", null, null)
-        sender.sent.clear()
+        state.calls.clear()
 
         assertIs<RegionOpResult.Applied>(controller.removeRegion("duckburg"))
-        assertEquals(listOf("region remove duckburg"), sender.sent)
+        assertEquals(listOf("remove:duckburg:false"), state.calls)
         assertEquals("duckburg", controller.defaultScopeName)
     }
 }

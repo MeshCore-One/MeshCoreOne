@@ -161,7 +161,10 @@ fn retry_room_message_advances_wire_ts_after_reconnect_relogin_and_room_cli() {
 
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(3_500, 20),
         )
         .unwrap();

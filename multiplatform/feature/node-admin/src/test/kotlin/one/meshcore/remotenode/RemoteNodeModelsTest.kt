@@ -150,12 +150,13 @@ class NodeSettingsSequentialCommandsTest {
     @Test
     fun devicePrefetchPopulatesTheVersionBeforeTheOptionalQuery() = runTest {
         val sender = ScriptedCliSender().apply {
-            respond = { command ->
-                check(command == "clock") { "Unexpected command: $command" }
-                CLOCK_REPLY
-            }
+            respond = { command -> error("Unexpected command: $command") }
         }
-        val controller = node(sender)
+        var clockCalls = 0
+        val controller = node(sender) {
+            clockCalls++
+            RemoteClockReading(CLOCK_REPLY, CLOCK_EPOCH_SECONDS)
+        }
         var prefetches = 0
         controller.onPreFetchNodeInfo = {
             prefetches++
@@ -166,7 +167,8 @@ class NodeSettingsSequentialCommandsTest {
         controller.fetchDeviceInfo()
 
         assertEquals(1, prefetches)
-        assertContentEquals(listOf("clock", "clock"), sender.sent)
+        assertEquals(2, clockCalls)
+        assertTrue(sender.sent.isEmpty())
         assertEquals("1.2.3", controller.firmwareVersion)
         assertEquals(CLOCK_REPLY, controller.deviceTimeUtcString)
         assertTrue(controller.deviceInfoLoaded)
@@ -203,16 +205,15 @@ class NodeSettingsSequentialCommandsTest {
             respond = { command ->
                 when (command) {
                     "ver" -> throw RemoteNodeError.Timeout
-                    "clock" -> CLOCK_REPLY
                     else -> error("Unexpected command: $command")
                 }
             }
         }
-        val controller = node(sender)
+        val controller = node(sender) { RemoteClockReading(CLOCK_REPLY, CLOCK_EPOCH_SECONDS) }
 
         controller.fetchDeviceInfo()
 
-        assertContentEquals(listOf("ver", "clock"), sender.sent)
+        assertContentEquals(listOf("ver"), sender.sent)
         assertEquals(null, controller.firmwareVersion)
         assertEquals(CLOCK_REPLY, controller.deviceTimeUtcString)
         assertTrue(controller.deviceInfoLoaded)
@@ -284,9 +285,34 @@ class NodeSettingsSequentialCommandsTest {
         assertTrue(controller.behaviorSettingsModified)
     }
 
-    private fun node(sender: ScriptedCliSender) = NodeSettingsController(sender.send, sender.send)
+    private fun node(
+        sender: ScriptedCliSender,
+        fetchClock: suspend () -> RemoteClockReading = { RemoteClockReading(CLOCK_REPLY, CLOCK_EPOCH_SECONDS) },
+    ) = NodeSettingsController(
+        sender.send,
+        sender.send,
+        NodeAdminActions(
+            fetchClock = fetchClock,
+            syncClock = { RemoteClockSyncOutcome.Synced(null) },
+            forceAdvert = { RemoteAdvertOutcome.Sent },
+            changeAdminPassword = {},
+            reboot = {},
+        ),
+    )
 
-    private fun repeater(sender: ScriptedCliSender) = RepeaterSettingsController(node(sender), sender.send, sender.send)
+    private fun repeater(sender: ScriptedCliSender) = RepeaterSettingsController(
+        node(sender),
+        sender.send,
+        RepeaterRegionActions(
+            fetchRegions = { emptyList() },
+            fetchDefaultScope = { RegionDefaultScope.Cleared },
+            setRegionFlood = { _, _ -> RegionMutationResult(false) },
+            setDefaultScope = { name -> name?.let(RegionDefaultScope::Named) ?: RegionDefaultScope.Cleared },
+            putRegion = { _, _ -> RegionMutationResult(false) },
+            removeRegion = { _, _ -> RegionRemoveResult.Removed(false) },
+            saveRegions = { RegionMutationResult(true) },
+        ),
+    )
 
     private fun editedRepeater(sender: ScriptedCliSender) = repeater(sender).apply {
         repeaterEnabled = false
@@ -297,5 +323,6 @@ class NodeSettingsSequentialCommandsTest {
 
     private companion object {
         const val CLOCK_REPLY = "06:40 - 18/4/2025 UTC"
+        const val CLOCK_EPOCH_SECONDS = 1_744_958_400L
     }
 }

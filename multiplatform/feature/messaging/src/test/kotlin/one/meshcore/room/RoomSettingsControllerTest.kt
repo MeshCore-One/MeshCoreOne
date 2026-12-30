@@ -1,7 +1,12 @@
 package one.meshcore.room
 
 import kotlinx.coroutines.test.runTest
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
+import one.meshcore.remotenode.RemoteAdvertOutcome
+import one.meshcore.remotenode.RemoteClockReading
+import one.meshcore.remotenode.RemoteClockSyncOutcome
+import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.ScriptedCliSender
 import one.meshcore.remotenode.SettingsApplyResult
 import kotlin.test.Test
@@ -12,23 +17,38 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class RoomSettingsControllerTest {
-    private fun controller(sender: ScriptedCliSender): RoomSettingsController {
-        val helper = NodeSettingsController(sender.send, sender.send)
-        return RoomSettingsController(helper)
+    private fun controller(
+        sender: ScriptedCliSender,
+        guestPassword: String = "",
+        allowReadOnly: Boolean = false,
+        onSetGuestPassword: (String) -> Unit = {},
+        onSetAllowReadOnly: (Boolean) -> Unit = {},
+    ): RoomSettingsController {
+        val helper = NodeSettingsController(
+            sender.send,
+            sender.send,
+            NodeAdminActions(
+                fetchClock = { RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+                syncClock = { RemoteClockSyncOutcome.Synced(null) },
+                forceAdvert = { RemoteAdvertOutcome.Sent },
+                changeAdminPassword = {},
+                reboot = {},
+            ),
+        )
+        return RoomSettingsController(
+            helper,
+            RoomAccessActions(
+                getGuestPassword = { guestPassword },
+                setGuestPassword = onSetGuestPassword,
+                getAllowReadOnly = { allowReadOnly },
+                setAllowReadOnly = onSetAllowReadOnly,
+            ),
+        )
     }
 
     @Test
     fun fetchRoomAccessStoresGuestPasswordAndReadOnly() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "get guest.password" -> "> s3cret"
-                    "get allow.read.only" -> "on"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = controller(sender)
+        val controller = controller(ScriptedCliSender(), guestPassword = "s3cret", allowReadOnly = true)
         controller.fetchRoomAccess()
 
         assertEquals("s3cret", controller.guestPassword)
@@ -38,11 +58,8 @@ class RoomSettingsControllerTest {
     }
 
     @Test
-    fun fetchRoomAccessStatusWordMeansEmptyPassword() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd -> if (cmd == "get allow.read.only") "off" else "OK" }
-        }
-        val controller = controller(sender)
+    fun fetchRoomAccessSupportsEmptyPassword() = runTest {
+        val controller = controller(ScriptedCliSender(), guestPassword = "", allowReadOnly = false)
         controller.fetchRoomAccess()
 
         assertEquals("", controller.guestPassword)
@@ -50,59 +67,37 @@ class RoomSettingsControllerTest {
     }
 
     @Test
-    fun fetchRoomAccessBlankPromptMeansEmptyGuestPasswordAndPreservesPromptedStatusWords() = runTest {
-        val blankSender = ScriptedCliSender().apply {
-            respond = { cmd -> if (cmd == "get guest.password") "> " else "> off" }
-        }
-        val blankController = controller(blankSender)
-        blankController.fetchRoomAccess()
-        assertEquals("", blankController.guestPassword)
-        assertEquals(false, blankController.allowReadOnly)
-
-        val okPasswordSender = ScriptedCliSender().apply {
-            respond = { cmd -> if (cmd == "get guest.password") "> OK" else "> on" }
-        }
-        val okPasswordController = controller(okPasswordSender)
-        okPasswordController.fetchRoomAccess()
-        assertEquals("OK", okPasswordController.guestPassword)
-        assertEquals(true, okPasswordController.allowReadOnly)
-    }
-
-    @Test
     fun applyRoomAccessSendsOnlyChangedFields() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "get guest.password" -> "> old"
-                    "get allow.read.only" -> "off"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = controller(sender)
+        val writes = mutableListOf<String>()
+        val controller = controller(
+            ScriptedCliSender(),
+            guestPassword = "old",
+            allowReadOnly = false,
+            onSetGuestPassword = { writes += "guest:$it" },
+            onSetAllowReadOnly = { writes += "ro:$it" },
+        )
         controller.fetchRoomAccess()
-        sender.sent.clear()
 
         controller.guestPassword = "new"
         val result = controller.applyRoomAccess()
 
         assertIs<SettingsApplyResult.Applied>(result)
-        assertContentEquals(listOf("set guest.password new"), sender.setCommands)
+        assertContentEquals(listOf("guest:new"), writes)
     }
 
     @Test
     fun applyRoomAccessPartialFailureWhenSetRejected() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when {
-                    cmd == "get guest.password" -> "> old"
-                    cmd == "get allow.read.only" -> "off"
-                    cmd.startsWith("set guest.password") -> "ERROR"
-                    else -> "OK"
-                }
-            }
-        }
-        val controller = controller(sender)
+        val writes = mutableListOf<String>()
+        val controller = controller(
+            ScriptedCliSender(),
+            guestPassword = "old",
+            allowReadOnly = false,
+            onSetGuestPassword = {
+                writes += "guest:$it"
+                throw RemoteNodeError.RadioCliRejected("denied")
+            },
+            onSetAllowReadOnly = { writes += "ro:$it" },
+        )
         controller.fetchRoomAccess()
 
         controller.guestPassword = "new"
@@ -110,18 +105,12 @@ class RoomSettingsControllerTest {
         val result = controller.applyRoomAccess()
 
         assertIs<SettingsApplyResult.PartialFailure>(result)
-        assertContentEquals(
-            listOf("set guest.password new", "set allow.read.only on"),
-            sender.setCommands,
-        )
+        assertContentEquals(listOf("guest:new", "ro:true"), writes)
     }
 
     @Test
     fun roomAccessModifiedTracksEdits() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd -> if (cmd == "get guest.password") "> old" else "off" }
-        }
-        val controller = controller(sender)
+        val controller = controller(ScriptedCliSender(), guestPassword = "old", allowReadOnly = false)
         controller.fetchRoomAccess()
         assertFalse(controller.roomAccessModified)
 

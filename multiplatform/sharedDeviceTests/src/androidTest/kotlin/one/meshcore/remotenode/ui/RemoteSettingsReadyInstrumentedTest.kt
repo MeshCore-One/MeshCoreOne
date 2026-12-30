@@ -30,7 +30,12 @@ import kotlinx.coroutines.cancel
 import one.meshcore.chat.ui.TimestampFormatting
 import one.meshcore.core.resources.R
 import one.meshcore.model.Uuid
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
+import one.meshcore.remotenode.RemoteAdvertOutcome
+import one.meshcore.remotenode.RemoteClockReading
+import one.meshcore.remotenode.RemoteClockSyncOutcome
+import one.meshcore.room.RoomAccessActions
 import one.meshcore.room.RoomSettingsController
 import one.meshcore.room.ui.RoomAccessState
 import one.meshcore.room.ui.RoomSettingsScreen
@@ -82,8 +87,8 @@ class RemoteSettingsReadyInstrumentedTest {
 
     @Test
     fun roomScreenFollowsReadinessWhileMounted() {
-        val helper = NodeSettingsController({ _, _ -> "" }, { _, _ -> "" })
-        val controller = RoomSettingsController(helper)
+        val helper = NodeSettingsController({ _, _ -> "" }, { _, _ -> "" }, noopAdminActions())
+        val controller = RoomSettingsController(helper, noopRoomAccessActions())
         val model = RoomSettingsViewModel(scope, controller)
         compose.setContent {
             TimestampFormatting {
@@ -177,8 +182,8 @@ class RemoteSettingsReadyInstrumentedTest {
 
     @Test
     fun roomScreenAppliesTheGateToEveryLoadedModifiedSection() {
-        val helper = NodeSettingsController({ _, _ -> "" }, { _, _ -> "" })
-        val controller = RoomSettingsController(helper)
+        val helper = NodeSettingsController({ _, _ -> "" }, { _, _ -> "" }, noopAdminActions())
+        val controller = RoomSettingsController(helper, noopRoomAccessActions())
         val model = RoomSettingsViewModel(scope, controller)
         val modifiedFields = RoomSettingsUiState(
             roomAccess = RoomAccessState(
@@ -252,3 +257,18 @@ class RemoteSettingsReadyInstrumentedTest {
         button.assertIsNotEnabled()
     }
 }
+
+private fun noopAdminActions() = NodeAdminActions(
+    fetchClock = { RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+    syncClock = { RemoteClockSyncOutcome.Synced(null) },
+    forceAdvert = { RemoteAdvertOutcome.Sent },
+    changeAdminPassword = {},
+    reboot = {},
+)
+
+private fun noopRoomAccessActions() = RoomAccessActions(
+    getGuestPassword = { "" },
+    setGuestPassword = {},
+    getAllowReadOnly = { false },
+    setAllowReadOnly = {},
+)

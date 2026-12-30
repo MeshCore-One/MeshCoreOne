@@ -106,40 +106,6 @@ final class RepeaterStatusViewModel {
     )
   }
 
-  /// Reads the live service from the provider so a reconnect-minted instance
-  /// is used at call time. Sets only the slots this view model owns; the admin
-  /// service is shared with the settings/CLI view model, so clearing here would
-  /// drop its CLI handler and silently break late CLI-response delivery.
-  func registerHandlers() async {
-    guard let repeaterAdminService else { return }
-
-    await repeaterAdminService.setStatusHandler { [weak self] status in
-      guard await self?.helper.matchesSession(status.publicKeyPrefix) == true else { return }
-      await self?.handleStatusResponse(status)
-    }
-
-    await repeaterAdminService.setNeighboursHandler { [weak self] response in
-      guard await self?.helper.matchesSession(response.publicKeyPrefix) == true else { return }
-      await self?.handleNeighboursResponse(response)
-    }
-
-    await repeaterAdminService.setTelemetryHandler { [weak self] response in
-      guard await self?.helper.matchesSession(response.publicKeyPrefix) == true else { return }
-      await self?.helper.handleTelemetryResponse(response)
-    }
-  }
-
-  /// Clears this view model's handler slots on the shared admin service.
-  func cleanup() async {
-    await clearStatusHandlers()
-  }
-
-  /// Clears only this view model's status/neighbours/telemetry handler slots.
-  func clearStatusHandlers() async {
-    guard let repeaterAdminService else { return }
-    await repeaterAdminService.clearStatusHandlers()
-  }
-
   // MARK: - Status
 
   func requestStatus(for session: RemoteAdminTargetDTO) async {

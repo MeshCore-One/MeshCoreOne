@@ -595,6 +595,7 @@ fun RemoteSecuritySection(
     is RemoteNodeError.NotConnected -> R.string.localizable_error_remote_node_not_connected
     is RemoteNodeError.LoginFailed -> R.string.localizable_error_remote_node_login_failed
     is RemoteNodeError.SendFailed -> R.string.localizable_error_remote_node_send_failed
+    is RemoteNodeError.RadioCliRejected -> R.string.localizable_error_settings_radio_cli_rejected
     is RemoteNodeError.InvalidResponse -> R.string.localizable_error_remote_node_invalid_response
     is RemoteNodeError.PermissionDenied -> R.string.localizable_error_remote_node_permission_denied
     is RemoteNodeError.Timeout -> R.string.localizable_error_remote_node_timeout
@@ -620,6 +621,7 @@ fun RemoteSecuritySection(
     is RemoteNodeError.NotConnected,
     is RemoteNodeError.LoginFailed,
     is RemoteNodeError.SendFailed,
+    is RemoteNodeError.RadioCliRejected,
     is RemoteNodeError.InvalidResponse,
     is RemoteNodeError.PermissionDenied,
     is RemoteNodeError.Timeout,
@@ -635,6 +637,7 @@ fun RemoteSecuritySection(
 fun RemoteNodeError.messageFormatArgs(): List<Any> = when (this) {
     is RemoteNodeError.SessionError -> error.messageFormatArgs()
     is RemoteNodeError.InvalidPasswordLength -> listOf(MAX_REMOTE_PASSWORD_BYTES)
+    is RemoteNodeError.RadioCliRejected -> listOf(reply)
     else -> emptyList()
 }
 

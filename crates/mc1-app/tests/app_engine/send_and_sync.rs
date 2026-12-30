@@ -285,7 +285,10 @@ fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_reg
 
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(adv_dl + 100, 2),
         )
         .unwrap();
@@ -1354,7 +1357,10 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
 
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g },
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(2_050, 2),
         )
         .unwrap();

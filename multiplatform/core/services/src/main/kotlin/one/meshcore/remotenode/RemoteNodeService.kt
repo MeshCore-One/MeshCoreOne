@@ -50,6 +50,12 @@ import uniffi.meshcore.LppSensorType
 import uniffi.meshcore.LppValue
 import uniffi.meshcore.StatusTail
 import one.meshcore.meshcore.StatusTail as DomainStatusTail
+import uniffi.mc1_app.ClockSyncOutcome as FfiClockSyncOutcome
+import uniffi.mc1_app.ParsedDefaultScope as FfiParsedDefaultScope
+import uniffi.mc1_app.RegionMutationOutcome as FfiRegionMutationOutcome
+import uniffi.mc1_app.RegionRemoveOutcome as FfiRegionRemoveOutcome
+import uniffi.mc1_app.RemoteAdvertOutcome as FfiRemoteAdvertOutcome
+import uniffi.mc1_app.RemoteClockReading as FfiRemoteClockReading
 import uniffi.meshcore.Neighbour as RustNeighbour
 
 private const val EVENT_BUFFER: Int = 32
@@ -87,6 +93,7 @@ internal fun OpError.toRemoteNodeError(): RemoteNodeError = when (this) {
     OpError.FloodRouted -> RemoteNodeError.FloodRouted
     is OpError.Preempted -> RemoteNodeError.SessionError(MeshError.Preempted(afterHandOff))
     OpError.InvalidResponse -> RemoteNodeError.InvalidResponse
+    is OpError.RadioCliRejected -> RemoteNodeError.RadioCliRejected(v1)
     OpError.VirtualLocalCliNotAllowed -> RemoteNodeError.InvalidResponse
     OpError.RemoveFromWatchlistBeforeUnfavorite -> RemoteNodeError.RemoveFromWatchlistBeforeUnfavorite
     OpError.InvalidSensorSetting -> RemoteNodeError.InvalidSensorSetting
@@ -94,6 +101,70 @@ internal fun OpError.toRemoteNodeError(): RemoteNodeError = when (this) {
     OpError.SensorOutcomeUnknown -> RemoteNodeError.SensorOutcomeUnknown
     else -> RemoteNodeError.SessionError(toMeshBridgeException().toMeshError())
 }
+
+internal inline fun <T> withZeroizedSecret(secret: String, block: (ByteArray) -> T): T {
+    val bytes = secret.encodeToByteArray()
+    return try {
+        block(bytes)
+    } finally {
+        bytes.fill(0)
+    }
+}
+
+internal fun ByteArray.decodeAndZeroizeSecret(): String = try {
+    decodeToString()
+} finally {
+    fill(0)
+}
+
+internal fun FfiParsedDefaultScope.toDomain(): RegionDefaultScope = when (this) {
+    FfiParsedDefaultScope.Cleared -> RegionDefaultScope.Cleared
+    is FfiParsedDefaultScope.Named -> RegionDefaultScope.Named(name)
+}
+
+internal fun FfiRegionMutationOutcome.toDomain(): RegionMutationResult = RegionMutationResult(savedToFlash)
+
+internal fun FfiRegionRemoveOutcome.toDomain(): RegionRemoveResult = when (this) {
+    is FfiRegionRemoveOutcome.Removed -> RegionRemoveResult.Removed(savedToFlash)
+    FfiRegionRemoveOutcome.NotEmpty -> RegionRemoveResult.NotEmpty
+    FfiRegionRemoveOutcome.UnknownRegion -> RegionRemoveResult.UnknownRegion
+    FfiRegionRemoveOutcome.Failed -> RegionRemoveResult.Failed
+}
+
+internal fun FfiRemoteClockReading.toDomain(): RemoteClockReading = RemoteClockReading(formattedUtc, utcEpochSeconds)
+
+internal fun FfiClockSyncOutcome.toDomain(): RemoteClockSyncOutcome = when (this) {
+    is FfiClockSyncOutcome.Synced -> RemoteClockSyncOutcome.Synced(clock?.toDomain())
+    FfiClockSyncOutcome.ClockAhead -> RemoteClockSyncOutcome.ClockAhead
+    is FfiClockSyncOutcome.Failed -> RemoteClockSyncOutcome.Failed(message)
+    is FfiClockSyncOutcome.Unexpected -> RemoteClockSyncOutcome.Unexpected(response)
+}
+
+internal fun FfiRemoteAdvertOutcome.toDomain(): RemoteAdvertOutcome = when (this) {
+    FfiRemoteAdvertOutcome.Sent -> RemoteAdvertOutcome.Sent
+    is FfiRemoteAdvertOutcome.Failed -> RemoteAdvertOutcome.Failed(message)
+    is FfiRemoteAdvertOutcome.Unexpected -> RemoteAdvertOutcome.Unexpected(response)
+}
+
+internal suspend fun RustRuntimeHost.changeRemoteAdminPasswordOp(targetId: Uuid, newPassword: String) =
+    withZeroizedSecret(newPassword) { bytes ->
+        execRemoteOp { rt, c -> rt.changeRemoteAdminPassword(targetId.toFfiBytes(), bytes, c) }
+    }
+
+internal suspend fun RustRuntimeHost.fetchRemoteClockOp(targetId: Uuid): RemoteClockReading =
+    execRemoteOp { rt, c -> rt.fetchRemoteClock(targetId.toFfiBytes(), c) }.toDomain()
+
+internal suspend fun RustRuntimeHost.syncRemoteClockOp(targetId: Uuid): RemoteClockSyncOutcome =
+    execRemoteOp { rt, c -> rt.syncRemoteClock(targetId.toFfiBytes(), c) }.toDomain()
+
+internal suspend fun RustRuntimeHost.forceRemoteAdvertOp(targetId: Uuid): RemoteAdvertOutcome =
+    execRemoteOp { rt, c -> rt.forceRemoteAdvert(targetId.toFfiBytes(), c) }.toDomain()
+
+internal suspend fun RustRuntimeHost.rebootRemoteNodeOp(targetId: Uuid) =
+    execRemoteOp { rt, c -> rt.rebootRemoteNode(targetId.toFfiBytes(), c) }
+
+internal suspend fun RustRuntimeHost.powerOffRemoteNodeOp(targetId: Uuid) =
+    execRemoteOp { rt, c -> rt.powerOffRemoteNode(targetId.toFfiBytes(), c) }
 
 internal suspend inline fun <T> RustRuntimeHost.execRemoteOp(
     crossinline block: suspend (Mc1Runtime, EngineClock) -> T,
@@ -307,28 +378,33 @@ suspend fun RemoteNodeService.loginContact(
 ): Pair<Uuid, LoginResult> {
     val role = sessionRole(contact)
     requirePublicKeyLength(contact)
-    val pwdSource = if (password != null) {
-        LoginPasswordSource.Explicit(password.encodeToByteArray())
-    } else {
-        LoginPasswordSource.StoredRequired
+    val explicitBytes = password?.encodeToByteArray()
+    val completed = try {
+        val pwdSource = if (explicitBytes != null) {
+            LoginPasswordSource.Explicit(explicitBytes)
+        } else {
+            LoginPasswordSource.StoredRequired
+        }
+        host.executeLogin(
+            target = FfiRemoteLoginTarget.Node(
+                publicKey = contact.publicKey.toFfiPublicKey(),
+                role = role.raw.toUByte(),
+                name = contact.displayName,
+                password = pwdSource,
+                passwordPersistence = if (options.rememberPassword) {
+                    LoginPasswordPersistence.StoreOrDelete(remember = true)
+                } else {
+                    LoginPasswordPersistence.PreserveStored
+                },
+                requireAdmin = options.requireAdmin,
+                isBackground = options.priority == MeshRequestPriority.BACKGROUND,
+                useFloodOverride = options.useFloodOverride,
+            ),
+            onRetryingViaFlood = options.onRetryingViaFlood,
+        )
+    } finally {
+        explicitBytes?.fill(0)
     }
-    val completed = host.executeLogin(
-        target = FfiRemoteLoginTarget.Node(
-            publicKey = contact.publicKey.toFfiPublicKey(),
-            role = role.raw.toUByte(),
-            name = contact.displayName,
-            password = pwdSource,
-            passwordPersistence = if (options.rememberPassword) {
-                LoginPasswordPersistence.StoreOrDelete(remember = true)
-            } else {
-                LoginPasswordPersistence.PreserveStored
-            },
-            requireAdmin = options.requireAdmin,
-            isBackground = options.priority == MeshRequestPriority.BACKGROUND,
-            useFloodOverride = options.useFloodOverride,
-        ),
-        onRetryingViaFlood = options.onRetryingViaFlood,
-    )
     return completed.id.toMc1Uuid() to completed.toLoginResult(contact.publicKey)
 }
 
@@ -338,23 +414,28 @@ suspend fun RemoteNodeService.login(
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): LoginResult {
     val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    val pwdSource = if (password != null) {
-        LoginPasswordSource.Explicit(password.encodeToByteArray())
-    } else {
-        LoginPasswordSource.StoredRequired
+    val explicitBytes = password?.encodeToByteArray()
+    val completed = try {
+        val pwdSource = if (explicitBytes != null) {
+            LoginPasswordSource.Explicit(explicitBytes)
+        } else {
+            LoginPasswordSource.StoredRequired
+        }
+        host.executeLogin(
+            target = FfiRemoteLoginTarget.Node(
+                publicKey = target.publicKey.toFfiPublicKey(),
+                role = target.role.raw.toUByte(),
+                name = target.name,
+                password = pwdSource,
+                passwordPersistence = LoginPasswordPersistence.PreserveStored,
+                requireAdmin = false,
+                isBackground = priority == MeshRequestPriority.BACKGROUND,
+                useFloodOverride = false,
+            ),
+        )
+    } finally {
+        explicitBytes?.fill(0)
     }
-    val completed = host.executeLogin(
-        target = FfiRemoteLoginTarget.Node(
-            publicKey = target.publicKey.toFfiPublicKey(),
-            role = target.role.raw.toUByte(),
-            name = target.name,
-            password = pwdSource,
-            passwordPersistence = LoginPasswordPersistence.PreserveStored,
-            requireAdmin = false,
-            isBackground = priority == MeshRequestPriority.BACKGROUND,
-            useFloodOverride = false,
-        ),
-    )
     return completed.toLoginResult(target.publicKey)
 }
 
@@ -409,6 +490,42 @@ suspend fun RemoteNodeService.requestOwnerInfo(
     val targetDto = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
     if (targetDto.isSensor) throw RemoteNodeError.InvalidResponse
     return mapExchangeMeshError { host.requestRemoteOwnerInfo(targetDto.publicKey, priority) }
+}
+
+suspend fun RemoteNodeService.changeAdminPassword(sessionID: Uuid, newPassword: String) {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    host.changeRemoteAdminPasswordOp(target.id, newPassword)
+}
+
+suspend fun RemoteNodeService.fetchClock(sessionID: Uuid): RemoteClockReading {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    return host.fetchRemoteClockOp(target.id)
+}
+
+suspend fun RemoteNodeService.syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    return host.syncRemoteClockOp(target.id)
+}
+
+suspend fun RemoteNodeService.forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    return host.forceRemoteAdvertOp(target.id)
+}
+
+suspend fun RemoteNodeService.reboot(sessionID: Uuid) {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    host.rebootRemoteNodeOp(target.id)
+}
+
+suspend fun RemoteNodeService.powerOff(sessionID: Uuid) {
+    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
+    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
+    host.powerOffRemoteNodeOp(target.id)
 }
 
 internal fun RemoteNodeService.auditTarget(target: RemoteAdminTargetDto): CommandAuditLogger.Target =

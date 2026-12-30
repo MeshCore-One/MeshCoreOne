@@ -1,9 +1,12 @@
 package one.meshcore.room.ui
 
 import one.meshcore.backup.RemoteAdminTargetDto
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
+import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.ui.RemoteAdminFamily
 import one.meshcore.remotenode.ui.RemoteAdminFamilyExtension
+import one.meshcore.room.RoomAccessActions
 import one.meshcore.room.RoomSettingsController
 import kotlin.time.Duration
 
@@ -16,9 +19,25 @@ fun RemoteAdminFamily.roomSettings(onRebootDisconnect: (suspend () -> Unit)? = n
             val raw: suspend (String, Duration) -> String = { command, timeout ->
                 sendRoomCommand(command, timeout, true)
             }
+            val service = {
+                scopedDependencies.roomAdminService() ?: throw RemoteNodeError.NotConnected
+            }
+            val adminActions = NodeAdminActions(
+                fetchClock = { service().fetchClock(currentTarget.id) },
+                syncClock = { service().syncClock(currentTarget.id) },
+                forceAdvert = { service().forceAdvert(currentTarget.id) },
+                changeAdminPassword = { pwd -> service().changeAdminPassword(currentTarget.id, pwd) },
+                reboot = { service().reboot(currentTarget.id) },
+            )
+            val roomAccessActions = RoomAccessActions(
+                getGuestPassword = { service().getGuestPassword(currentTarget.id) },
+                setGuestPassword = { pwd -> service().setGuestPassword(currentTarget.id, pwd) },
+                getAllowReadOnly = { service().getAllowReadOnly(currentTarget.id) },
+                setAllowReadOnly = { allow -> service().setAllowReadOnly(currentTarget.id, allow) },
+            )
             RoomSettingsViewModel(
                 familyScope,
-                RoomSettingsController(NodeSettingsController(send, raw)),
+                RoomSettingsController(NodeSettingsController(send, raw, adminActions), roomAccessActions),
                 roomAdminService = scopedDependencies.roomAdminService,
                 ownsCLIHandler = false,
                 onRebootDisconnect = onRebootDisconnect,

@@ -417,7 +417,10 @@ fn vacated_slot_externally_populated_promotes_unassigned_catchup_on_retry_and_ac
 
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(2_000, 2),
         )
         .unwrap();
@@ -465,7 +468,10 @@ fn vacated_slot_externally_populated_promotes_unassigned_catchup_on_retry_and_ac
 
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g2 },
+            EngineInput::TransportDisconnected {
+                generation: g2,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(clk2.monotonic.0 + 100, 20),
         )
         .unwrap();
@@ -521,7 +527,10 @@ fn vacated_slot_externally_populated_promotes_unassigned_catchup_on_retry_and_ac
 
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g3 },
+            EngineInput::TransportDisconnected {
+                generation: g3,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(clk2.monotonic.0 + 2_000, 25),
         )
         .unwrap();
@@ -626,7 +635,10 @@ fn occupied_slot_reassigned_isolates_catchup_and_deferred_sends_without_leaking_
 
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(2_000, 2),
         )
         .unwrap();
@@ -930,7 +942,10 @@ fn unslotted_channel_rejects_send_with_channel_not_slotted_and_delete_channel_ca
 
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(8_000, 8),
         )
         .unwrap();

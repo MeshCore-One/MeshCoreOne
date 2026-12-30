@@ -10,16 +10,62 @@ struct RepeaterSettingsRegionTests {
   @MainActor
   final class CommandRecorder {
     private(set) var commands: [String] = []
-    var reply: String = "OK - (flood allowed)"
-    var repliesByCommand: [String: String] = [:]
-    var errorsByCommand: [String: Error] = [:]
+    var regionsResult: [RemoteRegionEntry] = [
+      RemoteRegionEntry(name: "*", parentName: nil, depth: 0, floodAllowed: true, isHome: false)
+    ]
+    var defaultScopeResult: Result<RemoteDefaultScope, Error> = .success(.cleared)
+    var putResult: Result<RemoteRegionMutationOutcome, Error> = .success(RemoteRegionMutationOutcome(savedToFlash: false))
+    var floodResult: Result<RemoteRegionMutationOutcome, Error> = .success(RemoteRegionMutationOutcome(savedToFlash: false))
+    var setDefaultResult: Result<RemoteDefaultScope, Error> = .success(.cleared)
+    var removeResult: Result<RemoteRegionRemoveOutcome, Error> = .success(.removed(savedToFlash: false))
+    var saveResult: Result<RemoteRegionMutationOutcome, Error> = .success(RemoteRegionMutationOutcome(savedToFlash: true))
+    var regionsError: Error?
     var onSend: ((String) -> Void)?
 
-    func send(_ id: UUID, _ command: String, _ timeout: Duration) async throws -> String {
-      commands.append(command)
-      onSend?(command)
-      if let error = errorsByCommand[command] { throw error }
-      return repliesByCommand[command] ?? reply
+    var regionOperations: RepeaterSettingsViewModel.RegionOperations {
+      .init(
+        fetchRegions: { _ in
+          self.commands.append("region")
+          self.onSend?("region")
+          if let error = self.regionsError { throw error }
+          return self.regionsResult
+        },
+        fetchDefaultScope: { _ in
+          self.commands.append("region default")
+          self.onSend?("region default")
+          return try self.defaultScopeResult.get()
+        },
+        setRegionFlood: { _, name, allowFlood in
+          let command = allowFlood ? "region allowf \(name)" : "region denyf \(name)"
+          self.commands.append(command)
+          self.onSend?(command)
+          return try self.floodResult.get()
+        },
+        setRegionDefaultScope: { _, name in
+          let command = "region default \(name ?? "<null>")"
+          self.commands.append(command)
+          self.onSend?(command)
+          _ = try self.setDefaultResult.get()
+          return name.map(RemoteDefaultScope.named) ?? .cleared
+        },
+        putRegion: { _, name, parentName in
+          let command = parentName.map { "region put \(name) \($0)" } ?? "region put \(name)"
+          self.commands.append(command)
+          self.onSend?(command)
+          return try self.putResult.get()
+        },
+        removeRegion: { _, name, _ in
+          let command = "region remove \(name)"
+          self.commands.append(command)
+          self.onSend?(command)
+          return try self.removeResult.get()
+        },
+        saveRegions: { _ in
+          self.commands.append("region save")
+          self.onSend?("region save")
+          return try self.saveResult.get()
+        }
+      )
     }
 
     func resetCommands() {
@@ -27,11 +73,17 @@ struct RepeaterSettingsRegionTests {
     }
   }
 
+  static let rootEntry = RemoteRegionEntry(name: "*", parentName: nil, depth: 0, floodAllowed: true, isHome: false)
+  static func entry(_ name: String, parent: String? = "*", depth: Int = 1, floodAllowed: Bool = true) -> RemoteRegionEntry {
+    RemoteRegionEntry(name: name, parentName: parent, depth: depth, floodAllowed: floodAllowed, isHome: false)
+  }
+
   static func makeViewModel(
     recorder: CommandRecorder,
     firmwareVersion: String? = "v1.15.0"
   ) -> RepeaterSettingsViewModel {
     let viewModel = RepeaterSettingsViewModel()
+    viewModel.regionOperations = recorder.regionOperations
     viewModel.helper.configure(
       session: .adminTarget(RemoteAdminTargetDTO(
         radioID: UUID(),
@@ -41,8 +93,9 @@ struct RepeaterSettingsRegionTests {
         isConnected: true,
         permissionLevel: .admin
       )),
-      sendCommand: recorder.send,
-      sendRawCommand: recorder.send
+      sendCommand: { _, _, _ in "" },
+      sendRawCommand: { _, _, _ in "" },
+      typedOperations: nil
     )
     viewModel.helper.setNodeInfo(
       firmwareVersion: firmwareVersion,
@@ -55,7 +108,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `firmware flood-allow put reply adds the region as flood allowed`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -78,8 +130,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `legacy OK put reply still adds the region as flood allowed`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
-    recorder.reply = "OK"
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -92,7 +142,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `empty name throws rejected`() async {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -108,7 +157,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `invalid name sets addFailed and does not send`() async {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -123,8 +171,7 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `non-OK put reply sets addFailed and does not append`() async {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
-    recorder.reply = "Err - unable to put"
+    recorder.putResult = .failure(RemoteNodeError.invalidResponse)
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -140,7 +187,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `addRegion with named parent sends put name parent`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = [
@@ -160,7 +206,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `named parent missing from tree throws rejected and does not send`() async {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = [
@@ -180,7 +225,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `addRegion under Unscoped with no star row still appends`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = []
@@ -195,7 +239,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `addRegion inserts after grandchildren of the parent`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = [
@@ -214,7 +257,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `addRegion re-finds the parent after the put reply`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = [
@@ -233,7 +275,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `addRegion uses live parent depth after the put reply`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     viewModel.regions = [
@@ -260,7 +301,6 @@ struct RepeaterSettingsRegionTests {
   @Test
   func `saveRegions after a truncated refetch still persists unsaved edits`() async throws {
     let recorder = CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n"]
     let viewModel = Self.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -268,7 +308,7 @@ struct RepeaterSettingsRegionTests {
     #expect(viewModel.hasUnsavedRegionChanges)
     #expect(viewModel.regionsLoaded)
 
-    recorder.repliesByCommand = ["region": "* F\n   gta F"]
+    recorder.regionsResult = []
     await viewModel.fetchRegions()
 
     #expect(!viewModel.regionsLoaded)
@@ -277,7 +317,6 @@ struct RepeaterSettingsRegionTests {
     #expect(viewModel.regions.map(\.name).contains("Europe"))
 
     recorder.resetCommands()
-    recorder.repliesByCommand["region save"] = "OK"
     await viewModel.saveRegions()
 
     #expect(recorder.commands == ["region save"])
@@ -302,7 +341,7 @@ struct RepeaterSettingsRegionLoadGuardTests {
   @Test
   func `fetchRegions does not mark loaded on empty parse`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = ["region": "* F\n   gta F"]
+    recorder.regionsResult = []
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
 
     await viewModel.fetchRegions()
@@ -314,10 +353,11 @@ struct RepeaterSettingsRegionLoadGuardTests {
   @Test
   func `fetchRegions empty parse after a successful load unloads and does not wipe`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
 
     await viewModel.fetchRegions()
@@ -326,7 +366,7 @@ struct RepeaterSettingsRegionLoadGuardTests {
     #expect(viewModel.regions.map(\.name) == ["*", "duckburg"])
     #expect(viewModel.defaultScopeName == "duckburg")
 
-    recorder.repliesByCommand = ["region": "* F\n   gta F"]
+    recorder.regionsResult = []
     await viewModel.fetchRegions()
 
     #expect(!viewModel.regionsLoaded)
@@ -356,10 +396,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchRegions does not send region default`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
 
     await viewModel.fetchRegions()
@@ -374,10 +415,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchDefaultScope reads the firmware default`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     recorder.resetCommands()
@@ -393,10 +435,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchDefaultScope sends nothing before repeater v1_15`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(
       recorder: recorder,
       firmwareVersion: "v1.14.1"
@@ -415,10 +458,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchDefaultScope sends region default for CLI ver banner at v1_15`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(
       recorder: recorder,
       firmwareVersion: "MeshCore v1.15.0 (2025-04-18)"
@@ -437,10 +481,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchDefaultScope sends nothing when firmware version is unknown`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(
       recorder: recorder,
       firmwareVersion: nil
@@ -458,9 +503,9 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope sends nothing before repeater v1_15`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default duckburg": " default scope is now duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(
       recorder: recorder,
@@ -478,10 +523,9 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of current default skips clear before repeater v1_15`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region remove duckburg": "OK",
-      "region default <null>": " default scope is now <null>"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(
       recorder: recorder,
@@ -500,10 +544,7 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `fetchDefaultScope treats firmware null as no default scope`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n",
-      "region default": " default scope is <null>"
-    ]
+    recorder.defaultScopeResult = .success(.cleared)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
 
@@ -517,10 +558,7 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `unparsed default reply does not fail the regions section`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n",
-      "region default": "OK"
-    ]
+    recorder.defaultScopeResult = .failure(RemoteNodeError.invalidResponse)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
 
     await viewModel.fetchRegions()
@@ -540,15 +578,16 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `unparsed default reply keeps the previous default scope`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
 
-    recorder.repliesByCommand["region default"] = "OK"
+    recorder.defaultScopeResult = .failure(RemoteNodeError.invalidResponse)
     await viewModel.fetchDefaultScope()
 
     #expect(viewModel.defaultScopeName == "duckburg")
@@ -559,15 +598,16 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `default-scope timeout keeps the previous value and does not fail regions`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
 
-    recorder.errorsByCommand["region default"] = RemoteNodeError.timeout
+    recorder.defaultScopeResult = .failure(RemoteNodeError.timeout)
     await viewModel.fetchDefaultScope()
 
     #expect(viewModel.defaultScopeName == "duckburg")
@@ -589,10 +629,9 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope sends region default and does not mark unsaved`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg\n",
-      "region default": " default scope is <null>",
-      "region default duckburg": " default scope is now duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg", floodAllowed: false)
     ]
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
@@ -611,11 +650,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope nil sends firmware null token`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg",
-      "region default <null>": " default scope is now <null>"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -631,11 +670,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope non-matching reply leaves the current value`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg",
-      "region default nope": "Err - unknown region"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
+    recorder.setDefaultResult = .failure(RemoteNodeError.invalidResponse)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -650,10 +690,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope does not send wildcard`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -668,10 +709,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `setDefaultScope same value is a no-op`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -700,10 +742,9 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `toggleRegionFlood re-finds by name after the reply`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is <null>",
-      "region denyf duckburg": "OK"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
@@ -731,10 +772,9 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `toggleRegionFlood does not trap when the row is gone after await`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is <null>",
-      "region denyf duckburg": "OK"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
@@ -774,12 +814,11 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of current default sends remove then default clear`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg",
-      "region remove duckburg": "OK",
-      "region default <null>": " default scope is now <null>"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -798,12 +837,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of current default keeps the name when trailing clear fails`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg",
-      "region remove duckburg": "OK",
-      "region default <null>": "Err - save failed"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
+    recorder.setDefaultResult = .failure(RemoteNodeError.invalidResponse)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -823,11 +862,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of current default does not send default clear when remove is rejected`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n",
-      "region default": " default scope is duckburg",
-      "region remove duckburg": "Err - not empty"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
+    recorder.removeResult = .success(.notEmpty)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -845,11 +885,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of a different region does not send region default`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n duckburg F\n goosetown F\n",
-      "region default": " default scope is duckburg",
-      "region remove goosetown": "OK"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("duckburg"),
+      RepeaterSettingsRegionTests.entry("goosetown")
     ]
+    recorder.defaultScopeResult = .success(.named("duckburg"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()
@@ -865,11 +906,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of a parent maps not empty and does not drop the row`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n on F\n  gta F\n",
-      "region default": " default scope is <null>",
-      "region remove on": "Err - not empty"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("on"),
+      RepeaterSettingsRegionTests.entry("gta", parent: "on", depth: 2)
     ]
+    recorder.removeResult = .success(.notEmpty)
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     recorder.resetCommands()
@@ -884,11 +926,12 @@ struct RepeaterSettingsDefaultScopeTests {
   @Test
   func `removeRegion of nested non-default does not send region default`() async {
     let recorder = RepeaterSettingsRegionTests.CommandRecorder()
-    recorder.repliesByCommand = [
-      "region": "* F\n on F\n  gta F\n",
-      "region default": " default scope is on",
-      "region remove gta": "OK"
+    recorder.regionsResult = [
+      RepeaterSettingsRegionTests.rootEntry,
+      RepeaterSettingsRegionTests.entry("on"),
+      RepeaterSettingsRegionTests.entry("gta", parent: "on", depth: 2)
     ]
+    recorder.defaultScopeResult = .success(.named("on"))
     let viewModel = RepeaterSettingsRegionTests.makeViewModel(recorder: recorder)
     await viewModel.fetchRegions()
     await viewModel.fetchDefaultScope()

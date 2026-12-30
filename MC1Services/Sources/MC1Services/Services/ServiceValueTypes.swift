@@ -201,3 +201,164 @@ public enum NeighborSortOrder: UInt8, Sendable {
   case strongestFirst = 2
   case weakestFirst = 3
 }
+
+// MARK: - RX Packet Pulse
+
+public struct RxPacketPulse: Sendable, Equatable, Hashable {
+  public let radioID: UUID
+  public let entryID: UUID
+  public let receivedAtMs: Int64
+
+  public init(radioID: UUID, entryID: UUID, receivedAtMs: Int64) {
+    self.radioID = radioID
+    self.entryID = entryID
+    self.receivedAtMs = receivedAtMs
+  }
+}
+
+// MARK: - Remote Node CLI Types
+
+public struct RemoteRegionEntry: Sendable, Equatable, Identifiable {
+  public static let unscopedName = "*"
+
+  public var id: String {
+    name
+  }
+
+  public let name: String
+  public let parentName: String?
+  public let depth: Int
+  public let floodAllowed: Bool
+  public let isHome: Bool
+
+  public init(
+    name: String,
+    parentName: String?,
+    depth: Int,
+    floodAllowed: Bool,
+    isHome: Bool
+  ) {
+    self.name = name
+    self.parentName = parentName
+    self.depth = depth
+    self.floodAllowed = floodAllowed
+    self.isHome = isHome
+  }
+}
+
+public enum RemoteDefaultScope: Sendable, Equatable {
+  case cleared
+  case named(String)
+}
+
+public struct RemoteRegionMutationOutcome: Sendable, Equatable {
+  public let savedToFlash: Bool
+
+  public init(savedToFlash: Bool) {
+    self.savedToFlash = savedToFlash
+  }
+}
+
+public enum RemoteRegionRemoveOutcome: Sendable, Equatable {
+  case removed(savedToFlash: Bool)
+  case notEmpty
+  case unknownRegion
+  case failed
+}
+
+public struct RemoteClockReading: Sendable, Equatable {
+  public let formattedUTC: String
+  public let utcEpochSeconds: Int64
+
+  public var utcDate: Date {
+    Date(timeIntervalSince1970: TimeInterval(utcEpochSeconds))
+  }
+
+  public init(formattedUTC: String, utcEpochSeconds: Int64) {
+    self.formattedUTC = formattedUTC
+    self.utcEpochSeconds = utcEpochSeconds
+  }
+
+  public func drift(relativeTo now: Date) -> TimeInterval {
+    utcDate.timeIntervalSince(now)
+  }
+}
+
+public enum RemoteClockSyncOutcome: Sendable, Equatable {
+  case synced(clock: RemoteClockReading?)
+  case clockAhead
+  case failed(message: String)
+  case unexpected(response: String)
+}
+
+public enum RemoteAdvertOutcome: Sendable, Equatable {
+  case sent
+  case failed(message: String)
+  case unexpected(response: String)
+}
+
+public struct RemoteNodeSettingsLimits: Sendable, Equatable {
+  public let ownerInfoMaxLength: Int
+  public let advertIntervalMinutesRange: ClosedRange<Int>
+  public let floodIntervalHoursRange: ClosedRange<Int>
+  public let floodMaxHopsRange: ClosedRange<Int>
+  public let maxNodeNameBytes: Int
+  public let maxRegionNameBytes: Int
+  public let firmwareRegionDumpMaxPayloadBytes: Int
+  public let latitudeRange: ClosedRange<Double>
+  public let longitudeRange: ClosedRange<Double>
+
+  public init(
+    ownerInfoMaxLength: Int,
+    advertIntervalMinutesRange: ClosedRange<Int>,
+    floodIntervalHoursRange: ClosedRange<Int>,
+    floodMaxHopsRange: ClosedRange<Int>,
+    maxNodeNameBytes: Int,
+    maxRegionNameBytes: Int,
+    firmwareRegionDumpMaxPayloadBytes: Int,
+    latitudeRange: ClosedRange<Double>,
+    longitudeRange: ClosedRange<Double>
+  ) {
+    self.ownerInfoMaxLength = ownerInfoMaxLength
+    self.advertIntervalMinutesRange = advertIntervalMinutesRange
+    self.floodIntervalHoursRange = floodIntervalHoursRange
+    self.floodMaxHopsRange = floodMaxHopsRange
+    self.maxNodeNameBytes = maxNodeNameBytes
+    self.maxRegionNameBytes = maxRegionNameBytes
+    self.firmwareRegionDumpMaxPayloadBytes = firmwareRegionDumpMaxPayloadBytes
+    self.latitudeRange = latitudeRange
+    self.longitudeRange = longitudeRange
+  }
+}
+
+public struct RemoteBehaviorValidation: Sendable, Equatable {
+  public let advertIntervalInvalid: Bool
+  public let floodIntervalInvalid: Bool
+  public let floodMaxHopsInvalid: Bool
+
+  public init(
+    advertIntervalInvalid: Bool,
+    floodIntervalInvalid: Bool,
+    floodMaxHopsInvalid: Bool
+  ) {
+    self.advertIntervalInvalid = advertIntervalInvalid
+    self.floodIntervalInvalid = floodIntervalInvalid
+    self.floodMaxHopsInvalid = floodMaxHopsInvalid
+  }
+}
+
+public struct RemoteIdentityValidation: Sendable, Equatable {
+  public let nameTooLong: Bool
+  public let latitudeOutOfRange: Bool
+  public let longitudeOutOfRange: Bool
+
+  public init(
+    nameTooLong: Bool,
+    latitudeOutOfRange: Bool,
+    longitudeOutOfRange: Bool
+  ) {
+    self.nameTooLong = nameTooLong
+    self.latitudeOutOfRange = latitudeOutOfRange
+    self.longitudeOutOfRange = longitudeOutOfRange
+  }
+}

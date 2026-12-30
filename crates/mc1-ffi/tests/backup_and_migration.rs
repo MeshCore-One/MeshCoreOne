@@ -149,12 +149,18 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
     }
 
     env.rt
-        .transport_disconnected(radio.generation, clk(6_000, UNIX + 2200))
+        .transport_disconnected(
+            radio.generation,
+            mc1_ffi::events::LinkDropReason::LocalDisconnect,
+            clk(6_000, UNIX + 2200),
+        )
         .expect("disconnect");
     assert!(env.has_ev(|e| matches!(
         e,
-        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected { generation })
-            if generation.map(|g| g.0) == Some(radio.generation)
+        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
+            generation,
+            reason: Some(mc1_ffi::events::LinkDropReason::LocalDisconnect),
+        }) if generation.map(|g| g.0) == Some(radio.generation)
     )));
 
     let env2 = TestEnv::open();
@@ -506,7 +512,11 @@ fn commit_staged_backup_rejects_while_connected_and_aborts_inflight_on_cancel() 
     staged_conn.cancel();
 
     env.rt
-        .transport_disconnected(pre.generation, clk(5_000, UNIX + 3010))
+        .transport_disconnected(
+            pre.generation,
+            mc1_ffi::events::LinkDropReason::LocalDisconnect,
+            clk(5_000, UNIX + 3010),
+        )
         .unwrap();
     env.rt
         .prepare_for_background(2_000, 5_010, UNIX + 3011)

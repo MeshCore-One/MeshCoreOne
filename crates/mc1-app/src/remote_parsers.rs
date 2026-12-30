@@ -39,7 +39,7 @@ pub const SENSOR_MAX_COMMAND_BYTES: usize =
 const _: () = assert!(SENSOR_MAX_COMMAND_BYTES == 157);
 pub const MAX_SENSOR_SETTINGS_PAGES: u32 = 64;
 pub const REGION_FETCH_CLI_TIMEOUT_MS: u64 = 10_000;
-pub const TELEMETRY_AUDIENCE_CONTACTS: u8 = 2;
+pub const TELEMETRY_AUDIENCE_CONTACTS: u8 = 1;
 
 pub const FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES: usize = CLI_REPLY_MAX_BYTES - NUL_BYTE_LEN;
 const _: () = assert!(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES == 159);
@@ -1116,6 +1116,7 @@ mod tests {
         );
         assert_eq!(wire_owner_info("Alice\r\nBob\nCarol"), "Alice|Bob|Carol");
 
+        assert_eq!(TELEMETRY_AUDIENCE_CONTACTS, 1);
         let mut params = OtherParamsConfig {
             manual_add_contacts: false,
             telemetry_mode_base: TELEMETRY_AUDIENCE_CONTACTS,
@@ -1136,7 +1137,12 @@ mod tests {
             ContactFlags::TELEMETRY_ENVIRONMENT.0,
             &params
         ));
-        params.telemetry_mode_base = 1;
+        params.telemetry_mode_base = 0;
+        assert!(!contact_needs_telemetry_base_grant(
+            ContactFlags::TELEMETRY_LOCATION.0,
+            &params
+        ));
+        params.telemetry_mode_base = 2;
         assert!(!contact_needs_telemetry_base_grant(
             ContactFlags::TELEMETRY_LOCATION.0,
             &params

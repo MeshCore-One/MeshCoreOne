@@ -502,7 +502,10 @@ fn radio_wifi_fixes_invalid_input_unavailable_and_reconnect_clears_reboot_pendin
 
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(4_600, 6),
         )
         .unwrap();
@@ -921,7 +924,10 @@ fn single_shot_settings_commands_serialize_strictly_behind_multi_step_preset() {
 
     let fx_drop = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g },
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_050, 10),
         )
         .unwrap();
@@ -1568,6 +1574,7 @@ fn get_device_gps_state_and_repair_telemetry_base_grants() {
         }) if ids.is_empty()
     )));
 
+    // Mode 2 (TELEM_MODE_ALLOW_ALL / everyone) must NOT repair per-contact base grants.
     let _ = apply_settings_ok(
         &mut engine,
         g,
@@ -1576,6 +1583,39 @@ fn get_device_gps_state_and_repair_telemetry_base_grants() {
             intent: OtherParamsIntent {
                 telemetry_mode_base: Some(2),
                 telemetry_mode_location: Some(2),
+                ..OtherParamsIntent::default()
+            },
+        },
+        4_150,
+        4,
+    );
+    let fx_everyone_noop = engine
+        .step(
+            EngineInput::Settings {
+                op_id: RemoteOpId(2_104),
+                command: SettingsCommand::RepairTelemetryBaseGrants,
+            },
+            clk(4_180, 4),
+        )
+        .unwrap();
+    assert!(send_frames(&fx_everyone_noop).is_empty());
+    assert!(fx_everyone_noop.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: RemoteOpId(2_104),
+            result: Ok(SettingsOutput::TelemetryBaseGrantsRepaired(ids)),
+        }) if ids.is_empty()
+    )));
+
+    // Mode 1 (TELEM_MODE_ALLOW_FLAGS / contacts) repairs missing base grants.
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_105,
+        SettingsCommand::ApplyOtherParams {
+            intent: OtherParamsIntent {
+                telemetry_mode_base: Some(1),
+                telemetry_mode_location: Some(1),
                 ..OtherParamsIntent::default()
             },
         },
@@ -1630,4 +1670,105 @@ fn get_device_gps_state_and_repair_telemetry_base_grants() {
         updated.flags & (ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0),
         ContactFlags::TELEMETRY_BASE.0 | ContactFlags::TELEMETRY_LOCATION.0
     );
+}
+
+#[test]
+fn repair_telemetry_base_grants_cancels_mid_loop_without_updating_second_contact() {
+    let mut c1 = typed_contact(0xA1, ContactType::Chat, "OrphanOne", 0x00);
+    c1.flags = ContactFlags::TELEMETRY_LOCATION;
+    let mut c2 = typed_contact(0xA2, ContactType::Chat, "OrphanTwo", 0x00);
+    c2.flags = ContactFlags::TELEMETRY_LOCATION;
+
+    let (_dir, store, mut engine, g, rid) = open_ready_engine(
+        11,
+        "v1.11.0",
+        pk(0xA0),
+        "CancelNode",
+        &[c1.clone(), c2.clone()],
+    );
+    let c1_id = contact_id_for(&store, rid, &pk(0xA1));
+    let c2_id = contact_id_for(&store, rid, &pk(0xA2));
+    let (first_id, first_c, second_id, second_c) = if c1_id < c2_id {
+        (c1_id, c1, c2_id, c2)
+    } else {
+        (c2_id, c2, c1_id, c1)
+    };
+
+    let _ = apply_settings_ok(
+        &mut engine,
+        g,
+        2_200,
+        SettingsCommand::ApplyOtherParams {
+            intent: OtherParamsIntent {
+                telemetry_mode_base: Some(1),
+                telemetry_mode_location: Some(1),
+                ..OtherParamsIntent::default()
+            },
+        },
+        4_200,
+        4,
+    );
+
+    let op_id = RemoteOpId(2_201);
+    let fx_start = engine
+        .step(
+            EngineInput::Settings {
+                op_id,
+                command: SettingsCommand::RepairTelemetryBaseGrants,
+            },
+            clk(4_300, 5),
+        )
+        .unwrap();
+    let read1 = send_frames(&fx_start);
+    assert_eq!(read1.len(), 1);
+    assert_eq!(read1[0].2[0], CommandCode::GetContactByKey.as_byte());
+    assert_eq!(&read1[0].2[1..33], &first_c.public_key);
+    let _ = ack_all_writes(&mut engine, &fx_start, clk(4_305, 5));
+
+    let fx_upd1 = rx(&mut engine, g, contact_frame(&first_c), clk(4_310, 5));
+    let upd1 = send_frames(&fx_upd1);
+    assert_eq!(upd1.len(), 1);
+    assert_eq!(upd1[0].2[0], CommandCode::UpdateContact.as_byte());
+    let _ = ack_all_writes(&mut engine, &fx_upd1, clk(4_315, 5));
+
+    // Completing contact 1's UpdateContact advances the loop to contact 2's GetContactByKey.
+    let fx_read2 = rx(&mut engine, g, ok_frame(), clk(4_320, 5));
+    let read2 = send_frames(&fx_read2);
+    assert_eq!(read2.len(), 1);
+    assert_eq!(read2[0].2[0], CommandCode::GetContactByKey.as_byte());
+    assert_eq!(&read2[0].2[1..33], &second_c.public_key);
+    let _ = ack_all_writes(&mut engine, &fx_read2, clk(4_325, 5));
+
+    // Cancel mid-loop before contact 2's UpdateContact is sent.
+    let fx_cancel = engine
+        .step(EngineInput::CancelEngineOp { op_id }, clk(4_330, 5))
+        .unwrap();
+    assert!(fx_cancel.iter().any(|e| matches!(
+        e,
+        EngineEffect::Op(OpCompletion::SettingsOpCompleted {
+            op_id: id,
+            result: Err(OpError::Cancelled),
+        }) if *id == op_id
+    )));
+    assert!(
+        fx_cancel
+            .iter()
+            .any(|e| e.dirty_scopes().contains(DirtyScopes::CONTACTS))
+    );
+
+    // Late radio reply for contact 2's GetContactByKey must NOT transmit UpdateContact.
+    let fx_late = rx(&mut engine, g, contact_frame(&second_c), clk(4_335, 5));
+    assert!(send_frames(&fx_late).is_empty());
+
+    let first_row = store
+        .fetch_contact_without_avatar_by_id(first_id)
+        .unwrap()
+        .unwrap();
+    assert_ne!(first_row.flags & ContactFlags::TELEMETRY_BASE.0, 0);
+
+    let second_row = store
+        .fetch_contact_without_avatar_by_id(second_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_row.flags & ContactFlags::TELEMETRY_BASE.0, 0);
 }

@@ -119,6 +119,7 @@ struct RustRuntimeHostTests {
     #expect(battery.levelMv == 4120)
 
     let rxStream = fixture.host.rxLogEntries()
+    let pulseStream = fixture.host.rxPacketPulses()
     let initialRxEpoch = fixture.host.dirtyEpochs.rxLog
     let overflowCount = RustRuntimeHost.rxLogBufferCapacity + 12
     for index in 0..<overflowCount {
@@ -145,6 +146,10 @@ struct RustRuntimeHostTests {
     var rxIterator = rxStream.makeAsyncIterator()
     let firstRetained = await rxIterator.next()
     #expect(firstRetained != nil)
+
+    var pulseIterator = pulseStream.makeAsyncIterator()
+    let firstPulse = await pulseIterator.next()
+    #expect(firstPulse?.radioID == liveRadioID)
 
     await fixture.bridge.disconnectRequested()
 
@@ -872,6 +877,51 @@ struct RustRuntimeHostTests {
       replayValues.append(value)
     }
     #expect(replayValues == [1, 2])
+  }
+
+  @Test
+  func `StreamBroadcastHub toggles subscriber callback synchronously on 0 to 1 and 1 to 0 transitions`() async {
+    let transitions = Mutex<[Bool]>([])
+    let hub = StreamBroadcastHub<Int>(bufferingPolicy: .bufferingNewest(4))
+    hub.setActiveSubscribersChangedObserver { active in
+      transitions.withLock { $0.append(active) }
+    }
+
+    let firstStream = hub.makeStream()
+    #expect(transitions.withLock { $0 } == [true])
+
+    let secondStream = hub.makeStream()
+    #expect(transitions.withLock { $0 } == [true])
+
+    let firstTask = Task {
+      for await _ in firstStream {}
+    }
+    firstTask.cancel()
+    await firstTask.value
+    #expect(transitions.withLock { $0 } == [true])
+
+    hub.close()
+    #expect(transitions.withLock { $0 } == [true, false])
+    var secondIterator = secondStream.makeAsyncIterator()
+    #expect(await secondIterator.next() == nil)
+    #expect(transitions.withLock { $0 } == [true, false])
+  }
+
+  @Test
+  func `ReplayStreamHub signals drop when bounded capacity overflows`() async {
+    let hub = ReplayStreamHub<Int>(initial: 0, bufferingPolicy: .bufferingNewest(2))
+    let stream = hub.makeStream()
+    let droppedFirst = hub.update(1)
+    let droppedSecond = hub.update(2)
+    #expect(!droppedFirst)
+    #expect(droppedSecond)
+
+    hub.close()
+    var values: [Int] = []
+    for await value in stream {
+      values.append(value)
+    }
+    #expect(values == [1, 2])
   }
 
   @Test

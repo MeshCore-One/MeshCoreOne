@@ -37,7 +37,6 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.contact.collectContactUiReloads
 import one.meshcore.contact.displayName
 import one.meshcore.contact.getContacts
-import one.meshcore.contact.setTelemetryPermissions
 import one.meshcore.contact.ui.ContactAvatar
 import one.meshcore.contact.ui.rememberContactServiceErrorText
 import one.meshcore.core.resources.R
@@ -86,10 +85,7 @@ internal fun TelemetrySettingsScreen(
                 ?: viewModel.contactService()?.getContacts(radioId)
                 ?: emptyList()
         },
-        setPermissions = { contactId, shareBase, shareLocation, shareEnvironment ->
-            val service = viewModel.contactService() ?: error("No radio connected")
-            service.setTelemetryPermissions(contactId, shareBase, shareLocation, shareEnvironment)
-        },
+        repairTelemetryBaseGrants = viewModel.repairTelemetryBaseGrants,
         connectedModes = { settingsSnapshot.device.otherParams?.telemetryModes },
         currentRadioId = viewModel.currentRadioId,
         isRadioReady = { isReady },

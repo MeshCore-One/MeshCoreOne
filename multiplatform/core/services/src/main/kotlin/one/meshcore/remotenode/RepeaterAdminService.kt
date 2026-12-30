@@ -14,19 +14,16 @@ import one.meshcore.meshcore.TelemetryResponse
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
-import uniffi.mc1_app.OpError
-import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiNeighboursPage
 import uniffi.mc1_ffi.FfiRemoteLoginTarget
 import uniffi.mc1_ffi.FfiRemoteTarget
-import uniffi.mc1_ffi.parseSensorSettingsPage
-import uniffi.mc1_ffi.validateSensorSettingReply
 import kotlin.time.Duration
 
 class RepeaterAdminService(
@@ -51,29 +48,34 @@ class RepeaterAdminService(
         password: String?,
         login: RepeaterAdminLogin = RepeaterAdminLogin(),
     ): RemoteAdminTargetDto {
-        val pwdSource = if (password != null) {
-            LoginPasswordSource.Explicit(password.encodeToByteArray())
-        } else {
-            LoginPasswordSource.StoredRequired
+        val explicitBytes = password?.encodeToByteArray()
+        val completed = try {
+            val pwdSource = if (explicitBytes != null) {
+                LoginPasswordSource.Explicit(explicitBytes)
+            } else {
+                LoginPasswordSource.StoredRequired
+            }
+            val persistence = when {
+                password == null -> LoginPasswordPersistence.PreserveStored
+                login.rememberPassword -> LoginPasswordPersistence.StoreOrDelete(remember = true)
+                else -> LoginPasswordPersistence.StoreOrDelete(remember = false)
+            }
+            engine.executeLogin(
+                target = FfiRemoteLoginTarget.Node(
+                    publicKey = contact.publicKey.toFfiPublicKey(),
+                    role = RemoteNodeRole.REPEATER.raw.toUByte(),
+                    name = contact.displayName,
+                    password = pwdSource,
+                    passwordPersistence = persistence,
+                    requireAdmin = true,
+                    isBackground = false,
+                    useFloodOverride = login.useFloodOverride,
+                ),
+                onRetryingViaFlood = login.onRetryingViaFlood,
+            )
+        } finally {
+            explicitBytes?.fill(0)
         }
-        val persistence = when {
-            password == null -> LoginPasswordPersistence.PreserveStored
-            login.rememberPassword -> LoginPasswordPersistence.StoreOrDelete(remember = true)
-            else -> LoginPasswordPersistence.StoreOrDelete(remember = false)
-        }
-        val completed = engine.executeLogin(
-            target = FfiRemoteLoginTarget.Node(
-                publicKey = contact.publicKey.toFfiPublicKey(),
-                role = RemoteNodeRole.REPEATER.raw.toUByte(),
-                name = contact.displayName,
-                password = pwdSource,
-                passwordPersistence = persistence,
-                requireAdmin = true,
-                isBackground = false,
-                useFloodOverride = login.useFloodOverride,
-            ),
-            onRetryingViaFlood = login.onRetryingViaFlood,
-        )
         return store.fetchTargetById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
     }
 
@@ -118,6 +120,111 @@ class RepeaterAdminService(
 
     suspend fun sendRawCommand(sessionID: Uuid, command: String, timeout: Duration = DEFAULT_CLI_TIMEOUT): String =
         queries.sendRawCommand(sessionID, command, timeout)
+
+    suspend fun fetchRegions(sessionID: Uuid): List<RepeaterRegionEntry> {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c -> rt.fetchRemoteRegions(sessionID.toFfiBytes(), c) }.map { entry ->
+            RepeaterRegionEntry(
+                name = entry.name,
+                parentName = entry.parentName,
+                depth = entry.depth.toInt(),
+                floodAllowed = entry.floodAllowed,
+                isHome = entry.isHome,
+            )
+        }
+    }
+
+    suspend fun fetchRegionDefaultScope(sessionID: Uuid): RegionDefaultScope {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c -> rt.fetchRemoteRegionDefaultScope(sessionID.toFfiBytes(), c) }.toDomain()
+    }
+
+    suspend fun setRegionFlood(
+        sessionID: Uuid,
+        name: String,
+        allowFlood: Boolean,
+        saveToFlash: Boolean = false,
+    ): RegionMutationResult {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c ->
+            rt.setRemoteRegionFlood(sessionID.toFfiBytes(), name, allowFlood, saveToFlash, c)
+        }.toDomain()
+    }
+
+    suspend fun setRegionDefaultScope(sessionID: Uuid, name: String?): RegionDefaultScope {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c ->
+            rt.setRemoteRegionDefaultScope(sessionID.toFfiBytes(), name, c)
+        }.toDomain()
+    }
+
+    suspend fun putRegion(
+        sessionID: Uuid,
+        name: String,
+        parentName: String?,
+        saveToFlash: Boolean = false,
+    ): RegionMutationResult {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c ->
+            rt.putRemoteRegion(sessionID.toFfiBytes(), name, parentName, saveToFlash, c)
+        }.toDomain()
+    }
+
+    suspend fun removeRegion(
+        sessionID: Uuid,
+        name: String,
+        clearDefaultScope: Boolean = false,
+        saveToFlash: Boolean = false,
+    ): RegionRemoveResult {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c ->
+            rt.removeRemoteRegion(sessionID.toFfiBytes(), name, clearDefaultScope, saveToFlash, c)
+        }.toDomain()
+    }
+
+    suspend fun saveRegions(sessionID: Uuid): RegionMutationResult {
+        requireRepeaterAdmin(sessionID)
+        return engine.execRemoteOp { rt, c -> rt.saveRemoteRegions(sessionID.toFfiBytes(), c) }.toDomain()
+    }
+
+    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) {
+        requireRepeaterAdmin(sessionID)
+        engine.changeRemoteAdminPasswordOp(sessionID, newPassword)
+    }
+
+    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading {
+        requireRepeaterAdmin(sessionID)
+        return engine.fetchRemoteClockOp(sessionID)
+    }
+
+    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
+        requireRepeaterAdmin(sessionID)
+        return engine.syncRemoteClockOp(sessionID)
+    }
+
+    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
+        requireRepeaterAdmin(sessionID)
+        return engine.forceRemoteAdvertOp(sessionID)
+    }
+
+    suspend fun reboot(sessionID: Uuid) {
+        requireRepeaterAdmin(sessionID)
+        engine.rebootRemoteNodeOp(sessionID)
+    }
+
+    suspend fun powerOff(sessionID: Uuid) {
+        requireRepeaterAdmin(sessionID)
+        engine.powerOffRemoteNodeOp(sessionID)
+    }
+
+    private suspend fun requireRepeaterAdmin(sessionID: Uuid): RemoteAdminTargetDto {
+        val session = store.fetchTargetById(sessionID)?.takeIf { it.isRepeater }
+        throw when {
+            session == null -> RemoteNodeError.SessionNotFound
+            !session.isAdmin -> RemoteNodeError.PermissionDenied
+            else -> return session
+        }
+    }
 
     private companion object {
         val DEFAULT_CLI_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI
@@ -246,37 +353,6 @@ data class SensorSetting(val key: String, val value: String) {
         private fun isToken(value: String): Boolean =
             value.isNotEmpty() && value.none { it.isWhitespace() || it.isISOControl() }
     }
-}
-
-internal object SensorSettingsResponseParser {
-    data class Page(val total: Int, val settings: List<SensorSetting>, val next: Int?)
-
-    fun list(response: String, offset: Int): Page {
-        if (offset < 0) invalid()
-        val page = try {
-            parseSensorSettingsPage(response, offset.toUInt())
-        } catch (_: FfiException) {
-            invalid()
-        }
-        return Page(
-            total = page.total.toInt(),
-            settings = page.settings.map { SensorSetting(it.key, it.value) },
-            next = page.next?.toInt(),
-        )
-    }
-
-    fun accepted(response: String) {
-        try {
-            validateSensorSettingReply(response)
-        } catch (error: FfiException) {
-            if (error is FfiException.Op && error.error == OpError.SensorSettingRejected) {
-                throw RemoteNodeError.SensorSettingRejected
-            }
-            invalid()
-        }
-    }
-
-    private fun invalid(): Nothing = throw RemoteNodeError.InvalidResponse
 }
 
 data class RepeaterAdminEdges(

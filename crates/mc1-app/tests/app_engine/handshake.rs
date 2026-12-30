@@ -30,7 +30,40 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     let (g1, eff1, op1) =
         complete_handshake(&mut e, pk, "Radio-1", 11, ble("Radio-1", p1), clock(0, 0));
     assert!(op1.contains(&0x01) && op1.contains(&0x16) && op1.contains(&0x36));
-    assert!(eff1.iter().any(|x| matches!(x, EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(EngineConnectionState::Ready { generation, .. })) if *generation == g1)));
+    assert!(eff1.iter().any(|x| matches!(
+        x,
+        EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
+            EngineConnectionState::Syncing {
+                generation,
+                public_key,
+                endpoint,
+                capabilities,
+                ..
+            }
+        )) if *generation == g1
+            && public_key.0 == pk
+            && *endpoint == ble("Radio-1", p1)
+            && capabilities.firmware_version == 11
+            && capabilities.max_contacts == 100
+            && capabilities.max_channels == 8
+    )));
+    assert!(eff1.iter().any(|x| matches!(
+        x,
+        EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
+            EngineConnectionState::Ready {
+                generation,
+                public_key,
+                endpoint,
+                capabilities,
+                ..
+            }
+        )) if *generation == g1
+            && public_key.0 == pk
+            && *endpoint == ble("Radio-1", p1)
+            && capabilities.firmware_version == 11
+            && capabilities.max_contacts == 100
+            && capabilities.max_channels == 8
+    )));
     let a1 = e.active().unwrap();
     let rid = a1.radio_id().unwrap();
     let st = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
@@ -38,13 +71,17 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
 
     let disc = e
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::BondLost,
+            },
             clock(500, 1),
         )
         .unwrap();
     assert!(disc.contains(&EngineEffect::Push(
         mc1_app::PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
-            generation: Some(g1)
+            generation: Some(g1),
+            reason: Some(mc1_app::LinkDropReason::BondLost),
         })
     )));
 
@@ -155,7 +192,8 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     assert!(
         tick(&mut e, clock(dl.0, 28)).contains(&EngineEffect::Push(
             mc1_app::PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
-                generation: Some(t_gen)
+                generation: Some(t_gen),
+                reason: None,
             })
         )) && e.active().is_none()
     );
@@ -194,7 +232,10 @@ fn handshake_flood_scope_gating_ble_update_and_startup_hydration_ordering() {
     );
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: fg },
+            EngineInput::TransportDisconnected {
+                generation: fg,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(20_040, 30),
         )
         .unwrap();

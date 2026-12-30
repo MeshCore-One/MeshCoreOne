@@ -55,7 +55,6 @@ struct RepeaterStatusView: View {
           dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore },
           deviceHashSize: { appState.connectionSnapshot(for: session.radioID)?.device.hashSize }
         )
-        await viewModel.registerHandlers()
         guard !Task.isCancelled, context.isCurrent(appState.connectionManager),
               source.services.isAcceptingRuntimeWork else { return }
 

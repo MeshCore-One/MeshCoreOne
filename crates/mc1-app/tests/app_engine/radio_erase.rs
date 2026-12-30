@@ -218,7 +218,8 @@ fn parity_pending_radio_erase_and_active_radio_isolation() {
             x,
             EngineEffect::Push(mc1_app::PushEvent::ConnectionStateChanged(
                 EngineConnectionState::Disconnected {
-                    generation: Some(_)
+                    generation: Some(_),
+                    reason: None,
                 }
             ))
         ))

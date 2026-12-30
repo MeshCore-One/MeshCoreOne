@@ -131,7 +131,8 @@ struct RemoteAdminLifetimeTests {
         }
         throw CancellationError()
       },
-      sendRawCommand: { _, _, _ in throw CancellationError() }
+      sendRawCommand: { _, _, _ in throw CancellationError() },
+      typedOperations: nil
     )
     let fetch = Task { await viewModel.fetchBehaviorSettings() }
     try await waitUntil(timeout: .seconds(1), "behavior fetch should send") { gate.started }
@@ -157,7 +158,8 @@ struct RemoteAdminLifetimeTests {
         let useFirst = await MainActor.run { !firstGate.started }
         return useFirst ? try await firstGate.wait() : try await secondGate.wait()
       },
-      sendRawCommand: { _, _, _ in throw CancellationError() }
+      sendRawCommand: { _, _, _ in throw CancellationError() },
+      typedOperations: nil
     )
 
     let first = Task { await viewModel.fetchBehaviorSettings() }
@@ -183,7 +185,8 @@ struct RemoteAdminLifetimeTests {
     helper.configure(
       session: .adminTarget(node),
       sendCommand: { _, _, _ in try await gate.wait() },
-      sendRawCommand: { _, _, _ in "ok" }
+      sendRawCommand: { _, _, _ in "ok" },
+      typedOperations: nil
     )
     helper.frequency = 910
     helper.bandwidth = 250
@@ -215,7 +218,8 @@ struct RemoteAdminLifetimeTests {
     models.settings.helper.configure(
       session: .adminTarget(node),
       sendCommand: { _, _, _ in try await gate.wait() },
-      sendRawCommand: { _, _, _ in "ok" }
+      sendRawCommand: { _, _, _ in "ok" },
+      typedOperations: nil
     )
     models.settings.helper.frequency = 910
     models.settings.helper.bandwidth = 250
@@ -459,7 +463,6 @@ struct RemoteAdminLifetimeTests {
         deviceHashSize: { nil }
       )
       status.helper.session = .adminTarget(node)
-      await status.registerHandlers()
 
       await transport.holdReplies(for: .sendMessage)
       await transport.holdReplies(for: .binaryRequest)
@@ -493,30 +496,8 @@ struct RemoteAdminLifetimeTests {
         dataStore: { nil },
         deviceHashSize: { nil }
       )
-      await status.registerHandlers()
-
-      let statusReply = StatusResponse(
-        publicKeyPrefix: key.prefix(6),
-        battery: 80,
-        txQueueLength: 0,
-        noiseFloor: -100,
-        lastRSSI: -70,
-        packetsReceived: 1,
-        packetsSent: 1,
-        airtime: 1,
-        uptime: 10,
-        sentFlood: 0,
-        sentDirect: 0,
-        receivedFlood: 0,
-        receivedDirect: 0,
-        fullEvents: 0,
-        lastSNR: 5,
-        directDuplicates: 0,
-        floodDuplicates: 0,
-        rxAirtime: 1
-      )
-      await replacement.repeaterAdminService.invokeStatusHandler(statusReply)
-      #expect(status.helper.status != nil)
+      #expect(settings.repeaterAdminService === replacement.repeaterAdminService)
+      #expect(status.repeaterAdminService === replacement.repeaterAdminService)
 
       container.shutdown()
     } catch {

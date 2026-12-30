@@ -129,17 +129,14 @@ struct RustFFIBindingsSmokeTests {
       Issue.record("Expected .ok CLIResponse")
     }
 
-    let regions = NodeSettingsResponseParser.parseRegionTree("* F\n on F\n  gta\n")
-    #expect(regions.map(\.name) == ["*", "on", "gta"])
-    #expect(NodeSettingsResponseParser.parseDefaultScopeReply(" default scope is on") == .named("on"))
-    #expect(NodeSettingsResponseParser.parseDefaultScopeReply(" default scope is <null>") == .cleared)
-
-    let limits = NodeSettingsResponseParser.settingsLimits
+    let limits = RemoteNodeService.settingsLimits
     #expect(limits.maxNodeNameBytes > 0)
-    #expect(NodeSettingsResponseParser.validateBehaviorFields(advertIntervalMinutes: 120, floodIntervalHours: 12, floodMaxHops: 4)
-      == NodeSettingsResponseParser.BehaviorValidation(advertIntervalInvalid: false, floodIntervalInvalid: false, floodMaxHopsInvalid: false))
-    #expect(NodeSettingsResponseParser.validateIdentityFields(name: "Node", latitude: 37.7, longitude: -122.4)
-      == NodeSettingsResponseParser.IdentityValidation(nameTooLong: false, latitudeOutOfRange: false, longitudeOutOfRange: false))
+    #expect(RemoteNodeService.validateBehaviorFields(advertIntervalMinutes: 120, floodIntervalHours: 12, floodMaxHops: 4)
+      == RemoteBehaviorValidation(advertIntervalInvalid: false, floodIntervalInvalid: false, floodMaxHopsInvalid: false))
+    #expect(RemoteNodeService.validateIdentityFields(name: "Node", latitude: 37.7, longitude: -122.4)
+      == RemoteIdentityValidation(nameTooLong: false, latitudeOutOfRange: false, longitudeOutOfRange: false))
+    #expect(RemoteNodeService.displayOwnerInfo(fromWire: "Alex|ch 31") == "Alex\nch 31")
+    #expect(RemoteNodeService.wireOwnerInfo(fromDisplay: "Alex\nch 31") == "Alex|ch 31")
 
     #expect(SettingsService.validateRadioWiFiCredentials(ssid: "MeshNet", password: "password123") == nil)
     #expect(SettingsService.validateRadioWiFiCredentials(ssid: "", password: "password123") == .emptySSID)
@@ -222,6 +219,7 @@ struct RustFFIBindingsSmokeTests {
       .Closed,
       .DeviceLocked,
       .DiskFull,
+      .FrameTooLarge(max: 172, actual: 200),
       .Storage(detail: "db"),
       .Op(error: .invalidOutPath(name: "Alpha")),
       .Op(error: .sensorSettingRejected)

@@ -412,7 +412,7 @@ struct ChatConversationView: View {
     scrollToTargetID = nil
 
     if case let .dm(contact) = conversationType {
-      appState.applyPendingDirectReply(contactID: contact.id, to: draftEditor)
+      appState.applyPendingDirectReply(contactID: contact.id, radioID: contact.radioID, to: draftEditor)
     }
 
     chatViewModel.configure(

@@ -7,7 +7,8 @@ use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::{CommandOutput, RadioLink};
 use crate::types::{
-    DirtyScopes, EngineClock, EngineConnectionState, EngineEffect, FLOOD_SCOPE_MIN_FIRMWARE_VERSION,
+    DirtyScopes, EngineClock, EngineConnectionState, EngineEffect,
+    FLOOD_SCOPE_MIN_FIRMWARE_VERSION, LinkDropReason,
 };
 use mc1_codecs::{LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::{
@@ -27,7 +28,13 @@ impl AppEngine {
         effects: &mut Vec<EngineEffect>,
     ) -> Result<(), AppEngineError> {
         if self.active.is_some() {
-            self.teardown_active_connection_inner(true, true, false, effects)?;
+            self.teardown_active_connection_inner(
+                true,
+                true,
+                false,
+                Some(LinkDropReason::LocalDisconnect),
+                effects,
+            )?;
         }
 
         let generation = LinkGeneration(self.next_generation);
@@ -36,6 +43,7 @@ impl AppEngine {
         let mut link = RadioLink::new(crate::radio_link::RadioLinkConfig::default());
         link.on_transport_connected();
 
+        let handshake_endpoint = endpoint.clone();
         self.active = Some(ActiveConnection::Handshaking(Box::new(TransportLink::new(
             generation,
             endpoint,
@@ -46,6 +54,7 @@ impl AppEngine {
         effects.push(EngineEffect::Push(
             crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Handshaking {
                 generation,
+                endpoint: handshake_endpoint,
             }),
         ));
 
@@ -93,7 +102,7 @@ impl AppEngine {
                     )?;
                     Ok(())
                 }
-                Ok(_) | Err(_) => self.teardown_active_connection(true, false, effects),
+                Ok(_) | Err(_) => self.teardown_active_connection(true, false, None, effects),
             },
             HandshakeStep::Start => match outcome {
                 Ok(CommandOutput::Packet(meshcore::InboundPacket::SelfInfo(self_info))) => {
@@ -118,7 +127,7 @@ impl AppEngine {
                     }
                     self.finalize_handshake_registration(caps, self_info, clock, queue, effects)
                 }
-                Ok(_) | Err(_) => self.teardown_active_connection(true, false, effects),
+                Ok(_) | Err(_) => self.teardown_active_connection(true, false, None, effects),
             },
             HandshakeStep::FloodScopeReset => match outcome {
                 Ok(_)
@@ -134,7 +143,7 @@ impl AppEngine {
                     let (caps, self_info) = *state;
                     self.finalize_handshake_registration(caps, self_info, clock, queue, effects)
                 }
-                Err(_) => self.teardown_active_connection(true, false, effects),
+                Err(_) => self.teardown_active_connection(true, false, None, effects),
             },
         }
     }
@@ -149,7 +158,7 @@ impl AppEngine {
     ) -> Result<(), AppEngineError> {
         let result = self.commit_handshake_registration(caps, self_info, clock, queue, effects);
         if result.is_err() {
-            let _ = self.teardown_active_connection(true, false, effects);
+            let _ = self.teardown_active_connection(true, false, None, effects);
         }
         result
     }

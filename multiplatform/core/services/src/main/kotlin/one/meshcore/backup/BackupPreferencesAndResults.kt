@@ -254,25 +254,35 @@ suspend fun BackupUserDefaultsDto.restoreInto(store: PreferencesStore, warning: 
     val entries = LinkedHashMap<String, PreferenceWrite>()
     collectAbsentBooleans(entries)
     collectAbsentStrings(entries)
+    val existing = translationTargetPreference?.let {
+        runPreferences(warning, PREFERENCES_RESTORE_FAILED, fallback = { null }) {
+            store.snapshot()
+        } ?: return emptyList()
+    }
     translationTargetPreference?.let { pref ->
-        when (pref) {
-            RustTranslationTargetPreference.MatchAppLanguage -> {
-                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
-                entries.putText(
-                    PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
-                    TranslationTargetPreference.MATCH_APP_LANGUAGE,
-                )
-            }
-            RustTranslationTargetPreference.SystemOverlay -> {
-                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, true)
-                entries.putText(
-                    PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
-                    TranslationTargetPreference.MATCH_APP_LANGUAGE,
-                )
-            }
-            is RustTranslationTargetPreference.Language -> {
-                entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
-                entries.putText(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE, pref.v1)
+        // Treat the legacy translation pair as one logical unit so a partial local setting is never overridden.
+        val hasLanguage = PersistenceKeys.TRANSLATION_TARGET_LANGUAGE in existing.orEmpty()
+        val hasUseDefault = PersistenceKeys.USE_DEFAULT_TRANSLATION_APP in existing.orEmpty()
+        if (!hasLanguage && !hasUseDefault) {
+            when (pref) {
+                RustTranslationTargetPreference.MatchAppLanguage -> {
+                    entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
+                    entries.putText(
+                        PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
+                        TranslationTargetPreference.MATCH_APP_LANGUAGE,
+                    )
+                }
+                RustTranslationTargetPreference.SystemOverlay -> {
+                    entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, true)
+                    entries.putText(
+                        PersistenceKeys.TRANSLATION_TARGET_LANGUAGE,
+                        TranslationTargetPreference.MATCH_APP_LANGUAGE,
+                    )
+                }
+                is RustTranslationTargetPreference.Language -> {
+                    entries.putBool(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, false)
+                    entries.putText(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE, pref.v1)
+                }
             }
         }
     }

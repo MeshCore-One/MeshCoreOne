@@ -13,16 +13,29 @@ import one.meshcore.model.Uuid
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.NodeCliCoordinator
 import one.meshcore.remotenode.RemoteAdminTargetStore
+import one.meshcore.remotenode.RemoteAdvertOutcome
+import one.meshcore.remotenode.RemoteClockReading
+import one.meshcore.remotenode.RemoteClockSyncOutcome
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RemoteOperationTimeoutPolicy
+import one.meshcore.remotenode.changeRemoteAdminPasswordOp
+import one.meshcore.remotenode.decodeAndZeroizeSecret
+import one.meshcore.remotenode.execRemoteOp
+import one.meshcore.remotenode.fetchRemoteClockOp
+import one.meshcore.remotenode.forceRemoteAdvertOp
 import one.meshcore.remotenode.isAdmin
 import one.meshcore.remotenode.isRoom
+import one.meshcore.remotenode.powerOffRemoteNodeOp
+import one.meshcore.remotenode.rebootRemoteNodeOp
 import one.meshcore.remotenode.requestRemoteStatus
 import one.meshcore.remotenode.requestRemoteTelemetry
 import one.meshcore.remotenode.sendCLICommand
 import one.meshcore.remotenode.sendKeepAlive
 import one.meshcore.remotenode.sendRawCLICommand
+import one.meshcore.remotenode.syncRemoteClockOp
+import one.meshcore.remotenode.withZeroizedSecret
 import one.meshcore.rust.RustRuntimeHost
+import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
 import one.meshcore.textrules.RoomTextRulesFilter
@@ -74,6 +87,59 @@ class RoomAdminService(
     ): String {
         val targetId = requireAdminSession(sessionID)
         return requireCliCoordinator().sendRawCLICommand(targetId, command, timeout)
+    }
+
+    suspend fun getGuestPassword(sessionID: Uuid): String {
+        val targetId = requireAdminSession(sessionID)
+        return host.execRemoteOp { rt, c -> rt.getRoomGuestPassword(targetId.toFfiBytes(), c) }
+            .decodeAndZeroizeSecret()
+    }
+
+    suspend fun setGuestPassword(sessionID: Uuid, password: String) {
+        val targetId = requireAdminSession(sessionID)
+        withZeroizedSecret(password) { bytes ->
+            host.execRemoteOp { rt, c -> rt.setRoomGuestPassword(targetId.toFfiBytes(), bytes, c) }
+        }
+    }
+
+    suspend fun getAllowReadOnly(sessionID: Uuid): Boolean {
+        val targetId = requireAdminSession(sessionID)
+        return host.execRemoteOp { rt, c -> rt.getRoomAllowReadOnly(targetId.toFfiBytes(), c) }
+    }
+
+    suspend fun setAllowReadOnly(sessionID: Uuid, allow: Boolean) {
+        val targetId = requireAdminSession(sessionID)
+        host.execRemoteOp { rt, c -> rt.setRoomAllowReadOnly(targetId.toFfiBytes(), allow, c) }
+    }
+
+    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) {
+        val targetId = requireAdminSession(sessionID)
+        host.changeRemoteAdminPasswordOp(targetId, newPassword)
+    }
+
+    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading {
+        val targetId = requireAdminSession(sessionID)
+        return host.fetchRemoteClockOp(targetId)
+    }
+
+    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
+        val targetId = requireAdminSession(sessionID)
+        return host.syncRemoteClockOp(targetId)
+    }
+
+    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
+        val targetId = requireAdminSession(sessionID)
+        return host.forceRemoteAdvertOp(targetId)
+    }
+
+    suspend fun reboot(sessionID: Uuid) {
+        val targetId = requireAdminSession(sessionID)
+        host.rebootRemoteNodeOp(targetId)
+    }
+
+    suspend fun powerOff(sessionID: Uuid) {
+        val targetId = requireAdminSession(sessionID)
+        host.powerOffRemoteNodeOp(targetId)
     }
 
     private suspend fun requireAdminSession(sessionID: Uuid): Uuid {

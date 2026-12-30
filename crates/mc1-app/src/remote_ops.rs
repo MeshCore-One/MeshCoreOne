@@ -216,7 +216,7 @@ impl AppEngine {
                     ),
                 ));
             }
-            self.teardown_active_connection(true, false, fx)?;
+            self.teardown_active_connection(true, false, None, fx)?;
         }
         Ok(())
     }

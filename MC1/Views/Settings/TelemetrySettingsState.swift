@@ -22,6 +22,7 @@ final class TelemetrySettingsState {
   private(set) var isActive = false
   private(set) var activeGeneration = 0
   @ObservationIgnored private var armedLocationEveryoneConfirmationID: UUID?
+  @ObservationIgnored private var repairTask: Task<Void, Never>?
 
   @ObservationIgnored private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
   @ObservationIgnored private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
@@ -94,6 +95,8 @@ final class TelemetrySettingsState {
     activeGeneration += 1
     isActive = false
     isSaving = false
+    repairTask?.cancel()
+    repairTask = nil
     armedLocationEveryoneConfirmationID = nil
     pendingLocationEveryoneConfirmation = nil
   }
@@ -179,10 +182,18 @@ final class TelemetrySettingsState {
     isSaving = true
     errorMessage = nil
 
-    Task { [weak self] in
+    repairTask?.cancel()
+    repairTask = Task { [weak self] in
       guard let self else { return }
+      defer {
+        if activeGeneration == generation {
+          repairTask = nil
+        }
+      }
       do {
         try await writeMode(category: category, value: audience.rawValue)
+      } catch is CancellationError {
+        return
       } catch let error as SettingsServiceError where error.isRetryable {
         if isActive, activeGeneration == generation {
           isSaving = false
@@ -214,7 +225,6 @@ final class TelemetrySettingsState {
       await repairTelemetryBaseGrants(
         generation: generation,
         capturedRadioID: capturedRadioID,
-        preWriteModes: preWriteModes,
         targetModes: targetModes
       )
     }
@@ -223,40 +233,32 @@ final class TelemetrySettingsState {
   private func repairTelemetryBaseGrants(
     generation: Int,
     capturedRadioID: UUID,
-    preWriteModes: TelemetryModes,
     targetModes: TelemetryModes
   ) async {
+    guard isActive,
+          activeGeneration == generation,
+          connectionState == .ready,
+          connectedDevice?.radioID == capturedRadioID else {
+      return
+    }
+    guard targetModes.audience(for: .base) == .contacts else {
+      isSaving = false
+      return
+    }
+    guard let settingsService else {
+      isSaving = false
+      return
+    }
     do {
-      try await SettingsService.repairTelemetryBaseGrants(
-        preWriteModes: preWriteModes,
-        targetModes: targetModes,
-        currentModes: {
-          guard self.isActive,
-                self.activeGeneration == generation,
-                self.connectionState == .ready,
-                let liveDevice = self.connectedDevice,
-                liveDevice.radioID == capturedRadioID else {
-            return nil
-          }
-          return liveDevice.telemetryModes
-        },
-        fetchChatContacts: { try await self.fetchChatContacts(radioID: capturedRadioID) },
-        setPermissions: { try await self.setPermissions(contactID: $0, telemetryBits: $1) },
-        onUpdated: { updated in
-          if self.isActive, self.activeGeneration == generation,
-             let index = self.contacts.firstIndex(where: { $0.id == updated.id }) {
-            self.contacts[index] = updated
-          }
-        }
-      )
-      if isActive, activeGeneration == generation {
-        isSaving = false
-        if targetModes.audience(for: .base) == .contacts,
-           let refreshed = try? await fetchChatContacts(radioID: capturedRadioID),
-           isActive, activeGeneration == generation {
-          contacts = refreshed
-        }
+      _ = try await settingsService.repairTelemetryBaseGrants()
+      guard !Task.isCancelled, isActive, activeGeneration == generation else { return }
+      isSaving = false
+      if let refreshed = try? await fetchChatContacts(radioID: capturedRadioID),
+         !Task.isCancelled, isActive, activeGeneration == generation {
+        contacts = refreshed
       }
+    } catch is CancellationError {
+      return
     } catch {
       if isActive, activeGeneration == generation {
         errorMessage = error.userFacingMessage
@@ -280,12 +282,5 @@ final class TelemetrySettingsState {
     guard let contactService else { return [] }
     return try await contactService.getContacts(radioID: radioID)
       .filter { $0.type == .chat && !$0.isVirtualLocalCli }
-  }
-
-  private func setPermissions(contactID: UUID, telemetryBits: ContactFlags) async throws -> ContactDTO {
-    guard let contactService else {
-      throw ConnectionError.notConnected
-    }
-    return try await contactService.setTelemetryPermissions(contactID, telemetryBits: telemetryBits)
   }
 }

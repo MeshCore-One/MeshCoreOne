@@ -720,6 +720,13 @@ class NodeSettingsApplyCommandsTest {
                 sent += cmd
                 "OK"
             },
+            adminActions = one.meshcore.remotenode.NodeAdminActions(
+                fetchClock = { one.meshcore.remotenode.RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+                syncClock = { one.meshcore.remotenode.RemoteClockSyncOutcome.Synced(null) },
+                forceAdvert = { one.meshcore.remotenode.RemoteAdvertOutcome.Sent },
+                changeAdminPassword = {},
+                reboot = {},
+            ),
         )
         controller.setNodeInfo(null, null, "line1|line2")
         assertEquals("line1\nline2", controller.ownerInfo)

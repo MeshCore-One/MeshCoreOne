@@ -239,9 +239,9 @@ pub use types::{
     AccessListEntry, AdoptedContactMessages, CLOCK_SYNC_COOLDOWN_MS, ConnectionPhase,
     ContactWatermarkKind, DecodedTelemetry, DirtyScopes, DmSendBudget, EngineClock,
     EngineConnectionState, EngineEffect, EngineInput, FieldPatch, IdentityReceiptFailure,
-    OpCompletion, OtherParamsIntent, PairingOutcome, PrivateKeyBytes, PushEvent,
+    LinkDropReason, OpCompletion, OtherParamsIntent, PairingOutcome, PrivateKeyBytes, PushEvent,
     RADIO_ERASE_REBOOT_GRACE_MS, RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS,
-    RemoteAdminOutput, RemoteCliOperation, RemoteCliOutput, RemoteLoginOutcome,
+    RadioCapabilities, RemoteAdminOutput, RemoteCliOperation, RemoteCliOutput, RemoteLoginOutcome,
     RemoteNeighboursResult, SecretString, SyncPhaseStatus, SyncResult, TraceExecutionMode,
     TraceExecutionOutput, TransportDirective, WriteOutcome,
 };

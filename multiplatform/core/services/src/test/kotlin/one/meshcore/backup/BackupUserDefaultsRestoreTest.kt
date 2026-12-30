@@ -215,6 +215,29 @@ class BackupUserDefaultsRestoreTest {
     }
 
     @Test
+    fun restoreSkipsTranslationTargetPreferenceWhenEitherKeyIsAlreadySet() = runTest {
+        val languageOnlyStore = InMemoryPreferencesStore()
+        languageOnlyStore.putString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE, "fr")
+        val languageOnlyWritten = backupUserDefaultsDto(
+            translationTargetPreference = uniffi.mc1_store.TranslationTargetPreference.SystemOverlay,
+            translationOffersEnabled = true,
+        ).restoreInto(languageOnlyStore) {}
+        assertEquals("fr", languageOnlyStore.getString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE))
+        assertNull(languageOnlyStore.getBoolean(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP))
+        assertEquals(listOf(PersistenceKeys.TRANSLATION_OFFERS_ENABLED), languageOnlyWritten)
+
+        val defaultOnlyStore = InMemoryPreferencesStore()
+        defaultOnlyStore.putBoolean(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP, true)
+        val defaultOnlyWritten = backupUserDefaultsDto(
+            translationTargetPreference = uniffi.mc1_store.TranslationTargetPreference.Language("de"),
+            translationOffersEnabled = false,
+        ).restoreInto(defaultOnlyStore) {}
+        assertNull(defaultOnlyStore.getString(PersistenceKeys.TRANSLATION_TARGET_LANGUAGE))
+        assertEquals(true, defaultOnlyStore.getBoolean(PersistenceKeys.USE_DEFAULT_TRANSLATION_APP))
+        assertEquals(listOf(PersistenceKeys.TRANSLATION_OFFERS_ENABLED), defaultOnlyWritten)
+    }
+
+    @Test
     fun showInlineImagesRoundTripsWithoutTouchingLinkPreviewsEnabled() = runTest {
         val source = InMemoryPreferencesStore()
         source.putBoolean(PersistenceKeys.SHOW_INLINE_IMAGES, false)

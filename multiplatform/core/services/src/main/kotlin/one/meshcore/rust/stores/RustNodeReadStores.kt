@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -100,6 +101,7 @@ import one.meshcore.tools.PacketRate
 import one.meshcore.tools.RxLogEntry
 import one.meshcore.tools.RxLogPacketSummary
 import one.meshcore.tools.RxLogStore
+import one.meshcore.tools.RxPacketPulse
 import one.meshcore.trace.RoutingHashWidth
 import one.meshcore.trace.SavedTracePathStore
 import one.meshcore.trace.TraceHashWidth
@@ -552,46 +554,48 @@ class RustRxLogStore(
     private fun observeRadioStream(radioID: Uuid, limit: Int): Flow<RxLogStreamBatch> = flow {
         val host = hostProvider.awaitHost()
         val rid = radioID.toFfiRadioId()
-        emitAll(
-            host.dirtyEpochs
-                .map { it.rxLog }
-                .distinctUntilChanged()
-                .flatMapLatest {
-                    flow {
-                        coroutineScope {
-                            val liveBuffer = Channel<RxLogEntry>(Channel.UNLIMITED)
-                            val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                                host.rxLogEvents.collect { item ->
-                                    if (item.radioID == radioID) {
-                                        liveBuffer.trySend(item)
+        host.acquireRxLogStreamingLease().use {
+            emitAll(
+                host.dirtyEpochs
+                    .map { it.rxLog }
+                    .distinctUntilChanged()
+                    .flatMapLatest {
+                        flow {
+                            coroutineScope {
+                                val liveBuffer = Channel<RxLogEntry>(Channel.UNLIMITED)
+                                val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                                    host.rxLogEvents.collect { item ->
+                                        if (item.radioID == radioID) {
+                                            liveBuffer.trySend(item)
+                                        }
                                     }
                                 }
-                            }
-                            try {
-                                val snapshot = host.runBlockingIo { rt ->
-                                    rt.fetchRxLogEntries(rid, limit.toUInt(), 0u).map { it.toDomainEntry() }
-                                }
-                                val buffered = ArrayList<RxLogEntry>()
-                                while (true) {
-                                    buffered.add(liveBuffer.tryReceive().getOrNull() ?: break)
-                                }
-                                emit(RxLogStreamBatch.Reset(snapshot, buffered))
-                                for (first in liveBuffer) {
-                                    val batch = ArrayList<RxLogEntry>()
-                                    batch.add(first)
+                                try {
+                                    val snapshot = host.runBlockingIo { rt ->
+                                        rt.fetchRxLogEntries(rid, limit.toUInt(), 0u).map { it.toDomainEntry() }
+                                    }
+                                    val buffered = ArrayList<RxLogEntry>()
                                     while (true) {
-                                        batch.add(liveBuffer.tryReceive().getOrNull() ?: break)
+                                        buffered.add(liveBuffer.tryReceive().getOrNull() ?: break)
                                     }
-                                    emit(RxLogStreamBatch.Live(batch))
+                                    emit(RxLogStreamBatch.Reset(snapshot, buffered))
+                                    for (first in liveBuffer) {
+                                        val batch = ArrayList<RxLogEntry>()
+                                        batch.add(first)
+                                        while (true) {
+                                            batch.add(liveBuffer.tryReceive().getOrNull() ?: break)
+                                        }
+                                        emit(RxLogStreamBatch.Live(batch))
+                                    }
+                                } finally {
+                                    collectorJob.cancel()
+                                    liveBuffer.cancel()
                                 }
-                            } finally {
-                                collectorJob.cancel()
-                                liveBuffer.cancel()
                             }
                         }
-                    }
-                },
-        )
+                    },
+            )
+        }
     }
 
     private fun observeRadioPacketsPerMinute(
@@ -600,6 +604,7 @@ class RustRxLogStore(
         windowMs: Long,
         decayTickMs: Long,
     ): Flow<Int> = channelFlow {
+        val host = hostProvider.awaitHost()
         val entries = ArrayDeque<Pair<Uuid, Long>>()
         val seenIds = HashSet<Uuid>()
         val stateLock = Mutex()
@@ -637,36 +642,46 @@ class RustRxLogStore(
             }
         }
 
-        fun recordLocked(item: RxLogEntry, cutoff: Long): Boolean {
-            if (item.receivedAtEpochMs < cutoff || !seenIds.add(item.id)) return false
-            entries.addLast(item.id to item.receivedAtEpochMs)
+        fun recordLocked(item: RxPacketPulse, cutoff: Long): Boolean {
+            if (item.receivedAtEpochMs < cutoff || !seenIds.add(item.entryId)) return false
+            entries.addLast(item.entryId to item.receivedAtEpochMs)
             return true
         }
 
-        observeRadioStream(radioID, defaultLimit).collect { batch ->
-            stateLock.withLock {
-                val cutoff = nowMsProvider() - windowMs
-                when (batch) {
-                    is RxLogStreamBatch.Reset -> {
-                        entries.clear()
-                        seenIds.clear()
-                        for (item in batch.snapshot.asReversed()) recordLocked(item, cutoff)
-                        for (item in batch.buffered) recordLocked(item, cutoff)
+        val pulseJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            host.rxPacketPulses.collect { pulse ->
+                if (pulse.radioID != radioID) return@collect
+                stateLock.withLock {
+                    val cutoff = nowMsProvider() - windowMs
+                    if (recordLocked(pulse, cutoff)) {
                         emitCurrentRateLocked()
                         ensureDecayLoopLocked()
                     }
-                    is RxLogStreamBatch.Live -> {
-                        var added = false
-                        for (item in batch.entries) {
-                            if (recordLocked(item, cutoff)) added = true
-                        }
-                        if (added) {
-                            emitCurrentRateLocked()
-                            ensureDecayLoopLocked()
-                        }
-                    }
                 }
             }
+        }
+        val dirtyJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            host.dirtyEpochs
+                .map { it.rxLog }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    stateLock.withLock {
+                        entries.clear()
+                        seenIds.clear()
+                        decayJob?.cancel()
+                        decayJob = null
+                        emitCurrentRateLocked()
+                    }
+                }
+        }
+        try {
+            stateLock.withLock { emitCurrentRateLocked() }
+            pulseJob.join()
+        } finally {
+            pulseJob.cancel()
+            dirtyJob.cancel()
+            decayJob?.cancel()
         }
     }
 

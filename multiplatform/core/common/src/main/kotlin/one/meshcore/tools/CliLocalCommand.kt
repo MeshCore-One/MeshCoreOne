@@ -1,5 +1,6 @@
 package one.meshcore.tools
 
+import androidx.compose.runtime.Immutable
 import one.meshcore.model.PacketPath
 import one.meshcore.model.RouteType
 import one.meshcore.model.Uuid
@@ -224,6 +225,9 @@ data class RxLogPacketSummary(
         return result
     }
 }
+
+@Immutable
+data class RxPacketPulse(val radioID: Uuid, val entryId: Uuid, val receivedAtEpochMs: Long)
 
 data class RxLogEntry(
     val id: Uuid,

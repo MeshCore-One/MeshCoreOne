@@ -7,10 +7,13 @@ struct StaleNodeCleanupSection: View {
   @Environment(\.appTheme) private var theme
   @AppStorage(AppStorageKey.autoDeleteStaleNodesDays.rawValue)
   private var threshold: Int = AppStorageKey.defaultAutoDeleteStaleNodesDays
-  @AppStorage(AppStorageKey.lastStaleCleanupDate.rawValue)
-  private var lastCleanupTimestamp: Double = AppStorageKey.defaultLastStaleCleanupDate
 
   @State private var isEnabled = false
+
+  private var lastCleanupTimestamp: Double {
+    guard let radioID = appState.currentRadioID else { return AppStorageKey.defaultLastStaleCleanupDate }
+    return appState.lastStaleCleanupTimestamp(for: radioID)
+  }
 
   var body: some View {
     Section {

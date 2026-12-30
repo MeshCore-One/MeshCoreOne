@@ -313,7 +313,10 @@ fn factory_reset_error_and_pre_tx_disconnect_never_wipe_while_post_tx_disconnect
         assert!(send_frames(&fx_erase).is_empty());
         let fx_disc = engine
             .step(
-                EngineInput::TransportDisconnected { generation: g },
+                EngineInput::TransportDisconnected {
+                    generation: g,
+                    reason: mc1_app::LinkDropReason::ConnectionLost,
+                },
                 clk(1_010, 1),
             )
             .unwrap();
@@ -331,7 +334,10 @@ fn factory_reset_error_and_pre_tx_disconnect_never_wipe_while_post_tx_disconnect
         );
         let fx_disc = engine
             .step(
-                EngineInput::TransportDisconnected { generation: g },
+                EngineInput::TransportDisconnected {
+                    generation: g,
+                    reason: mc1_app::LinkDropReason::ConnectionLost,
+                },
                 clk(1_010, 1),
             )
             .unwrap();
@@ -363,7 +369,10 @@ fn poweroff_completes_ok_on_disconnect_and_superseding_connect_preserves_factory
     );
     let fx_disc = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g },
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_020, 1),
         )
         .unwrap();
@@ -399,7 +408,10 @@ fn poweroff_completes_ok_on_disconnect_and_superseding_connect_preserves_factory
     assert!(send_frames(&fx_po2).is_empty());
     let fx_disc2 = engine2
         .step(
-            EngineInput::TransportDisconnected { generation: g2 },
+            EngineInput::TransportDisconnected {
+                generation: g2,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_020, 1),
         )
         .unwrap();
@@ -640,7 +652,10 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
     );
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g_ble },
+            EngineInput::TransportDisconnected {
+                generation: g_ble,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_300, 2),
         )
         .unwrap();
@@ -693,7 +708,10 @@ fn wifi_identity_import_recovers_same_radio_after_link_drop_and_clears_on_reject
     let _ = ack_all_writes(&mut engine, &fx_imp2, clk(4_205, 8));
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g_w2 },
+            EngineInput::TransportDisconnected {
+                generation: g_w2,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(4_210, 8),
         )
         .unwrap();
@@ -769,7 +787,10 @@ fn identity_switchover_preflight_rejects_paired_collision_and_allows_ghost_adopt
     let rid_a = engine.active().unwrap().radio_id().unwrap();
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g_a },
+            EngineInput::TransportDisconnected {
+                generation: g_a,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_200, 1),
         )
         .unwrap();
@@ -848,7 +869,10 @@ fn reboot_radio_link_drop_write_outcomes_and_grace_error_semantics() {
     );
     let fx_disc = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g },
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_020, 1),
         )
         .unwrap();
@@ -884,7 +908,10 @@ fn reboot_radio_link_drop_write_outcomes_and_grace_error_semantics() {
     assert!(send_frames(&fx_rb2).is_empty());
     let fx_disc2 = engine2
         .step(
-            EngineInput::TransportDisconnected { generation: g2 },
+            EngineInput::TransportDisconnected {
+                generation: g2,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(1_020, 1),
         )
         .unwrap();

@@ -86,11 +86,14 @@ final class RepeaterSettingsViewModel {
     repeaterAdminServiceProvider()
   }
 
+  var regionOperations: RegionOperations?
+
   let logger = Logger(subsystem: "com.mc1", category: "RepeaterSettings")
 
   // MARK: - Cleanup
 
   func cleanup() async {
+    regionOperations = nil
     helper.cleanup()
   }
 
@@ -102,6 +105,7 @@ final class RepeaterSettingsViewModel {
 
     guard let repeaterAdminService = repeaterAdminService() else { return }
 
+    regionOperations = RegionOperations(service: repeaterAdminService)
     helper.configure(
       session: .adminTarget(session),
       sendCommand: { [repeaterAdminService] id, cmd, timeout in
@@ -109,7 +113,8 @@ final class RepeaterSettingsViewModel {
       },
       sendRawCommand: { [repeaterAdminService] id, cmd, timeout in
         try await repeaterAdminService.sendRawCommand(sessionID: id, command: cmd, timeout: timeout)
-      }
+      },
+      typedOperations: .init(service: repeaterAdminService)
     )
 
     helper.onPreFetchNodeInfo = { [weak self] in

@@ -20,14 +20,17 @@ import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.stores.RustRxLogStore
-import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
+import uniffi.mc1_ffi.FfiRxPacketPulse
 import uniffi.mc1_ffi.PureStoreMutation
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RxLogStoreTest {
@@ -42,6 +45,7 @@ class RxLogStoreTest {
     }
 
     private class GateDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
+        val dispatches = AtomicInteger(0)
         private val gate = AtomicReference<Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>?>(null)
 
         fun armOnce(entered: CompletableDeferred<Unit>, release: CompletableDeferred<Unit>) {
@@ -49,6 +53,7 @@ class RxLogStoreTest {
         }
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatches.incrementAndGet()
             val active = gate.getAndSet(null)
             if (active != null) {
                 val (entered, release) = active
@@ -164,19 +169,38 @@ class RxLogStoreTest {
                     FfiEventBatch(
                         transportControl = emptyList(),
                         deadlineUpdate = FfiDeadlineUpdate.Unchanged,
-                        events = listOf(PushEvent.RxLogEntryRecorded(firstRaw)),
+                        events = emptyList(),
+                        rxPulses = listOf(
+                            FfiRxPacketPulse(
+                                radioId = radioId.toFfiRadioId(),
+                                entryId = firstRaw.id,
+                                receivedAtMs = (firstRaw.receivedAt * 1_000.0).toLong(),
+                            ),
+                        ),
+                        rxLogEntries = listOf(firstRaw),
                         dirtyScopesBits = 0u,
                     ),
                 )
                 withContext(Dispatchers.Default) {
-                    withTimeout(5_000L) { observed.first { it.size == 1 && it.single().id == afterFirst.single().id } }
+                    withTimeout(5_000L) {
+                        observed.first { it.size == 1 && it.single().id == afterFirst.single().id }
+                        observedRate.first { it == 1 }
+                    }
                 }
                 val epochBeforeCoalesced = rt.host.dirtyEpochs.value.rxLog
                 rt.host.eventObserver.onEvents(
                     FfiEventBatch(
                         transportControl = emptyList(),
                         deadlineUpdate = FfiDeadlineUpdate.Unchanged,
-                        events = listOf(PushEvent.RxLogEntryRecorded(secondRaw)),
+                        events = emptyList(),
+                        rxPulses = listOf(
+                            FfiRxPacketPulse(
+                                radioId = radioId.toFfiRadioId(),
+                                entryId = secondRaw.id,
+                                receivedAtMs = (secondRaw.receivedAt * 1_000.0).toLong(),
+                            ),
+                        ),
+                        rxLogEntries = listOf(secondRaw),
                         dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
                     ),
                 )
@@ -259,50 +283,116 @@ class RxLogStoreTest {
                     afterEntriesRelease.complete(Unit)
                     entriesJob.cancel()
                 }
-
-                val beforeRateEntered = CompletableDeferred<Unit>()
-                val beforeRateRelease = CompletableDeferred<Unit>()
-                val afterRateEntered = CompletableDeferred<Unit>()
-                val afterRateRelease = CompletableDeferred<Unit>()
-                ioGate.armOnce(beforeRateEntered, beforeRateRelease)
-
-                val observedRate = MutableStateFlow(-1)
-                val rateJob = launch(collectorGate) {
-                    store.observePacketsPerMinute(nowMsProvider = { nowMs }).collect { observedRate.value = it }
-                }
-                try {
-                    withContext(Dispatchers.Default) {
-                        withTimeout(5_000L) { beforeRateEntered.await() }
-                    }
-                    rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x44), rt.host.currentClock()) }
-                    withContext(Dispatchers.Default) {
-                        withTimeout(5_000L) { witnessHashes.receive() }
-                    }
-                    withContext(collectorGate) {}
-
-                    collectorGate.armOnce(afterRateEntered, afterRateRelease)
-                    beforeRateRelease.complete(Unit)
-                    withContext(Dispatchers.Default) {
-                        withTimeout(5_000L) { afterRateEntered.await() }
-                    }
-                    rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x55), rt.host.currentClock()) }
-                    withContext(Dispatchers.Default) {
-                        withTimeout(5_000L) { witnessHashes.receive() }
-                    }
-                    afterRateRelease.complete(Unit)
-
-                    val finalRate = withContext(Dispatchers.Default) {
-                        withTimeout(5_000L) { observedRate.first { it == 5 } }
-                    }
-                    assertEquals(5, finalRate)
-                    assertEquals(5, store.list(radioId).size)
-                } finally {
-                    beforeRateRelease.complete(Unit)
-                    afterRateRelease.complete(Unit)
-                    rateJob.cancel()
-                }
             } finally {
                 witnessJob.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun packetsPerMinuteUsesPulsesWithoutSqliteFetchesOrStreamingLease() = runTest {
+        val clock = FixedClock()
+        val nowMs = clock.unixSeconds().toLong() * 1_000L + 1_000L
+        val countingIo = GateDispatcher(Dispatchers.IO)
+        TestRustRuntime(
+            "mc1-rx-log-ppm-pulse-",
+            ioDispatcher = countingIo,
+            writeDispatcher = Dispatchers.IO,
+            clock = clock,
+        ).use { rt ->
+            val link = TestMeshLink(publicKey = ByteArray(32) { 0x66 }, nodeName = "RxPulseOnly")
+            val radioId = rt.connectLink(link)
+            val gen = checkNotNull(rt.host.connectionState.value.generationOrNull)
+            val store = RustRxLogStore(rt.hostProvider, activeRadioId = MutableStateFlow(radioId))
+            val observedRate = MutableStateFlow(-1)
+            val streamingStates = CopyOnWriteArrayList<Boolean>()
+            val streamingWatch = launch(start = CoroutineStart.UNDISPATCHED) {
+                rt.host.isRxLogStreamingEnabled.collect { streamingStates += it }
+            }
+            val ioDispatchesAtStart = countingIo.dispatches.get()
+            val rateJob = launch(Dispatchers.Default) {
+                store.observePacketsPerMinute(nowMsProvider = { nowMs }).collect { observedRate.value = it }
+            }
+            try {
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 0 } }
+                }
+                for (tag in listOf<Byte>(0x61, 0x62, 0x63)) {
+                    rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(tag), rt.host.currentClock()) }
+                }
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observedRate.first { it == 3 } }
+                }
+                assertEquals(ioDispatchesAtStart, countingIo.dispatches.get())
+                assertTrue(streamingStates.none { it })
+                assertFalse(rt.host.isRxLogStreamingEnabled.value)
+                assertEquals(0, rt.host.rxLogStreamingLeaseCount)
+            } finally {
+                rateJob.cancel()
+                streamingWatch.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun dirtyEpochResyncPerformsSingleFetchWithoutDroppingStreamingLease() = runTest {
+        val clock = FixedClock()
+        val countingIo = GateDispatcher(Dispatchers.IO)
+        TestRustRuntime(
+            "mc1-rx-log-resync-",
+            ioDispatcher = countingIo,
+            writeDispatcher = Dispatchers.IO,
+            clock = clock,
+        ).use { rt ->
+            val link = TestMeshLink(publicKey = ByteArray(32) { 0x77 }, nodeName = "RxResync")
+            val radioId = rt.connectLink(link)
+            val gen = checkNotNull(rt.host.connectionState.value.generationOrNull)
+            val store = RustRxLogStore(rt.hostProvider, activeRadioId = MutableStateFlow(radioId))
+            val observed = MutableStateFlow<List<RxLogEntry>>(emptyList())
+            val entriesJob = launch(Dispatchers.Default) {
+                store.observeByRadio(radioId).collect { observed.value = it }
+            }
+            try {
+                rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x71), rt.host.currentClock()) }
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) { observed.first { it.size == 1 } }
+                }
+                val fetchesAfterInitial = countingIo.dispatches.get()
+                assertTrue(fetchesAfterInitial >= 1)
+                assertTrue(rt.host.isRxLogStreamingEnabled.value)
+
+                val streamingStates = CopyOnWriteArrayList<Boolean>()
+                val streamingWatch = launch(start = CoroutineStart.UNDISPATCHED) {
+                    rt.host.isRxLogStreamingEnabled.collect { streamingStates += it }
+                }
+                try {
+                    val epochBefore = rt.host.dirtyEpochs.value.rxLog
+                    rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x72), rt.host.currentClock()) }
+                    rt.host.eventObserver.onEvents(
+                        FfiEventBatch(
+                            transportControl = emptyList(),
+                            deadlineUpdate = FfiDeadlineUpdate.Unchanged,
+                            events = emptyList(),
+                            rxPulses = emptyList(),
+                            rxLogEntries = emptyList(),
+                            dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
+                        ),
+                    )
+                    rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x73), rt.host.currentClock()) }
+                    withContext(Dispatchers.Default) {
+                        withTimeout(5_000L) {
+                            rt.host.dirtyEpochs.first { it.rxLog == epochBefore + 1L }
+                            observed.first { it.size == 3 }
+                        }
+                    }
+                    assertEquals(1, countingIo.dispatches.get() - fetchesAfterInitial)
+                    assertTrue(streamingStates.none { !it })
+                    assertTrue(rt.host.isRxLogStreamingEnabled.value)
+                } finally {
+                    streamingWatch.cancel()
+                }
+            } finally {
+                entriesJob.cancel()
             }
         }
     }

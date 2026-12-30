@@ -239,7 +239,10 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
     // Disconnect while r1 is in flight and r2 is queued, then reconnect.
     let _ = e
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clock(1_300, 13),
         )
         .unwrap();

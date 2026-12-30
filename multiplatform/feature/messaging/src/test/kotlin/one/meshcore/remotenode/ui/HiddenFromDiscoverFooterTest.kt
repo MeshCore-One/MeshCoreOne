@@ -3,10 +3,19 @@ package one.meshcore.remotenode.ui
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import one.meshcore.model.Uuid
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
+import one.meshcore.remotenode.RegionDefaultScope
+import one.meshcore.remotenode.RegionMutationResult
+import one.meshcore.remotenode.RegionRemoveResult
+import one.meshcore.remotenode.RemoteAdvertOutcome
+import one.meshcore.remotenode.RemoteClockReading
+import one.meshcore.remotenode.RemoteClockSyncOutcome
+import one.meshcore.remotenode.RepeaterRegionActions
 import one.meshcore.remotenode.RepeaterSettingsController
 import one.meshcore.remotenode.ScriptedCliSender
 import one.meshcore.remotenode.behaviorIntervalFields
+import one.meshcore.room.RoomAccessActions
 import one.meshcore.room.RoomSettingsController
 import one.meshcore.room.behaviorIntervalFields
 import kotlin.test.Test
@@ -90,7 +99,8 @@ class HiddenFromDiscoverFooterTest {
     fun aRoomAtZeroIntervalsDoesNotMarkHidden() {
         val sender = ScriptedCliSender()
         val room = RoomSettingsController(
-            helper = NodeSettingsController(sender.send, sender.send),
+            helper = NodeSettingsController(sender.send, sender.send, noopAdminActions()),
+            roomAccessActions = noopRoomAccessActions(),
         )
         room.advertIntervalMinutes = 0
         room.floodAdvertIntervalHours = 0
@@ -108,11 +118,34 @@ class HiddenFromDiscoverFooterTest {
 private fun repeaterController(): RepeaterSettingsController {
     val sender = ScriptedCliSender()
     return RepeaterSettingsController(
-        helper = NodeSettingsController(sender.send, sender.send),
+        helper = NodeSettingsController(sender.send, sender.send, noopAdminActions()),
         sendCommand = sender.send,
-        sendRawCommand = sender.send,
+        regionActions = RepeaterRegionActions(
+            fetchRegions = { emptyList() },
+            fetchDefaultScope = { RegionDefaultScope.Cleared },
+            setRegionFlood = { _, _ -> RegionMutationResult(false) },
+            setDefaultScope = { name -> name?.let(RegionDefaultScope::Named) ?: RegionDefaultScope.Cleared },
+            putRegion = { _, _ -> RegionMutationResult(false) },
+            removeRegion = { _, _ -> RegionRemoveResult.Removed(false) },
+            saveRegions = { RegionMutationResult(true) },
+        ),
     )
 }
+
+private fun noopAdminActions() = NodeAdminActions(
+    fetchClock = { RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+    syncClock = { RemoteClockSyncOutcome.Synced(null) },
+    forceAdvert = { RemoteAdvertOutcome.Sent },
+    changeAdminPassword = {},
+    reboot = {},
+)
+
+private fun noopRoomAccessActions() = RoomAccessActions(
+    getGuestPassword = { "" },
+    setGuestPassword = {},
+    getAllowReadOnly = { false },
+    setAllowReadOnly = {},
+)
 
 private fun publishedHidden(controller: RepeaterSettingsController): Boolean =
     controller.behaviorIntervalFields().hiddenFromDiscover

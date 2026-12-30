@@ -125,7 +125,13 @@ fn private_key_single_owner_background_clear_and_disconnect_retains_sent_dm() {
     let disk_rx = || store.fetch_rx_log_entries(rid, 100).unwrap().len();
     assert_eq!(disk_rx(), 2);
     let _ = e
-        .step(EngineInput::TransportDisconnected { generation: g }, clk)
+        .step(
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
+            clk,
+        )
         .unwrap();
     assert!(
         e.active().is_none()

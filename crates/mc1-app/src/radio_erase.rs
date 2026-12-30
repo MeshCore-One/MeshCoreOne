@@ -174,7 +174,7 @@ impl AppEngine {
             }
             PairingOutcome::Removed => {
                 if self.session_for(radio_id).is_some() {
-                    self.teardown_active_connection(true, false, fx)?;
+                    self.teardown_active_connection(true, false, None, fx)?;
                 }
                 self.clear_runtime_caches_for_radio(radio_id);
                 let orphans = self.store.complete_radio_erase(radio_id.0)?;

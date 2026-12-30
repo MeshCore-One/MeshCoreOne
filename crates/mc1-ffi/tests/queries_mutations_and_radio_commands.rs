@@ -849,7 +849,11 @@ fn channel_id_queries_unslotted_rejection_and_delete_channel() {
     )));
 
     env.rt
-        .transport_disconnected(r.generation, clk(2_500, UNIX + 25))
+        .transport_disconnected(
+            r.generation,
+            mc1_ffi::events::LinkDropReason::LocalDisconnect,
+            clk(2_500, UNIX + 25),
+        )
         .unwrap();
     env.clear();
     block_on(env.rt.apply_radio_write(
@@ -1805,11 +1809,18 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
 
     // Disconnect r1 and delete it: both RoomMember and RemoteAdmin orphaned secrets must be deleted from FfiSecretStore.
     env.rt
-        .transport_disconnected(r1.generation, clk(4_000, UNIX + 40))
+        .transport_disconnected(
+            r1.generation,
+            mc1_ffi::events::LinkDropReason::BondLost,
+            clk(4_000, UNIX + 40),
+        )
         .unwrap();
     assert!(env.has_ev(|e| matches!(
         e,
-        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected { .. })
+        PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
+            generation,
+            reason: Some(mc1_ffi::events::LinkDropReason::BondLost),
+        }) if generation.map(|g| g.0) == Some(r1.generation)
     )));
     env.rt
         .apply_engine_mutation(
@@ -2620,6 +2631,183 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
     });
     answer_room_cli("OK", 3_095, UNIX + 35);
     gp_set_h.join().unwrap().unwrap();
+
+    env.rt.shutdown();
+}
+
+#[test]
+fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
+    let env = TestEnv::open();
+    let r = env.connect_with_fw([0xE0; 16], pk(0xE0), "TelemCancel", 4, 11);
+    env.clear();
+
+    let contact_frame_with_flags = |public_key: [u8; 32], name: &str, flags: u8| {
+        let mut frame = vec![meshcore::ResponseCode::Contact.as_byte()];
+        frame.extend_from_slice(&public_key);
+        frame.push(ContactType::Chat.as_byte());
+        frame.push(flags);
+        frame.push(0xFF);
+        frame.extend_from_slice(&[0u8; 64]);
+        let mut name_buf = [0u8; 32];
+        let nb = name.as_bytes();
+        name_buf[..nb.len()].copy_from_slice(nb);
+        frame.extend_from_slice(&name_buf);
+        frame.extend_from_slice(&UNIX.to_le_bytes());
+        frame.extend_from_slice(&0i32.to_le_bytes());
+        frame.extend_from_slice(&0i32.to_le_bytes());
+        frame.extend_from_slice(&UNIX.to_le_bytes());
+        frame
+    };
+    let (pk1, pk2) = (pk(0xE1), pk(0xE2));
+    for (i, (key, name)) in [(pk1, "OrphanA"), (pk2, "OrphanB")].into_iter().enumerate() {
+        let mut contact = common::mesh_contact(key, ContactType::Chat, name, vec![]);
+        contact.flags = meshcore::ContactFlags::TELEMETRY_LOCATION;
+        let mono = 3_010 + (i as u64) * 20;
+        env.run_async(
+            move |rt| async move {
+                rt.apply_radio_write(FfiRadioWrite::AddContact { contact }, clk(mono, UNIX + 39))
+                    .await
+            },
+            vec![ok_frame()],
+            mono + 5,
+            UNIX + 39,
+        )
+        .expect("add orphan contact");
+    }
+
+    let id1 = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r.radio_id,
+            public_key: pk1.to_vec(),
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    let id2 = env
+        .rt
+        .fetch_contact(FfiContactQuery::ByPublicKey {
+            radio_id: r.radio_id,
+            public_key: pk2.to_vec(),
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    let (first_id, first_pk, first_name, second_id, second_pk, second_name) = if id1 < id2 {
+        (id1, pk1, "OrphanA", id2, pk2, "OrphanB")
+    } else {
+        (id2, pk2, "OrphanB", id1, pk1, "OrphanA")
+    };
+
+    // Enable contacts-only telemetry mode (mode = 1).
+    let params_h = env.spawn_op(|rt| async move {
+        rt.apply_radio_write(
+            FfiRadioWrite::ApplyOtherParams {
+                intent: mc1_app::OtherParamsIntent {
+                    telemetry_mode_base: Some(1),
+                    telemetry_mode_location: Some(1),
+                    ..mc1_app::OtherParamsIntent::default()
+                },
+            },
+            clk(3_100, UNIX + 40),
+        )
+        .await
+    });
+    env.reply(
+        Some(CommandCode::SetOtherParams),
+        vec![ok_frame()],
+        3_105,
+        UNIX + 40,
+    );
+    params_h.join().unwrap().unwrap();
+
+    let cancel = mc1_ffi::runtime::FfiCancelToken::new();
+    let cancel_op = Arc::clone(&cancel);
+    let repair_h = env.spawn_op(move |rt| async move {
+        rt.repair_telemetry_base_grants(clk(3_200, UNIX + 41), Some(cancel_op))
+            .await
+    });
+
+    // Contact 1: GetContactByKey -> Contact -> UpdateContact -> Ok.
+    let (_, _, read1) = env.reply(
+        Some(CommandCode::GetContactByKey),
+        vec![contact_frame_with_flags(
+            first_pk,
+            first_name,
+            meshcore::ContactFlags::TELEMETRY_LOCATION.0,
+        )],
+        3_205,
+        UNIX + 41,
+    );
+    assert_eq!(&read1[1..33], &first_pk);
+
+    let (_, _, upd1) = env.reply(
+        Some(CommandCode::UpdateContact),
+        vec![ok_frame()],
+        3_210,
+        UNIX + 41,
+    );
+    assert_eq!(&upd1[1..33], &first_pk);
+
+    // Contact 2's GetContactByKey is now sent. Ack the write, then cancel via FfiCancelToken.
+    let (gen2, wid2, read2) = env.wait_send(Some(CommandCode::GetContactByKey));
+    assert_eq!(&read2[1..33], &second_pk);
+    env.rt
+        .write_completed(gen2, wid2, WriteOutcome::Acked, clk(3_215, UNIX + 41))
+        .unwrap();
+
+    cancel.cancel();
+    assert!(matches!(repair_h.join().unwrap(), Err(FfiError::Cancelled)));
+
+    // Synchronize the worker by delivering the late Contact reply for contact 2;
+    // it must NOT transmit UpdateContact for contact 2.
+    env.rt
+        .inbound_frame(
+            r.generation,
+            contact_frame_with_flags(
+                second_pk,
+                second_name,
+                meshcore::ContactFlags::TELEMETRY_LOCATION.0,
+            ),
+            clk(3_220, UNIX + 41),
+        )
+        .unwrap();
+    env.rt.tick(clk(3_225, UNIX + 41)).unwrap();
+    let drained_dirs = env.obs.drain_transport();
+    assert!(
+        !drained_dirs.iter().any(|d| matches!(
+            d,
+            TransportDirective::SendFrame { bytes, .. }
+                if bytes.first() == Some(&CommandCode::UpdateContact.as_byte())
+        )),
+        "cancelled repair loop must not transmit UpdateContact for contact 2"
+    );
+
+    let first_row = env
+        .rt
+        .fetch_contact(FfiContactQuery::ById {
+            radio_id: Some(r.radio_id),
+            contact_id: first_id,
+        })
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        first_row.flags & meshcore::ContactFlags::TELEMETRY_BASE.0,
+        0
+    );
+
+    let second_row = env
+        .rt
+        .fetch_contact(FfiContactQuery::ById {
+            radio_id: Some(r.radio_id),
+            contact_id: second_id,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second_row.flags & meshcore::ContactFlags::TELEMETRY_BASE.0,
+        0
+    );
 
     env.rt.shutdown();
 }

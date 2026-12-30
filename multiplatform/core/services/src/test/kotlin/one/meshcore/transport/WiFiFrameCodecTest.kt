@@ -16,7 +16,9 @@ class WiFiFrameCodecTest {
         val encoded = encodeOutboundFrame(payload)
         assertContentEquals(byteArrayOf(0x3C, 0x04, 0x00, 0x10, 0x20, 0x30, 0x40), encoded)
         assertFailsWith<FfiException.InvalidArgument> { encodeOutboundFrame(ByteArray(0)) }
-        assertFailsWith<FfiException.InvalidArgument> { encodeOutboundFrame(ByteArray(177)) }
+        val tooLarge = assertFailsWith<FfiException.FrameTooLarge> { encodeOutboundFrame(ByteArray(177)) }
+        assertEquals(177u, tooLarge.actual)
+        assertEquals(176u, tooLarge.max)
 
         val inbound = encoded.copyOf().also { it[0] = 0x3E }
         FfiStreamFramer().use { framer ->

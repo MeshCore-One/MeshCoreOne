@@ -288,7 +288,10 @@ fn handshake_survives_flood_scope_disabled_reconciles_channels_and_allows_tx() {
 
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g1 },
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(60_000, 60),
         )
         .unwrap();
@@ -381,7 +384,10 @@ fn handshake_flood_scope_reset_runs_on_fw8_skips_below_fw8_and_tolerates_error_o
     assert!(engine.active().unwrap().radio_id().is_some());
     let _ = engine
         .step(
-            EngineInput::TransportDisconnected { generation: g7 },
+            EngineInput::TransportDisconnected {
+                generation: g7,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
             clk(20, 0),
         )
         .unwrap();
@@ -425,7 +431,10 @@ fn handshake_flood_scope_reset_runs_on_fw8_skips_below_fw8_and_tolerates_error_o
         assert!(engine.active().unwrap().radio_id().is_some());
         let _ = engine
             .step(
-                EngineInput::TransportDisconnected { generation: g },
+                EngineInput::TransportDisconnected {
+                    generation: g,
+                    reason: mc1_app::LinkDropReason::ConnectionLost,
+                },
                 clk(t + 15_000, u + 15),
             )
             .unwrap();
@@ -506,7 +515,10 @@ fn radio_cli_reboot_shutdown_and_prefixed_reboot_complete_without_8s_timeout() {
         let _ = ack_all_writes(&mut eng, &fx, clk(1_005, 1));
         let fx_drop = eng
             .step(
-                EngineInput::TransportDisconnected { generation: g },
+                EngineInput::TransportDisconnected {
+                    generation: g,
+                    reason: mc1_app::LinkDropReason::ConnectionLost,
+                },
                 clk(1_050, 1),
             )
             .unwrap();

@@ -6,9 +6,6 @@ import kotlinx.coroutines.isActive
 import uniffi.mc1_ffi.parseCliResponse
 import uniffi.meshcore.CliResponse
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
-import uniffi.mc1_app.ParsedDefaultScope as FfiParsedDefaultScope
-import uniffi.mc1_ffi.parseDefaultScopeReply as ffiParseDefaultScopeReply
 
 sealed interface RegionOpResult {
     data object Applied : RegionOpResult
@@ -29,10 +26,20 @@ sealed interface RegionOpResult {
     data class TransportError(val error: RemoteNodeError) : RegionOpResult
 }
 
+class RepeaterRegionActions(
+    val fetchRegions: suspend () -> List<RepeaterRegionEntry>,
+    val fetchDefaultScope: suspend () -> RegionDefaultScope,
+    val setRegionFlood: suspend (name: String, allowFlood: Boolean) -> RegionMutationResult,
+    val setDefaultScope: suspend (name: String?) -> RegionDefaultScope,
+    val putRegion: suspend (name: String, parentName: String?) -> RegionMutationResult,
+    val removeRegion: suspend (name: String, clearDefaultScope: Boolean) -> RegionRemoveResult,
+    val saveRegions: suspend () -> RegionMutationResult,
+)
+
 class RepeaterSettingsController(
     val helper: NodeSettingsController,
     internal val sendCommand: suspend (command: String, timeout: Duration) -> String,
-    internal val sendRawCommand: suspend (command: String, timeout: Duration) -> String,
+    private val regionActions: RepeaterRegionActions,
 ) {
     internal val transport = RepeaterCliTransport(sendCommand)
 
@@ -165,9 +172,7 @@ class RepeaterSettingsController(
         regionsError = false
         regionsFailure = null
         val failure = runSettingsFetchResult {
-            val parsed = RegionNameValidator.parseRegionTree(
-                sendRawCommand("region", RepeaterCliTransport.REGION_FETCH_TIMEOUT),
-            )
+            val parsed = regionActions.fetchRegions()
             if (parsed.isEmpty()) {
                 originalRegions = null
                 regionsError = true
@@ -177,6 +182,7 @@ class RepeaterSettingsController(
             }
         }.failureOrNull()
         if (failure != null) {
+            originalRegions = null
             regionsFailure = failure
             regionsError = true
         }
@@ -186,14 +192,12 @@ class RepeaterSettingsController(
         if (!supportsRegionDefaultScope || isLoadingDefaultScope) return
         isLoadingDefaultScope = true
         try {
-            val reply = sendRawCommand("region default", RepeaterCliTransport.REGION_FETCH_TIMEOUT)
-            ffiParseDefaultScopeReply(reply)?.let { parsed ->
-                defaultScopeName = when (parsed) {
-                    FfiParsedDefaultScope.Cleared -> null
-                    is FfiParsedDefaultScope.Named -> parsed.name
-                }
-                defaultScopeLoaded = true
+            val parsed = regionActions.fetchDefaultScope()
+            defaultScopeName = when (parsed) {
+                RegionDefaultScope.Cleared -> null
+                is RegionDefaultScope.Named -> parsed.name
             }
+            defaultScopeLoaded = true
         } catch (_: RemoteNodeError) {
         } finally {
             isLoadingDefaultScope = false
@@ -204,20 +208,20 @@ class RepeaterSettingsController(
         if (!regionsLoaded) return RegionOpResult.NotLoaded
         val entry = regions.firstOrNull { it.name == name } ?: return RegionOpResult.UnknownRegion
         val currentlyAllowed = entry.floodAllowed
-        val command = if (currentlyAllowed) "region denyf $name" else "region allowf $name"
         return try {
-            if (transport.commandSucceeded(command)) {
-                val liveIndex = regions.indexOfFirst { it.name == name }
-                if (liveIndex >= 0) {
-                    regions = regions.mapIndexed { index, row ->
-                        if (index == liveIndex) row.copy(floodAllowed = !currentlyAllowed) else row
-                    }
-                    hasUnsavedRegionChanges = true
+            val result = regionActions.setRegionFlood(name, !currentlyAllowed)
+            val liveIndex = regions.indexOfFirst { it.name == name }
+            if (liveIndex >= 0) {
+                regions = regions.mapIndexed { index, row ->
+                    if (index == liveIndex) row.copy(floodAllowed = !currentlyAllowed) else row
                 }
-                RegionOpResult.Applied
-            } else {
-                RegionOpResult.UnknownRegion
+                hasUnsavedRegionChanges = !result.savedToFlash
             }
+            RegionOpResult.Applied
+        } catch (_: RemoteNodeError.RadioCliRejected) {
+            RegionOpResult.UnknownRegion
+        } catch (_: RemoteNodeError.InvalidResponse) {
+            RegionOpResult.UnknownRegion
         } catch (e: RemoteNodeError) {
             RegionOpResult.TransportError(e)
         }
@@ -226,20 +230,23 @@ class RepeaterSettingsController(
     suspend fun setDefaultScope(name: String?): RegionOpResult {
         if (!supportsRegionDefaultScope || !regionsLoaded) return RegionOpResult.NotLoaded
         if (name == WILDCARD_REGION_NAME || name == defaultScopeName) return RegionOpResult.Applied
-        val argument = name ?: FIRMWARE_NULL_TOKEN
         return try {
-            val response = sendRawCommand("region default $argument", RepeaterCliTransport.DEFAULT_TIMEOUT)
-            if (response.contains(DEFAULT_SCOPE_SET_REPLY_MARKER)) {
-                defaultScopeName = name
-                defaultScopeLoaded = true
-                hasUnsavedRegionChanges = false
-                if (name != null) {
-                    regions = regions.map { if (it.name == name) it.copy(floodAllowed = true) else it }
-                }
-                RegionOpResult.Applied
-            } else {
-                RegionOpResult.UnknownRegion
+            val updated = regionActions.setDefaultScope(name)
+            val resolvedName = when (updated) {
+                RegionDefaultScope.Cleared -> null
+                is RegionDefaultScope.Named -> updated.name
             }
+            defaultScopeName = resolvedName
+            defaultScopeLoaded = true
+            hasUnsavedRegionChanges = false
+            if (resolvedName != null) {
+                regions = regions.map { if (it.name == resolvedName) it.copy(floodAllowed = true) else it }
+            }
+            RegionOpResult.Applied
+        } catch (_: RemoteNodeError.RadioCliRejected) {
+            RegionOpResult.UnknownRegion
+        } catch (_: RemoteNodeError.InvalidResponse) {
+            RegionOpResult.UnknownRegion
         } catch (e: RemoteNodeError) {
             RegionOpResult.TransportError(e)
         }
@@ -265,26 +272,20 @@ class RepeaterSettingsController(
                 else -> RegionOpResult.AddValidationFailed
             }
         }
-        val parentName: String
-        val command: String
-        when (resolved) {
-            RepeaterRegionEntry.Parent.Unscoped -> {
-                parentName = WILDCARD_REGION_NAME
-                command = "region put $trimmed"
-            }
-            is RepeaterRegionEntry.Parent.Named -> {
-                parentName = resolved.name
-                command = "region put $trimmed ${resolved.name}"
-            }
+        val parentName = when (resolved) {
+            RepeaterRegionEntry.Parent.Unscoped -> WILDCARD_REGION_NAME
+            is RepeaterRegionEntry.Parent.Named -> resolved.name
         }
+        val apiParentName = (resolved as? RepeaterRegionEntry.Parent.Named)?.name
         return try {
-            if (transport.commandSucceeded(command)) {
-                regions = insertAddedRegion(regions, trimmed, parentName)
-                hasUnsavedRegionChanges = true
-                RegionOpResult.Applied
-            } else {
-                RegionOpResult.AddFailed
-            }
+            val result = regionActions.putRegion(trimmed, apiParentName)
+            regions = insertAddedRegion(regions, trimmed, parentName)
+            hasUnsavedRegionChanges = !result.savedToFlash
+            RegionOpResult.Applied
+        } catch (_: RemoteNodeError.RadioCliRejected) {
+            RegionOpResult.AddFailed
+        } catch (_: RemoteNodeError.InvalidResponse) {
+            RegionOpResult.AddFailed
         } catch (e: RemoteNodeError) {
             RegionOpResult.TransportError(e)
         }
@@ -294,30 +295,34 @@ class RepeaterSettingsController(
         if (!regionsLoaded) return RegionOpResult.NotLoaded
         val wasDefault = defaultScopeName == name
         return try {
-            val response = sendCommand("region remove $name", RepeaterCliTransport.DEFAULT_TIMEOUT)
-            when {
-                parseRemoteCliResponse(response) is CliResponse.Ok -> applyRemovedRegion(name, wasDefault)
-                response.contains("not empty") -> RegionOpResult.NotEmpty
-                else -> RegionOpResult.RemoveFailed
+            when (val result = regionActions.removeRegion(name, false)) {
+                is RegionRemoveResult.Removed -> applyRemovedRegion(name, wasDefault, result.savedToFlash)
+                RegionRemoveResult.NotEmpty -> RegionOpResult.NotEmpty
+                RegionRemoveResult.UnknownRegion -> RegionOpResult.UnknownRegion
+                RegionRemoveResult.Failed -> RegionOpResult.RemoveFailed
             }
         } catch (e: RemoteNodeError) {
             RegionOpResult.TransportError(e)
         }
     }
 
-    private suspend fun applyRemovedRegion(name: String, wasDefault: Boolean): RegionOpResult {
+    private suspend fun applyRemovedRegion(name: String, wasDefault: Boolean, savedToFlash: Boolean): RegionOpResult {
         regions = regions.filterNot { it.name == name }
-        hasUnsavedRegionChanges = true
+        hasUnsavedRegionChanges = !savedToFlash
         if (wasDefault && supportsRegionDefaultScope) {
-            val clearReply = sendRawCommand(
-                "region default $FIRMWARE_NULL_TOKEN",
-                RepeaterCliTransport.DEFAULT_TIMEOUT,
-            )
-            if (!clearReply.contains(DEFAULT_SCOPE_SET_REPLY_MARKER)) {
+            try {
+                val cleared = regionActions.setDefaultScope(null)
+                if (cleared is RegionDefaultScope.Cleared) {
+                    defaultScopeName = null
+                    hasUnsavedRegionChanges = false
+                } else {
+                    return RegionOpResult.UnknownRegion
+                }
+            } catch (_: RemoteNodeError.RadioCliRejected) {
+                return RegionOpResult.UnknownRegion
+            } catch (_: RemoteNodeError.InvalidResponse) {
                 return RegionOpResult.UnknownRegion
             }
-            defaultScopeName = null
-            hasUnsavedRegionChanges = false
         }
         return RegionOpResult.Applied
     }
@@ -325,12 +330,13 @@ class RepeaterSettingsController(
     suspend fun saveRegions(): RegionOpResult {
         if (!regionsLoaded && !hasUnsavedRegionChanges) return RegionOpResult.NotLoaded
         return try {
-            if (transport.commandSucceeded("region save")) {
-                hasUnsavedRegionChanges = false
-                RegionOpResult.Applied
-            } else {
-                RegionOpResult.SaveFailed
-            }
+            val result = regionActions.saveRegions()
+            hasUnsavedRegionChanges = !result.savedToFlash
+            RegionOpResult.Applied
+        } catch (_: RemoteNodeError.RadioCliRejected) {
+            RegionOpResult.SaveFailed
+        } catch (_: RemoteNodeError.InvalidResponse) {
+            RegionOpResult.SaveFailed
         } catch (e: RemoteNodeError) {
             RegionOpResult.TransportError(e)
         }
@@ -349,13 +355,10 @@ internal class RepeaterCliTransport(private val sendCommand: suspend (command: S
 
     companion object {
         val DEFAULT_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI
-        val REGION_FETCH_TIMEOUT: Duration = 10.seconds
     }
 }
 
 private fun repeatCommand(enabled: Boolean): String = if (enabled) "set repeat on" else "set repeat off"
-
-private const val DEFAULT_SCOPE_SET_REPLY_MARKER: String = "default scope is now"
 
 private fun insertAddedRegion(
     regions: List<RepeaterRegionEntry>,

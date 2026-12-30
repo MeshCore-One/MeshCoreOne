@@ -41,39 +41,6 @@ final class RoomStatusViewModel {
     )
   }
 
-  /// Reads the live service from the provider so a reconnect-minted instance
-  /// is used at call time. Sets only the slots this view model owns; the admin
-  /// service is shared with the settings/CLI view model, so clearing here would
-  /// drop its CLI handler and silently break late CLI-response delivery.
-  func registerHandlers() async {
-    guard let roomAdminService else { return }
-
-    await roomAdminService.setStatusHandler { [weak self] status in
-      guard await self?.helper.matchesSession(status.publicKeyPrefix) == true else { return }
-      await self?.handleStatusResponse(status)
-    }
-
-    await roomAdminService.setTelemetryHandler { [weak self] response in
-      guard await self?.helper.matchesSession(response.publicKeyPrefix) == true else { return }
-      await self?.helper.handleTelemetryResponse(response)
-    }
-  }
-
-  /// Clear every handler slot on the shared admin service. Only for true
-  /// surface teardown (sheet dismiss); calling it on a segment switch would
-  /// wipe the CLI handler the settings view model relies on.
-  func cleanup() async {
-    guard let roomAdminService else { return }
-    await roomAdminService.clearHandlers()
-  }
-
-  /// Clear only this view model's status/telemetry handler slots, leaving the settings view
-  /// model's CLI handler intact. For the merged admin surface's status-segment teardown.
-  func clearStatusHandlers() async {
-    guard let roomAdminService else { return }
-    await roomAdminService.clearStatusHandlers()
-  }
-
   // MARK: - Status
 
   func requestStatus(for session: RoomMembershipDTO) async {

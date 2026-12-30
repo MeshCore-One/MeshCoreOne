@@ -409,7 +409,7 @@ struct PendingOp {
 #[derive(uniffi::Object)]
 pub struct FfiCancelToken {
     flag: Arc<AtomicBool>,
-    on_cancel: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_cancel: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 #[uniffi::export]
@@ -418,16 +418,16 @@ impl FfiCancelToken {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             flag: Arc::new(AtomicBool::new(false)),
-            on_cancel: Mutex::new(None),
+            on_cancel: Mutex::new(Vec::new()),
         })
     }
     pub fn cancel(&self) {
-        let cb = {
+        let cbs = {
             let mut g = lock_unpoisoned(&self.on_cancel);
             self.flag.store(true, Ordering::Release);
-            g.take()
+            std::mem::take(&mut *g)
         };
-        if let Some(f) = cb {
+        for f in cbs {
             f();
         }
     }
@@ -446,7 +446,7 @@ impl FfiCancelToken {
             if self.flag.load(Ordering::Acquire) {
                 Some(Box::new(cb) as Box<dyn FnOnce() + Send>)
             } else {
-                *g = Some(Box::new(cb));
+                g.push(Box::new(cb));
                 None
             }
         };
@@ -587,7 +587,7 @@ impl RuntimeControl {
                     g.normal.remove(pos);
                 } else if !g.closed {
                     let clock = g.last_clock;
-                    g.normal
+                    g.priority
                         .push_back(EngineCommand::CancelPendingOp { op_id, clock });
                     self.worker_cv.notify_one();
                 }

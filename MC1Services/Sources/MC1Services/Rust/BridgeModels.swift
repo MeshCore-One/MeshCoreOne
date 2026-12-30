@@ -477,6 +477,131 @@ extension SensorSetting {
   }
 }
 
+extension RxPacketPulse {
+  init?(ffi: MC1FFIBindings.FfiRxPacketPulse) {
+    guard let entryID = UUID(ffiBytes: ffi.entryId) else { return nil }
+    self.init(
+      radioID: ffi.radioId.uuid,
+      entryID: entryID,
+      receivedAtMs: ffi.receivedAtMs
+    )
+  }
+}
+
+extension RemoteRegionEntry {
+  init(ffi: MC1FFIBindings.RepeaterRegionEntry) {
+    self.init(
+      name: ffi.name,
+      parentName: ffi.parentName,
+      depth: Int(ffi.depth),
+      floodAllowed: ffi.floodAllowed,
+      isHome: ffi.isHome
+    )
+  }
+}
+
+extension RemoteDefaultScope {
+  init(ffi: MC1FFIBindings.ParsedDefaultScope) {
+    switch ffi {
+    case .cleared:
+      self = .cleared
+    case let .named(name):
+      self = .named(name)
+    }
+  }
+}
+
+extension RemoteRegionMutationOutcome {
+  init(ffi: MC1FFIBindings.RegionMutationOutcome) {
+    self.init(savedToFlash: ffi.savedToFlash)
+  }
+}
+
+extension RemoteRegionRemoveOutcome {
+  init(ffi: MC1FFIBindings.RegionRemoveOutcome) {
+    switch ffi {
+    case let .removed(savedToFlash):
+      self = .removed(savedToFlash: savedToFlash)
+    case .notEmpty:
+      self = .notEmpty
+    case .unknownRegion:
+      self = .unknownRegion
+    case .failed:
+      self = .failed
+    }
+  }
+}
+
+extension RemoteClockReading {
+  init(ffi: MC1FFIBindings.RemoteClockReading) {
+    self.init(formattedUTC: ffi.formattedUtc, utcEpochSeconds: ffi.utcEpochSeconds)
+  }
+}
+
+extension RemoteClockSyncOutcome {
+  init(ffi: MC1FFIBindings.ClockSyncOutcome) {
+    switch ffi {
+    case let .synced(clock):
+      self = .synced(clock: clock.map(RemoteClockReading.init(ffi:)))
+    case .clockAhead:
+      self = .clockAhead
+    case let .failed(message):
+      self = .failed(message: message)
+    case let .unexpected(response):
+      self = .unexpected(response: response)
+    }
+  }
+}
+
+extension RemoteAdvertOutcome {
+  init(ffi: MC1FFIBindings.RemoteAdvertOutcome) {
+    switch ffi {
+    case .sent:
+      self = .sent
+    case let .failed(message):
+      self = .failed(message: message)
+    case let .unexpected(response):
+      self = .unexpected(response: response)
+    }
+  }
+}
+
+extension RemoteNodeSettingsLimits {
+  init(ffi: MC1FFIBindings.RemoteNodeSettingsLimits) {
+    self.init(
+      ownerInfoMaxLength: Int(ffi.ownerInfoMaxLength),
+      advertIntervalMinutesRange: Int(ffi.advertIntervalMinMinutes)...Int(ffi.advertIntervalMaxMinutes),
+      floodIntervalHoursRange: Int(ffi.floodIntervalMinHours)...Int(ffi.floodIntervalMaxHours),
+      floodMaxHopsRange: Int(ffi.floodMaxHopsMin)...Int(ffi.floodMaxHopsMax),
+      maxNodeNameBytes: Int(ffi.maxNodeNameBytes),
+      maxRegionNameBytes: Int(ffi.maxRegionNameBytes),
+      firmwareRegionDumpMaxPayloadBytes: Int(ffi.firmwareRegionDumpMaxPayloadBytes),
+      latitudeRange: ffi.latitudeMin...ffi.latitudeMax,
+      longitudeRange: ffi.longitudeMin...ffi.longitudeMax
+    )
+  }
+}
+
+extension RemoteBehaviorValidation {
+  init(ffi: MC1FFIBindings.RemoteBehaviorValidation) {
+    self.init(
+      advertIntervalInvalid: ffi.advertIntervalInvalid,
+      floodIntervalInvalid: ffi.floodIntervalInvalid,
+      floodMaxHopsInvalid: ffi.floodMaxHopsInvalid
+    )
+  }
+}
+
+extension RemoteIdentityValidation {
+  init(ffi: MC1FFIBindings.RemoteIdentityValidation) {
+    self.init(
+      nameTooLong: ffi.nameTooLong,
+      latitudeOutOfRange: ffi.latitudeOutOfRange,
+      longitudeOutOfRange: ffi.longitudeOutOfRange
+    )
+  }
+}
+
 extension RustRadioWiFiCredentials {
   init(ffi: MC1FFIBindings.RadioWiFiCredentials) {
     self.init(
@@ -542,6 +667,8 @@ enum RustErrorBridge {
       detail
     case let .MessageTooLong(max, actual):
       "Message is too long (\(actual) bytes, max \(max))."
+    case let .FrameTooLarge(max, actual):
+      "Frame is too large (\(actual) bytes, max \(max))."
     case .ChannelDataUnsupported:
       "Channel data is not supported."
     case .NotConnected:
@@ -809,7 +936,8 @@ enum RustErrorBridge {
       .unknown("Device storage is locked.")
     case let .InvalidArgument(detail):
       .invalidInput(detail)
-    case let .MessageTooLong(max, actual):
+    case let .MessageTooLong(max, actual),
+         let .FrameTooLarge(max, actual):
       .dataTooLarge(maxSize: Int(max), actualSize: Int(actual))
     case let .Op(opError):
       mapNonCancelledOpToMeshCoreError(opError)
@@ -996,7 +1124,7 @@ enum RustErrorBridge {
     switch ffiError {
     case .NotConnected, .Closed, .Op(error: .notConnected):
       return MessageServiceError.notConnected
-    case .MessageTooLong, .Op(error: .messageTooLong), .Op(error: .dataTooLarge):
+    case .MessageTooLong, .FrameTooLarge, .Op(error: .messageTooLong), .Op(error: .dataTooLarge):
       return MessageServiceError.messageTooLong
     case .ChannelDataUnsupported:
       return MessageServiceError.channelDataUnsupported

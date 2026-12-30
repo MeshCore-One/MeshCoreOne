@@ -27,7 +27,7 @@ extension ContactCleanupTests {
     await replyOK(on: env.radio)
     await running.value
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 3)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
   }
 
   @Test
@@ -57,12 +57,12 @@ extension ContactCleanupTests {
     try await waitForRemoveCommands(2, radio: env.radio)
     #expect(appState.staleNodeCleanupTask?.isCancelled == false)
     #expect(appState.staleNodeCleanupServiceID == ObjectIdentifier(replacement))
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     await env.radio.releaseReplies(for: .removeContact)
     await current.value
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
     #expect(appState.staleNodeCleanupTask == nil)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) > 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) > 0)
   }
 
   @Test
@@ -87,7 +87,7 @@ extension ContactCleanupTests {
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 3)
     #expect(await env.radio.sentCount(for: .removeContact) == 1)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == 0)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
   }
 
   @Test
@@ -127,7 +127,7 @@ extension ContactCleanupTests {
     }
     await running.value
 
-    let stamp = defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue)
+    let stamp = defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID))
     #expect(stamp >= startedAt)
     #expect(stamp <= Date().timeIntervalSinceReferenceDate)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
@@ -151,7 +151,8 @@ extension ContactCleanupTests {
     #expect(appState.staleNodeCleanupTask == nil)
     #expect(await env.radio.sentCount(for: .removeContact) == 3)
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count >= 1)
-    #expect(defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue) == stamp)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == stamp)
+    #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: UUID())) == 0)
   }
 
   func configureAutomaticCleanup() {

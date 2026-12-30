@@ -224,7 +224,9 @@ private func connectHandshake(
       }
     }) else { continue }
     switch ev {
-    case let .connectionStateChanged(.ready(generation: gen, radioId: rid, publicKey: _)):
+    case let .connectionStateChanged(.ready(generation: gen, radioId: rid, publicKey: _, endpoint: _, capabilities: caps)):
+      #expect(caps.firmwareVersion == firmwareVersion)
+      #expect(caps.manufacturerName == "SwiftTestRadio")
       readyGen = gen; readyRadio = rid
     case .syncCompleted: syncDone = true
     default: break
@@ -1371,7 +1373,11 @@ struct MC1FFIContractTests {
       #expect(try runtime.fetchChannel(query: .byId(channelId: betaId)) == nil)
       #expect(try runtime.fetchRadioChannelSlots(radioId: radioId).count == 1)
 
-      try runtime.transportDisconnected(generation: gen, clock: EngineClock(monotonic: 6500, unix: 1_700_002_050))
+      try runtime.transportDisconnected(
+        generation: gen,
+        reason: .localDisconnect,
+        clock: EngineClock(monotonic: 6500, unix: 1_700_002_050)
+      )
       try await runtime.applyRadioWrite(
         write: .deleteChannel(radioId: radioId, channelId: alphaId),
         clock: EngineClock(monotonic: 6510, unix: 1_700_002_050)
@@ -1830,8 +1836,20 @@ struct MC1FFIContractTests {
       #expect(try runtime.fetchLatestNodeStatusSnapshotByKind(nodePublicKey: pkRoom, sampleKind: .telemetry) == nil)
 
       // Disconnect and DeleteDevice: orphaned secrets in both scopes must be deleted.
-      try runtime.transportDisconnected(generation: gen, clock: EngineClock(monotonic: 4000, unix: 1_700_000_040))
-      #expect(observer.waitFor { if case .connectionStateChanged(.disconnected) = $0 { true } else { false } } != nil)
+      try runtime.transportDisconnected(
+        generation: gen,
+        reason: .bondLost,
+        clock: EngineClock(monotonic: 4000, unix: 1_700_000_040)
+      )
+      #expect(
+        observer.waitFor {
+          if case .connectionStateChanged(.disconnected(generation: gen, reason: .bondLost)) = $0 {
+            true
+          } else {
+            false
+          }
+        } != nil
+      )
       try runtime.applyEngineMutation(
         mutation: .deleteDevice(radioId: radioId),
         monotonicMs: 4100,

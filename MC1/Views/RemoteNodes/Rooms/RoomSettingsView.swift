@@ -63,18 +63,12 @@ struct RoomSettingsView: View {
     .onChange(of: managementTab) { _, newTab in
       guard newTab == .telemetry, !telemetryConfigured else { return }
       telemetryConfigured = true
-      // Configure the status VM on first Telemetry reveal rather than on open:
-      // its handlers populate only the status/telemetry slots, leaving the settings VM's
-      // CLI handler intact for the Settings/CLI surface. Guarded by telemetryConfigured
-      // because a segment switch recreates only the content subtree, so this must not
-      // re-run or duplicate handler registration.
       statusViewModel.configure(
         roomAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.roomAdminService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
         dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore }
       )
       Task {
-        await statusViewModel.registerHandlers()
         if let radioID = appState.connectionSnapshot(for: session.radioID)?.device.radioID {
           await statusViewModel.helper.loadOCVSettings(publicKey: session.publicKey, radioID: radioID)
         }

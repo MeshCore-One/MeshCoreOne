@@ -64,9 +64,7 @@ data class LocationEveryoneConfirmation(
 class TelemetrySettingsHost(
     val writeMode: suspend (OtherParamsIntent) -> Unit = {},
     val fetchContacts: suspend (Uuid) -> List<ContactDto> = { emptyList() },
-    val setPermissions: suspend (Uuid, Boolean, Boolean, Boolean) -> ContactDto = { _, _, _, _ ->
-        error("No contact service")
-    },
+    val repairTelemetryBaseGrants: suspend () -> List<Uuid> = { emptyList() },
     val connectedModes: () -> TelemetryModes? = { null },
     val currentRadioId: () -> Uuid? = { null },
     val isRadioReady: () -> Boolean = { false },
@@ -234,44 +232,23 @@ class TelemetrySettingsState(
             runRepairIfNeeded(
                 generation = generation,
                 capturedRadioId = radioId,
-                preWriteModes = preWriteModes,
                 targetModes = targetModes,
             )
         }
     }
 
-    private suspend fun runRepairIfNeeded(
-        generation: Int,
-        capturedRadioId: Uuid,
-        preWriteModes: TelemetryModes,
-        targetModes: TelemetryModes,
-    ) {
+    private suspend fun runRepairIfNeeded(generation: Int, capturedRadioId: Uuid, targetModes: TelemetryModes) {
         if (targetModes.audience(TelemetryCategory.BASE) != TelemetryAudience.CONTACTS) {
             finishSavingIfCurrent(generation)
             return
         }
-
-        val guard = RepairSessionGuard(generation, capturedRadioId, preWriteModes, targetModes)
-        if (!guard.canContinue()) {
+        if (!isCurrentGeneration(generation) || !host.isRadioReady() || host.currentRadioId() != capturedRadioId) {
             finishSavingIfCurrent(generation)
             return
         }
 
         suspendRunCatchingException {
-            val chatContacts = host.fetchContacts(capturedRadioId)
-                .filter { it.type == ContactType.CHAT && !it.isVirtualLocalCli }
-            val candidates = chatContacts
-                .filter { TelemetryShareEdit.needsBaseGrant(it.flags, targetModes) }
-                .sortedBy { it.id.value }
-
-            for (contact in candidates) {
-                if (!guard.canContinue()) {
-                    finishSavingIfCurrent(generation)
-                    return
-                }
-                repairSingleContact(contact, generation)
-            }
-
+            host.repairTelemetryBaseGrants()
             finishSavingIfCurrent(generation)
             refreshContactsAfterRepair(capturedRadioId, generation)
         }.onFailure { error ->
@@ -282,20 +259,6 @@ class TelemetrySettingsState(
         }
     }
 
-    private suspend fun repairSingleContact(contact: ContactDto, generation: Int) {
-        val updated = host.setPermissions(
-            contact.id,
-            true,
-            TelemetryShareEdit.shareLocation(contact.flags),
-            TelemetryShareEdit.shareEnvironment(contact.flags),
-        )
-        if (!isCurrentGeneration(generation)) return
-        val idx = contacts.indexOfFirst { it.id == updated.id }
-        if (idx >= 0) {
-            contacts = contacts.toMutableList().apply { set(idx, updated) }
-        }
-    }
-
     private suspend fun refreshContactsAfterRepair(capturedRadioId: Uuid, generation: Int) {
         if (!isCurrentGeneration(generation)) return
         val refreshed = suspendRunCatchingException {
@@ -303,26 +266,6 @@ class TelemetrySettingsState(
         }.getOrNull() ?: return
         if (isCurrentGeneration(generation)) {
             contacts = refreshed
-        }
-    }
-
-    private inner class RepairSessionGuard(
-        private val generation: Int,
-        private val capturedRadioId: Uuid,
-        private val preWriteModes: TelemetryModes,
-        private val targetModes: TelemetryModes,
-    ) {
-        private var observedTargetModes = false
-
-        fun canContinue(): Boolean {
-            if (!isCurrentGeneration(generation)) return false
-            if (!host.isRadioReady() || host.currentRadioId() != capturedRadioId) return false
-            val currentModes = host.connectedModes() ?: return false
-            if (currentModes == targetModes) {
-                observedTargetModes = true
-                return true
-            }
-            return !observedTargetModes && currentModes == preWriteModes
         }
     }
 }

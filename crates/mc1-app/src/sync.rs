@@ -149,17 +149,20 @@ impl SyncState {
 
 impl AppEngine {
     pub(crate) fn start_connection_established_sync(&mut self, cx: &mut Cx) -> AppRes {
-        let Some((generation, radio_id)) = self.session_mut().map(|s| {
+        let Some(state) = self.session_mut().map(|s| {
             s.enter_syncing();
-            (s.generation, s.radio_id)
+            EngineConnectionState::Syncing {
+                generation: s.generation,
+                radio_id: s.radio_id,
+                public_key: s.public_key,
+                endpoint: s.endpoint.clone(),
+                capabilities: s.capabilities(),
+            }
         }) else {
             return Ok(());
         };
         cx.fx.push(EngineEffect::Push(
-            crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Syncing {
-                generation,
-                radio_id,
-            }),
+            crate::types::PushEvent::ConnectionStateChanged(state),
         ));
         self.begin_ordinary_sync(cx)
     }
@@ -477,19 +480,17 @@ impl AppEngine {
 
     pub(crate) fn complete_active_sync(&mut self, cx: &mut Cx) -> AppRes {
         self.end_sync_activity_once(cx.fx);
-        let Some((run, generation, radio_id, public_key, was_syncing)) =
-            self.session_mut().and_then(|s| {
-                let run = match std::mem::take(&mut s.sync.work) {
-                    ActiveSyncWork::Ordinary(r) => r,
-                    other => {
-                        s.sync.work = other;
-                        return None;
-                    }
-                };
-                s.sync.suppress_notifications = false;
-                Some((run, s.generation, s.radio_id, s.public_key, s.is_syncing()))
-            })
-        else {
+        let Some((run, generation, radio_id, was_syncing)) = self.session_mut().and_then(|s| {
+            let run = match std::mem::take(&mut s.sync.work) {
+                ActiveSyncWork::Ordinary(r) => r,
+                other => {
+                    s.sync.work = other;
+                    return None;
+                }
+            };
+            s.sync.suppress_notifications = false;
+            Some((run, s.generation, s.radio_id, s.is_syncing()))
+        }) else {
             return Ok(());
         };
         let result = SyncResult {
@@ -526,14 +527,17 @@ impl AppEngine {
             if was_syncing {
                 if let Some(s) = self.session_for_mut(radio_id) {
                     s.enter_ready();
+                    let state = EngineConnectionState::Ready {
+                        generation: s.generation,
+                        radio_id: s.radio_id,
+                        public_key: s.public_key,
+                        endpoint: s.endpoint.clone(),
+                        capabilities: s.capabilities(),
+                    };
+                    cx.fx.push(EngineEffect::Push(
+                        crate::types::PushEvent::ConnectionStateChanged(state),
+                    ));
                 }
-                cx.fx.push(EngineEffect::Push(
-                    crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Ready {
-                        generation,
-                        radio_id,
-                        public_key,
-                    }),
-                ));
                 self.on_connection_ready_wake_send_queue(cx)?;
                 self.emit_wifi_state_for_ready(radio_id, cx.fx);
             } else {
@@ -575,7 +579,7 @@ impl AppEngine {
                         generation,
                     }));
                 if was_syncing {
-                    self.teardown_active_connection(true, false, cx.fx)?;
+                    self.teardown_active_connection(true, false, None, cx.fx)?;
                     return Ok(());
                 }
             }

@@ -15,7 +15,8 @@ use crate::settings::SettingsOpsState;
 use crate::sync::SyncState;
 use crate::sync_inbound_extras::{PendingChannelReaction, PendingDmReaction};
 use crate::types::{
-    ConnectionPhase, EngineClock, EngineConnectionState, EngineEffect, EngineInput,
+    ConnectionPhase, DirtyScopes, EngineClock, EngineConnectionState, EngineEffect, EngineInput,
+    LinkDropReason, RadioCapabilities,
 };
 use crate::watchlist::WatchlistRunState;
 use mc1_codecs::{LinkGeneration, MonotonicMillis, PublicKey, RadioId};
@@ -263,6 +264,17 @@ impl EstablishedRadioSession {
 
     pub fn public_key(&self) -> PublicKey {
         self.public_key
+    }
+
+    pub fn capabilities(&self) -> RadioCapabilities {
+        RadioCapabilities {
+            firmware_version: self.firmware_version,
+            firmware_version_string: self.firmware_version_string.clone(),
+            manufacturer_name: self.manufacturer_name.clone(),
+            max_contacts: self.max_contacts,
+            max_channels: self.max_channels,
+            client_repeat: self.client_repeat,
+        }
     }
 
     pub fn self_info(&self) -> Option<&meshcore::SelfInfo> {
@@ -690,11 +702,17 @@ impl AppEngine {
         }
         if let Some(active) = s.settings.active.take_if(|o| o.op_id == Some(op_id)) {
             return self.cancel_handle_and_drain(Some(active.handle), clock, fx, |this, cx| {
-                if let crate::settings::LaneState::RadioWritingPathHash { mut plan, .. } =
-                    active.state
-                {
-                    plan.applied_preset_id = None;
-                    this.commit_radio_plan(plan, None, true, cx.fx)?;
+                match active.state {
+                    crate::settings::LaneState::RadioWritingPathHash { mut plan, .. } => {
+                        plan.applied_preset_id = None;
+                        this.commit_radio_plan(plan, None, true, cx.fx)?;
+                    }
+                    crate::settings::LaneState::RepairingTelemetryBaseGrants {
+                        repaired, ..
+                    } if !repaired.is_empty() => {
+                        cx.fx.push(EngineEffect::Dirty(DirtyScopes::CONTACTS));
+                    }
+                    _ => {}
                 }
                 crate::settings::emit_settings_done(cx.fx, op_id, Err(OpError::Cancelled));
                 this.pump_radio_lane(cx)
@@ -899,8 +917,8 @@ impl AppEngine {
                 endpoint,
                 utc_offset_secs,
             } => self.handle_transport_connected(endpoint, utc_offset_secs, clock, fx)?,
-            I::TransportDisconnected { generation } => {
-                self.handle_transport_disconnected(generation, fx)?
+            I::TransportDisconnected { generation, reason } => {
+                self.handle_transport_disconnected(generation, reason, fx)?
             }
             I::InboundFrame { generation, bytes } => {
                 if let Some(eff) = self
@@ -950,9 +968,12 @@ impl AppEngine {
                     })?;
                 }
             }
-            I::DisconnectRequested { fail_pending_acks } => {
-                self.teardown_active_connection(true, fail_pending_acks, fx)?
-            }
+            I::DisconnectRequested { fail_pending_acks } => self.teardown_active_connection(
+                true,
+                fail_pending_acks,
+                Some(LinkDropReason::LocalDisconnect),
+                fx,
+            )?,
             I::ImportIdentityKey { private_key } => {
                 self.handle_import_identity_key(private_key, clock, fx)?
             }
@@ -1350,11 +1371,16 @@ impl AppEngine {
         Ok(())
     }
 
-    fn handle_transport_disconnected(&mut self, generation: LinkGeneration, fx: &mut Fx) -> AppRes {
+    fn handle_transport_disconnected(
+        &mut self,
+        generation: LinkGeneration,
+        reason: LinkDropReason,
+        fx: &mut Fx,
+    ) -> AppRes {
         if self.active_link_generation() != Some(generation) {
             return Ok(());
         }
-        self.teardown_active_connection_inner(true, false, false, fx)
+        self.teardown_active_connection_inner(true, false, false, Some(reason), fx)
     }
 
     fn handle_tick(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
@@ -1391,9 +1417,16 @@ impl AppEngine {
         &mut self,
         request_transport_close: bool,
         fail_pending_acks: bool,
+        reason: Option<LinkDropReason>,
         fx: &mut Fx,
     ) -> AppRes {
-        self.teardown_active_connection_inner(false, request_transport_close, fail_pending_acks, fx)
+        self.teardown_active_connection_inner(
+            false,
+            request_transport_close,
+            fail_pending_acks,
+            reason,
+            fx,
+        )
     }
 
     pub(crate) fn teardown_active_connection_inner(
@@ -1401,6 +1434,7 @@ impl AppEngine {
         disconnect_link: bool,
         request_transport_close: bool,
         fail_pending_acks: bool,
+        reason: Option<LinkDropReason>,
         fx: &mut Fx,
     ) -> AppRes {
         if matches!(self.active, Some(ActiveConnection::Handshaking(_))) {
@@ -1429,6 +1463,7 @@ impl AppEngine {
                 crate::types::PushEvent::ConnectionStateChanged(
                     EngineConnectionState::Disconnected {
                         generation: Some(generation),
+                        reason,
                     },
                 ),
             ));
@@ -1513,6 +1548,7 @@ impl AppEngine {
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::ConnectionStateChanged(EngineConnectionState::Disconnected {
                 generation: Some(generation),
+                reason,
             }),
         ));
         for message_id in failed_retry_room_messages {

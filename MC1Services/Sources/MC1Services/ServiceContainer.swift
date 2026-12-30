@@ -62,13 +62,17 @@ public final class ServiceContainer {
     case stopping
   }
 
+  private static let discoverBufferCapacity = 128
+
   private var eventMonitoringState: EventMonitoringState = .stopped
   private var eventMonitoringStartTask: Task<Void, Never>?
   private var eventMonitoringStopTask: Task<Void, Never>?
   private var tearDownTask: Task<Void, Never>?
   private var activeConversationSyncTask: Task<Void, Never>?
   private var pushRouterTask: Task<Void, Never>?
-  private let discoverHub = StreamBroadcastHub<DiscoverResponse>(bufferingPolicy: .unbounded)
+  private let discoverHub = StreamBroadcastHub<DiscoverResponse>(
+    bufferingPolicy: .bufferingNewest(ServiceContainer.discoverBufferCapacity)
+  )
 
   public var isAcceptingRuntimeWork: Bool {
     cancellationToken.isActive && !host.isClosed
@@ -317,8 +321,6 @@ public final class ServiceContainer {
     settingsService.closeEvents()
     roomServerService.closeEvents()
     messageService.closeEventStreams()
-    await repeaterAdminService.stopEventMonitoring()
-    await roomAdminService.stopEventMonitoring()
     await contactService.stopEventMonitoring()
     await channelService.stopEventMonitoring()
     await deviceService.stopMonitoring()
@@ -400,6 +402,10 @@ public final class ServiceContainer {
       return AsyncStream { $0.finish() }
     }
     return discoverHub.makeStream()
+  }
+
+  public func rxPacketPulses() -> AsyncStream<RxPacketPulse> {
+    rxLogService.pulseStream()
   }
 
   public func discoverRegions(

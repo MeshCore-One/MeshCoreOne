@@ -1083,7 +1083,11 @@ fn handle_device_locked_aborts_inflight_backup_commit_without_deadlock_and_fails
     let env = TestEnv::open();
     let pre = env.connect([0x61; 16], [0x62; 32], "PreExisting", 4);
     env.rt
-        .transport_disconnected(pre.generation, clk(5_000, UNIX + 3000))
+        .transport_disconnected(
+            pre.generation,
+            mc1_ffi::events::LinkDropReason::LocalDisconnect,
+            clk(5_000, UNIX + 3000),
+        )
         .unwrap();
 
     let large_path = build_test_backup(
@@ -1185,7 +1189,11 @@ fn prepare_for_background_interrupts_inflight_backup_commit_and_rolls_back() {
     let env = TestEnv::open();
     let pre = env.connect([0x71; 16], [0x72; 32], "PreExisting", 4);
     env.rt
-        .transport_disconnected(pre.generation, clk(5_000, UNIX + 3000))
+        .transport_disconnected(
+            pre.generation,
+            mc1_ffi::events::LinkDropReason::LocalDisconnect,
+            clk(5_000, UNIX + 3000),
+        )
         .unwrap();
 
     let large_path = build_test_backup(

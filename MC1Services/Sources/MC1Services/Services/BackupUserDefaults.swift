@@ -305,16 +305,14 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
       setKeys.append(Self.regionSelectionKey)
     }
 
-    if let translationPreference = translationTargetPreference {
+    if let translationPreference = translationTargetPreference,
+       defaults.object(forKey: Self.translationTargetLanguageKey) == nil,
+       defaults.object(forKey: Self.useDefaultTranslationAppKey) == nil {
       let (language, useDefault) = translationPreference.userDefaultsRepresentation
-      if defaults.object(forKey: Self.translationTargetLanguageKey) == nil {
-        defaults.set(language, forKey: Self.translationTargetLanguageKey)
-        setKeys.append(Self.translationTargetLanguageKey)
-      }
-      if defaults.object(forKey: Self.useDefaultTranslationAppKey) == nil {
-        defaults.set(useDefault, forKey: Self.useDefaultTranslationAppKey)
-        setKeys.append(Self.useDefaultTranslationAppKey)
-      }
+      defaults.set(language, forKey: Self.translationTargetLanguageKey)
+      setKeys.append(Self.translationTargetLanguageKey)
+      defaults.set(useDefault, forKey: Self.useDefaultTranslationAppKey)
+      setKeys.append(Self.useDefaultTranslationAppKey)
     }
 
     if let quickReplies = quickRepliesPreferences,

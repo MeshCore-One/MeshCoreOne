@@ -11,6 +11,8 @@ import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.toUppercaseHex
+import uniffi.mc1_ffi.displayOwnerInfo
+import uniffi.mc1_ffi.wireOwnerInfo
 import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.NumberFormat
@@ -22,7 +24,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToLong
-import uniffi.mc1_ffi.parseRegionTree as ffiParseRegionTree
 
 enum class CLIOutputType {
     COMMAND,
@@ -488,6 +489,40 @@ data class RepeaterRegionEntry(
     }
 }
 
+sealed interface RegionDefaultScope {
+    data object Cleared : RegionDefaultScope
+    data class Named(val name: String) : RegionDefaultScope
+}
+
+data class RegionMutationResult(val savedToFlash: Boolean)
+
+sealed interface RegionRemoveResult {
+    data class Removed(val savedToFlash: Boolean) : RegionRemoveResult
+    data object NotEmpty : RegionRemoveResult
+    data object UnknownRegion : RegionRemoveResult
+    data object Failed : RegionRemoveResult
+}
+
+data class RemoteClockReading(val formattedUtc: String, val utcEpochSeconds: Long)
+
+sealed interface RemoteClockSyncOutcome {
+    data class Synced(val clock: RemoteClockReading?) : RemoteClockSyncOutcome
+    data object ClockAhead : RemoteClockSyncOutcome
+    data class Failed(val message: String) : RemoteClockSyncOutcome
+    data class Unexpected(val response: String) : RemoteClockSyncOutcome
+}
+
+sealed interface RemoteAdvertOutcome {
+    data object Sent : RemoteAdvertOutcome
+    data class Failed(val message: String) : RemoteAdvertOutcome
+    data class Unexpected(val response: String) : RemoteAdvertOutcome
+}
+
+object OwnerInfoFormat {
+    fun display(wire: String): String = displayOwnerInfo(wire)
+    fun wire(display: String): String = wireOwnerInfo(display)
+}
+
 sealed interface RegionFloodSpokenLabel {
     data object Unscoped : RegionFloodSpokenLabel
     data class NameOnly(val name: String) : RegionFloodSpokenLabel
@@ -553,16 +588,6 @@ object RegionNameValidator {
 
     fun inlineError(name: String, existingRegions: List<String>): ValidationError? =
         validate(name, existingRegions)?.takeUnless { it is ValidationError.Empty }
-
-    fun parseRegionTree(response: String): List<RepeaterRegionEntry> = ffiParseRegionTree(response).map { entry ->
-        RepeaterRegionEntry(
-            name = entry.name,
-            parentName = entry.parentName,
-            depth = entry.depth.toInt(),
-            floodAllowed = entry.floodAllowed,
-            isHome = entry.isHome,
-        )
-    }
 
     private fun isRegionNameChar(char: Char): Boolean {
         if (char.code >= ASCII_LIMIT) return false

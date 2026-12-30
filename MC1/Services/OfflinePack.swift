@@ -2,7 +2,7 @@ import Foundation
 import MapLibre
 
 struct OfflinePack: Identifiable {
-  let id: ObjectIdentifier
+  let id: String
   let mlnPack: MLNOfflinePack
   let name: String
   let createdAt: Date?
@@ -27,7 +27,7 @@ struct OfflinePack: Identifiable {
   }
 
   init(pack: MLNOfflinePack, metadata: OfflinePackMetadata?, previousFraction: Double = 0, downloadSpeed: Int64? = nil) {
-    id = ObjectIdentifier(pack)
+    id = pack.regionId?.stringValue ?? String(describing: ObjectIdentifier(pack))
     mlnPack = pack
     progress = pack.progress
     state = pack.state

@@ -15,9 +15,8 @@ final class RxLogSubscription {
   /// deallocated service reads as a change.
   private weak var subscribedService: RxLogService?
 
-  /// Loads existing rows, then installs the live stream. The task is stored before
-  /// `load` returns, so an `unsubscribe` during that load cannot install a stream afterward.
-  /// `onServiceChange` runs first, synchronously, when the service differs from the last subscribe.
+  /// Acquires the live stream before `load` so entries arriving during the load are buffered,
+  /// then deduplicates them against `loaded` by `entry.id`.
   func subscribe(
     to service: RxLogService,
     onServiceChange: () -> Void,
@@ -45,16 +44,18 @@ final class RxLogSubscription {
           resumeOnce()
           return
         }
+        let stream = service.entryStream()
         let loaded = await load(service)
         guard !Task.isCancelled, expectedGeneration == self?.generation else {
           resumeOnce()
           return
         }
+        let loadedIDs = Set(loaded.map(\.id))
         onLoaded(loaded)
-        let stream = service.entryStream()
         resumeOnce()
         for await entry in stream {
           guard !Task.isCancelled, expectedGeneration == self?.generation else { break }
+          guard !loadedIDs.contains(entry.id) else { continue }
           onEntry(entry)
         }
       }

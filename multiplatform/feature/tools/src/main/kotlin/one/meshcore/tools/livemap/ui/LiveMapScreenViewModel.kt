@@ -11,7 +11,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesIntoMap
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -243,13 +245,36 @@ class LiveMapScreenViewModel(
         frameRadioIfNeeded()
 
         subscriptionJob = viewModelScope.launch {
-            val loaded = store.list(radioId)
-            if (gen != subscriptionGeneration) return@launch
-            installLoaded(loaded)
-            stream.collect { entry ->
-                if (gen == subscriptionGeneration && entry.radioID == radioId) {
-                    receive(entry)
+            val liveBuffer = Channel<RxLogEntry>(Channel.UNLIMITED)
+            val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                stream.collect { entry ->
+                    if (gen == subscriptionGeneration && entry.radioID == radioId) {
+                        liveBuffer.trySend(entry)
+                    }
                 }
+            }
+            try {
+                val loaded = store.list(radioId)
+                if (gen != subscriptionGeneration) return@launch
+                val buffered = ArrayList<RxLogEntry>()
+                while (true) {
+                    buffered.add(liveBuffer.tryReceive().getOrNull() ?: break)
+                }
+                val loadedIds = loaded.mapTo(HashSet(loaded.size)) { it.id }
+                installLoaded(loaded)
+                for (entry in buffered) {
+                    if (gen == subscriptionGeneration && loadedIds.add(entry.id)) {
+                        receive(entry)
+                    }
+                }
+                for (entry in liveBuffer) {
+                    if (gen == subscriptionGeneration && entry.radioID == radioId) {
+                        receive(entry)
+                    }
+                }
+            } finally {
+                collectorJob.cancel()
+                liveBuffer.cancel()
             }
         }
     }

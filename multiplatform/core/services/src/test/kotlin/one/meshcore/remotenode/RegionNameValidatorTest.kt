@@ -77,86 +77,6 @@ class RegionNameValidatorTest {
     }
 
     @Test
-    fun parseRegionTreeKeepsOntarioIndentAndParents() {
-        val dump = """
-            * F
-             can F
-              on F
-               gta F
-               ottawa F
-               hamilton F
-        """.trimIndent() + "\n"
-        val parsed = RegionNameValidator.parseRegionTree(dump)
-        assertEquals(listOf("*", "can", "on", "gta", "ottawa", "hamilton"), parsed.map { it.name })
-        assertEquals(listOf(null, "*", "can", "on", "on", "on"), parsed.map { it.parentName })
-        assertEquals(listOf(0, 1, 2, 3, 3, 3), parsed.map { it.depth })
-        assertTrue(parsed.all { it.floodAllowed })
-    }
-
-    @Test
-    fun parseRegionTreeStripsCaretAndReadsDenyFlood() {
-        val parsed = RegionNameValidator.parseRegionTree("* F\n on^ F\n  gta\n")
-        assertEquals(listOf("*", "on", "gta"), parsed.map { it.name })
-        assertTrue(parsed[1].floodAllowed)
-        assertTrue(parsed[1].isHome)
-        assertFalse(parsed[0].isHome)
-        assertFalse(parsed[2].floodAllowed)
-        assertFalse(parsed[2].isHome)
-        assertEquals("on", parsed[2].parentName)
-    }
-
-    @Test
-    fun parseRegionTreeStripsFactoryUnscopedCaret() {
-        val parsed = RegionNameValidator.parseRegionTree("*^ F\n")
-        assertEquals(listOf("*"), parsed.map { it.name })
-        assertTrue(parsed[0].floodAllowed)
-        assertTrue(parsed[0].isHome)
-        assertNull(parsed[0].parentName)
-    }
-
-    @Test
-    fun parseRegionTreeRejectsSkippedIndent() {
-        assertTrue(RegionNameValidator.parseRegionTree("* F\n   gta F\n").isEmpty())
-    }
-
-    @Test
-    fun parseRegionTreeRejectsSpaceInName() {
-        assertTrue(RegionNameValidator.parseRegionTree("* F\n foo bar F\n").isEmpty())
-    }
-
-    @Test
-    fun parseRegionTreeCrlfMatchesLf() {
-        assertEquals(
-            RegionNameValidator.parseRegionTree("* F\n on F\n"),
-            RegionNameValidator.parseRegionTree("* F\r\n on F\r\n"),
-        )
-        assertEquals(
-            RegionNameValidator.parseRegionTree("* F\n"),
-            RegionNameValidator.parseRegionTree("* F\r\n"),
-        )
-    }
-
-    @Test
-    fun parseRegionTreeRejectsDumpWithoutTrailingNewline() {
-        assertTrue(RegionNameValidator.parseRegionTree("* F\n on F").isEmpty())
-    }
-
-    @Test
-    fun parseRegionTreeRejectsSaturatedDump() {
-        val dump = lfTerminatedFloodDump(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES)
-        assertTrue(RegionNameValidator.parseRegionTree(dump).isEmpty())
-    }
-
-    @Test
-    fun parseRegionTreeAcceptsDumpOneByteUnderCap() {
-        val parsed = RegionNameValidator.parseRegionTree(
-            lfTerminatedFloodDump(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES - 1),
-        )
-        assertEquals(1, parsed.size)
-        assertTrue(parsed[0].floodAllowed)
-    }
-
-    @Test
     fun namedParentIsNilForUnscopedAndItsChildren() {
         val unscoped = RepeaterRegionEntry(
             name = "*",
@@ -255,14 +175,5 @@ class RegionNameValidatorTest {
         assertFalse(regionMutationsAllowed(regionsLoaded = false, isLoadingRegions = false, isSavingRegions = false))
         assertFalse(regionMutationsAllowed(regionsLoaded = true, isLoadingRegions = true, isSavingRegions = false))
         assertFalse(regionMutationsAllowed(regionsLoaded = true, isLoadingRegions = false, isSavingRegions = true))
-    }
-
-    private fun lfTerminatedFloodDump(utf8Count: Int): String {
-        val suffix = " F\n"
-        val nameLen = utf8Count - suffix.encodeToByteArray().size
-        val dump = "a".repeat(nameLen) + suffix
-        check(dump.encodeToByteArray().size == utf8Count)
-        check(dump.last() == '\n')
-        return dump
     }
 }

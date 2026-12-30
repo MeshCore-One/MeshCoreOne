@@ -8,15 +8,16 @@ public actor SettingsService {
     case supported(enabled: Bool, networkName: String?, associated: Bool, ipAddress: String?)
   }
 
-  private static let gpsCustomVarKey = "gps"
-  private static let gpsEnabledValue = "1"
+  private static let eventBufferCapacity = 64
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public nonisolated let radioID: UUID
   private let cancellationToken: CancellationToken
 
-  private let eventHub = StreamBroadcastHub<SettingsEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<SettingsEvent>(
+    bufferingPolicy: .bufferingNewest(SettingsService.eventBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,
@@ -149,12 +150,18 @@ public actor SettingsService {
   }
 
   public func getDeviceGPSState() async throws -> DeviceGPSState {
-    let vars = try await getCustomVars()
-    guard let gpsValue = vars[Self.gpsCustomVarKey] else {
-      return DeviceGPSState(isSupported: false, isEnabled: false)
+    let state = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.getDeviceGpsState(clock: clock, cancel: cancel)
     }
-    let trimmed = gpsValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return DeviceGPSState(isSupported: true, isEnabled: trimmed == Self.gpsEnabledValue)
+    return DeviceGPSState(isSupported: state.isSupported, isEnabled: state.isEnabled)
+  }
+
+  @discardableResult
+  public func repairTelemetryBaseGrants() async throws -> [UUID] {
+    let updatedIDs = try await runCancellableSettingsOp { runtime, clock, cancel in
+      try await runtime.repairTelemetryBaseGrants(clock: clock, cancel: cancel)
+    }
+    return updatedIDs.compactMap(UUID.init(ffiBytes:))
   }
 
   @discardableResult
@@ -380,42 +387,6 @@ public actor SettingsService {
     let normalized = intent.normalized()
     try await applyRadioWrite(.applyOtherParams(intent: normalized.ffiValue))
     eventHub.publish(.otherParamsUpdated(normalized))
-  }
-
-  @MainActor
-  public static func repairTelemetryBaseGrants(
-    preWriteModes: TelemetryModes,
-    targetModes: TelemetryModes,
-    currentModes: @MainActor () -> TelemetryModes?,
-    fetchChatContacts: @MainActor () async throws -> [ContactDTO],
-    setPermissions: @MainActor (UUID, ContactFlags) async throws -> ContactDTO,
-    onUpdated: @MainActor (ContactDTO) -> Void
-  ) async throws {
-    guard targetModes.audience(for: .base) == .contacts else { return }
-
-    var observedTargetModes = false
-    func canContinue() -> Bool {
-      guard let modes = currentModes() else { return false }
-      if modes == targetModes {
-        observedTargetModes = true
-        return true
-      }
-      return !observedTargetModes && modes == preWriteModes
-    }
-
-    guard canContinue() else { return }
-
-    let candidates = try await fetchChatContacts()
-      .filter { TelemetryShareEdit.needsBaseGrant(flags: $0.flags, modes: targetModes) }
-      .sorted { $0.id.uuidString < $1.id.uuidString }
-
-    for contact in candidates {
-      guard canContinue() else { return }
-      let bits = ContactFlags(rawValue: contact.flags | ContactFlags.telemetryBase.rawValue)
-        .intersection(.telemetryAll)
-      let updated = try await setPermissions(contact.id, bits)
-      onUpdated(updated)
-    }
   }
 
   public func setBlePin(_ pin: UInt32) async throws {
@@ -699,7 +670,9 @@ public actor AdvertisementService {
   public let dataStore: RustDataStore
   private let notificationService: NotificationService?
   private var monitoredRadioID: UUID?
-  private let eventHub = StreamBroadcastHub<AdvertisementEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<AdvertisementEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,
@@ -792,7 +765,9 @@ public final class RxLogService: Sendable {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let monitoredRadioID: Mutex<UUID?>
-  private let regionUpdateHub = StreamBroadcastHub<[UUID]>(bufferingPolicy: .unbounded)
+  private let regionUpdateHub = StreamBroadcastHub<[UUID]>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,
@@ -823,6 +798,10 @@ public final class RxLogService: Sendable {
         task.cancel()
       }
     }
+  }
+
+  public func pulseStream() -> AsyncStream<RxPacketPulse> {
+    host.rxPacketPulses()
   }
 
   public func regionUpdateEvents() -> AsyncStream<[UUID]> {
@@ -868,7 +847,9 @@ public final class RxLogService: Sendable {
 }
 
 public final class HeardRepeatsService: Sendable {
-  private let eventHub = StreamBroadcastHub<HeardRepeatEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<HeardRepeatEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+  )
 
   public init() {}
 
@@ -990,7 +971,9 @@ public actor SyncCoordinator {
 
   public nonisolated let initialSyncStage: RustRuntimeHost.ActiveSyncStage
 
-  private let dataEventHub = StreamBroadcastHub<SyncDataEvent>(bufferingPolicy: .unbounded)
+  private let dataEventHub = StreamBroadcastHub<SyncDataEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+  )
   private let scopeBox: Mutex<ReceiveScope>
   private let lastNotifiedEpochs: Mutex<NotifiedEpochs>
   private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)

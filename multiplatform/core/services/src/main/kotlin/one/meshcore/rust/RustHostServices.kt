@@ -140,6 +140,7 @@ import one.meshcore.settings.SettingsService
 import one.meshcore.textrules.TextRulesStore
 import one.meshcore.tools.NoiseFloorReading
 import one.meshcore.tools.RxLogEntry
+import one.meshcore.tools.RxPacketPulse
 import one.meshcore.tools.newNoiseFloorReadingId
 import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.EngineConnectionState
@@ -375,6 +376,7 @@ class RustHostServices(
     val reactionSender = MessageServiceReactionSender { messageService }
     private val incomingEventsFlow = MutableSharedFlow<IncomingMessageEvent>(extraBufferCapacity = 64)
     val incomingEvents: SharedFlow<IncomingMessageEvent> = incomingEventsFlow.asSharedFlow()
+    val rxPacketPulses: SharedFlow<RxPacketPulse> get() = host.rxPacketPulses
     val rxLogEvents: SharedFlow<RxLogEntry> get() = host.rxLogEvents
 
     val settingsService = SettingsService(

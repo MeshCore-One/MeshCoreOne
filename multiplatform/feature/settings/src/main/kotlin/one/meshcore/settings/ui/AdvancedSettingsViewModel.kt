@@ -41,6 +41,7 @@ import one.meshcore.settings.NodeConfigService
 import one.meshcore.settings.NodesAutoAddDraft
 import one.meshcore.settings.SettingsHubSnapshot
 import one.meshcore.settings.applyNodesAutoAdd
+import one.meshcore.settings.repairTelemetryBaseGrants
 import one.meshcore.settings.setMultiAcks
 import one.meshcore.settings.setNamedOtherParams
 import one.meshcore.settings.setTelemetryModes
@@ -64,6 +65,7 @@ class AdvancedSettingsViewModel internal constructor(
     val applyNodesAutoAdd: suspend (NodesAutoAddDraft) -> Unit = {},
     val setTelemetryModes: suspend (Int, Int, Int) -> Unit = { _, _, _ -> },
     val setNamedTelemetryMode: suspend (OtherParamsIntent) -> Unit = { _ -> },
+    val repairTelemetryBaseGrants: suspend () -> List<Uuid> = { emptyList() },
     val setMultiAcks: suspend (Int) -> Unit = {},
     val onStaleCleanupThresholdChange: (Int) -> Unit = {},
     val nowSeconds: () -> Long = { 0L },
@@ -136,6 +138,7 @@ class AdvancedSettingsViewModel internal constructor(
             radioSettingsController.requireSettingsService().setTelemetryModes(base, loc, env)
         },
         setNamedTelemetryMode = { radioSettingsController.requireSettingsService().setNamedOtherParams(it) },
+        repairTelemetryBaseGrants = { radioSettingsController.requireSettingsService().repairTelemetryBaseGrants() },
         setMultiAcks = { radioSettingsController.requireSettingsService().setMultiAcks(it) },
         onStaleCleanupThresholdChange = deviceLifecycleController::setStaleCleanupThresholdDays,
         nowSeconds = { clock.nowEpochSeconds().toLong() },

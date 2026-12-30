@@ -54,19 +54,13 @@ class TelemetrySettingsAndSharingStateTest {
         isReady: () -> Boolean = { true },
         writeMode: suspend (OtherParamsIntent) -> Unit = {},
         fetchContacts: suspend (Uuid) -> List<ContactDto> = { emptyList() },
-        setPermissions: suspend (Uuid, Boolean, Boolean, Boolean) -> ContactDto = { id, b, l, e ->
-            var flags = 0
-            if (b) flags = flags or TelemetryContactFlagBits.BASE
-            if (l) flags = flags or TelemetryContactFlagBits.LOCATION
-            if (e) flags = flags or TelemetryContactFlagBits.ENVIRONMENT
-            chatContact(id, radioA, "Updated", flags)
-        },
+        repairTelemetryBaseGrants: suspend () -> List<Uuid> = { emptyList() },
     ): TelemetrySettingsState = TelemetrySettingsState(
         scope = scope,
         host = TelemetrySettingsHost(
             writeMode = writeMode,
             fetchContacts = fetchContacts,
-            setPermissions = setPermissions,
+            repairTelemetryBaseGrants = repairTelemetryBaseGrants,
             connectedModes = modes,
             currentRadioId = radioId,
             isRadioReady = isReady,
@@ -124,11 +118,12 @@ class TelemetrySettingsAndSharingStateTest {
     }
 
     @Test
-    fun disappearDuringWriteResetsSavingIgnoresStaleErrorAndRepairsLaggedModes() = runTest(UnconfinedTestDispatcher()) {
+    fun disappearDuringWriteResetsSavingIgnoresStaleErrorAndCallsRepair() = runTest(UnconfinedTestDispatcher()) {
         var currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
         val firstWriteGate = CompletableDeferred<Unit>()
         var failFirstWrite = false
-        val repaired = mutableListOf<Uuid>()
+        var repairCalls = 0
+        var contactsRefreshes = 0
 
         val contacts = listOf(
             chatContact(idB, radioA, "Bob", flags = 0x04),
@@ -143,17 +138,14 @@ class TelemetrySettingsAndSharingStateTest {
                     error("transient")
                 }
             },
-            fetchContacts = { contacts },
-            setPermissions = { id, b, l, e ->
-                repaired.add(id)
-                if (id == idA) {
-                    currentModes = TelemetryModes(base = 1, location = 1, environment = 0)
-                }
-                var flags = 0
-                if (b) flags = flags or TelemetryContactFlagBits.BASE
-                if (l) flags = flags or TelemetryContactFlagBits.LOCATION
-                if (e) flags = flags or TelemetryContactFlagBits.ENVIRONMENT
-                chatContact(id, radioA, "Repaired", flags)
+            fetchContacts = {
+                contactsRefreshes += 1
+                contacts
+            },
+            repairTelemetryBaseGrants = {
+                repairCalls += 1
+                currentModes = TelemetryModes(base = 1, location = 1, environment = 0)
+                listOf(idA, idB)
             },
         )
 
@@ -169,63 +161,60 @@ class TelemetrySettingsAndSharingStateTest {
         runCurrent()
         assertNull(state.errorMessage)
         assertFalse(state.isSaving)
+        assertEquals(0, repairCalls)
 
         failFirstWrite = false
         state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
         runCurrent()
-        assertEquals(listOf(idA, idB), repaired)
+        assertEquals(1, repairCalls)
+        assertEquals(1, contactsRefreshes)
         assertFalse(state.isSaving)
         assertNull(state.errorMessage)
     }
 
     @Test
-    fun externalDivergenceAndRadioChangeStopRepairMidLoop() = runTest(UnconfinedTestDispatcher()) {
+    fun radioChangeOrNotReadySkipsRepairCall() = runTest(UnconfinedTestDispatcher()) {
         var currentRadio = radioA
         var currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
         var currentReady = true
-        val repaired = mutableListOf<Uuid>()
-        val contacts = listOf(
-            chatContact(idA, radioA, "Alice", flags = 0x04),
-            chatContact(idB, radioA, "Bob", flags = 0x04),
-        )
-        var onRepairStep: (Uuid) -> Unit = {}
+        var repairCalls = 0
 
         val state = settingsState(
             scope = backgroundScope,
             modes = { currentModes },
             radioId = { currentRadio },
             isReady = { currentReady },
-            writeMode = { intent ->
-                currentModes = currentModes.copy(base = intent.telemetryModeBase ?: currentModes.base)
-            },
-            fetchContacts = { contacts },
-            setPermissions = { id, _, _, _ ->
-                repaired.add(id)
-                onRepairStep(id)
-                chatContact(id, radioA, "Repaired", 0x06)
+            writeMode = { currentRadio = radioB },
+            repairTelemetryBaseGrants = {
+                repairCalls += 1
+                emptyList()
             },
         )
 
         state.activate()
-        onRepairStep = { currentModes = TelemetryModes(base = 2, location = 1, environment = 0) }
         state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
         runCurrent()
-        assertEquals(listOf(idA), repaired)
+        assertEquals(0, repairCalls)
+        assertFalse(state.isSaving)
 
-        repaired.clear()
-        currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
-        onRepairStep = { currentRadio = radioB }
-        state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
-        runCurrent()
-        assertEquals(listOf(idA), repaired)
-
-        repaired.clear()
         currentRadio = radioA
-        currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
-        onRepairStep = { currentReady = false }
-        state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
+        currentReady = true
+        val readyState = settingsState(
+            scope = backgroundScope,
+            modes = { currentModes },
+            radioId = { currentRadio },
+            isReady = { currentReady },
+            writeMode = { currentReady = false },
+            repairTelemetryBaseGrants = {
+                repairCalls += 1
+                emptyList()
+            },
+        )
+        readyState.activate()
+        readyState.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
         runCurrent()
-        assertEquals(listOf(idA), repaired)
+        assertEquals(0, repairCalls)
+        assertFalse(readyState.isSaving)
     }
 
     @Test
@@ -337,20 +326,16 @@ class TelemetrySettingsAndSharingStateTest {
             flags = TelemetryContactFlagBits.LOCATION,
         ).copy(isVirtualLocalCli = true)
         val normalChat = chatContact(idB, radioA, "Alice", flags = TelemetryContactFlagBits.LOCATION)
-        val repairedIds = mutableListOf<Uuid>()
+        var repairCalls = 0
         var currentModes = TelemetryModes(base = 2, location = 1, environment = 0)
         val state = settingsState(
             scope = backgroundScope,
             modes = { currentModes },
             fetchContacts = { listOf(virtualCli, normalChat) },
             writeMode = { currentModes = TelemetryModes(base = 1, location = 1, environment = 0) },
-            setPermissions = { id, b, l, e ->
-                repairedIds += id
-                var flags = 0
-                if (b) flags = flags or TelemetryContactFlagBits.BASE
-                if (l) flags = flags or TelemetryContactFlagBits.LOCATION
-                if (e) flags = flags or TelemetryContactFlagBits.ENVIRONMENT
-                chatContact(id, radioA, "Updated", flags)
+            repairTelemetryBaseGrants = {
+                repairCalls += 1
+                listOf(idB)
             },
         )
         state.activate()
@@ -363,6 +348,6 @@ class TelemetrySettingsAndSharingStateTest {
         state.selectAudience(TelemetryAudience.CONTACTS, TelemetryCategory.BASE)
         runCurrent()
 
-        assertEquals(listOf(idB), repairedIds)
+        assertEquals(1, repairCalls)
     }
 }

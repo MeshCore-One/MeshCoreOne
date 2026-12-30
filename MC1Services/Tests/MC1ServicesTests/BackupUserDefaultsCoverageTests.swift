@@ -93,6 +93,41 @@ struct BackupUserDefaultsCoverageTests {
     """)
   }
 
+  @Test
+  func `Restoring translationTargetPreference treats language and overlay keys as one unit`() throws {
+    let suiteName = "BackupUserDefaultsTranslationUnit-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    defaults.set("fr", forKey: BackupUserDefaults.translationTargetLanguageKey)
+    var overlayBackup = BackupUserDefaults()
+    overlayBackup.translationTargetPreference = .systemOverlay
+
+    let overlaySetKeys = overlayBackup.restore(to: defaults)
+    #expect(overlaySetKeys.isEmpty)
+    #expect(defaults.string(forKey: BackupUserDefaults.translationTargetLanguageKey) == "fr")
+    #expect(defaults.object(forKey: BackupUserDefaults.useDefaultTranslationAppKey) == nil)
+
+    defaults.removePersistentDomain(forName: suiteName)
+    defaults.set(true, forKey: BackupUserDefaults.useDefaultTranslationAppKey)
+    var languageBackup = BackupUserDefaults()
+    languageBackup.translationTargetPreference = .language("es")
+
+    let languageSetKeys = languageBackup.restore(to: defaults)
+    #expect(languageSetKeys.isEmpty)
+    #expect(defaults.object(forKey: BackupUserDefaults.translationTargetLanguageKey) == nil)
+    #expect(defaults.bool(forKey: BackupUserDefaults.useDefaultTranslationAppKey) == true)
+
+    defaults.removePersistentDomain(forName: suiteName)
+    let bothSetKeys = overlayBackup.restore(to: defaults)
+    #expect(Set(bothSetKeys) == [
+      BackupUserDefaults.translationTargetLanguageKey,
+      BackupUserDefaults.useDefaultTranslationAppKey
+    ])
+    #expect(defaults.string(forKey: BackupUserDefaults.translationTargetLanguageKey) == "overlay")
+    #expect(defaults.bool(forKey: BackupUserDefaults.useDefaultTranslationAppKey) == true)
+  }
+
   // MARK: - Mirror helpers
 
   private func optionalPropertyNames<T>(matching: T.Type) -> Set<String> {

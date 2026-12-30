@@ -327,8 +327,9 @@ final class OfflineMapService {
   }
 
   func deletePack(_ pack: OfflinePack) async {
-    guard let storage, isCurrent(pack), deletingPackIDs.insert(pack.id).inserted else { return }
-    defer { deletingPackIDs.remove(pack.id) }
+    let packID = ObjectIdentifier(pack.mlnPack)
+    guard let storage, isCurrent(pack), deletingPackIDs.insert(packID).inserted else { return }
+    defer { deletingPackIDs.remove(packID) }
     let regionID = pack.mlnPack.regionId?.stringValue
     let wasActive = pack.mlnPack.state == .active
     if let regionID { deletingRegionIDs.insert(regionID) }
@@ -355,9 +356,9 @@ final class OfflineMapService {
     }
     if let regionID { userPausedRegionIDs.remove(regionID) }
     savePausedRegions()
-    highWaterMarks.removeValue(forKey: pack.id)
-    byteSnapshots.removeValue(forKey: pack.id)
-    downloadSpeeds.removeValue(forKey: pack.id)
+    highWaterMarks.removeValue(forKey: packID)
+    byteSnapshots.removeValue(forKey: packID)
+    downloadSpeeds.removeValue(forKey: packID)
     loadPacks()
   }
 
@@ -397,7 +398,7 @@ final class OfflineMapService {
   }
 
   private func isCurrent(_ pack: OfflinePack) -> Bool {
-    !isReloading && !deletingPackIDs.contains(pack.id)
+    !isReloading && !deletingPackIDs.contains(ObjectIdentifier(pack.mlnPack))
       && (storage?.packs?.contains { $0 === pack.mlnPack } ?? false)
   }
 

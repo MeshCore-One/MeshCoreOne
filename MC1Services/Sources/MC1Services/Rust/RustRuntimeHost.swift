@@ -128,6 +128,8 @@ public final class RustRuntimeHost: Sendable {
   public static let readPoolConcurrency = 2
   public static let serialPoolConcurrency = 1
   public static let rxLogBufferCapacity = 256
+  public static let pushEventBufferCapacity = 256
+  public static let stateStreamBufferCapacity = 64
   public static let defaultBackgroundCheckpointTimeoutMs: UInt32 = 500
 
   private static let loggingInitialized: Void = {
@@ -161,6 +163,9 @@ public final class RustRuntimeHost: Sendable {
     public static let devices = DirtyScope(rawValue: 1 << 5)
     public static let rxLog = DirtyScope(rawValue: 1 << 6)
     public static let settings = DirtyScope(rawValue: 1 << 7)
+    public static let all: DirtyScope = [
+      .messages, .contacts, .channels, .rooms, .watchlist, .devices, .rxLog, .settings
+    ]
   }
 
   public struct DirtyScopeEpochs: Sendable, Equatable, Hashable {
@@ -330,6 +335,7 @@ public final class RustRuntimeHost: Sendable {
   private let syncStageHub: ReplayStreamHub<SyncStageState>
   private let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
+  private let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
   private let backgroundRegistry = BackgroundWorkRegistry()
@@ -346,6 +352,7 @@ public final class RustRuntimeHost: Sendable {
     syncStageHub: ReplayStreamHub<SyncStageState>,
     radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
+    rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
   ) {
@@ -358,6 +365,7 @@ public final class RustRuntimeHost: Sendable {
     self.syncStageHub = syncStageHub
     self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
     self.rxLogHub = rxLogHub
+    self.rxPulseHub = rxPulseHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
   }
@@ -448,21 +456,26 @@ public final class RustRuntimeHost: Sendable {
     _ = loggingInitialized
     let paths = try configureStorageDirectories(rootDirectory: rootDirectory, fileManager: fileManager)
     let transportRelay = TransportRelay()
-    let pushEventHub = PushEventBroadcastHub()
+    let pushEventHub = PushEventBroadcastHub(
+      bufferingPolicy: .bufferingNewest(pushEventBufferCapacity)
+    )
     let syncStageHub = ReplayStreamHub<SyncStageState>(
       initial: SyncStageState(),
-      bufferingPolicy: .unbounded
+      bufferingPolicy: .bufferingNewest(stateStreamBufferCapacity)
     )
     let radioWiFiRebootPendingHub = ReplayStreamHub<Set<UUID>>(
       initial: [],
-      bufferingPolicy: .unbounded
+      bufferingPolicy: .bufferingNewest(stateStreamBufferCapacity)
     )
     let rxLogHub = StreamBroadcastHub<RxLogEntryDto>(
       bufferingPolicy: .bufferingNewest(rxLogBufferCapacity)
     )
+    let rxPulseHub = StreamBroadcastHub<RxPacketPulse>(
+      bufferingPolicy: .bufferingNewest(rxLogBufferCapacity)
+    )
     let connectionStateHub = ReplayStreamHub<EngineConnectionState>(
       initial: .disconnected(generation: nil),
-      bufferingPolicy: .unbounded
+      bufferingPolicy: .bufferingNewest(stateStreamBufferCapacity)
     )
     let dirtyEpochHub = ReplayStreamHub<DirtyScopeEpochs>(
       initial: DirtyScopeEpochs(),
@@ -474,6 +487,7 @@ public final class RustRuntimeHost: Sendable {
       syncStageHub: syncStageHub,
       radioWiFiRebootPendingHub: radioWiFiRebootPendingHub,
       rxLogHub: rxLogHub,
+      rxPulseHub: rxPulseHub,
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
     )
@@ -490,6 +504,9 @@ public final class RustRuntimeHost: Sendable {
     } catch {
       throw RustErrorBridge.mapRuntimeError(error)
     }
+    rxLogHub.setActiveSubscribersChangedObserver { [weak runtime] enabled in
+      runtime?.setRxLogStreamingEnabled(enabled: enabled)
+    }
     try? protectSQLiteFiles(in: paths.dbDirectory, fileManager: fileManager)
     return RustRuntimeHost(
       paths: paths,
@@ -501,6 +518,7 @@ public final class RustRuntimeHost: Sendable {
       syncStageHub: syncStageHub,
       radioWiFiRebootPendingHub: radioWiFiRebootPendingHub,
       rxLogHub: rxLogHub,
+      rxPulseHub: rxPulseHub,
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
     )
@@ -607,6 +625,10 @@ public final class RustRuntimeHost: Sendable {
 
   func rxLogEntries() -> AsyncStream<RxLogEntryDto> {
     rxLogHub.makeStream()
+  }
+
+  public func rxPacketPulses() -> AsyncStream<RxPacketPulse> {
+    rxPulseHub.makeStream()
   }
 
   @discardableResult
@@ -957,6 +979,7 @@ public final class RustRuntimeHost: Sendable {
     transportRelay.close()
     pushEventHub.close()
     rxLogHub.close()
+    rxPulseHub.close()
     dirtyEpochHub.close()
     runtime.shutdown()
   }
@@ -1146,6 +1169,7 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
   private struct State: Sendable {
     var nextID: UInt64 = 1
     var continuations: [UInt64: AsyncStream<Element>.Continuation] = [:]
+    var onActiveSubscribersChanged: (@Sendable (Bool) -> Void)?
     var closed = false
   }
 
@@ -1160,23 +1184,44 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     close()
   }
 
-  func makeStream() -> AsyncStream<Element> {
-    AsyncStream(Element.self, bufferingPolicy: bufferingPolicy) { continuation in
-      let registeredID = state.withLock { current -> UInt64? in
-        guard !current.closed else { return nil }
-        let id = current.nextID
-        current.nextID &+= 1
-        current.continuations[id] = continuation
-        return id
-      }
-      guard let registeredID else {
-        continuation.finish()
-        return
-      }
-      continuation.onTermination = { [weak self] _ in
-        _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+  func setActiveSubscribersChangedObserver(_ observer: (@Sendable (Bool) -> Void)?) {
+    state.withLock { current in
+      guard !current.closed else { return }
+      current.onActiveSubscribersChanged = observer
+      if !current.continuations.isEmpty {
+        observer?(true)
       }
     }
+  }
+
+  func makeStream() -> AsyncStream<Element> {
+    let (stream, continuation) = AsyncStream.makeStream(of: Element.self, bufferingPolicy: bufferingPolicy)
+    let registeredID = state.withLock { current -> UInt64? in
+      guard !current.closed else { return nil }
+      let wasEmpty = current.continuations.isEmpty
+      let id = current.nextID
+      current.nextID &+= 1
+      current.continuations[id] = continuation
+      // Invoke synchronously under the registration mutex so upstream streaming toggles
+      // cannot race past a 0 <-> 1 subscriber transition.
+      if wasEmpty {
+        current.onActiveSubscribersChanged?(true)
+      }
+      return id
+    }
+    guard let registeredID else {
+      continuation.finish()
+      return stream
+    }
+    continuation.onTermination = { [weak self] _ in
+      self?.state.withLock { current in
+        guard current.continuations.removeValue(forKey: registeredID) != nil else { return }
+        if current.continuations.isEmpty {
+          current.onActiveSubscribersChanged?(false)
+        }
+      }
+    }
+    return stream
   }
 
   @discardableResult
@@ -1198,8 +1243,13 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     let active = state.withLock { current -> [AsyncStream<Element>.Continuation] in
       guard !current.closed else { return [] }
       current.closed = true
+      let hadSubscribers = !current.continuations.isEmpty
       let all = Array(current.continuations.values)
       current.continuations.removeAll()
+      if hadSubscribers {
+        current.onActiveSubscribersChanged?(false)
+      }
+      current.onActiveSubscribersChanged = nil
       return all
     }
     for continuation in active {
@@ -1215,14 +1265,19 @@ private final class PushEventBroadcastHub: Sendable {
     var closed = false
   }
 
+  private let bufferingPolicy: AsyncStream<PushEvent>.Continuation.BufferingPolicy
   private let state = Mutex(State())
+
+  init(bufferingPolicy: AsyncStream<PushEvent>.Continuation.BufferingPolicy) {
+    self.bufferingPolicy = bufferingPolicy
+  }
 
   deinit {
     close()
   }
 
   func makeStream() -> AsyncStream<PushEvent> {
-    let (stream, continuation) = AsyncStream.makeStream(of: PushEvent.self, bufferingPolicy: .unbounded)
+    let (stream, continuation) = AsyncStream.makeStream(of: PushEvent.self, bufferingPolicy: bufferingPolicy)
     let registeredID = state.withLock { current -> UInt64? in
       guard !current.closed else { return nil }
       let id = current.nextID
@@ -1247,17 +1302,22 @@ private final class PushEventBroadcastHub: Sendable {
     }
   }
 
-  func publish(_ elements: [PushEvent], to targetIDs: [UInt64]) {
-    guard !targetIDs.isEmpty, !elements.isEmpty else { return }
+  @discardableResult
+  func publish(_ elements: [PushEvent], to targetIDs: [UInt64]) -> Bool {
+    guard !targetIDs.isEmpty, !elements.isEmpty else { return false }
     let continuations = state.withLock { current -> [AsyncStream<PushEvent>.Continuation] in
       guard !current.closed else { return [] }
       return targetIDs.compactMap { current.continuations[$0] }
     }
+    var didDrop = false
     for continuation in continuations {
       for element in elements {
-        continuation.yield(element)
+        if case .dropped = continuation.yield(element) {
+          didDrop = true
+        }
       }
     }
+    return didDrop
   }
 
   func close() {
@@ -1304,23 +1364,23 @@ final class ReplayStreamHub<Element: Sendable>: Sendable {
   }
 
   func makeStream() -> AsyncStream<Element> {
-    AsyncStream(Element.self, bufferingPolicy: bufferingPolicy) { continuation in
-      let registeredID = state.withLock { current -> UInt64? in
-        continuation.yield(current.current)
-        guard !current.closed else { return nil }
-        let id = current.nextID
-        current.nextID &+= 1
-        current.continuations[id] = continuation
-        return id
-      }
-      guard let registeredID else {
-        continuation.finish()
-        return
-      }
-      continuation.onTermination = { [weak self] _ in
-        _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
-      }
+    let (stream, continuation) = AsyncStream.makeStream(of: Element.self, bufferingPolicy: bufferingPolicy)
+    let registeredID = state.withLock { current -> UInt64? in
+      continuation.yield(current.current)
+      guard !current.closed else { return nil }
+      let id = current.nextID
+      current.nextID &+= 1
+      current.continuations[id] = continuation
+      return id
     }
+    guard let registeredID else {
+      continuation.finish()
+      return stream
+    }
+    continuation.onTermination = { [weak self] _ in
+      _ = self?.state.withLock { $0.continuations.removeValue(forKey: registeredID) }
+    }
+    return stream
   }
 
   func makeStreamWithCurrent() -> (Element, AsyncStream<Element>) {
@@ -1342,28 +1402,38 @@ final class ReplayStreamHub<Element: Sendable>: Sendable {
     return (snapshot, stream)
   }
 
-  func update(_ newValue: Element) {
+  @discardableResult
+  func update(_ newValue: Element) -> Bool {
     let (continuations, observer) = state.withLock { current -> ([AsyncStream<Element>.Continuation], (@Sendable (Element) -> Void)?) in
       guard !current.closed else { return ([], nil) }
       current.current = newValue
       return (Array(current.continuations.values), current.transitionObserver)
     }
     observer?(newValue)
+    var didDrop = false
     for continuation in continuations {
-      continuation.yield(newValue)
+      if case .dropped = continuation.yield(newValue) {
+        didDrop = true
+      }
     }
+    return didDrop
   }
 
-  func mutate(_ transform: (Element) -> Element?) {
+  @discardableResult
+  func mutate(_ transform: (Element) -> Element?) -> Bool {
     let snapshot = state.withLock { current -> (Element, [AsyncStream<Element>.Continuation])? in
       guard !current.closed, let next = transform(current.current) else { return nil }
       current.current = next
       return (next, Array(current.continuations.values))
     }
-    guard let (next, continuations) = snapshot else { return }
+    guard let (next, continuations) = snapshot else { return false }
+    var didDrop = false
     for continuation in continuations {
-      continuation.yield(next)
+      if case .dropped = continuation.yield(next) {
+        didDrop = true
+      }
     }
+    return didDrop
   }
 
   func close(finalValue: Element? = nil) {
@@ -1393,6 +1463,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
   private let syncStageHub: ReplayStreamHub<SyncStageState>
   private let radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>
   private let rxLogHub: StreamBroadcastHub<RxLogEntryDto>
+  private let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
 
@@ -1402,6 +1473,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     syncStageHub: ReplayStreamHub<SyncStageState>,
     radioWiFiRebootPendingHub: ReplayStreamHub<Set<UUID>>,
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
+    rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
     dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
   ) {
@@ -1410,6 +1482,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     self.syncStageHub = syncStageHub
     self.radioWiFiRebootPendingHub = radioWiFiRebootPendingHub
     self.rxLogHub = rxLogHub
+    self.rxPulseHub = rxPulseHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
   }
@@ -1425,21 +1498,38 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     nonRxEvents.reserveCapacity(batch.events.count)
     var stateTransitions: [EngineConnectionState] = []
 
+    for ffiPulse in batch.rxPulses {
+      if let pulse = RxPacketPulse(ffi: ffiPulse), rxPulseHub.publish(pulse) {
+        dirtyBits |= RustRuntimeHost.DirtyScope.rxLog.rawValue
+      }
+    }
+    for entry in batch.rxLogEntries {
+      if rxLogHub.publish(entry) {
+        dirtyBits |= RustRuntimeHost.DirtyScope.rxLog.rawValue
+      }
+    }
+
     for event in batch.events {
       if case let .connectionStateChanged(state) = event {
         activeRadioID = state.radioIDOrNil
         stateTransitions.append(state)
       }
       if case let .radioWiFiChanged(radioID, rebootPending) = event {
-        radioWiFiRebootPendingHub.mutate { current in
+        let didDrop = radioWiFiRebootPendingHub.mutate { current in
           var next = current
           let changed = rebootPending ? next.insert(radioID.uuid).inserted : (next.remove(radioID.uuid) != nil)
           return changed ? next : nil
         }
+        if didDrop {
+          dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
+        }
       }
-      syncStageHub.mutate { current in
+      let syncDropped = syncStageHub.mutate { current in
         var next = current
         return next.apply(event, activeRadioID: activeRadioID) ? next : nil
+      }
+      if syncDropped {
+        dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
       }
       if case let .rxLogEntryRecorded(entry) = event {
         if rxLogHub.publish(entry) {
@@ -1451,7 +1541,9 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     }
 
     for state in stateTransitions {
-      connectionStateHub.update(state)
+      if connectionStateHub.update(state) {
+        dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
+      }
     }
     if dirtyBits != 0 {
       dirtyEpochHub.mutate { current in
@@ -1459,8 +1551,11 @@ private final class EventObserver: Mc1EventObserver, Sendable {
         return next != current ? next : nil
       }
     }
-    if !nonRxEvents.isEmpty {
-      pushEventHub.publish(nonRxEvents, to: pushTargets)
+    if !nonRxEvents.isEmpty, pushEventHub.publish(nonRxEvents, to: pushTargets) {
+      dirtyEpochHub.mutate { current in
+        let next = current.bumping(RustRuntimeHost.DirtyScope.all.rawValue)
+        return next != current ? next : nil
+      }
     }
   }
 }

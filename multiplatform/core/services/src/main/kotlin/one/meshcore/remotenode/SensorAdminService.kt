@@ -31,75 +31,82 @@ class SensorAdminService(
         if (ContactType.fromRaw(contact.typeRawValue) != ContactType.SENSOR || radioID != contact.radioID) {
             throw RemoteNodeError.InvalidResponse
         }
-        val pwdSource = if (password != null) {
-            LoginPasswordSource.Explicit(password.encodeToByteArray())
-        } else {
-            LoginPasswordSource.StoredRequired
+        val explicitBytes = password?.encodeToByteArray()
+        val completed = try {
+            val pwdSource = if (explicitBytes != null) {
+                LoginPasswordSource.Explicit(explicitBytes)
+            } else {
+                LoginPasswordSource.StoredRequired
+            }
+            val persistence = when {
+                password == null -> LoginPasswordPersistence.PreserveStored
+                login.rememberPassword -> LoginPasswordPersistence.StoreOrDelete(remember = true)
+                else -> LoginPasswordPersistence.StoreOrDelete(remember = false)
+            }
+            host.executeLogin(
+                target = FfiRemoteLoginTarget.Sensor(
+                    contactId = contact.id.toFfiBytes(),
+                    password = pwdSource,
+                    passwordPersistence = persistence,
+                    requireAdmin = login.requireAdmin,
+                    useFloodOverride = login.useFloodOverride,
+                ),
+                onRetryingViaFlood = login.onRetryingViaFlood,
+            )
+        } finally {
+            explicitBytes?.fill(0)
         }
-        val persistence = when {
-            password == null -> LoginPasswordPersistence.PreserveStored
-            login.rememberPassword -> LoginPasswordPersistence.StoreOrDelete(remember = true)
-            else -> LoginPasswordPersistence.StoreOrDelete(remember = false)
-        }
-        val completed = host.executeLogin(
-            target = FfiRemoteLoginTarget.Sensor(
-                contactId = contact.id.toFfiBytes(),
-                password = pwdSource,
-                passwordPersistence = persistence,
-                requireAdmin = login.requireAdmin,
-                useFloodOverride = login.useFloodOverride,
-            ),
-            onRetryingViaFlood = login.onRetryingViaFlood,
-        )
         return store.fetchTargetById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
     }
 
     suspend fun fetchSensorSettings(sessionID: Uuid): List<SensorSetting> {
         requireSensorAdmin(sessionID)
-        val settings = mutableListOf<SensorSetting>()
-        val keys = mutableSetOf<String>()
-        var expectedTotal: Int? = null
-        var offset = 0
-        while (true) {
-            val command = if (offset == 0) SENSOR_LIST_COMMAND else "$SENSOR_LIST_COMMAND $offset"
-            val page = SensorSettingsResponseParser.list(sendRawCommand(sessionID, command), offset)
-            if (expectedTotal != null && expectedTotal != page.total) throw RemoteNodeError.InvalidResponse
-            expectedTotal = page.total
-            for (setting in page.settings) {
-                if (!keys.add(setting.key)) throw RemoteNodeError.InvalidResponse
-                settings += setting
-            }
-            offset = page.next ?: return settings
-        }
+        return host.execRemoteOp { rt, c -> rt.fetchSensorSettings(sessionID.toFfiBytes(), c) }
+            .map { SensorSetting(it.key, it.value) }
     }
 
-    suspend fun setSensorSetting(sessionID: Uuid, setting: SensorSetting, value: String): SensorSetting {
-        val command = setting.command(value)
+    suspend fun setSensorSetting(
+        sessionID: Uuid,
+        setting: SensorSetting,
+        value: String,
+        verifyReadback: Boolean = false,
+    ): SensorSetting {
+        setting.command(value)
         requireSensorAdmin(sessionID)
-        acceptedOrUnknown(sentOrUnknown(sessionID, command))
-        return SensorSetting(setting.key, value)
-    }
-
-    private suspend fun sentOrUnknown(sessionID: Uuid, command: String): String = try {
-        sendRawCommand(sessionID, command)
-    } catch (_: RemoteNodeError.Timeout) {
-        throw RemoteNodeError.SensorOutcomeUnknown
-    } catch (_: RemoteNodeError.SessionError) {
-        throw RemoteNodeError.SensorOutcomeUnknown
-    }
-
-    private fun acceptedOrUnknown(response: String) {
-        try {
-            SensorSettingsResponseParser.accepted(response)
-        } catch (rejected: RemoteNodeError.SensorSettingRejected) {
-            throw rejected
-        } catch (_: RemoteNodeError) {
-            throw RemoteNodeError.SensorOutcomeUnknown
+        val updated = host.execRemoteOp { rt, c ->
+            rt.setSensorSetting(sessionID.toFfiBytes(), setting.key, value, verifyReadback, c)
         }
+        return SensorSetting(updated.key, updated.value)
     }
 
     suspend fun rebootSensor(sessionID: Uuid) {
-        sendRawCommand(sessionID, SENSOR_REBOOT_COMMAND)
+        requireSensorAdmin(sessionID)
+        host.rebootRemoteNodeOp(sessionID)
+    }
+
+    suspend fun powerOffSensor(sessionID: Uuid) {
+        requireSensorAdmin(sessionID)
+        host.powerOffRemoteNodeOp(sessionID)
+    }
+
+    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) {
+        requireSensorAdmin(sessionID)
+        host.changeRemoteAdminPasswordOp(sessionID, newPassword)
+    }
+
+    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading {
+        requireSensorAdmin(sessionID)
+        return host.fetchRemoteClockOp(sessionID)
+    }
+
+    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
+        requireSensorAdmin(sessionID)
+        return host.syncRemoteClockOp(sessionID)
+    }
+
+    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
+        requireSensorAdmin(sessionID)
+        return host.forceRemoteAdvertOp(sessionID)
     }
 
     suspend fun sendRawCommand(sessionID: Uuid, command: String, timeout: Duration = DEFAULT_CLI_TIMEOUT): String {
@@ -125,8 +132,7 @@ class SensorAdminService(
     }
 
     private companion object {
-        const val SENSOR_LIST_COMMAND = "sensor list"
-        const val SENSOR_REBOOT_COMMAND = "reboot"
+        val DEFAULT_CLI_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI
     }
 }
 

@@ -25,11 +25,13 @@ import one.meshcore.meshcore.OwnerInfoResponse
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.ActionResult
 import one.meshcore.remotenode.AdvertResult
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
 import one.meshcore.remotenode.PasswordApplyResult
 import one.meshcore.remotenode.RegionOpResult
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RepeaterAdminService
+import one.meshcore.remotenode.RepeaterRegionActions
 import one.meshcore.remotenode.RepeaterRegionEntry
 import one.meshcore.remotenode.RepeaterSettingsController
 import one.meshcore.remotenode.SettingsApplyResult
@@ -177,10 +179,26 @@ class NodeSettingsViewModel(
         val sendRaw = cliSender { service, command, timeout ->
             service.sendRawCommand(dependencies.sessionId() ?: sessionId, command, timeout)
         }
+        val adminActions = NodeAdminActions(
+            fetchClock = { adminOp { service, id -> service.fetchClock(id) } },
+            syncClock = { adminOp { service, id -> service.syncClock(id) } },
+            forceAdvert = { adminOp { service, id -> service.forceAdvert(id) } },
+            changeAdminPassword = { pwd -> adminOp { service, id -> service.changeAdminPassword(id, pwd) } },
+            reboot = { adminOp { service, id -> service.reboot(id) } },
+        )
+        val regionActions = RepeaterRegionActions(
+            fetchRegions = { adminOp { service, id -> service.fetchRegions(id) } },
+            fetchDefaultScope = { adminOp { service, id -> service.fetchRegionDefaultScope(id) } },
+            setRegionFlood = { name, allow -> adminOp { service, id -> service.setRegionFlood(id, name, allow) } },
+            setDefaultScope = { name -> adminOp { service, id -> service.setRegionDefaultScope(id, name) } },
+            putRegion = { name, parent -> adminOp { service, id -> service.putRegion(id, name, parent) } },
+            removeRegion = { name, clear -> adminOp { service, id -> service.removeRegion(id, name, clear) } },
+            saveRegions = { adminOp { service, id -> service.saveRegions(id) } },
+        )
         RepeaterSettingsController(
-            helper = NodeSettingsController(send, sendRaw, nowEpochSeconds),
+            helper = NodeSettingsController(send, sendRaw, adminActions, nowEpochSeconds),
             sendCommand = send,
-            sendRawCommand = sendRaw,
+            regionActions = regionActions,
         )
     }
 
@@ -191,17 +209,21 @@ class NodeSettingsViewModel(
         helper.onPreFetchNodeInfo = { fetchNodeInfo() }
     }
 
-    private fun cliSender(
-        dispatch: suspend (RepeaterAdminService, String, Duration) -> String,
-    ): suspend (String, Duration) -> String = { command, timeout ->
+    private suspend fun <T> adminOp(dispatch: suspend (RepeaterAdminService, Uuid) -> T): T {
         val service = requireService()
-        currentRemoteRequest({
+        return currentRemoteRequest({
             ownerJob.isActive &&
                 dependencies.isCurrent() &&
                 dependencies.repeaterAdminService() === service
         }) {
-            dispatch(service, command, timeout)
+            dispatch(service, dependencies.sessionId() ?: sessionId)
         }
+    }
+
+    private fun cliSender(
+        dispatch: suspend (RepeaterAdminService, String, Duration) -> String,
+    ): suspend (String, Duration) -> String = { command, timeout ->
+        adminOp { service, _ -> dispatch(service, command, timeout) }
     }
 
     private fun requireService(): RepeaterAdminService =

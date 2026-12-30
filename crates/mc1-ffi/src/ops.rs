@@ -4,7 +4,7 @@ use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
 use mc1_app::{
     BinaryQueryRequest as Bq, ClockSyncOutcome, ConfigImportStep, ConfigSections,
     ContactMutationAction, DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei,
-    LoginPasswordPersistence, LoginPasswordSource, MeshRequestPriority, NodeConfig,
+    LinkDropReason, LoginPasswordPersistence, LoginPasswordSource, MeshRequestPriority, NodeConfig,
     OpCompletion as Ef, OpError, OtherParamsIntent, PairingOutcome, ParsedDefaultScope,
     PrivateKeyBytes, RadioCommandOutput as Ro, RadioWiFiCredentials, RadioWiFiStatus,
     RegionDiscoveryOutcome, RegionMutationOutcome, RegionRemoveOutcome, RemoteAdminOutput as Ao,
@@ -702,11 +702,13 @@ impl Mc1Runtime {
     pub fn transport_disconnected(
         &self,
         generation: u64,
+        reason: LinkDropReason,
         clock: EngineClock,
     ) -> Result<(), FfiError> {
         self.step_sync(
             Ei::TransportDisconnected {
                 generation: LinkGeneration(generation),
+                reason,
             },
             clock,
         )

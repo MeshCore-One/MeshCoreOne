@@ -7,14 +7,18 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.contact.MAX_USABLE_NAME_BYTES
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
-import one.meshcore.remotenode.NodeSettingsResponseParser
 import one.meshcore.remotenode.NodeSettingsValidation
+import one.meshcore.remotenode.RemoteAdvertOutcome
+import one.meshcore.remotenode.RemoteClockReading
+import one.meshcore.remotenode.RemoteClockSyncOutcome
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.ScriptedCliSender
 import one.meshcore.remotenode.ui.APPLY_SUCCESS_FLASH_MS
 import one.meshcore.remotenode.ui.ApplyBanner
 import one.meshcore.remotenode.ui.RemoteMutation
+import one.meshcore.room.RoomAccessActions
 import one.meshcore.room.RoomSettingsController
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -123,8 +127,17 @@ class RoomSettingsViewModelTest {
 
     @Test
     fun deviceInfoSectionShowsFirmwareAndClock() = runTest {
-        val sender = scriptedSender(mapOf("ver" to "v1.2.3", "clock" to "10:00 - 27/7/2026 UTC"))
-        val vm = RoomSettingsViewModel(backgroundScope, controller(sender))
+        val sender = scriptedSender(mapOf("ver" to "v1.2.3"))
+        val expectedEpoch = 1_785_146_400L
+        val vm = RoomSettingsViewModel(
+            backgroundScope,
+            controller(
+                sender,
+                adminActions = defaultAdminActions(
+                    fetchClock = { RemoteClockReading("10:00 - 27/7/2026 UTC", expectedEpoch) },
+                ),
+            ),
+        )
 
         vm.setDeviceInfoExpanded(true)
         runCurrent()
@@ -132,10 +145,7 @@ class RoomSettingsViewModelTest {
         assertTrue(vm.state.value.deviceInfo.load.loaded)
         assertEquals("v1.2.3", vm.state.value.deviceInfo.firmwareVersion)
         assertEquals("10:00 - 27/7/2026 UTC", vm.state.value.deviceInfo.deviceTimeUtc)
-        assertEquals(
-            NodeSettingsResponseParser.utcEpochSeconds("10:00 - 27/7/2026 UTC"),
-            vm.state.value.deviceInfo.deviceTimeEpochSeconds,
-        )
+        assertEquals(expectedEpoch, vm.state.value.deviceInfo.deviceTimeEpochSeconds)
     }
 
     @Test
@@ -180,15 +190,22 @@ class RoomSettingsViewModelTest {
 
     @Test
     fun securitySectionChangesTheAdminPassword() = runTest {
+        val changed = mutableListOf<String>()
         val sender = scriptedSender(emptyMap())
-        val vm = RoomSettingsViewModel(backgroundScope, controller(sender))
+        val vm = RoomSettingsViewModel(
+            backgroundScope,
+            controller(
+                sender,
+                adminActions = defaultAdminActions(changeAdminPassword = { changed += it }),
+            ),
+        )
 
         vm.setNewPassword("hunter2")
         vm.setConfirmPassword("hunter2")
         vm.changePassword()
         runCurrent()
 
-        assertTrue(sender.sent.contains("password hunter2"))
+        assertEquals(listOf("hunter2"), changed)
         assertEquals("", vm.state.value.security.newPassword)
         assertEquals("", vm.state.value.security.confirmPassword)
         assertNull(vm.state.value.applyBanner)
@@ -200,16 +217,28 @@ class RoomSettingsViewModelTest {
 
     @Test
     fun deviceActionsSendAdvertSyncTimeAndReboot() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when {
-                    cmd == "clock sync" -> "OK - time updated"
-                    cmd == "reboot" -> throw RemoteNodeError.Timeout
-                    else -> "OK"
-                }
-            }
-        }
-        val vm = RoomSettingsViewModel(backgroundScope, controller(sender))
+        val actions = mutableListOf<String>()
+        val sender = ScriptedCliSender()
+        val vm = RoomSettingsViewModel(
+            backgroundScope,
+            controller(
+                sender,
+                adminActions = defaultAdminActions(
+                    syncClock = {
+                        actions += "sync"
+                        RemoteClockSyncOutcome.Synced(null)
+                    },
+                    forceAdvert = {
+                        actions += "advert"
+                        RemoteAdvertOutcome.Sent
+                    },
+                    reboot = {
+                        actions += "reboot"
+                        throw RemoteNodeError.Timeout
+                    },
+                ),
+            ),
+        )
 
         vm.sendAdvert()
         runCurrent()
@@ -225,8 +254,7 @@ class RoomSettingsViewModelTest {
         assertFalse(vm.state.value.showRebootConfirm)
         assertTrue(vm.state.value.sessionEnded)
         assertEquals(ApplyBanner.RebootSent, vm.state.value.applyBanner)
-        assertTrue(sender.sent.contains("advert"))
-        assertTrue(sender.sent.contains("reboot"))
+        assertEquals(listOf("advert", "sync", "reboot"), actions)
     }
 
     @Test
@@ -242,10 +270,23 @@ class RoomSettingsViewModelTest {
         assertFalse(missing.state.value.sessionEnded)
 
         var disconnected = false
-        val sender = ScriptedCliSender().apply { respond = { throw RemoteNodeError.Timeout } }
+        var actionCalls = 0
+        val sender = ScriptedCliSender()
         val vm = RoomSettingsViewModel(
             backgroundScope,
-            controller(sender),
+            controller(
+                sender,
+                adminActions = defaultAdminActions(
+                    forceAdvert = {
+                        actionCalls += 1
+                        RemoteAdvertOutcome.Sent
+                    },
+                    reboot = {
+                        actionCalls += 1
+                        throw RemoteNodeError.Timeout
+                    },
+                ),
+            ),
             onRebootDisconnect = { disconnected = true },
         )
         vm.confirmReboot()
@@ -254,16 +295,22 @@ class RoomSettingsViewModelTest {
         assertTrue(disconnected)
         assertTrue(vm.state.value.sessionEnded)
         assertEquals(ApplyBanner.RebootSent, vm.state.value.applyBanner)
-        val callsAfterReboot = sender.sent.size
+        val callsAfterReboot = actionCalls
         vm.sendAdvert()
         runCurrent()
-        assertEquals(callsAfterReboot, sender.sent.size)
+        assertEquals(callsAfterReboot, actionCalls)
     }
 
     @Test
     fun deniedAdvertSurfacesFirmwareError() = runTest {
-        val sender = scriptedSender(mapOf("advert" to "ERR: denied"))
-        val vm = RoomSettingsViewModel(backgroundScope, controller(sender))
+        val sender = scriptedSender(emptyMap())
+        val vm = RoomSettingsViewModel(
+            backgroundScope,
+            controller(
+                sender,
+                adminActions = defaultAdminActions(forceAdvert = { RemoteAdvertOutcome.Failed("denied") }),
+            ),
+        )
 
         vm.sendAdvert()
         runCurrent()
@@ -273,16 +320,19 @@ class RoomSettingsViewModelTest {
 
     @Test
     fun roomAccessApplyAndPartialTimeoutBehavior() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { cmd ->
-                when (cmd) {
-                    "get guest.password" -> "> secret"
-                    "get allow.read.only" -> throw RemoteNodeError.Timeout
-                    else -> "OK"
-                }
-            }
-        }
-        val vm = RoomSettingsViewModel(backgroundScope, controller(sender))
+        val writes = mutableListOf<String>()
+        val vm = RoomSettingsViewModel(
+            backgroundScope,
+            controller(
+                ScriptedCliSender(),
+                roomAccessActions = RoomAccessActions(
+                    getGuestPassword = { "secret" },
+                    setGuestPassword = { writes += "guest:$it" },
+                    getAllowReadOnly = { throw RemoteNodeError.Timeout },
+                    setAllowReadOnly = { writes += "ro:$it" },
+                ),
+            ),
+        )
 
         vm.setRoomAccessExpanded(true)
         runCurrent()
@@ -298,8 +348,7 @@ class RoomSettingsViewModelTest {
         vm.applyRoomAccess()
         runCurrent()
 
-        assertTrue(sender.sent.contains("set guest.password new"))
-        assertTrue(sender.sent.contains("set allow.read.only on"))
+        assertEquals(listOf("guest:new", "ro:true"), writes)
         assertNull(vm.state.value.applyBanner)
         assertTrue(vm.state.value.isFlashing(RemoteMutation.ROOM_ACCESS))
         advanceTimeBy(APPLY_SUCCESS_FLASH_MS)
@@ -447,7 +496,25 @@ private suspend fun TestScope.withConnectedRoomHarness(block: suspend (RoomHarne
         val raw: suspend (String, Duration) -> String = { command, timeout ->
             service.sendRawCommand(session.id, command, timeout)
         }
-        val settings = RoomSettingsController(NodeSettingsController(send, raw))
+        val settings = RoomSettingsController(
+            NodeSettingsController(
+                send,
+                raw,
+                NodeAdminActions(
+                    fetchClock = { service.fetchClock(session.id) },
+                    syncClock = { service.syncClock(session.id) },
+                    forceAdvert = { service.forceAdvert(session.id) },
+                    changeAdminPassword = { pwd -> service.changeAdminPassword(session.id, pwd) },
+                    reboot = { service.reboot(session.id) },
+                ),
+            ),
+            RoomAccessActions(
+                getGuestPassword = { service.getGuestPassword(session.id) },
+                setGuestPassword = { pwd -> service.setGuestPassword(session.id, pwd) },
+                getAllowReadOnly = { service.getAllowReadOnly(session.id) },
+                setAllowReadOnly = { allow -> service.setAllowReadOnly(session.id, allow) },
+            ),
+        )
         val vm = RoomSettingsViewModel(backgroundScope, settings, roomAdminService = { service })
         runCurrent()
         try {
@@ -509,8 +576,35 @@ private class QuietRoomSettings(
     }
 }
 
-private fun controller(sender: ScriptedCliSender): RoomSettingsController =
-    RoomSettingsController(NodeSettingsController(sender.send, sender.send))
+private fun controller(
+    sender: ScriptedCliSender,
+    adminActions: NodeAdminActions = defaultAdminActions(),
+    roomAccessActions: RoomAccessActions = defaultRoomAccessActions(),
+): RoomSettingsController = RoomSettingsController(
+    NodeSettingsController(sender.send, sender.send, adminActions),
+    roomAccessActions,
+)
+
+private fun defaultAdminActions(
+    fetchClock: suspend () -> RemoteClockReading = { RemoteClockReading("00:00 - 1/1/2026 UTC", 0L) },
+    syncClock: suspend () -> RemoteClockSyncOutcome = { RemoteClockSyncOutcome.Synced(null) },
+    forceAdvert: suspend () -> RemoteAdvertOutcome = { RemoteAdvertOutcome.Sent },
+    changeAdminPassword: suspend (String) -> Unit = {},
+    reboot: suspend () -> Unit = {},
+) = NodeAdminActions(
+    fetchClock = fetchClock,
+    syncClock = syncClock,
+    forceAdvert = forceAdvert,
+    changeAdminPassword = changeAdminPassword,
+    reboot = reboot,
+)
+
+private fun defaultRoomAccessActions() = RoomAccessActions(
+    getGuestPassword = { "" },
+    setGuestPassword = {},
+    getAllowReadOnly = { false },
+    setAllowReadOnly = {},
+)
 
 private fun scriptedSender(responses: Map<String, String>): ScriptedCliSender =
     ScriptedCliSender().apply { respond = { cmd -> responses[cmd] ?: "OK" } }

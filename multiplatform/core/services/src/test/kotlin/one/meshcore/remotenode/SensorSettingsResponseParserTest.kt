@@ -9,7 +9,6 @@ import one.meshcore.testing.testContactDto
 import one.meshcore.testing.testDeviceDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -100,77 +99,5 @@ class SensorSettingsResponseParserTest {
             assertEquals("", lowerReply)
             assertNull(service.getConnectedSession(connectedRadioId, sensorPk.copyOfRange(0, 6)))
         }
-    }
-
-    @Test
-    fun listParsesTruncatedValueWithInlineNextPageAt143Bytes() {
-        val header = "2 vars"
-        val value = "v".repeat(143 - header.length - 1 - "key=".length)
-        val response = "$header\nkey=$value... next:1"
-
-        val page = SensorSettingsResponseParser.list(response, offset = 0)
-
-        assertEquals(
-            SensorSettingsResponseParser.Page(
-                total = 2,
-                settings = listOf(SensorSetting("key", value)),
-                next = 1,
-            ),
-            page,
-        )
-    }
-
-    @Test
-    fun listParsesTruncatedKeyWithoutSeparatorAt143Bytes() {
-        val singleHeader = "1 vars"
-        val key = "k".repeat(143 - singleHeader.length - 1)
-        val single = SensorSettingsResponseParser.list("$singleHeader\n$key", offset = 0)
-        assertEquals(
-            SensorSettingsResponseParser.Page(
-                total = 1,
-                settings = listOf(SensorSetting(key, "")),
-                next = null,
-            ),
-            single,
-        )
-
-        val pagedHeader = "2 vars"
-        val pagedKey = "k".repeat(143 - pagedHeader.length - 1)
-        val paged = SensorSettingsResponseParser.list("$pagedHeader\n$pagedKey... next:1", offset = 0)
-        assertEquals(
-            SensorSettingsResponseParser.Page(
-                total = 2,
-                settings = listOf(SensorSetting(pagedKey, "")),
-                next = 1,
-            ),
-            paged,
-        )
-    }
-
-    @Test
-    fun listRejectsNonTruncatedLineWithoutSeparator() {
-        assertFailsWith<RemoteNodeError.InvalidResponse> {
-            SensorSettingsResponseParser.list("1 vars\nno_equals\n", offset = 0)
-        }
-        val header = "1 vars"
-        val shortKey = "k".repeat(143 - header.length - 2)
-        assertFailsWith<RemoteNodeError.InvalidResponse> {
-            SensorSettingsResponseParser.list("$header\n$shortKey", offset = 0)
-        }
-    }
-
-    @Test
-    fun listRespectsUtf8ByteOffsetForInlineNextPage() {
-        val header = "2 vars"
-        val value = "é".repeat(67)
-        val page = SensorSettingsResponseParser.list("$header\nk=$value... next:1", offset = 0)
-        assertEquals(
-            SensorSettingsResponseParser.Page(
-                total = 2,
-                settings = listOf(SensorSetting("k", value)),
-                next = 1,
-            ),
-            page,
-        )
     }
 }

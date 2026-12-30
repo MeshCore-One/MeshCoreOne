@@ -10,7 +10,25 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NodeSettingsControllerTest {
-    private fun controller(sender: ScriptedCliSender) = NodeSettingsController(sender.send, sender.send)
+    private fun adminActions(
+        fetchClock: suspend () -> RemoteClockReading = { RemoteClockReading("06:40 - 18/4/2025 UTC", 1_744_958_400L) },
+        syncClock: suspend () -> RemoteClockSyncOutcome = { RemoteClockSyncOutcome.Synced(null) },
+        forceAdvert: suspend () -> RemoteAdvertOutcome = { RemoteAdvertOutcome.Sent },
+        changeAdminPassword: suspend (String) -> Unit = {},
+        reboot: suspend () -> Unit = {},
+    ) = NodeAdminActions(
+        fetchClock = fetchClock,
+        syncClock = syncClock,
+        forceAdvert = forceAdvert,
+        changeAdminPassword = changeAdminPassword,
+        reboot = reboot,
+    )
+
+    private fun controller(
+        sender: ScriptedCliSender,
+        actions: NodeAdminActions = adminActions(),
+        nowEpochSeconds: () -> Long = { 1_744_958_400L },
+    ) = NodeSettingsController(sender.send, sender.send, actions, nowEpochSeconds)
 
     @Test
     fun fetchIdentityStoresValuesAndOriginals() = runTest {
@@ -160,7 +178,11 @@ class NodeSettingsControllerTest {
     @Test
     fun passwordChangeBranches() = runTest {
         val sender = ScriptedCliSender()
-        val controller = controller(sender)
+        var passwordOutcome: Result<Unit> = Result.success(Unit)
+        val controller = controller(
+            sender,
+            actions = adminActions(changeAdminPassword = { passwordOutcome.getOrThrow() }),
+        )
         assertIs<PasswordApplyResult.Empty>(controller.changePassword())
 
         controller.newPassword = "abc"
@@ -168,7 +190,11 @@ class NodeSettingsControllerTest {
         assertIs<PasswordApplyResult.Mismatch>(controller.changePassword())
 
         controller.confirmPassword = "abc"
-        sender.respond = { "password now: abc" }
+        passwordOutcome = Result.failure(RemoteNodeError.RadioCliRejected("denied"))
+        assertIs<PasswordApplyResult.Failed>(controller.changePassword())
+        assertEquals("abc", controller.newPassword)
+
+        passwordOutcome = Result.success(Unit)
         assertIs<PasswordApplyResult.Applied>(controller.changePassword())
         assertEquals("", controller.newPassword)
     }
@@ -176,57 +202,65 @@ class NodeSettingsControllerTest {
     @Test
     fun syncTimeClassifiesResponse() = runTest {
         val sender = ScriptedCliSender()
-        val controller = controller(sender)
-        sender.respond = { "(ERR: clock cannot go backwards)" }
+        var outcome: RemoteClockSyncOutcome = RemoteClockSyncOutcome.ClockAhead
+        val controller = controller(sender, actions = adminActions(syncClock = { outcome }))
         assertIs<SyncTimeResult.ClockAhead>(controller.syncTime())
-        sender.respond = { "ERR: clock cannot go backwards" }
-        assertIs<SyncTimeResult.ClockAhead>(controller.syncTime())
-        sender.respond = { "OK" }
+        outcome = RemoteClockSyncOutcome.Failed("denied")
+        assertEquals(SyncTimeResult.Failed("denied"), controller.syncTime())
+        outcome = RemoteClockSyncOutcome.Unexpected("WAT")
+        assertEquals(SyncTimeResult.Unexpected("WAT"), controller.syncTime())
+        outcome = RemoteClockSyncOutcome.Synced(null)
         assertIs<SyncTimeResult.Synced>(controller.syncTime())
     }
 
     @Test
     fun syncTimeOnOkWithClockTextUpdatesDeviceTimeAndDrift() = runTest {
         val clock = "15:35 - 14/8/2026 UTC"
-        val node = NodeSettingsResponseParser.utcEpochSeconds(clock)!!
-        val sender = ScriptedCliSender().apply { respond = { "OK - clock set: $clock" } }
-        val controller = NodeSettingsController(sender.send, sender.send, nowEpochSeconds = { node })
+        val node = 1_786_721_700L
+        val sender = ScriptedCliSender()
+        val controller = controller(
+            sender,
+            actions = adminActions(syncClock = { RemoteClockSyncOutcome.Synced(RemoteClockReading(clock, node)) }),
+            nowEpochSeconds = { node },
+        )
 
         assertIs<SyncTimeResult.Synced>(controller.syncTime())
         assertEquals(clock, controller.deviceTimeUtcString)
+        assertEquals(node, controller.deviceTimeEpochSeconds)
         assertEquals(0.0, controller.clockDriftSeconds)
     }
 
     @Test
     fun syncTimeOnBareOkClearsDriftWithoutWipingTime() = runTest {
         val clock = "06:40 - 18/4/2025 UTC"
-        val node = NodeSettingsResponseParser.utcEpochSeconds(clock)!!
-        val sender = ScriptedCliSender().apply { respond = { "OK - clock set" } }
-        val controller = NodeSettingsController(sender.send, sender.send, nowEpochSeconds = { node + 10_000 })
-        controller.applyDeviceTime(clock)
+        val node = 1_744_958_400L
+        val sender = ScriptedCliSender()
+        val controller = controller(
+            sender,
+            actions = adminActions(syncClock = { RemoteClockSyncOutcome.Synced(null) }),
+            nowEpochSeconds = { node + 10_000 },
+        )
+        controller.applyClockReading(RemoteClockReading(clock, node))
         assertEquals(-10_000.0, controller.clockDriftSeconds)
 
         assertIs<SyncTimeResult.Synced>(controller.syncTime())
-        assertEquals(1, sender.sent.size)
         assertEquals(clock, controller.deviceTimeUtcString)
         assertEquals(null, controller.clockDriftSeconds)
     }
 
     @Test
     fun rebootTreatsTheExpectedNoReplyTimeoutAsSent() = runTest {
-        val sender = ScriptedCliSender().apply {
-            respond = { throw RemoteNodeError.Timeout }
-        }
-        val controller = controller(sender)
+        val sender = ScriptedCliSender()
+        val controller = controller(sender, actions = adminActions(reboot = { throw RemoteNodeError.Timeout }))
 
         assertIs<ActionResult.Sent>(controller.reboot())
-        assertEquals(RemoteOperationTimeoutPolicy.FIRE_AND_FORGET_CLI, sender.lastTimeout)
     }
 
     @Test
     fun rebootReportsARealTransportFailure() = runTest {
-        val sender = ScriptedCliSender().apply { respond = { throw RemoteNodeError.NotConnected } }
-        assertIs<ActionResult.TransportError>(controller(sender).reboot())
+        val sender = ScriptedCliSender()
+        val controller = controller(sender, actions = adminActions(reboot = { throw RemoteNodeError.NotConnected }))
+        assertIs<ActionResult.TransportError>(controller.reboot())
     }
 
     @Test
@@ -253,7 +287,7 @@ class NodeSettingsControllerTest {
             val failed = assertIs<SettingsFetchResult.Failed>(outcome)
             assertEquals(expected, failed.error)
 
-            val ctrl = controller(sender)
+            val ctrl = controller(sender, actions = adminActions(fetchClock = { throw expected }))
             ctrl.fetchIdentity()
             assertTrue(ctrl.identityError)
             assertEquals(expected, ctrl.identityFailure)

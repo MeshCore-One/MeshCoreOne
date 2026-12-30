@@ -45,7 +45,6 @@ struct RoomStatusView: View {
           contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
           dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore }
         )
-        await viewModel.registerHandlers()
         guard !Task.isCancelled, context.isCurrent(appState.connectionManager),
               source.services.isAcceptingRuntimeWork else { return }
 

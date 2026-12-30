@@ -38,14 +38,21 @@ final class AppState {
   /// One live editor per conversation opened on this AppState. Repeated lookups
   /// return the same instance until that conversation's editor is retired.
   @ObservationIgnored private var chatDraftEditors: [ChatConversationID: ChatDraftEditor] = [:]
-  @ObservationIgnored private var pendingDirectReplies: [UUID: String] = [:]
-
-  func savePendingDirectReply(_ text: String, forContactID contactID: UUID) {
-    pendingDirectReplies[contactID] = text
+  private struct PendingDirectReplyKey: Hashable {
+    let radioID: UUID?
+    let contactID: UUID
   }
 
-  func consumePendingDirectReply(forContactID contactID: UUID) -> String? {
-    pendingDirectReplies.removeValue(forKey: contactID)
+  @ObservationIgnored private var pendingDirectReplies: [PendingDirectReplyKey: String] = [:]
+
+  func savePendingDirectReply(_ text: String, forContactID contactID: UUID, radioID: UUID? = nil) {
+    let key = PendingDirectReplyKey(radioID: radioID ?? currentRadioID, contactID: contactID)
+    pendingDirectReplies[key] = text
+  }
+
+  func consumePendingDirectReply(forContactID contactID: UUID, radioID: UUID? = nil) -> String? {
+    let key = PendingDirectReplyKey(radioID: radioID ?? currentRadioID, contactID: contactID)
+    return pendingDirectReplies.removeValue(forKey: key)
   }
 
   func chatDraftEditor(for id: ChatConversationID) -> ChatDraftEditor {
@@ -57,9 +64,9 @@ final class AppState {
     return editor
   }
 
-  func applyPendingDirectReply(contactID: UUID, to editor: ChatDraftEditor) {
+  func applyPendingDirectReply(contactID: UUID, radioID: UUID? = nil, to editor: ChatDraftEditor) {
     editor.importPendingReply {
-      consumePendingDirectReply(forContactID: contactID)
+      consumePendingDirectReply(forContactID: contactID, radioID: radioID)
     }
   }
 
@@ -1145,6 +1152,14 @@ final class AppState {
   ///   - force: When `true`, skips the cooldown and replaces a running cleanup.
   ///   - publishRecipients: When `true`, publish shortcut recipients after `removeStaleNodes` returns.
   /// - Returns: Whether this call stored a new cleanup task.
+  static func lastStaleCleanupDateKey(for radioID: UUID) -> String {
+    "\(AppStorageKey.lastStaleCleanupDate.rawValue).\(radioID.uuidString)"
+  }
+
+  func lastStaleCleanupTimestamp(for radioID: UUID) -> Double {
+    defaults.double(forKey: Self.lastStaleCleanupDateKey(for: radioID))
+  }
+
   @discardableResult
   func performStaleNodeCleanup(force: Bool = false, publishRecipients: Bool = false) -> Bool {
     let threshold = defaults.integer(forKey: AppStorageKey.autoDeleteStaleNodesDays.rawValue)
@@ -1165,7 +1180,7 @@ final class AppState {
         logger.debug("Stale node cleanup skipped — retry backoff active")
         return false
       }
-      let lastRunTimestamp = defaults.double(forKey: AppStorageKey.lastStaleCleanupDate.rawValue)
+      let lastRunTimestamp = lastStaleCleanupTimestamp(for: radioID)
       let lastRun = lastRunTimestamp > 0 ? Date(timeIntervalSinceReferenceDate: lastRunTimestamp) : Date.distantPast
       guard Date().timeIntervalSince(lastRun) >= Self.staleNodeCleanupCooldown else {
         logger.debug("Stale node cleanup skipped — cooldown not expired")
@@ -1200,7 +1215,7 @@ final class AppState {
         }
         guard !Task.isCancelled, connectionManager.services === services else { return }
         if result.removed == result.total, result.deferredCount == 0 {
-          defaults.set(Date().timeIntervalSinceReferenceDate, forKey: AppStorageKey.lastStaleCleanupDate.rawValue)
+          defaults.set(Date().timeIntervalSinceReferenceDate, forKey: Self.lastStaleCleanupDateKey(for: radioID))
           staleNodeCleanupBackoffUntil.removeValue(forKey: radioID)
         } else if result.removed == result.total, result.deferredCount > 0, isInForeground {
           recordStaleNodeCleanupBackoff(for: radioID)

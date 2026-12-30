@@ -253,7 +253,7 @@ impl AppEngine {
                             && s.settings.node_config.active.is_none()
                     })
                 {
-                    let _ = self.teardown_active_connection(true, false, cx.fx);
+                    let _ = self.teardown_active_connection(true, false, None, cx.fx);
                 }
                 res
             }
@@ -694,7 +694,7 @@ impl AppEngine {
             && let Some(rid) = recover_rid
             && let Err(err) = self.start_established_session(rid, cx)
         {
-            let _ = self.teardown_active_connection(true, false, cx.fx);
+            let _ = self.teardown_active_connection(true, false, None, cx.fx);
             return Err(err);
         }
         Ok(())

@@ -96,12 +96,19 @@ struct TelemetrySettingsStateTests {
     let radioID: UUID
     let services: ServiceContainer
 
-    init(contacts: [MeshContact] = []) async throws {
+    init(contacts: [MeshContact] = [], telemetryModes: TelemetryModes? = nil) async throws {
       suiteName = "test.telemetrysettings.\(UUID().uuidString)"
       defaults = try #require(UserDefaults(suiteName: suiteName))
       defaults.removePersistentDomain(forName: suiteName)
       container = try TestRustContainer()
       transport = TestRadioTransport()
+      if let telemetryModes {
+        await transport.configureSelfInfo(
+          telemetryModeBase: telemetryModes.base,
+          telemetryModeLocation: telemetryModes.location,
+          telemetryModeEnvironment: telemetryModes.environment
+        )
+      }
       for contact in contacts {
         await transport.setContact(contact)
       }
@@ -137,9 +144,10 @@ struct TelemetrySettingsStateTests {
 
   private func withHarness(
     contacts: [MeshContact] = [],
+    telemetryModes: TelemetryModes? = nil,
     _ body: (Harness) async throws -> Void
   ) async throws {
-    let harness = try await Harness(contacts: contacts)
+    let harness = try await Harness(contacts: contacts, telemetryModes: telemetryModes)
     do {
       try await body(harness)
       await harness.close()
@@ -281,7 +289,10 @@ struct TelemetrySettingsStateTests {
   func `mid repair disappear stops before next contact and post return repair completes`() async throws {
     let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
     let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryEnvironment])
-    try await withHarness(contacts: [contactA, contactB]) { harness in
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 1)
+    ) { harness in
       var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 1)
       let state = TelemetrySettingsState()
       configure(
@@ -329,7 +340,10 @@ struct TelemetrySettingsStateTests {
   func `lagged connectedDevice holding preWriteModes allows repair to complete`() async throws {
     let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
     let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
-    try await withHarness(contacts: [contactA, contactB]) { harness in
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
+    ) { harness in
       var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
       let state = TelemetrySettingsState()
       configure(
@@ -361,7 +375,10 @@ struct TelemetrySettingsStateTests {
   func `external mode divergence stops repair after observed target and on unrelated jump`() async throws {
     let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
     let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
-    try await withHarness(contacts: [contactA, contactB]) { harness in
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
+    ) { harness in
       var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
       let state = TelemetrySettingsState()
       configure(

@@ -323,6 +323,46 @@ struct RxLogViewModelTests {
   }
 
   @Test
+  func `subscribe captures 0x88 packet arriving while load is suspended without drops or duplicates`() async throws {
+    let hang = HangingEntryLoad()
+    let inFlightPayload = Data([0xE1])
+    let overlapPayload = Data([0xE2])
+    let seed = makeDTO(packetPayload: Data([0xE0]))
+
+    try await withListeningHarness(entryLoader: { _ in await hang.load() }) { harness in
+      let viewModel = harness.viewModel
+      let subscribeTask = Task { await viewModel.subscribe() }
+      try await waitUntil(timeout: .seconds(1), "load should suspend after stream subscription") {
+        hang.started
+      }
+
+      await harness.inject(payload: inFlightPayload)
+      await harness.inject(payload: overlapPayload)
+      var persisted: [RxLogEntryDTO] = []
+      try await waitUntil(timeout: .seconds(2), "0x88 packets should persist while load is suspended") {
+        persisted = await harness.service.loadExistingEntries()
+        return persisted.contains { $0.packetPayload == inFlightPayload }
+          && persisted.contains { $0.packetPayload == overlapPayload }
+      }
+
+      let overlappingEntry = try #require(persisted.first { $0.packetPayload == overlapPayload })
+      hang.complete(with: [overlappingEntry, seed])
+      await subscribeTask.value
+
+      try await waitUntil(timeout: .seconds(2), "buffered in-flight packet should drain after load") {
+        viewModel.entries.contains { $0.packetPayload == inFlightPayload }
+      }
+
+      #expect(viewModel.entries.count { $0.packetPayload == inFlightPayload } == 1)
+      #expect(viewModel.entries.count { $0.packetPayload == overlapPayload } == 1)
+      #expect(viewModel.entries.count { $0.id == seed.id } == 1)
+      #expect(viewModel.entries.count == 3)
+      #expect(Set(viewModel.entries.map(\.id)).count == 3)
+      viewModel.unsubscribe()
+    }
+  }
+
+  @Test
   func `clearLog clears the selected packet and resubscribing keeps it`() async throws {
     try await withListeningHarness { harness in
       let viewModel = harness.viewModel

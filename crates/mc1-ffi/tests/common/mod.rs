@@ -542,6 +542,7 @@ impl TestEnv {
                         generation,
                         radio_id,
                         public_key,
+                        ..
                     }) => ready = Some((generation.0, radio_id, public_key)),
                     PushEvent::SyncCompleted { .. } => synced = true,
                     _ => {}

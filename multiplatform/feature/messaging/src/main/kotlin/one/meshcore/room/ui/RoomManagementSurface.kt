@@ -32,6 +32,7 @@ import one.meshcore.map.ui.LocalMapOffline
 import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.ShellOverlayRoute
+import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
 import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.RemoteNodeError
@@ -66,6 +67,7 @@ import one.meshcore.remotenode.ui.ViewLocationOnMapButton
 import one.meshcore.remotenode.ui.nodeSettingsDoneKeyboardActions
 import one.meshcore.remotenode.ui.previousVisitLabel
 import one.meshcore.remotenode.ui.rememberNodeCliMessages
+import one.meshcore.room.RoomAccessActions
 import one.meshcore.room.RoomAdminService
 import one.meshcore.room.RoomSettingsController
 import one.meshcore.settings.ui.SettingsToggleRow
@@ -106,12 +108,26 @@ fun RoomManagementSurface(
     val currentContactService by rememberUpdatedState(contactService)
     val currentRadioId by rememberUpdatedState(radioId)
     val sessionId = session.id
+    val adminService = { currentRoomAdminService() ?: throw RemoteNodeError.NotConnected }
     val send: suspend (String, Duration) -> String = { command, timeout ->
-        (currentRoomAdminService() ?: throw RemoteNodeError.NotConnected).sendCommand(sessionId, command, timeout)
+        adminService().sendCommand(sessionId, command, timeout)
     }
     val sendRaw: suspend (String, Duration) -> String = { command, timeout ->
-        (currentRoomAdminService() ?: throw RemoteNodeError.NotConnected).sendRawCommand(sessionId, command, timeout)
+        adminService().sendRawCommand(sessionId, command, timeout)
     }
+    val adminActions = NodeAdminActions(
+        fetchClock = { adminService().fetchClock(sessionId) },
+        syncClock = { adminService().syncClock(sessionId) },
+        forceAdvert = { adminService().forceAdvert(sessionId) },
+        changeAdminPassword = { pwd -> adminService().changeAdminPassword(sessionId, pwd) },
+        reboot = { adminService().reboot(sessionId) },
+    )
+    val roomAccessActions = RoomAccessActions(
+        getGuestPassword = { adminService().getGuestPassword(sessionId) },
+        setGuestPassword = { pwd -> adminService().setGuestPassword(sessionId, pwd) },
+        getAllowReadOnly = { adminService().getAllowReadOnly(sessionId) },
+        setAllowReadOnly = { allow -> adminService().setAllowReadOnly(sessionId, allow) },
+    )
     val family = workspaces?.family(session)
     LaunchedEffect(workspaces, admin) { workspaces?.reattach() }
     var tab by remember(sessionId, session.radioID) { mutableStateOf(AdminManagementTab.SETTINGS) }
@@ -127,7 +143,8 @@ fun RoomManagementSurface(
                         RoomSettingsViewModel(
                             scope = scope,
                             controller = RoomSettingsController(
-                                helper = NodeSettingsController(send, sendRaw),
+                                helper = NodeSettingsController(send, sendRaw, adminActions),
+                                roomAccessActions = roomAccessActions,
                             ),
                             roomAdminService = roomAdminService,
                             onRebootDisconnect = onRebootDisconnect,

@@ -364,7 +364,7 @@ impl AppEngine {
         if let Err(ref err) = result {
             let _ = self.store.clear_pending_identity_import();
             self.abort_node_config_ops(OpError::StorageError(err.to_string()), cx.fx);
-            let _ = self.teardown_active_connection(true, false, cx.fx);
+            let _ = self.teardown_active_connection(true, false, None, cx.fx);
         }
         result
     }
@@ -470,6 +470,6 @@ impl AppEngine {
         fx.push(EngineEffect::Push(
             crate::types::PushEvent::IdentityImportFailed(failure),
         ));
-        self.teardown_active_connection(true, false, fx)
+        self.teardown_active_connection(true, false, None, fx)
     }
 }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,6 +41,7 @@ import one.meshcore.remotenode.NodePasswordStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.rust.bridge.RustBridgeClock
 import one.meshcore.rust.bridge.SystemRustBridgeClock
+import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.ffi.withFfiCancelToken
 import one.meshcore.rust.stores.toDomainEntry
 import one.meshcore.rustffi.PublicKey
@@ -48,6 +51,7 @@ import one.meshcore.settings.IdentityKeyGenerator
 import one.meshcore.settings.KeyGenerationService
 import one.meshcore.settings.VanityPrefix
 import one.meshcore.tools.RxLogEntry
+import one.meshcore.tools.RxPacketPulse
 import uniffi.mc1_app.EngineClock
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.IdentityReceiptFailure
@@ -61,6 +65,7 @@ import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiFloodRetryObserver
 import uniffi.mc1_ffi.FfiRadioWrite
+import uniffi.mc1_ffi.FfiRxPacketPulse
 import uniffi.mc1_ffi.FfiSecretLoadResult
 import uniffi.mc1_ffi.FfiSecretStore
 import uniffi.mc1_ffi.FfiSecretWriteResult
@@ -81,6 +86,7 @@ import uniffi.meshcore.BatteryInfo as RustBatteryInfo
 
 private const val FLOOD_RETRY_BUFFER_CAPACITY = 16
 private const val RX_LOG_EVENTS_CAPACITY = 256
+private const val SUBSCRIBER_QUEUE_CAPACITY = 512
 
 internal object DirtyScopeBits {
     const val MESSAGES: Int = 1 shl 0
@@ -145,6 +151,7 @@ class RustRuntimeHost private constructor(
     private val transportRelay: TransportRelay,
     private val connectionStateFlow: MutableStateFlow<EngineConnectionState>,
     private val dirtyEpochsState: MutableStateFlow<DirtyScopeEpochs>,
+    private val rxPacketPulsesFlow: MutableSharedFlow<RxPacketPulse>,
     private val rxLogEventsFlow: MutableSharedFlow<RxLogEntry>,
     private val subscriberHub: SubscriberHub,
     private val secretStore: NodePasswordFfiSecretStore,
@@ -233,7 +240,12 @@ class RustRuntimeHost private constructor(
                 if (closed) return
                 for (sub in targets) {
                     if (sub in subscribers) {
-                        for (event in events) sub.queue.addLast(event)
+                        for (event in events) {
+                            if (sub.queue.size >= SUBSCRIBER_QUEUE_CAPACITY) {
+                                sub.queue.removeFirst()
+                            }
+                            sub.queue.addLast(event)
+                        }
                         sub.signal.trySend(Unit)
                     }
                 }
@@ -250,12 +262,33 @@ class RustRuntimeHost private constructor(
         }
     }
 
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class LeasedRxLogSharedFlow(
+        private val upstream: SharedFlow<RxLogEntry>,
+        private val acquireLease: () -> Closeable,
+    ) : SharedFlow<RxLogEntry> {
+        override val replayCache: List<RxLogEntry> get() = upstream.replayCache
+
+        override suspend fun collect(collector: FlowCollector<RxLogEntry>): Nothing {
+            acquireLease().use {
+                upstream.collect(collector)
+            }
+        }
+    }
+
     private val closed = AtomicBoolean(false)
     private val traceTagCounter = AtomicInteger(1)
     private val inFlightAsyncOps = AtomicInteger(0)
+    private val rxLogStreamingLock = Any()
+    private val rxLogStreamingLeases = AtomicInteger(0)
+    private val rxLogStreamingEnabledFlow = MutableStateFlow(false)
+    internal val rxLogStreamingLeaseCount: Int get() = rxLogStreamingLeases.get()
+    val isRxLogStreamingEnabled: StateFlow<Boolean> = rxLogStreamingEnabledFlow.asStateFlow()
     val connectionState: StateFlow<EngineConnectionState> = connectionStateFlow.asStateFlow()
     val dirtyEpochs: StateFlow<DirtyScopeEpochs> = dirtyEpochsState.asStateFlow()
-    val rxLogEvents: SharedFlow<RxLogEntry> = rxLogEventsFlow.asSharedFlow()
+    val rxPacketPulses: SharedFlow<RxPacketPulse> = rxPacketPulsesFlow.asSharedFlow()
+    val rxLogEvents: SharedFlow<RxLogEntry> =
+        LeasedRxLogSharedFlow(rxLogEventsFlow.asSharedFlow(), ::acquireRxLogStreamingLease)
     val events: Flow<PushEvent> = flow {
         val sub = subscriberHub.register() ?: return@flow
         try {
@@ -293,6 +326,36 @@ class RustRuntimeHost private constructor(
 
     suspend fun dispatch(action: FfiSessionAction) =
         runBlockingWrite { it.dispatchSessionAction(action, currentClock()) }
+
+    fun acquireRxLogStreamingLease(): Closeable {
+        if (closed.get()) return Closeable {}
+        synchronized(rxLogStreamingLock) {
+            if (closed.get()) return Closeable {}
+            if (rxLogStreamingLeases.incrementAndGet() == 1) {
+                setRxLogStreamingEnabledSafely(true)
+            }
+        }
+        val released = AtomicBoolean(false)
+        return Closeable {
+            if (!released.compareAndSet(false, true)) return@Closeable
+            synchronized(rxLogStreamingLock) {
+                val remaining = rxLogStreamingLeases.decrementAndGet()
+                if (remaining == 0 && !closed.get()) {
+                    setRxLogStreamingEnabledSafely(false)
+                }
+            }
+        }
+    }
+
+    private fun setRxLogStreamingEnabledSafely(enabled: Boolean) {
+        if (closed.get()) return
+        try {
+            runtime.setRxLogStreamingEnabled(enabled)
+            rxLogStreamingEnabledFlow.value = enabled
+        } catch (error: IllegalStateException) {
+            if (!closed.get()) throw error
+        }
+    }
 
     fun clearDiagnosticsLogRing() {
         if (closed.get()) return
@@ -364,6 +427,9 @@ class RustRuntimeHost private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        synchronized(rxLogStreamingLock) {
+            rxLogStreamingEnabledFlow.value = false
+        }
         connectionStateFlow.value = EngineConnectionState.Disconnected(null)
         secretStore.close()
         transportRelay.close()
@@ -385,6 +451,10 @@ class RustRuntimeHost private constructor(
             val transportRelay = TransportRelay()
             val connectionStateFlow = MutableStateFlow<EngineConnectionState>(EngineConnectionState.Disconnected(null))
             val dirtyEpochs = MutableStateFlow(DirtyScopeEpochs())
+            val rxPacketPulsesFlow = MutableSharedFlow<RxPacketPulse>(
+                extraBufferCapacity = RX_LOG_EVENTS_CAPACITY,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
             val rxLogEventsFlow = MutableSharedFlow<RxLogEntry>(
                 extraBufferCapacity = RX_LOG_EVENTS_CAPACITY,
                 onBufferOverflow = BufferOverflow.SUSPEND,
@@ -400,15 +470,21 @@ class RustRuntimeHost private constructor(
                     var nonRxEvents: MutableList<PushEvent>? = null
                     for (event in batch.events) {
                         if (event is PushEvent.ConnectionStateChanged) connectionStateFlow.value = event.v1
-                        if (event is PushEvent.RxLogEntryRecorded) {
-                            if (rxLogEventsFlow.subscriptionCount.value > 0 &&
-                                !rxLogEventsFlow.tryEmit(event.entry.toDomainEntry())
-                            ) {
-                                dirtyBits = dirtyBits or DirtyScopeBits.RX_LOG
-                            }
-                        } else {
+                        if (event !is PushEvent.RxLogEntryRecorded) {
                             if (nonRxEvents == null) nonRxEvents = ArrayList(batch.events.size)
                             nonRxEvents.add(event)
+                        }
+                    }
+                    for (pulse in batch.rxPulses) {
+                        if (rxPacketPulsesFlow.subscriptionCount.value > 0) {
+                            rxPacketPulsesFlow.tryEmit(pulse.toDomainPulse())
+                        }
+                    }
+                    for (entry in batch.rxLogEntries) {
+                        if (rxLogEventsFlow.subscriptionCount.value > 0 &&
+                            !rxLogEventsFlow.tryEmit(entry.toDomainEntry())
+                        ) {
+                            dirtyBits = dirtyBits or DirtyScopeBits.RX_LOG
                         }
                     }
                     if (dirtyBits != 0) {
@@ -434,6 +510,7 @@ class RustRuntimeHost private constructor(
                 transportRelay,
                 connectionStateFlow,
                 dirtyEpochs,
+                rxPacketPulsesFlow,
                 rxLogEventsFlow,
                 subscriberHub,
                 secretStore,
@@ -601,6 +678,12 @@ internal suspend fun <T> withFloodRetryObserver(
 internal fun RustBatteryInfo.toDomain(): BatteryInfo =
     BatteryInfo(levelMv.toInt(), storage?.usedKb?.toLong(), storage?.totalKb?.toLong())
 
+private fun FfiRxPacketPulse.toDomainPulse(): RxPacketPulse = RxPacketPulse(
+    radioID = radioId.toMc1Uuid(),
+    entryId = entryId.toMc1Uuid(),
+    receivedAtEpochMs = receivedAtMs,
+)
+
 @Suppress("CyclomaticComplexMethod")
 fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
     is FfiException.Op -> error.toMeshBridgeException()
@@ -613,6 +696,13 @@ fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
     is FfiException.MessageTooLong -> MeshBridgeException(
         BridgeErrorCode.DATA_TOO_LARGE,
         "Message too long ($actual > $max bytes)",
+        this,
+        dataTooLargeActual = actual.toInt(),
+        dataTooLargeMax = max.toInt(),
+    )
+    is FfiException.FrameTooLarge -> MeshBridgeException(
+        BridgeErrorCode.DATA_TOO_LARGE,
+        "Frame too large ($actual > $max bytes)",
         this,
         dataTooLargeActual = actual.toInt(),
         dataTooLargeMax = max.toInt(),

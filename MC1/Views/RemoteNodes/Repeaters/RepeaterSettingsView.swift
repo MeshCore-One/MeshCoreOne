@@ -86,11 +86,6 @@ struct RepeaterSettingsView: View {
     .onChange(of: managementTab) { _, newTab in
       guard newTab == .telemetry, !telemetryConfigured else { return }
       telemetryConfigured = true
-      // Configure the status VM on first Telemetry reveal rather than on open:
-      // its handlers populate only the status/telemetry/neighbours slots, leaving the
-      // settings VM's CLI handler intact for the Settings/CLI surface. Guarded by
-      // telemetryConfigured because a segment switch recreates only the content subtree,
-      // so this must not re-run or duplicate handler registration.
       statusViewModel.configure(
         repeaterAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.repeaterAdminService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
@@ -98,7 +93,6 @@ struct RepeaterSettingsView: View {
         deviceHashSize: { appState.connectionSnapshot(for: session.radioID)?.device.hashSize }
       )
       Task {
-        await statusViewModel.registerHandlers()
         if let radioID = appState.connectionSnapshot(for: session.radioID)?.device.radioID {
           await statusViewModel.helper.loadOCVSettings(publicKey: session.publicKey, radioID: radioID)
         }

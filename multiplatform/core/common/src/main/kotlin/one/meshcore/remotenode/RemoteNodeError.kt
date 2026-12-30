@@ -33,6 +33,7 @@ sealed class RemoteNodeError(message: String) : Exception(message) {
         RemoteNodeError("Remove from your Watchlist before turning off Favorite.")
     data class LoginFailed(val reason: String) : RemoteNodeError("Login failed: $reason")
     data class SendFailed(val reason: String) : RemoteNodeError("Failed to send: $reason")
+    data class RadioCliRejected(val reply: String) : RemoteNodeError("Radio CLI rejected command")
     object InvalidResponse : RemoteNodeError("Invalid response from remote node")
     object PermissionDenied : RemoteNodeError("Permission denied")
     object Timeout : RemoteNodeError("Request timed out")

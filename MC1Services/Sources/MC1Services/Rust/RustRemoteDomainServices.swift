@@ -33,15 +33,13 @@ private func makeRemoteTarget(
 
 public actor RemoteNodeService {
   private static let prefixByteCount = 6
-  private static let sensorListCommand = "sensor list"
-  private static let sensorGetPrefix = "sensor get "
-  private static let sensorValuePrefix = "> "
-  private static let missingSensorValueResponse = "null"
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let auditLogger = CommandAuditLogger()
-  private let eventHub = StreamBroadcastHub<RemoteNodeEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<RemoteNodeEvent>(
+    bufferingPolicy: .bufferingNewest(RustRuntimeHost.stateStreamBufferCapacity)
+  )
   private var activeKeepAliveSessionID: UUID?
 
   public init(
@@ -212,102 +210,49 @@ public actor RemoteNodeService {
 
   public func fetchSensorSettings(sessionID: UUID) async throws -> [SensorSetting] {
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    var settings: [SensorSetting] = []
-    var keys: Set<String> = []
-    var expectedTotal: UInt32?
-    var offset: UInt32 = 0
-    var visitedOffsets: Set<UInt32> = []
-
-    while visitedOffsets.insert(offset).inserted {
-      try Task.checkCancellation()
-      let command = offset == 0 ? Self.sensorListCommand : "\(Self.sensorListCommand) \(offset)"
-      let rawResponse = try await performRemoteCLI(
-        radioID: session.radioID,
-        target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
-        command: command,
-        timeout: nil
+    try requireActiveRadio(session.radioID)
+    let settings = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.fetchSensorSettings(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
       )
-      let page: SensorSettingsPage
-      do {
-        page = try parseSensorSettingsPage(response: rawResponse, offset: offset)
-      } catch {
-        throw RustErrorBridge.mapRemoteNodeError(error)
-      }
-      guard expectedTotal == nil || expectedTotal == page.total else {
-        throw RemoteNodeError.invalidResponse
-      }
-      expectedTotal = page.total
-      for ffiSetting in page.settings {
-        let setting = SensorSetting(ffi: ffiSetting)
-        guard keys.insert(setting.key).inserted else {
-          throw RemoteNodeError.invalidResponse
-        }
-        settings.append(setting)
-      }
-      guard let nextOffset = page.next, nextOffset > offset else {
-        break
-      }
-      offset = nextOffset
     }
-    return settings
+    return settings.map(SensorSetting.init(ffi:))
   }
 
   public func setSensorSetting(
     sessionID: UUID,
     setting: SensorSetting,
-    value: String
+    value: String,
+    verifyReadback: Bool = true
   ) async throws -> SensorSetting {
-    let command = try setting.command(setting: value)
+    _ = try setting.command(setting: value)
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    let target = FfiCliTarget.remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true)
-    let response: String
-    do {
-      response = try await performRemoteCLI(
-        radioID: session.radioID,
-        target: target,
-        command: command,
-        timeout: nil
+    try requireActiveRadio(session.radioID)
+    let updated = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.setSensorSetting(
+        targetId: sessionID.ffiBytes,
+        key: setting.key,
+        value: value,
+        verifyReadback: verifyReadback,
+        clock: clock,
+        cancel: cancel
       )
-    } catch RemoteNodeError.timeout, RemoteNodeError.sessionError {
-      throw RemoteNodeError.sensorOutcomeUnknown
     }
-    do {
-      try validateSensorSettingReply(response: response)
-    } catch {
-      let mapped = RustErrorBridge.mapRemoteNodeError(error)
-      if case RemoteNodeError.sensorSettingRejected = mapped {
-        throw RemoteNodeError.sensorSettingRejected
-      }
-      throw RemoteNodeError.sensorOutcomeUnknown
-    }
-    do {
-      let verified = try await performRemoteCLI(
-        radioID: session.radioID,
-        target: target,
-        command: Self.sensorGetPrefix + setting.key,
-        timeout: nil
-      )
-      guard try Self.parseSensorGetValue(verified) == value else {
-        throw RemoteNodeError.sensorOutcomeUnknown
-      }
-      return SensorSetting(key: setting.key, value: value)
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch RemoteNodeError.cancelled {
-      throw RemoteNodeError.cancelled
-    } catch {
-      throw RemoteNodeError.sensorOutcomeUnknown
-    }
+    return SensorSetting(ffi: updated)
   }
 
   public func rebootSensor(sessionID: UUID) async throws {
     let session = try await requireSensorAdmin(sessionID: sessionID)
-    _ = try await performRemoteCLI(
-      radioID: session.radioID,
-      target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
-      command: "reboot",
-      timeout: nil
-    )
+    try requireActiveRadio(session.radioID)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.rebootRemoteNode(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
   }
 
   public func requireSensorAdmin(sessionID: UUID) async throws -> RemoteAdminTargetDTO {
@@ -329,6 +274,342 @@ public actor RemoteNodeService {
       throw RemoteNodeError.permissionDenied
     }
     return target
+  }
+
+  // MARK: - Typed Remote Settings & CLI Operations
+
+  public static var settingsLimits: RemoteNodeSettingsLimits {
+    RemoteNodeSettingsLimits(ffi: MC1FFIBindings.remoteNodeSettingsLimits())
+  }
+
+  public static func displayOwnerInfo(fromWire wire: String) -> String {
+    MC1FFIBindings.displayOwnerInfo(wire: wire)
+  }
+
+  public static func wireOwnerInfo(fromDisplay display: String) -> String {
+    MC1FFIBindings.wireOwnerInfo(display: display)
+  }
+
+  public static func validateBehaviorFields(
+    advertIntervalMinutes: Int?,
+    floodIntervalHours: Int?,
+    floodMaxHops: Int?
+  ) -> RemoteBehaviorValidation {
+    RemoteBehaviorValidation(
+      ffi: MC1FFIBindings.validateRemoteBehaviorFields(
+        advertIntervalMinutes: advertIntervalMinutes.map { Int32(clamping: $0) },
+        floodIntervalHours: floodIntervalHours.map { Int32(clamping: $0) },
+        floodMaxHops: floodMaxHops.map { Int32(clamping: $0) }
+      )
+    )
+  }
+
+  public static func validateIdentityFields(
+    name: String?,
+    latitude: Double?,
+    longitude: Double?
+  ) -> RemoteIdentityValidation {
+    RemoteIdentityValidation(
+      ffi: MC1FFIBindings.validateRemoteIdentityFields(
+        name: name,
+        latitude: latitude,
+        longitude: longitude
+      )
+    )
+  }
+
+  public func fetchRemoteRegions(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> [RemoteRegionEntry] {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let entries = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.fetchRemoteRegions(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return entries.map(RemoteRegionEntry.init(ffi:))
+  }
+
+  public func fetchRemoteRegionDefaultScope(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteDefaultScope {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let scope = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.fetchRemoteRegionDefaultScope(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteDefaultScope(ffi: scope)
+  }
+
+  public func setRemoteRegionFlood(
+    sessionID: UUID,
+    name: String,
+    allowFlood: Bool,
+    saveToFlash: Bool = false,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteRegionMutationOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.setRemoteRegionFlood(
+        targetId: sessionID.ffiBytes,
+        name: name,
+        allowFlood: allowFlood,
+        saveToFlash: saveToFlash,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteRegionMutationOutcome(ffi: outcome)
+  }
+
+  public func setRemoteRegionDefaultScope(
+    sessionID: UUID,
+    name: String?,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteDefaultScope {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let scope = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.setRemoteRegionDefaultScope(
+        targetId: sessionID.ffiBytes,
+        name: name,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteDefaultScope(ffi: scope)
+  }
+
+  public func putRemoteRegion(
+    sessionID: UUID,
+    name: String,
+    parentName: String?,
+    saveToFlash: Bool = false,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteRegionMutationOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.putRemoteRegion(
+        targetId: sessionID.ffiBytes,
+        name: name,
+        parentName: parentName,
+        saveToFlash: saveToFlash,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteRegionMutationOutcome(ffi: outcome)
+  }
+
+  public func removeRemoteRegion(
+    sessionID: UUID,
+    name: String,
+    clearDefaultScope: Bool,
+    saveToFlash: Bool = false,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteRegionRemoveOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.removeRemoteRegion(
+        targetId: sessionID.ffiBytes,
+        name: name,
+        clearDefaultScope: clearDefaultScope,
+        saveToFlash: saveToFlash,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteRegionRemoveOutcome(ffi: outcome)
+  }
+
+  public func saveRemoteRegions(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteRegionMutationOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.saveRemoteRegions(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteRegionMutationOutcome(ffi: outcome)
+  }
+
+  public func getRoomGuestPassword(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> String {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let secret = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.getRoomGuestPassword(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return String(decoding: secret, as: UTF8.self)
+  }
+
+  public func setRoomGuestPassword(
+    sessionID: UUID,
+    password: String,
+    expectedRadioID: UUID? = nil
+  ) async throws {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let secret = Data(password.utf8)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.setRoomGuestPassword(
+        targetId: sessionID.ffiBytes,
+        password: secret,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  public func getRoomAllowReadOnly(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> Bool {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    return try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.getRoomAllowReadOnly(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  public func setRoomAllowReadOnly(
+    sessionID: UUID,
+    allow: Bool,
+    expectedRadioID: UUID? = nil
+  ) async throws {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.setRoomAllowReadOnly(
+        targetId: sessionID.ffiBytes,
+        allow: allow,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  public func changeRemoteAdminPassword(
+    sessionID: UUID,
+    newPassword: String,
+    expectedRadioID: UUID? = nil
+  ) async throws {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let secret = Data(newPassword.utf8)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.changeRemoteAdminPassword(
+        targetId: sessionID.ffiBytes,
+        newPassword: secret,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  public func fetchRemoteClock(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteClockReading {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let reading = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.fetchRemoteClock(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteClockReading(ffi: reading)
+  }
+
+  public func syncRemoteClock(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteClockSyncOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.syncRemoteClock(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteClockSyncOutcome(ffi: outcome)
+  }
+
+  public func forceRemoteAdvert(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws -> RemoteAdvertOutcome {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.forceRemoteAdvert(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    return RemoteAdvertOutcome(ffi: outcome)
+  }
+
+  public func rebootRemoteNode(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.rebootRemoteNode(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+  }
+
+  public func powerOffRemoteNode(
+    sessionID: UUID,
+    expectedRadioID: UUID? = nil
+  ) async throws {
+    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    try requireActiveRadio(session.radioID)
+    try await host.runRemoteAsyncOp { runtime, clock, cancel in
+      try await runtime.powerOffRemoteNode(
+        targetId: sessionID.ffiBytes,
+        clock: clock,
+        cancel: cancel
+      )
+    }
   }
 
   public func sendCLICommand(
@@ -657,16 +938,6 @@ public actor RemoteNodeService {
     }
   }
 
-  private static func parseSensorGetValue(_ response: String) throws -> String? {
-    if response == missingSensorValueResponse {
-      return nil
-    }
-    guard response.hasPrefix(sensorValuePrefix) else {
-      throw RemoteNodeError.invalidResponse
-    }
-    return String(response.dropFirst(sensorValuePrefix.count))
-  }
-
   private static func durationToMilliseconds(_ duration: Duration) -> UInt64 {
     let (seconds, attoseconds) = duration.components
     guard seconds >= 0 else { return 1 }
@@ -685,10 +956,6 @@ public actor RemoteAdminService {
   public let radioID: UUID
   public let role: RemoteNodeRole
 
-  private var telemetryResponseHandler: (@Sendable (TelemetryResponse) async -> Void)?
-  private var statusResponseHandler: (@Sendable (StatusResponse) async -> Void)?
-  private var neighboursResponseHandler: (@Sendable (NeighboursResponse) async -> Void)?
-
   public init(
     host: RustRuntimeHost,
     remoteNodeService: RemoteNodeService,
@@ -701,10 +968,6 @@ public actor RemoteAdminService {
     self.remoteNodeService = remoteNodeService
     self.radioID = radioID
     self.role = role
-  }
-
-  public func stopEventMonitoring() async {
-    clearHandlers()
   }
 
   public func connectAsAdmin(
@@ -781,7 +1044,7 @@ public actor RemoteAdminService {
     pubkeyPrefixLength: UInt8,
     priority: MeshRequestPriority
   ) async throws -> MC1Services.NeighboursResponse {
-    let response = try await remoteNodeService.requestNeighbours(
+    try await remoteNodeService.requestNeighbours(
       sessionID: sessionID,
       page: page,
       orderBy: orderBy.rawValue,
@@ -789,26 +1052,20 @@ public actor RemoteAdminService {
       priority: priority,
       expectedRadioID: radioID
     )
-    await neighboursResponseHandler?(response)
-    return response
   }
 
   public func requestStatus(
     sessionID: UUID,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.StatusResponse {
-    let response = try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
-    await statusResponseHandler?(response)
-    return response
+    try await remoteNodeService.requestStatus(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
   }
 
   public func requestTelemetry(
     sessionID: UUID,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.TelemetryResponse {
-    let response = try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
-    await telemetryResponseHandler?(response)
-    return response
+    try await remoteNodeService.requestTelemetry(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
   }
 
   public func requestOwnerInfo(
@@ -816,6 +1073,126 @@ public actor RemoteAdminService {
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.OwnerInfoResponse {
     try await remoteNodeService.requestOwnerInfo(sessionID: sessionID, priority: priority, expectedRadioID: radioID)
+  }
+
+  public func fetchRegions(sessionID: UUID) async throws -> [RemoteRegionEntry] {
+    try await remoteNodeService.fetchRemoteRegions(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func fetchRegionDefaultScope(sessionID: UUID) async throws -> RemoteDefaultScope {
+    try await remoteNodeService.fetchRemoteRegionDefaultScope(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func setRegionFlood(
+    sessionID: UUID,
+    name: String,
+    allowFlood: Bool,
+    saveToFlash: Bool = false
+  ) async throws -> RemoteRegionMutationOutcome {
+    try await remoteNodeService.setRemoteRegionFlood(
+      sessionID: sessionID,
+      name: name,
+      allowFlood: allowFlood,
+      saveToFlash: saveToFlash,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func setRegionDefaultScope(
+    sessionID: UUID,
+    name: String?
+  ) async throws -> RemoteDefaultScope {
+    try await remoteNodeService.setRemoteRegionDefaultScope(
+      sessionID: sessionID,
+      name: name,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func putRegion(
+    sessionID: UUID,
+    name: String,
+    parentName: String?,
+    saveToFlash: Bool = false
+  ) async throws -> RemoteRegionMutationOutcome {
+    try await remoteNodeService.putRemoteRegion(
+      sessionID: sessionID,
+      name: name,
+      parentName: parentName,
+      saveToFlash: saveToFlash,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func removeRegion(
+    sessionID: UUID,
+    name: String,
+    clearDefaultScope: Bool,
+    saveToFlash: Bool = false
+  ) async throws -> RemoteRegionRemoveOutcome {
+    try await remoteNodeService.removeRemoteRegion(
+      sessionID: sessionID,
+      name: name,
+      clearDefaultScope: clearDefaultScope,
+      saveToFlash: saveToFlash,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func saveRegions(sessionID: UUID) async throws -> RemoteRegionMutationOutcome {
+    try await remoteNodeService.saveRemoteRegions(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func getRoomGuestPassword(sessionID: UUID) async throws -> String {
+    try await remoteNodeService.getRoomGuestPassword(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func setRoomGuestPassword(sessionID: UUID, password: String) async throws {
+    try await remoteNodeService.setRoomGuestPassword(
+      sessionID: sessionID,
+      password: password,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func getRoomAllowReadOnly(sessionID: UUID) async throws -> Bool {
+    try await remoteNodeService.getRoomAllowReadOnly(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func setRoomAllowReadOnly(sessionID: UUID, allow: Bool) async throws {
+    try await remoteNodeService.setRoomAllowReadOnly(
+      sessionID: sessionID,
+      allow: allow,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func changeAdminPassword(sessionID: UUID, newPassword: String) async throws {
+    try await remoteNodeService.changeRemoteAdminPassword(
+      sessionID: sessionID,
+      newPassword: newPassword,
+      expectedRadioID: radioID
+    )
+  }
+
+  public func fetchClock(sessionID: UUID) async throws -> RemoteClockReading {
+    try await remoteNodeService.fetchRemoteClock(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func syncClock(sessionID: UUID) async throws -> RemoteClockSyncOutcome {
+    try await remoteNodeService.syncRemoteClock(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func forceAdvert(sessionID: UUID) async throws -> RemoteAdvertOutcome {
+    try await remoteNodeService.forceRemoteAdvert(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func reboot(sessionID: UUID) async throws {
+    try await remoteNodeService.rebootRemoteNode(sessionID: sessionID, expectedRadioID: radioID)
+  }
+
+  public func powerOff(sessionID: UUID) async throws {
+    try await remoteNodeService.powerOffRemoteNode(sessionID: sessionID, expectedRadioID: radioID)
   }
 
   public func sendCommand(
@@ -833,42 +1210,20 @@ public actor RemoteAdminService {
   ) async throws -> String {
     try await remoteNodeService.sendRawCLICommand(sessionID: sessionID, command: command, timeout: timeout, expectedRadioID: radioID)
   }
-
-  public func invokeStatusHandler(_ status: StatusResponse) async {
-    await statusResponseHandler?(status)
-  }
-
-  public func setStatusHandler(_ handler: @escaping @Sendable (StatusResponse) async -> Void) {
-    statusResponseHandler = handler
-  }
-
-  public func setNeighboursHandler(_ handler: @escaping @Sendable (NeighboursResponse) async -> Void) {
-    neighboursResponseHandler = handler
-  }
-
-  public func setTelemetryHandler(_ handler: @escaping @Sendable (TelemetryResponse) async -> Void) {
-    telemetryResponseHandler = handler
-  }
-
-  public func clearHandlers() {
-    telemetryResponseHandler = nil
-    statusResponseHandler = nil
-    neighboursResponseHandler = nil
-  }
-
-  public func clearStatusHandlers() {
-    clearHandlers()
-  }
 }
 
 public typealias RepeaterAdminService = RemoteAdminService
 public typealias RoomAdminService = RemoteAdminService
 
 public actor RoomServerService {
+  private static let eventBufferCapacity = 128
+
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let radioID: UUID
-  private let eventHub = StreamBroadcastHub<RoomServerEvent>(bufferingPolicy: .unbounded)
+  private let eventHub = StreamBroadcastHub<RoomServerEvent>(
+    bufferingPolicy: .bufferingNewest(RoomServerService.eventBufferCapacity)
+  )
 
   public init(
     host: RustRuntimeHost,

@@ -17,7 +17,7 @@ final class NodeSettingsViewModel {
   // MARK: - Device Info
 
   var firmwareVersion: String?
-  private var deviceTimeUTC: String?
+  private var deviceTimeReading: RemoteClockReading?
   /// Positive means the node's clock is ahead of `now`.
   var clockDrift: TimeInterval?
   /// Reference clock used when measuring `clockDrift`.
@@ -25,29 +25,20 @@ final class NodeSettingsViewModel {
   var isLoadingDeviceInfo = false
   var deviceInfoError = false
   var deviceInfoLoaded: Bool {
-    deviceTimeUTC != nil
+    deviceTimeReading != nil
   }
 
   var deviceTime: String? {
-    guard let utcString = deviceTimeUTC else { return nil }
-    return Self.convertUTCToLocal(utcString)
-  }
-
-  static func convertUTCToLocal(_ utcString: String) -> String {
-    guard let date = NodeSettingsResponseParser.utcDate(fromClockResponse: utcString) else {
-      return utcString
-    }
-
+    guard let reading = deviceTimeReading else { return nil }
+    let date = reading.utcDate
     let timeString = date.formatted(date: .omitted, time: .shortened)
     let dateString = date.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits))
     return "\(timeString) - \(dateString)"
   }
 
-  func applyDeviceTime(_ raw: String) {
-    if let text = NodeSettingsResponseParser.clockResponseText(in: raw) {
-      deviceTimeUTC = text
-      clockDrift = NodeSettingsResponseParser.clockDrift(fromClockResponse: text, relativeTo: now())
-    }
+  func applyDeviceTime(_ reading: RemoteClockReading) {
+    deviceTimeReading = reading
+    clockDrift = reading.drift(relativeTo: now())
   }
 
   // MARK: - Identity
@@ -90,7 +81,7 @@ final class NodeSettingsViewModel {
 
   // MARK: - Contact Info
 
-  static let ownerInfoMaxLength = NodeSettingsResponseParser.settingsLimits.ownerInfoMaxLength
+  static let ownerInfoMaxLength = RemoteNodeService.settingsLimits.ownerInfoMaxLength
 
   var ownerInfo: String?
   private(set) var originalOwnerInfo: String?
@@ -141,8 +132,39 @@ final class NodeSettingsViewModel {
 
   // MARK: - Service Closures
 
+  struct TypedOperations {
+    let fetchClock: (UUID) async throws -> RemoteClockReading
+    let syncClock: (UUID) async throws -> RemoteClockSyncOutcome
+    let changeAdminPassword: (UUID, String) async throws -> Void
+    let forceAdvert: (UUID) async throws -> RemoteAdvertOutcome
+    let reboot: (UUID) async throws -> Void
+
+    init(
+      fetchClock: @escaping (UUID) async throws -> RemoteClockReading,
+      syncClock: @escaping (UUID) async throws -> RemoteClockSyncOutcome,
+      changeAdminPassword: @escaping (UUID, String) async throws -> Void,
+      forceAdvert: @escaping (UUID) async throws -> RemoteAdvertOutcome,
+      reboot: @escaping (UUID) async throws -> Void
+    ) {
+      self.fetchClock = fetchClock
+      self.syncClock = syncClock
+      self.changeAdminPassword = changeAdminPassword
+      self.forceAdvert = forceAdvert
+      self.reboot = reboot
+    }
+
+    init(service: RemoteAdminService) {
+      fetchClock = { try await service.fetchClock(sessionID: $0) }
+      syncClock = { try await service.syncClock(sessionID: $0) }
+      changeAdminPassword = { try await service.changeAdminPassword(sessionID: $0, newPassword: $1) }
+      forceAdvert = { try await service.forceAdvert(sessionID: $0) }
+      reboot = { try await service.reboot(sessionID: $0) }
+    }
+  }
+
   private var sendCommandClosure: ((UUID, String, Duration) async throws -> String)?
   private var sendRawCommandClosure: ((UUID, String, Duration) async throws -> String)?
+  private var typedOperations: TypedOperations?
 
   /// Called when firmware version or node info needs pre-fetching.
   /// Repeater sets this to binary requestOwnerInfo; Room sets this to CLI `ver`.
@@ -153,11 +175,13 @@ final class NodeSettingsViewModel {
   func configure(
     session: AuthenticatedRemoteNode,
     sendCommand: @escaping (UUID, String, Duration) async throws -> String,
-    sendRawCommand: @escaping (UUID, String, Duration) async throws -> String
+    sendRawCommand: @escaping (UUID, String, Duration) async throws -> String,
+    typedOperations: TypedOperations?
   ) {
     self.session = session
     sendCommandClosure = sendCommand
     sendRawCommandClosure = sendRawCommand
+    self.typedOperations = typedOperations
   }
 
   /// Set name and owner info from an external source (e.g., binary protocol pre-fetch)
@@ -204,6 +228,7 @@ final class NodeSettingsViewModel {
   func cleanup() {
     sendCommandClosure = nil
     sendRawCommandClosure = nil
+    typedOperations = nil
     onPreFetchNodeInfo = nil
   }
 
@@ -290,11 +315,15 @@ final class NodeSettingsViewModel {
       }
     }
 
+    guard let session, let typedOperations else {
+      deviceInfoError = true
+      isLoadingDeviceInfo = false
+      return
+    }
+
     do {
-      let response = try await sendAndWait("clock")
-      if case let .deviceTime(time) = CLIResponse.parse(response, forQuery: "clock") {
-        applyDeviceTime(time)
-      }
+      let reading = try await typedOperations.fetchClock(session.id)
+      applyDeviceTime(reading)
     } catch {
       if case RemoteNodeError.timeout = error {
         deviceInfoError = true
@@ -393,7 +422,7 @@ final class NodeSettingsViewModel {
     do {
       let response = try await sendAndWait("get owner.info")
       if case let .ownerInfo(info) = CLIResponse.parse(response, forQuery: "get owner.info") {
-        let displayText = NodeSettingsResponseParser.displayOwnerInfo(fromWire: info)
+        let displayText = RemoteNodeService.displayOwnerInfo(fromWire: info)
         ownerInfo = displayText
         originalOwnerInfo = displayText
       }
@@ -523,7 +552,7 @@ final class NodeSettingsViewModel {
     errorMessage = nil
 
     do {
-      let pipeText = NodeSettingsResponseParser.wireOwnerInfo(fromDisplay: ownerInfo ?? "")
+      let pipeText = RemoteNodeService.wireOwnerInfo(fromDisplay: ownerInfo ?? "")
       let response = try await sendAndWait("set owner.info \(pipeText)")
       if case .ok = CLIResponse.parse(response) {
         originalOwnerInfo = ownerInfo
@@ -561,22 +590,25 @@ final class NodeSettingsViewModel {
       return
     }
 
+    guard let session, let typedOperations else {
+      errorMessage = NodeSettingsError.noService.userFacingMessage
+      return
+    }
+
     isApplying = true
     errorMessage = nil
 
     do {
-      let response = try await sendAndWait("password \(newPassword)", rawMatching: true)
-      if NodeSettingsResponseParser.isPasswordChangeSuccessful(response) {
-        newPassword = ""
-        confirmPassword = ""
-        await flashSuccess(
-          setApplying: { isApplying = $0 },
-          setSuccess: { changePasswordSuccess = $0 }
-        )
-        return
-      } else {
-        errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.passwordChangeFailed
-      }
+      try await typedOperations.changeAdminPassword(session.id, newPassword)
+      newPassword = ""
+      confirmPassword = ""
+      await flashSuccess(
+        setApplying: { isApplying = $0 },
+        setSuccess: { changePasswordSuccess = $0 }
+      )
+      return
+    } catch RemoteNodeError.invalidResponse {
+      errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.passwordChangeFailed
     } catch {
       errorMessage = error.userFacingMessage
     }
@@ -587,17 +619,13 @@ final class NodeSettingsViewModel {
   // MARK: - Device Actions
 
   func reboot() async {
-    guard session != nil else { return }
+    guard let session, let typedOperations else { return }
 
     isRebooting = true
     errorMessage = nil
 
-    // Firmware reboots without replying, so a timeout is the expected outcome.
     do {
-      _ = try await sendAndWait("reboot", timeout: RemoteOperationTimeoutPolicy.fireAndForgetCLI)
-      successMessage = L10n.RemoteNodes.RemoteNodes.Settings.rebootSent
-      showSuccessAlert = true
-    } catch RemoteNodeError.timeout {
+      try await typedOperations.reboot(session.id)
       successMessage = L10n.RemoteNodes.RemoteNodes.Settings.rebootSent
       showSuccessAlert = true
     } catch {
@@ -608,27 +636,37 @@ final class NodeSettingsViewModel {
   }
 
   func forceAdvert() async {
+    guard let session, let typedOperations else { return }
     isSendingAdvert = true
     defer { isSendingAdvert = false }
     do {
-      _ = try await sendAndWait("advert")
-      successMessage = L10n.RemoteNodes.RemoteNodes.Settings.advertSent
-      showSuccessAlert = true
+      switch try await typedOperations.forceAdvert(session.id) {
+      case .sent:
+        successMessage = L10n.RemoteNodes.RemoteNodes.Settings.advertSent
+        showSuccessAlert = true
+      case let .failed(message):
+        errorMessage = message.isEmpty ? L10n.RemoteNodes.RemoteNodes.Settings.someSettingsFailedToApply : message
+      case let .unexpected(response):
+        errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.unexpectedResponse(response)
+      }
     } catch {
       errorMessage = error.userFacingMessage
     }
   }
 
   func syncTime() async {
+    guard let session, let typedOperations else {
+      errorMessage = NodeSettingsError.noService.userFacingMessage
+      return
+    }
     isApplying = true
     errorMessage = nil
 
     do {
-      let response = try await sendAndWait("clock sync")
-      switch NodeSettingsResponseParser.classifyClockSyncResponse(response) {
-      case .synced:
-        if NodeSettingsResponseParser.clockResponseText(in: response) != nil {
-          applyDeviceTime(response)
+      switch try await typedOperations.syncClock(session.id) {
+      case let .synced(reading):
+        if let reading {
+          applyDeviceTime(reading)
         } else {
           clockDrift = nil
         }
@@ -638,7 +676,7 @@ final class NodeSettingsViewModel {
         errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.clockAheadError
       case let .failed(message):
         errorMessage = message.isEmpty ? L10n.RemoteNodes.RemoteNodes.Settings.syncTimeFailed : message
-      case .unexpected:
+      case let .unexpected(response):
         errorMessage = L10n.RemoteNodes.RemoteNodes.Settings.unexpectedResponse(response)
       }
     } catch {
@@ -650,9 +688,9 @@ final class NodeSettingsViewModel {
 
   // MARK: - Shared Validation
 
-  static let advertIntervalMinutesRange = NodeSettingsResponseParser.settingsLimits.advertIntervalMinutesRange
-  static let floodIntervalHoursRange = NodeSettingsResponseParser.settingsLimits.floodIntervalHoursRange
-  static let floodMaxHopsRange = NodeSettingsResponseParser.settingsLimits.floodMaxHopsRange
+  static let advertIntervalMinutesRange = RemoteNodeService.settingsLimits.advertIntervalMinutesRange
+  static let floodIntervalHoursRange = RemoteNodeService.settingsLimits.floodIntervalHoursRange
+  static let floodMaxHopsRange = RemoteNodeService.settingsLimits.floodMaxHopsRange
 
   struct BehaviorValidationErrors {
     var advertInterval: String?
@@ -668,7 +706,7 @@ final class NodeSettingsViewModel {
     floodInterval: Int?,
     floodMaxHops: Int?
   ) -> BehaviorValidationErrors {
-    let validation = NodeSettingsResponseParser.validateBehaviorFields(
+    let validation = RemoteNodeService.validateBehaviorFields(
       advertIntervalMinutes: advertInterval,
       floodIntervalHours: floodInterval,
       floodMaxHops: floodMaxHops
@@ -700,7 +738,7 @@ final class NodeSettingsViewModel {
     latitude: Double?,
     longitude: Double?
   ) -> IdentityValidationErrors {
-    let validation = NodeSettingsResponseParser.validateIdentityFields(
+    let validation = RemoteNodeService.validateIdentityFields(
       name: name,
       latitude: latitude,
       longitude: longitude
@@ -708,7 +746,7 @@ final class NodeSettingsViewModel {
     var errors = IdentityValidationErrors()
     if validation.nameTooLong {
       errors.name = L10n.RemoteNodes.RemoteNodes.Settings.nameValidation(
-        NodeSettingsResponseParser.settingsLimits.maxNodeNameBytes
+        RemoteNodeService.settingsLimits.maxNodeNameBytes
       )
     }
     if validation.latitudeOutOfRange {

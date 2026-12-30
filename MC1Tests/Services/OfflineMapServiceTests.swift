@@ -122,14 +122,14 @@ struct OfflineMapServiceTests {
     service.pausePack(snapshot)
     await service.deletePack(snapshot)
     try await waitUntil("Failed deletion must restore the on-disk pack") {
-      service.packs.contains { $0.id == ObjectIdentifier(recovered) }
+      service.packs.contains { $0.mlnPack === recovered }
     }
     #expect(service.errorMessage != nil)
     #expect(storage.reloadCount == 1)
     #expect(downloading.suspendCount > 0)
     #expect(!storage.hadActivePackAtReload)
     #expect(restoredDownload.resumeCount == 1)
-    #expect(!service.packs.contains { $0.id == ObjectIdentifier(deleted) })
+    #expect(!service.packs.contains { $0.mlnPack === deleted })
     service.resumeAllPacks()
     #expect(recovered.resumeCount == 0)
     #expect(service.packs.first?.isPaused == true)
