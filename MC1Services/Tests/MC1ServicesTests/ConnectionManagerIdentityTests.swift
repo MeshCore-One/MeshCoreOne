@@ -332,11 +332,15 @@ struct ConnectionManagerIdentityTests {
 
       let pushEvents = harness.runtime.host.pushEvents()
       let clock = harness.runtime.host.currentClock()
-      _ = try harness.runtime.host.runtime.transportDisconnected(generation: generation, clock: clock)
+      _ = try harness.runtime.host.runtime.transportDisconnected(
+        generation: generation,
+        reason: .connectionLost,
+        clock: clock
+      )
 
       var sawDisconnectedPush = false
       for await event in pushEvents {
-        if case let .connectionStateChanged(.disconnected(disconnectedGen)) = event,
+        if case let .connectionStateChanged(.disconnected(disconnectedGen, _)) = event,
            disconnectedGen == generation {
           sawDisconnectedPush = true
           break
@@ -393,7 +397,11 @@ struct ConnectionManagerIdentityTests {
         #expect(manager.connectionState == .syncing)
         if let rustGen = manager.installedLink?.rustGeneration {
           let clock = harness.runtime.host.currentClock()
-          _ = try? harness.runtime.host.runtime.transportDisconnected(generation: rustGen, clock: clock)
+          _ = try? harness.runtime.host.runtime.transportDisconnected(
+            generation: rustGen,
+            reason: .connectionLost,
+            clock: clock
+          )
         }
         syncGateContinuation.finish()
       }
@@ -558,7 +566,7 @@ struct ConnectionManagerIdentityTests {
   }
 
   @Test
-  func `repeat identity rotation clears inFlightSwitchover and awaits prior switchover before validating installedLink`() async throws {
+  func `repeat identity rotation updates publicKey in place without dual-container switchover state and rejects disconnected import`() async throws {
     let initialKey = Data(repeating: 0x36, count: TestMeshLink.publicKeyLength)
     let firstIdentity = try generateVanityKeypair(
       seed32: Seed32(data: Data(repeating: 0x68, count: TestMeshLink.publicKeyLength)),
@@ -578,62 +586,38 @@ struct ConnectionManagerIdentityTests {
       _ = try await harness.connectBLE()
       let initialDevice = try #require(manager.connectedDevice)
       let initialGeneration = try #require(manager.installedLink?.rustGeneration)
+      let initialDebugLogBuffer = manager.services?.debugLogBuffer
+      let initialDimensionsStore = manager.services?.inlineImageDimensionsStore
 
       harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: firstKey))
       try await manager.importIdentity(Data(firstIdentity.expandedPrivateKey))
       try await waitUntil("first identity rotation should settle at ready") {
         manager.connectionState == .ready && manager.connectedDevice?.publicKey == firstKey
       }
-      #expect(manager.inFlightSwitchover == nil)
       #expect(manager.installedLink?.rustGeneration == initialGeneration)
       #expect(manager.connectedDevice?.radioID == initialDevice.radioID)
+      #expect(manager.services?.debugLogBuffer === initialDebugLogBuffer)
+      #expect(manager.services?.inlineImageDimensionsStore === initialDimensionsStore)
 
       harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: secondKey))
       try await manager.importIdentity(Data(secondIdentity.expandedPrivateKey))
       try await waitUntil("second same-radioID rotation should update publicKey and settle at ready") {
         manager.connectionState == .ready && manager.connectedDevice?.publicKey == secondKey
       }
-      #expect(manager.inFlightSwitchover == nil)
       #expect(manager.installedLink?.rustGeneration == initialGeneration)
       #expect(manager.connectedDevice?.id == initialDevice.id)
       #expect(manager.connectedDevice?.radioID == initialDevice.radioID)
+      #expect(manager.services?.debugLogBuffer === initialDebugLogBuffer)
+      #expect(manager.services?.inlineImageDimensionsStore === initialDimensionsStore)
 
       harness.bleResponder.clearSentFrames()
-      let (gateStream, gateContinuation) = AsyncStream<Void>.makeStream()
-      let switchoverID = UUID()
-      let switchoverTask = Task { @MainActor in
-        for await _ in gateStream { break }
-        _ = await manager.disconnect(reason: .userInitiated)
-        if manager.inFlightSwitchover?.id == switchoverID {
-          manager.inFlightSwitchover = nil
-        }
-      }
-      manager.inFlightSwitchover = ConnectionManager.InFlightSwitchover(
-        id: switchoverID,
-        rustGeneration: initialGeneration,
-        newRadioID: initialDevice.radioID,
-        newPublicKey: secondKey,
-        task: switchoverTask
-      )
-
-      let importTask = Task { @MainActor in
-        try await manager.importIdentity(Data(firstIdentity.expandedPrivateKey))
-      }
-      await Task { @MainActor in }.value
-      #expect(
-        harness.bleResponder.sentFrames.filter {
-          $0.first == CommandCode.importPrivateKey.rawValue
-        }.isEmpty
-      )
-
-      gateContinuation.finish()
+      _ = await manager.disconnect(reason: .userInitiated)
       await #expect {
-        try await importTask.value
+        try await manager.importIdentity(Data(firstIdentity.expandedPrivateKey))
       } throws: { error in
         if case ConnectionError.notConnected = error { return true }
         return false
       }
-      #expect(manager.inFlightSwitchover == nil)
       #expect(
         harness.bleResponder.sentFrames.filter {
           $0.first == CommandCode.importPrivateKey.rawValue
@@ -690,6 +674,62 @@ struct ConnectionManagerIdentityTests {
       #expect(failChannelsAfterImport.withLock { $0 })
       #expect(readySnapshots.count == 1)
       #expect(syncedCleanFlags == [false])
+    }
+  }
+
+  @Test
+  func `importIdentity awaits single-flight rotation teardown and readiness before returning`() async throws {
+    let initialKey = Data(repeating: 0x39, count: TestMeshLink.publicKeyLength)
+    let generated = try generateVanityKeypair(
+      seed32: Seed32(data: Data(repeating: 0x6A, count: TestMeshLink.publicKeyLength)),
+      prefixHex: nil,
+      cancel: FfiCancelToken()
+    )
+    let targetPublicKey = generated.publicKey.data
+    let expandedPrivateKey = Data(generated.expandedPrivateKey)
+
+    try await ConnectionManagerTestHarness.withHarness(publicKey: initialKey) { harness in
+      let manager = harness.manager
+      _ = try await harness.connectBLE()
+
+      let (readyEnteredStream, readyEnteredCont) = AsyncStream<Void>.makeStream()
+      let (readyReleaseStream, readyReleaseCont) = AsyncStream<Void>.makeStream()
+      defer {
+        readyEnteredCont.finish()
+        readyReleaseCont.finish()
+      }
+
+      var readySnapshots: [ConnectionSnapshot] = []
+      var syncedCount = 0
+      manager.onConnectionReady = { snapshot in
+        readySnapshots.append(snapshot)
+        readyEnteredCont.yield()
+        for await _ in readyReleaseStream { break }
+      }
+      manager.onDeviceSynced = { _, _ in
+        syncedCount += 1
+      }
+
+      harness.bleResponder.setImportIdentityOutcome(.accept(targetPublicKey: targetPublicKey))
+      let importCompleted = Mutex(false)
+      let importTask = Task { @MainActor in
+        try await manager.importIdentity(expandedPrivateKey)
+        importCompleted.withLock { $0 = true }
+      }
+
+      for await _ in readyEnteredStream { break }
+      await Task.yield()
+      #expect(!importCompleted.withLock { $0 })
+      #expect(readySnapshots.count == 1)
+
+      readyReleaseCont.finish()
+      try await importTask.value
+
+      #expect(importCompleted.withLock { $0 })
+      #expect(manager.connectionState == .ready)
+      #expect(manager.connectedDevice?.publicKey == targetPublicKey)
+      #expect(readySnapshots.count == 1)
+      #expect(syncedCount == 1)
     }
   }
 

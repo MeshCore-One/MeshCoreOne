@@ -26,7 +26,11 @@ public extension ConnectionManager {
 
   @discardableResult
   func simulatorConnect() async throws -> ConnectionResult {
-    try await requestConnection(targets: [.simulator], origin: .simulator, forceReconnect: false)
+    try await requestConnection(
+      targets: [.bluetooth(MockDataProvider.simulatorDeviceID)],
+      origin: .simulator,
+      forceReconnect: false
+    )
   }
 
   internal func reconnectLastUsedTransport(device: DeviceDTO?, lastDeviceID: UUID?) async {
@@ -117,13 +121,18 @@ public extension ConnectionManager {
     case .resyncFailed, .wifiAddressChange, .wifiReconnectPrep, .bluetoothConnectPrep, .pairingFailed:
       break
     }
-    let target = connectionIntent.wantsConnection ? previous?.target ?? .disconnected : .disconnected
-    let terminal = ConnectionRequest(
-      targets: [target], origin: .explicit, forceReconnect: false,
-      continuing: connectionIntent.wantsConnection ? previous : nil
-    )
-    desiredRequest = terminal
-    logLifecycle("disconnectAdmitted", context: lifecycleContext(request: terminal, attempt: nil, link: nil), reason: reason.rawValue)
+    if connectionIntent.wantsConnection, let previous, previous.origin != .simulator {
+      let continuation = ConnectionRequest(
+        targets: [previous.target], origin: .explicit, forceReconnect: false,
+        continuing: previous
+      )
+      desiredRequest = continuation
+      terminalDisconnectID = nil
+    } else {
+      desiredRequest = nil
+      terminalDisconnectID = UUID()
+    }
+    logLifecycle("disconnectAdmitted", context: lifecycleContext(request: desiredRequest, attempt: nil, link: nil), reason: reason.rawValue)
     previous?.worker?.cancel()
     previous?.revokeAttempt()
     clearBLERecovery()
@@ -140,7 +149,7 @@ public extension ConnectionManager {
     guard let host = rustHost, let bridge = engineBridge else {
       throw ConnectionError.notConnected
     }
-    let attempt = ConnectionAttempt(target: .simulator)
+    let attempt = ConnectionAttempt(target: request.target)
     installAttempt(attempt, on: request, ownedByAdmissionWorker: true)
     do {
       if case .disconnected = host.connectionPhase {} else {

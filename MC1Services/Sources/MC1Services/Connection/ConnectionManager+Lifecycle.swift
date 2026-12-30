@@ -106,7 +106,7 @@ public extension ConnectionManager {
       await pushRuntimePreferences(to: host, force: true)
     }
 
-    let activationRequestID = desiredRequest?.id
+    let activationOwnerID = currentOwnerID
     await wireTransportHandlers()
 
     guard rustHost != nil else {
@@ -124,7 +124,7 @@ public extension ConnectionManager {
     bleState: \(bleState)
     """)
 
-    guard desiredRequest?.id == activationRequestID else { return }
+    guard currentOwnerID == activationOwnerID else { return }
 
     if desiredRequest != nil {
       guard connectionIntent.wantsConnection else { return }
@@ -135,7 +135,7 @@ public extension ConnectionManager {
         logger.error("Failed to activate pairing session: \(RustErrorBridge.describeError(error))")
         await resumePendingRadioErases(pairingReady: false)
       }
-      guard desiredRequest?.id == activationRequestID else { return }
+      guard currentOwnerID == activationOwnerID else { return }
       await checkWiFiConnectionHealth()
       await checkBLEConnectionHealth()
       return
@@ -179,7 +179,7 @@ public extension ConnectionManager {
         return
       }
 
-      guard desiredRequest?.id == activationRequestID else { return }
+      guard currentOwnerID == activationOwnerID else { return }
 
       // Auto-reconnect to last device if available
       if lastConnectedRadioID != nil || lastConnectedDeviceID != nil {
@@ -194,7 +194,7 @@ public extension ConnectionManager {
         } else {
           nil
         }
-        guard desiredRequest?.id == activationRequestID else { return }
+        guard currentOwnerID == activationOwnerID else { return }
         await reconnectLastUsedTransport(device: device, lastDeviceID: lastDeviceID)
       } else {
         logger.info("No last connected device - skipping auto-reconnect")

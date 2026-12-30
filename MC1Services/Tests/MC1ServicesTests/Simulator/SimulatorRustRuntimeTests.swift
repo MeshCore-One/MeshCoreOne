@@ -27,7 +27,7 @@ struct SimulatorRustRuntimeTests {
     var readyRadioID: UUID?
     var readyPublicKey: Data?
     for await state in states {
-      if case let .ready(readyGen, readyRadio, publicKey) = state, readyGen == generation {
+      if case let .ready(readyGen, readyRadio, publicKey, _, _) = state, readyGen == generation {
         readyRadioID = readyRadio.uuid
         readyPublicKey = publicKey.data
         break

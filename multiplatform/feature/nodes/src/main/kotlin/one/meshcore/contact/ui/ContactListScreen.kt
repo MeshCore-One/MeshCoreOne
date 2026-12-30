@@ -643,6 +643,7 @@ fun ContactListRoot(
     val uiBridge = LocalActivityUiHost.current
 
     val state by viewModel.connectionState.collectAsStateWithLifecycle()
+    val listState by viewModel.listState.collectAsStateWithLifecycle()
     val selfPublicKey by viewModel.selfPublicKeyFlow.collectAsStateWithLifecycle()
     val selectedContact by viewModel.selectedContactFlow.collectAsStateWithLifecycle()
     val locationStatus by viewModel.locationStatusFlow.collectAsStateWithLifecycle()
@@ -676,7 +677,7 @@ fun ContactListRoot(
 
     val selectedContactId = when (val sel = selectedContact) {
         is ContactRef.ById -> sel.id.value
-        is ContactRef.ByPublicKey -> viewModel.listState.value.contacts.firstOrNull {
+        is ContactRef.ByPublicKey -> listState.contacts.firstOrNull {
             it.publicKey.toUppercaseHex().equals(sel.publicKeyHex, ignoreCase = true)
         }?.id?.value
         null -> null

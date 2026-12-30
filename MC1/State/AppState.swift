@@ -199,9 +199,9 @@ final class AppState {
   /// Incremented when services change (device switch, reconnect). Views observe this to reload.
   private(set) var servicesVersion: Int = 0
 
-  /// Identity of the `ServiceContainer` the last `servicesVersion` bump was for,
-  /// so redundant re-wires of the same container don't bump it again.
-  private var lastBumpedServicesID: ObjectIdentifier?
+  /// Connection generation the last `servicesVersion` bump was for,
+  /// so redundant re-wires of the same connection don't bump it again.
+  private var lastBumpedConnectionGeneration: UUID?
 
   // MARK: - Offline Data Access
 
@@ -395,10 +395,10 @@ final class AppState {
   var bleLifecycleTransitionTask: Task<Void, Never>?
 
   var staleNodeCleanupTask: Task<Void, Never>?
-  var staleNodeCleanupServiceID: ObjectIdentifier?
+  var staleNodeCleanupGeneration: UUID?
   var staleNodeCleanupRadioID: UUID?
   var staleNodeCleanupBackoffUntil: [UUID: Date] = [:]
-  var cleanRecipientServiceID: ObjectIdentifier?
+  var cleanRecipientGeneration: UUID?
 
   /// Offered recipient ids last given to Shortcuts in this process.
   /// Nil until the first publish. A new process starts nil again.
@@ -415,6 +415,9 @@ final class AppState {
 
   /// Task consuming AdvertisementService's event stream, canceled on disconnect
   var advertisementEventsTask: Task<Void, Never>?
+
+  /// Task consuming process-lifetime `ChannelService.slotOccupantChanges()`.
+  var channelSlotOccupantsTask: Task<Void, Never>?
 
   /// Task consuming RxLogService's entry stream for Live Activity freshness, canceled on disconnect
   var rxLogEventsTask: Task<Void, Never>?
@@ -705,6 +708,10 @@ final class AppState {
       let attachedHost = connectionManager.rustHost
       protectedDataHostBox.withLock { $0 = attachedHost }
       installProtectedDataObservers()
+      if let attachedHost {
+        Task { await InlineImageCache.shared.attachDimensionsStore(attachedHost.inlineImageDimensionsStore) }
+        wireChannelSlotOccupantChanges(host: attachedHost)
+      }
     }
 
     // The placeholder has no scene to navigate and completed onboarding never resumes,
@@ -744,6 +751,8 @@ final class AppState {
       if protectedDataObservers.isEmpty {
         installProtectedDataObservers()
       }
+      Task { await InlineImageCache.shared.attachDimensionsStore(host.inlineImageDimensionsStore) }
+      wireChannelSlotOccupantChanges(host: host)
     }
     watchlistRefreshCoordinator.noteRuntimeAttached(host)
     draftMigrationTask?.cancel()
@@ -823,6 +832,8 @@ final class AppState {
     liveActivityBootstrapTask?.cancel()
     liveActivityBootstrapTask = nil
     hasActivatedForBluetoothRestoration = false
+    channelSlotOccupantsTask?.cancel()
+    channelSlotOccupantsTask = nil
     removeProtectedDataObservers()
     watchlistRefreshCoordinator.shutdown()
     closedChatTailSync?.cancelAll()
@@ -912,7 +923,7 @@ final class AppState {
     connectionWiringTask?.task.cancel()
     connectionWiringTask = nil
     wiredConnectionGeneration = nil
-    cleanRecipientServiceID = nil
+    cleanRecipientGeneration = nil
     cancelStaleNodeCleanup()
     settingsEventsTask?.cancel()
     settingsEventsTask = nil
@@ -1013,7 +1024,7 @@ final class AppState {
     batteryMonitor.stop()
     batteryMonitor.clearFetchedBattery()
     BatteryRefreshScheduler.cancelPending()
-    lastBumpedServicesID = nil
+    lastBumpedConnectionGeneration = nil
     // Refresh the active timeline from storage to pick up status changes made during retirement.
     bumpServicesVersion()
     await liveActivityManager.handleConnectionLost { [weak self] in
@@ -1040,43 +1051,6 @@ final class AppState {
       navigation.clearPerRadioSelection(preservingConnection: connectionLinkSwitch?.target != nil)
     }
     lastWiredRadioID = snapshot.device.radioID
-    let radioID = snapshot.device.radioID
-    await remoteAdminWorkspaces.rebindLiveModelsAfterInPlaceReconnect(
-      radioID: radioID,
-      repeaterAdminService: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.repeaterAdminService
-      },
-      roomAdminService: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.roomAdminService
-      },
-      contactService: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.contactService
-      },
-      snapshotDataStore: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.dataStore
-      },
-      deviceHashSize: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.device.hashSize
-      },
-      remoteNodeService: { [weak self] in
-        guard let self, context.isCurrent(self.connectionManager) else { return nil }
-        return self.connectionSnapshot(for: radioID)?.services.remoteNodeService
-      },
-      dataStore: { [weak self] in self?.offlineDataStore },
-      connectionState: { [weak self] in self?.connectionState ?? .disconnected },
-      isCurrent: { [weak self] in
-        guard let self else { return false }
-        return !Task.isCancelled && context.isCurrent(self.connectionManager)
-      }
-    )
-    guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
-    await InlineImageCache.shared.attachDimensionsStore(services.inlineImageDimensionsStore)
-    guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
     if snapshot.device.id == MockDataProvider.simulatorDeviceID {
       DemoInlineImageSeeder.seed()
     }
@@ -1090,14 +1064,12 @@ final class AppState {
     await wireLiveActivityCallbacks(snapshot: snapshot)
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
     wireRxLogMonitor(snapshot: snapshot)
-    await services.channelService.setSlotOccupantChangedHandler { [weak self] radioID, indices in
-      await self?.handleChannelSlotOccupantChanged(radioID: radioID, indices: indices)
+    if channelSlotOccupantsTask == nil {
+      wireChannelSlotOccupantChanges(host: services.host)
     }
-    guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
 
-    let servicesID = ObjectIdentifier(services)
-    if lastBumpedServicesID != servicesID {
-      lastBumpedServicesID = servicesID
+    if lastBumpedConnectionGeneration != snapshot.generation {
+      lastBumpedConnectionGeneration = snapshot.generation
       bumpServicesVersion()
     }
     services.notificationService.setStringProvider(NotificationStringProviderImpl())
@@ -1129,7 +1101,7 @@ final class AppState {
   func cancelStaleNodeCleanup() {
     staleNodeCleanupTask?.cancel()
     staleNodeCleanupTask = nil
-    staleNodeCleanupServiceID = nil
+    staleNodeCleanupGeneration = nil
     staleNodeCleanupRadioID = nil
   }
 
@@ -1169,9 +1141,9 @@ final class AppState {
     }
     guard isInForeground else { return false }
     guard let services = connectionManager.services,
+          let generation = connectionManager.currentConnection?.generation,
           let radioID = connectionManager.connectedDevice?.radioID else { return false }
-    let serviceID = ObjectIdentifier(services)
-    guard force || staleNodeCleanupTask == nil || staleNodeCleanupServiceID != serviceID else { return false }
+    guard force || staleNodeCleanupTask == nil || staleNodeCleanupGeneration != generation else { return false }
 
     if force {
       staleNodeCleanupBackoffUntil.removeValue(forKey: radioID)
@@ -1190,7 +1162,7 @@ final class AppState {
 
     let previousTask = staleNodeCleanupTask
     previousTask?.cancel()
-    staleNodeCleanupServiceID = serviceID
+    staleNodeCleanupGeneration = generation
     staleNodeCleanupRadioID = radioID
     staleNodeCleanupTask = Task {
       await previousTask?.value
@@ -1199,21 +1171,21 @@ final class AppState {
         // uncancelled finish clears the handle.
         if !Task.isCancelled {
           staleNodeCleanupTask = nil
-          staleNodeCleanupServiceID = nil
+          staleNodeCleanupGeneration = nil
           staleNodeCleanupRadioID = nil
         }
       }
-      guard !Task.isCancelled, connectionManager.services === services else { return }
+      guard !Task.isCancelled, connectionManager.currentConnection?.generation == generation else { return }
       do {
         let result = try await connectionManager.removeStaleNodes(
           olderThanDays: threshold,
           shouldContinue: { [weak self] in self?.isInForeground ?? false }
         )
-        let stoppedOnErrorOrDrop = result.removed < result.total || connectionManager.services !== services
+        let stoppedOnErrorOrDrop = result.removed < result.total || connectionManager.currentConnection?.generation != generation
         if !Task.isCancelled, stoppedOnErrorOrDrop, !connectionManager.shouldSuppressDisconnectedPill {
           recordStaleNodeCleanupBackoff(for: radioID)
         }
-        guard !Task.isCancelled, connectionManager.services === services else { return }
+        guard !Task.isCancelled, connectionManager.currentConnection?.generation == generation else { return }
         if result.removed == result.total, result.deferredCount == 0 {
           defaults.set(Date().timeIntervalSinceReferenceDate, forKey: Self.lastStaleCleanupDateKey(for: radioID))
           staleNodeCleanupBackoffUntil.removeValue(forKey: radioID)

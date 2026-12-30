@@ -56,39 +56,60 @@ public struct SystemRustBridgeClock: RustBridgeClock, Sendable {
 extension EngineConnectionState {
   var generationOrNil: UInt64? {
     switch self {
-    case let .disconnected(generation):
+    case let .disconnected(generation, _):
       generation
-    case let .handshaking(generation):
+    case let .handshaking(generation, _):
       generation
-    case let .syncing(generation, _):
+    case let .syncing(generation, _, _, _, _):
       generation
-    case let .ready(generation, _, _):
+    case let .ready(generation, _, _, _, _):
       generation
     }
   }
 
   var radioIDOrNil: UUID? {
     switch self {
-    case let .syncing(_, radioId), let .ready(_, radioId, _):
+    case let .syncing(_, radioId, _, _, _), let .ready(_, radioId, _, _, _):
       radioId.uuid
     case .disconnected, .handshaking:
       nil
     }
   }
 
+  var disconnectReasonOrNil: AppleRustEngineBridge.LinkDropReason? {
+    if case let .disconnected(_, reason) = self {
+      return reason.map(AppleRustEngineBridge.LinkDropReason.init(ffi:))
+    }
+    return nil
+  }
+
   var asConnectionPhase: RustRuntimeHost.ConnectionPhase {
     switch self {
-    case let .disconnected(generation):
-      .disconnected(generation: generation)
-    case let .handshaking(generation):
-      .handshaking(generation: generation)
-    case let .syncing(generation, radioId):
-      .syncing(generation: generation, radioID: radioId.uuid)
-    case let .ready(generation, radioId, publicKey):
+    case let .disconnected(generation, reason):
+      .disconnected(
+        generation: generation,
+        reason: reason.map(AppleRustEngineBridge.LinkDropReason.init(ffi:))
+      )
+    case let .handshaking(generation, endpoint):
+      .handshaking(
+        generation: generation,
+        endpoint: endpoint.flatMap(ConnectionMethod.init(ffi:))
+      )
+    case let .syncing(generation, radioId, publicKey, endpoint, capabilities):
+      .syncing(
+        generation: generation,
+        radioID: radioId.uuid,
+        publicKey: publicKey.data,
+        endpoint: endpoint.flatMap(ConnectionMethod.init(ffi:)),
+        capabilities: RustRuntimeHost.RadioCapabilities(ffi: capabilities)
+      )
+    case let .ready(generation, radioId, publicKey, endpoint, capabilities):
       .ready(
         generation: generation,
         radioID: radioId.uuid,
-        publicKey: publicKey.data
+        publicKey: publicKey.data,
+        endpoint: endpoint.flatMap(ConnectionMethod.init(ffi:)),
+        capabilities: RustRuntimeHost.RadioCapabilities(ffi: capabilities)
       )
     }
   }
@@ -249,21 +270,105 @@ public final class RustRuntimeHost: Sendable {
     }
   }
 
-  public enum ConnectionPhase: Sendable, Equatable {
-    case disconnected(generation: UInt64?)
-    case handshaking(generation: UInt64)
-    case syncing(generation: UInt64, radioID: UUID)
-    case ready(generation: UInt64, radioID: UUID, publicKey: Data)
+  public struct RadioCapabilities: Sendable, Equatable, Hashable {
+    public let firmwareVersion: UInt8
+    public let firmwareVersionString: String
+    public let manufacturerName: String
+    public let maxContacts: UInt16
+    public let maxChannels: UInt8
+    public let clientRepeat: Bool
 
-    var activeGeneration: UInt64? {
+    public init(
+      firmwareVersion: UInt8,
+      firmwareVersionString: String,
+      manufacturerName: String,
+      maxContacts: UInt16,
+      maxChannels: UInt8,
+      clientRepeat: Bool
+    ) {
+      self.firmwareVersion = firmwareVersion
+      self.firmwareVersionString = firmwareVersionString
+      self.manufacturerName = manufacturerName
+      self.maxContacts = maxContacts
+      self.maxChannels = maxChannels
+      self.clientRepeat = clientRepeat
+    }
+
+    init(ffi: MC1FFIBindings.RadioCapabilities) {
+      firmwareVersion = ffi.firmwareVersion
+      firmwareVersionString = ffi.firmwareVersionString
+      manufacturerName = ffi.manufacturerName
+      maxContacts = ffi.maxContacts
+      maxChannels = ffi.maxChannels
+      clientRepeat = ffi.clientRepeat
+    }
+  }
+
+  public enum ConnectionPhase: Sendable, Equatable {
+    case disconnected(generation: UInt64?, reason: AppleRustEngineBridge.LinkDropReason? = nil)
+    case handshaking(generation: UInt64, endpoint: ConnectionMethod? = nil)
+    case syncing(
+      generation: UInt64,
+      radioID: UUID,
+      publicKey: Data,
+      endpoint: ConnectionMethod?,
+      capabilities: RadioCapabilities
+    )
+    case ready(
+      generation: UInt64,
+      radioID: UUID,
+      publicKey: Data,
+      endpoint: ConnectionMethod?,
+      capabilities: RadioCapabilities
+    )
+
+    public var activeGeneration: UInt64? {
       switch self {
       case .disconnected:
         nil
-      case let .handshaking(generation),
-           let .syncing(generation, _),
-           let .ready(generation, _, _):
+      case let .handshaking(generation, _),
+           let .syncing(generation, _, _, _, _),
+           let .ready(generation, _, _, _, _):
         generation
       }
+    }
+
+    public var radioID: UUID? {
+      switch self {
+      case let .syncing(_, radioID, _, _, _),
+           let .ready(_, radioID, _, _, _):
+        radioID
+      case .disconnected, .handshaking:
+        nil
+      }
+    }
+
+    public var endpoint: ConnectionMethod? {
+      switch self {
+      case .disconnected:
+        nil
+      case let .handshaking(_, endpoint),
+           let .syncing(_, _, _, endpoint, _),
+           let .ready(_, _, _, endpoint, _):
+        endpoint
+      }
+    }
+
+    public var capabilities: RadioCapabilities? {
+      switch self {
+      case let .syncing(_, _, _, _, capabilities),
+           let .ready(_, _, _, _, capabilities):
+        capabilities
+      case .disconnected, .handshaking:
+        nil
+      }
+    }
+
+    public var disconnectReason: AppleRustEngineBridge.LinkDropReason? {
+      if case let .disconnected(_, reason) = self {
+        return reason
+      }
+      return nil
     }
   }
 
@@ -307,10 +412,266 @@ public final class RustRuntimeHost: Sendable {
 
   typealias TransportBatchHandler = @Sendable ([TransportDirective], FfiDeadlineUpdate) -> Void
 
+  private static let discoverBufferCapacity = 128
+
+  private final class DomainClients: Sendable {
+    let dataStore: RustDataStore
+    let debugLogBuffer: DebugLogBuffer
+    let contactService: ContactService
+    let messageService: MessageService
+    let channelService: ChannelService
+    let settingsService: SettingsService
+    let deviceService: DeviceService
+    let advertisementService: AdvertisementService
+    let binaryProtocolService: BinaryProtocolService
+    let rxLogService: RxLogService
+    let heardRepeatsService: HeardRepeatsService
+    let nodeConfigService: NodeConfigService
+    let remoteNodeService: RemoteNodeService
+    let repeaterAdminService: RemoteAdminService
+    let roomAdminService: RemoteAdminService
+    let roomServerService: RoomServerService
+    let discoverHub: StreamBroadcastHub<DiscoverResponse>
+    private let pushRouterTask: Mutex<Task<Void, Never>?>
+
+    init(host: RustRuntimeHost, pushStream: AsyncStream<PushEvent>) {
+      let store = RustDataStore(host: host)
+      dataStore = store
+      debugLogBuffer = DebugLogBuffer(dataStore: store)
+      contactService = ContactService(host: host, dataStore: store)
+      messageService = MessageService(host: host, radioID: nil, dataStore: store)
+      channelService = ChannelService(host: host, dataStore: store)
+      settingsService = SettingsService(host: host, radioID: nil, dataStore: store)
+      deviceService = DeviceService(dataStore: store)
+      advertisementService = AdvertisementService(host: host, radioID: nil, dataStore: store)
+      binaryProtocolService = BinaryProtocolService(host: host, radioID: nil)
+      rxLogService = RxLogService(host: host, radioID: nil, dataStore: store)
+      heardRepeatsService = HeardRepeatsService()
+      nodeConfigService = NodeConfigService(host: host)
+      let remoteNode = RemoteNodeService(host: host, dataStore: store)
+      remoteNodeService = remoteNode
+      repeaterAdminService = RemoteAdminService(
+        host: host,
+        remoteNodeService: remoteNode,
+        dataStore: store,
+        radioID: nil,
+        role: .repeater
+      )
+      roomAdminService = RemoteAdminService(
+        host: host,
+        remoteNodeService: remoteNode,
+        dataStore: store,
+        radioID: nil,
+        role: .roomServer
+      )
+      roomServerService = RoomServerService(host: host, dataStore: store, radioID: nil)
+      discoverHub = StreamBroadcastHub<DiscoverResponse>(
+        bufferingPolicy: .bufferingNewest(RustRuntimeHost.discoverBufferCapacity)
+      )
+
+      let targets = PushRouterTargets(
+        discoverHub: discoverHub,
+        advertisementService: advertisementService,
+        contactService: contactService,
+        channelService: channelService,
+        messageService: messageService,
+        rxLogService: rxLogService,
+        heardRepeatsService: heardRepeatsService,
+        remoteNodeService: remoteNode,
+        roomServerService: roomServerService
+      )
+      let router = Task.detached {
+        for await event in pushStream {
+          guard !Task.isCancelled else { break }
+          await Self.routePushEvent(event, targets: targets)
+        }
+      }
+      pushRouterTask = Mutex(router)
+    }
+
+    func shutdown() {
+      pushRouterTask.withLock { task in
+        task?.cancel()
+        task = nil
+      }
+      discoverHub.close()
+      settingsService.closeEvents()
+      roomServerService.closeEvents()
+      messageService.closeEventStreams()
+      heardRepeatsService.stopEventMonitoring()
+      rxLogService.stopEventMonitoring()
+      let contacts = contactService
+      let ads = advertisementService
+      let remote = remoteNodeService
+      let device = deviceService
+      let logBuffer = debugLogBuffer
+      Task {
+        await contacts.stopEventMonitoring()
+        await ads.stopEventMonitoring()
+        await remote.stopEventMonitoring()
+        await device.stopMonitoring()
+        await logBuffer.discardPendingEntries()
+      }
+    }
+
+    private struct PushRouterTargets: Sendable {
+      let discoverHub: StreamBroadcastHub<DiscoverResponse>
+      let advertisementService: AdvertisementService
+      let contactService: ContactService
+      let channelService: ChannelService
+      let messageService: MessageService
+      let rxLogService: RxLogService
+      let heardRepeatsService: HeardRepeatsService
+      let remoteNodeService: RemoteNodeService
+      let roomServerService: RoomServerService
+    }
+
+    private static func routePushEvent(
+      _ event: PushEvent,
+      targets: PushRouterTargets
+    ) async {
+      switch event {
+      case let .connectionStateChanged(.disconnected(generation, _)):
+        await targets.remoteNodeService.clearActiveKeepAliveOnDisconnect(generation: generation)
+
+      case let .meshDiscoverResponse(ffiResponse):
+        targets.discoverHub.publish(DiscoverResponse(ffi: ffiResponse))
+
+      case let .channelSlotOccupantsChanged(eventRadioID, changedSlots):
+        if !changedSlots.isEmpty {
+          await targets.channelService.handleSlotOccupantsChanged(
+            radioID: eventRadioID.uuid,
+            slots: Set(changedSlots)
+          )
+        }
+
+      case let .messagesRegionUpdated(rawIDs):
+        targets.rxLogService.publishRegionUpdates(rawIDs: rawIDs)
+
+      case let .heardRepeatRecorded(rawMessageID, count):
+        targets.heardRepeatsService.publish(rawMessageID: rawMessageID, count: count)
+
+      case let .messageStatusResolved(rawID, status, roundTripTime, timestampUpdated):
+        targets.messageService.publishStatusResolved(
+          rawID: rawID,
+          status: status,
+          roundTripTime: roundTripTime,
+          timestampUpdated: timestampUpdated
+        )
+
+      case let .messageRetrying(rawID, attempt, maxAttempts):
+        if let messageID = UUID(ffiBytes: rawID) {
+          targets.messageService.publishStatusEvent(
+            .retrying(messageID: messageID, attempt: Int(attempt), maxAttempts: Int(maxAttempts))
+          )
+        }
+
+      case let .messageResent(rawID):
+        if let messageID = UUID(ffiBytes: rawID) {
+          targets.messageService.publishStatusEvent(.resent(messageID: messageID))
+        }
+
+      case let .routingChanged(rawContactID):
+        await targets.messageService.handleRoutingChanged(rawContactID: rawContactID)
+
+      case let .reactionCommitted(_, rawMessageID, summary, _, _):
+        if let messageID = UUID(ffiBytes: rawMessageID) {
+          targets.messageService.publishStatusEvent(.reactionAccepted(messageID: messageID, summary: summary))
+        }
+
+      case let .reactionStatusResolved(
+        _,
+        rawReactionID,
+        rawMessageID,
+        ffiStatus,
+        rawSummary,
+        rawContactID,
+        rawChannelID
+      ):
+        if let reactionID = UUID(ffiBytes: rawReactionID),
+           let messageID = UUID(ffiBytes: rawMessageID) {
+          targets.messageService.publishStatusEvent(
+            .reactionStatusResolved(
+              reactionID: reactionID,
+              messageID: messageID,
+              status: ReactionStatus(ffi: ffiStatus),
+              summary: ReactionSummaryItem.parse(rawSummary),
+              contactID: rawContactID.flatMap(UUID.init(ffiBytes:)),
+              channelID: rawChannelID.flatMap(UUID.init(ffiBytes:))
+            )
+          )
+        }
+
+      case let .reactionDeleted(
+        _,
+        rawReactionID,
+        rawMessageID,
+        rawSummary,
+        rawContactID,
+        rawChannelID
+      ):
+        if let reactionID = UUID(ffiBytes: rawReactionID),
+           let messageID = UUID(ffiBytes: rawMessageID) {
+          targets.messageService.publishStatusEvent(
+            .reactionDeleted(
+              reactionID: reactionID,
+              messageID: messageID,
+              summary: ReactionSummaryItem.parse(rawSummary),
+              contactID: rawContactID.flatMap(UUID.init(ffiBytes:)),
+              channelID: rawChannelID.flatMap(UUID.init(ffiBytes:))
+            )
+          )
+        }
+
+      case let .roomMembershipUpdated(rawRoomMembershipID, isConnected, _):
+        targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: isConnected)
+        if !isConnected {
+          await targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
+        }
+
+      case let .remoteAdminTargetUpdated(rawTargetID, isConnected, _):
+        targets.remoteNodeService.publishSessionState(rawSessionID: rawTargetID, isConnected: isConnected)
+
+      case let .roomMembershipRemoved(rawRoomMembershipID):
+        targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: false)
+        await targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
+
+      case let .remoteAdminTargetRemoved(rawTargetID):
+        targets.remoteNodeService.publishSessionState(rawSessionID: rawTargetID, isConnected: false)
+
+      case let .roomMessageStatusUpdated(_, rawMessageID, status):
+        targets.roomServerService.publishMessageStatus(rawMessageID: rawMessageID, status: status)
+
+      case let .roomConnectionRecovered(rawRoomMembershipID):
+        targets.roomServerService.publishConnectionRecovered(rawSessionID: rawRoomMembershipID)
+
+      case let .contactsDeleted(_, _, clearStorageFull):
+        if clearStorageFull {
+          targets.contactService.publishNodeDeleted()
+        }
+        await targets.advertisementService.handlePushEvent(event)
+
+      case .contactAdvertisementApplied, .nodeStorageFullChanged,
+           .newContactDiscovered, .orphanDirectMessagesAdopted:
+        await targets.advertisementService.handlePushEvent(event)
+
+      case .connectionStateChanged, .inboundMessageCommitted, .roomMessageCommitted,
+           .syncActivityEnded, .syncCompleted, .inboundCliResponse, .radioWiFiChanged,
+           .identityImportSucceeded, .identityImportFailed,
+           .syncActivityStarted, .syncExhausted, .radioEraseDeferred,
+           .watchlistRefreshStarted, .watchlistPhaseChanged, .watchlistTargetCompleted,
+           .watchlistFailuresUpdated, .watchlistRefreshFinished,
+           .meshBattery, .meshTraceData, .traceSnrObserved, .rxLogEntryRecorded:
+        break
+      }
+    }
+  }
+
   public let paths: Paths
   let runtime: Mc1Runtime
   let secretStore: KeychainFfiSecretStore
   public let clock: any RustBridgeClock
+  public let inlineImageDimensionsStore: InlineImageDimensionsStore
 
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "RustRuntimeHost")
   private let readQueues = (
@@ -341,12 +702,14 @@ public final class RustRuntimeHost: Sendable {
   private let backgroundRegistry = BackgroundWorkRegistry()
   private let closedFlag = Mutex(false)
   private let traceTagCounter = Mutex<UInt32>(1)
+  private let domainClientsBox = Mutex<DomainClients?>(nil)
 
   private init(
     paths: Paths,
     runtime: Mc1Runtime,
     secretStore: KeychainFfiSecretStore,
     clock: any RustBridgeClock,
+    inlineImageDimensionsStore: InlineImageDimensionsStore,
     transportRelay: TransportRelay,
     pushEventHub: PushEventBroadcastHub,
     syncStageHub: ReplayStreamHub<SyncStageState>,
@@ -360,6 +723,7 @@ public final class RustRuntimeHost: Sendable {
     self.runtime = runtime
     self.secretStore = secretStore
     self.clock = clock
+    self.inlineImageDimensionsStore = inlineImageDimensionsStore
     self.transportRelay = transportRelay
     self.pushEventHub = pushEventHub
     self.syncStageHub = syncStageHub
@@ -368,6 +732,8 @@ public final class RustRuntimeHost: Sendable {
     self.rxPulseHub = rxPulseHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
+    let clients = DomainClients(host: self, pushStream: pushEventHub.makeStream())
+    domainClientsBox.withLock { $0 = clients }
   }
 
   deinit {
@@ -427,6 +793,7 @@ public final class RustRuntimeHost: Sendable {
       isProtectedDataAvailable: isProtectedDataAvailable,
       clock: clock,
       keychainClient: .live,
+      inlineImageDimensionsURL: nil,
       fileManager: fileManager
     )
   }
@@ -442,6 +809,7 @@ public final class RustRuntimeHost: Sendable {
       isProtectedDataAvailable: isProtectedDataAvailable,
       clock: clock,
       keychainClient: .live,
+      inlineImageDimensionsURL: rootDirectory.appendingPathComponent("InlineImageDimensions.json"),
       fileManager: fileManager
     )
   }
@@ -451,10 +819,16 @@ public final class RustRuntimeHost: Sendable {
     isProtectedDataAvailable: Bool = true,
     clock: any RustBridgeClock = SystemRustBridgeClock(),
     keychainClient: KeychainService.Client,
+    inlineImageDimensionsURL: URL? = nil,
     fileManager: FileManager = .default
   ) throws -> RustRuntimeHost {
     _ = loggingInitialized
     let paths = try configureStorageDirectories(rootDirectory: rootDirectory, fileManager: fileManager)
+    let resolvedDimensionsURL = inlineImageDimensionsURL
+      ?? (rootDirectory == (try? defaultRootDirectory(fileManager: fileManager))
+        ? nil
+        : rootDirectory.appendingPathComponent("InlineImageDimensions.json"))
+    let dimensionsStore = InlineImageDimensionsStore(fileURL: resolvedDimensionsURL)
     let transportRelay = TransportRelay()
     let pushEventHub = PushEventBroadcastHub(
       bufferingPolicy: .bufferingNewest(pushEventBufferCapacity)
@@ -474,7 +848,7 @@ public final class RustRuntimeHost: Sendable {
       bufferingPolicy: .bufferingNewest(rxLogBufferCapacity)
     )
     let connectionStateHub = ReplayStreamHub<EngineConnectionState>(
-      initial: .disconnected(generation: nil),
+      initial: .disconnected(generation: nil, reason: nil),
       bufferingPolicy: .bufferingNewest(stateStreamBufferCapacity)
     )
     let dirtyEpochHub = ReplayStreamHub<DirtyScopeEpochs>(
@@ -513,6 +887,7 @@ public final class RustRuntimeHost: Sendable {
       runtime: runtime,
       secretStore: secretStore,
       clock: clock,
+      inlineImageDimensionsStore: dimensionsStore,
       transportRelay: transportRelay,
       pushEventHub: pushEventHub,
       syncStageHub: syncStageHub,
@@ -522,6 +897,133 @@ public final class RustRuntimeHost: Sendable {
       connectionStateHub: connectionStateHub,
       dirtyEpochHub: dirtyEpochHub
     )
+  }
+
+  // MARK: - Process-Lifetime Domain Clients
+
+  public var dataStore: RustDataStore {
+    domainClientsBox.withLock { $0 }?.dataStore ?? RustDataStore(host: self)
+  }
+
+  public var debugLogBuffer: DebugLogBuffer {
+    domainClientsBox.withLock { $0 }?.debugLogBuffer ?? DebugLogBuffer(dataStore: nil)
+  }
+
+  public var contactService: ContactService {
+    domainClientsBox.withLock { $0 }?.contactService ?? ContactService(host: self)
+  }
+
+  public var messageService: MessageService {
+    domainClientsBox.withLock { $0 }?.messageService ?? MessageService(host: self)
+  }
+
+  public var channelService: ChannelService {
+    domainClientsBox.withLock { $0 }?.channelService ?? ChannelService(host: self)
+  }
+
+  public var settingsService: SettingsService {
+    domainClientsBox.withLock { $0 }?.settingsService ?? SettingsService(host: self, radioID: nil)
+  }
+
+  public var deviceService: DeviceService {
+    domainClientsBox.withLock { $0 }?.deviceService ?? DeviceService(dataStore: dataStore)
+  }
+
+  public var advertisementService: AdvertisementService {
+    domainClientsBox.withLock { $0 }?.advertisementService ?? AdvertisementService(host: self)
+  }
+
+  public var binaryProtocolService: BinaryProtocolService {
+    domainClientsBox.withLock { $0 }?.binaryProtocolService ?? BinaryProtocolService(host: self)
+  }
+
+  public var rxLogService: RxLogService {
+    domainClientsBox.withLock { $0 }?.rxLogService ?? RxLogService(host: self)
+  }
+
+  public var heardRepeatsService: HeardRepeatsService {
+    domainClientsBox.withLock { $0 }?.heardRepeatsService ?? HeardRepeatsService()
+  }
+
+  public var nodeConfigService: NodeConfigService {
+    domainClientsBox.withLock { $0 }?.nodeConfigService ?? NodeConfigService(host: self)
+  }
+
+  public var remoteNodeService: RemoteNodeService {
+    domainClientsBox.withLock { $0 }?.remoteNodeService ?? RemoteNodeService(host: self)
+  }
+
+  public var repeaterAdminService: RemoteAdminService {
+    domainClientsBox.withLock { $0 }?.repeaterAdminService
+      ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .repeater)
+  }
+
+  public var roomAdminService: RemoteAdminService {
+    domainClientsBox.withLock { $0 }?.roomAdminService
+      ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .roomServer)
+  }
+
+  public var roomServerService: RoomServerService {
+    domainClientsBox.withLock { $0 }?.roomServerService ?? RoomServerService(host: self, radioID: nil)
+  }
+
+  public func discoverResponses() -> AsyncStream<DiscoverResponse> {
+    discoverResponses(scopedTo: nil)
+  }
+
+  func discoverResponses(scopedTo token: CancellationToken?) -> AsyncStream<DiscoverResponse> {
+    guard !isClosed, let hub = domainClientsBox.withLock({ $0?.discoverHub }) else {
+      return AsyncStream { $0.finish() }
+    }
+    return hub.makeStream(scopedTo: token)
+  }
+
+  public func sendNodeDiscoverRequest(
+    radioID: UUID,
+    filter: UInt8,
+    prefixOnly: Bool = false,
+    tag: UInt32
+  ) async throws -> UInt32 {
+    guard connectionState.radioIDOrNil == radioID else {
+      throw MeshCoreError.notConnected
+    }
+    do {
+      return try await runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.sendNodeDiscoverRequest(
+          filter: filter,
+          prefixOnly: prefixOnly,
+          tag: tag,
+          sinceSecs: nil,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+    } catch {
+      throw RustErrorBridge.mapMeshCoreError(error)
+    }
+  }
+
+  public func discoverRegions(
+    radioID: UUID,
+    knownRegions: [String]
+  ) async -> RegionDiscoveryService.Outcome {
+    guard !isClosed, connectionState.radioIDOrNil == radioID else {
+      return .sendFailed
+    }
+    let tag = nextTraceTag()
+    do {
+      let outcome = try await runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.discoverRegions(
+          knownRegions: knownRegions,
+          tag: tag,
+          clock: clock,
+          cancel: cancel
+        )
+      }
+      return RegionDiscoveryService.Outcome(ffi: outcome)
+    } catch {
+      return .sendFailed
+    }
   }
 
   public var isClosed: Bool {
@@ -972,8 +1474,14 @@ public final class RustRuntimeHost: Sendable {
       return true
     }
     guard wasOpen else { return }
+    let clients = domainClientsBox.withLock { current -> DomainClients? in
+      let existing = current
+      current = nil
+      return existing
+    }
+    clients?.shutdown()
     backgroundRegistry.cancelAll()
-    connectionStateHub.close(finalValue: .disconnected(generation: nil))
+    connectionStateHub.close(finalValue: .disconnected(generation: nil, reason: .localDisconnect))
     syncStageHub.close(finalValue: SyncStageState())
     radioWiFiRebootPendingHub.close(finalValue: [])
     transportRelay.close()
@@ -1194,7 +1702,10 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
     }
   }
 
-  func makeStream() -> AsyncStream<Element> {
+  func makeStream(scopedTo token: CancellationToken? = nil) -> AsyncStream<Element> {
+    if let token, token.isCancelled {
+      return AsyncStream { $0.finish() }
+    }
     let (stream, continuation) = AsyncStream.makeStream(of: Element.self, bufferingPolicy: bufferingPolicy)
     let registeredID = state.withLock { current -> UInt64? in
       guard !current.closed else { return nil }
@@ -1213,15 +1724,36 @@ final class StreamBroadcastHub<Element: Sendable>: Sendable {
       continuation.finish()
       return stream
     }
-    continuation.onTermination = { [weak self] _ in
-      self?.state.withLock { current in
-        guard current.continuations.removeValue(forKey: registeredID) != nil else { return }
-        if current.continuations.isEmpty {
-          current.onActiveSubscribersChanged?(false)
-        }
+    let cancelHandlerID = token?.registerOnCancel { [weak self] in
+      self?.removeAndFinishSubscriber(id: registeredID)
+    }
+    continuation.onTermination = { [weak self, weak token] _ in
+      if let cancelHandlerID {
+        token?.unregisterOnCancel(cancelHandlerID)
       }
+      self?.removeSubscriber(id: registeredID)
     }
     return stream
+  }
+
+  private func removeSubscriber(id: UInt64) {
+    state.withLock { current in
+      guard current.continuations.removeValue(forKey: id) != nil else { return }
+      if current.continuations.isEmpty {
+        current.onActiveSubscribersChanged?(false)
+      }
+    }
+  }
+
+  private func removeAndFinishSubscriber(id: UInt64) {
+    let removed = state.withLock { current -> AsyncStream<Element>.Continuation? in
+      guard let continuation = current.continuations.removeValue(forKey: id) else { return nil }
+      if current.continuations.isEmpty {
+        current.onActiveSubscribersChanged?(false)
+      }
+      return continuation
+    }
+    removed?.finish()
   }
 
   @discardableResult

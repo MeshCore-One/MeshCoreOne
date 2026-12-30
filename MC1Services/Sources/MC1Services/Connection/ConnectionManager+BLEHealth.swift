@@ -117,14 +117,14 @@ extension ConnectionManager {
 
   private var opportunisticBluetoothDeviceID: UUID? {
     if let request = desiredRequest {
-      guard case let .bluetooth(id) = request.target else { return nil }
+      guard request.origin != .simulator, case let .bluetooth(id) = request.target else { return nil }
       return id
     }
     return lastConnectedDeviceID
   }
 
   func shouldStandDownOpportunisticBluetoothReconnect(for deviceID: UUID) async -> Bool {
-    if let request = desiredRequest { return request.target != .bluetooth(deviceID) }
+    if let request = desiredRequest { return request.origin == .simulator || request.target != .bluetooth(deviceID) }
     let device: DeviceDTO? = if let byBLE = try? await persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID) {
       byBLE
     } else if let lastRadioID = lastConnectedRadioID {

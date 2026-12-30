@@ -23,12 +23,12 @@ public enum DeviceServiceError: Error, LocalizedError, Sendable {
 /// Handles local device configuration that doesn't require MeshCore communication.
 public actor DeviceService {
   private let dataStore: RustDataStore
-  private let radioID: UUID
+  private let radioID: UUID?
   private let logger = PersistentLogger(subsystem: "com.mc1", category: "DeviceService")
   private var onDeviceUpdated: (@Sendable (DeviceDTO) async -> Void)?
   private var observationTask: Task<Void, Never>?
 
-  public init(dataStore: RustDataStore, radioID: UUID) {
+  public init(dataStore: RustDataStore, radioID: UUID? = nil) {
     self.dataStore = dataStore
     self.radioID = radioID
   }
@@ -66,8 +66,9 @@ public actor DeviceService {
   }
 
   private func publishLatestDevice() async {
-    guard let onDeviceUpdated else { return }
-    if let device = try? await dataStore.fetchDevice(radioID: radioID) {
+    guard let onDeviceUpdated,
+          let resolvedRadioID = radioID ?? dataStore.attachedHost?.connectionPhase.radioID else { return }
+    if let device = try? await dataStore.fetchDevice(radioID: resolvedRadioID) {
       await onDeviceUpdated(device)
     }
   }

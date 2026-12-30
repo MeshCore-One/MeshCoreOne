@@ -327,7 +327,7 @@ struct TelemetrySettingsStateTests {
 
       try await waitUntil("post-return repair finishes") {
         let count = await harness.transport.sentCount(for: .updateContact)
-        return !state.isSaving && count == 2
+        return !state.isSaving && count == 3
       }
       let stored = try await harness.services.dataStore.fetchContacts(radioID: harness.radioID)
       let chatContacts = stored.filter { $0.type == .chat }
@@ -371,6 +371,29 @@ struct TelemetrySettingsStateTests {
     }
   }
 
+  private func emitSelfInfo(
+    in harness: Harness,
+    base: UInt8,
+    location: UInt8,
+    environment: UInt8
+  ) async {
+    let snap = await harness.transport.selfInfoSnapshot()
+    let publicKey = harness.manager.connectedDevice?.publicKey ?? Data(repeating: 0xB1, count: ProtocolLimits.publicKeySize)
+    var frame = Data([ResponseCode.selfInfo.rawValue, 1, UInt8(bitPattern: snap.txPower), 30])
+    frame.append(publicKey)
+    let lat = Int32((snap.latitude * 1_000_000).rounded()).littleEndian
+    let lon = Int32((snap.longitude * 1_000_000).rounded()).littleEndian
+    withUnsafeBytes(of: lat) { frame.append(contentsOf: $0) }
+    withUnsafeBytes(of: lon) { frame.append(contentsOf: $0) }
+    let packedModes = (base & 0b11) | ((location & 0b11) << 2) | ((environment & 0b11) << 4)
+    frame.append(contentsOf: [snap.multiAcks, snap.advertLocationPolicy, packedModes, snap.manualAddContacts ? 1 : 0])
+    withUnsafeBytes(of: snap.frequencyKHz.littleEndian) { frame.append(contentsOf: $0) }
+    withUnsafeBytes(of: snap.bandwidthHz.littleEndian) { frame.append(contentsOf: $0) }
+    frame.append(contentsOf: [snap.spreadingFactor, snap.codingRate])
+    frame.append(contentsOf: snap.nodeName.utf8)
+    await harness.transport.inject(frame)
+  }
+
   @Test
   func `external mode divergence stops repair after observed target and on unrelated jump`() async throws {
     let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
@@ -379,51 +402,46 @@ struct TelemetrySettingsStateTests {
       contacts: [contactA, contactB],
       telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
     ) { harness in
-      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
       let state = TelemetrySettingsState()
       configure(
         state,
         settingsService: { harness.services.settingsService },
         contactService: { harness.services.contactService },
-        device: { device }
+        device: { harness.manager.connectedDevice }
       )
 
-      await harness.transport.holdReplies(for: .setOtherParams)
       await harness.transport.holdReplies(for: .updateContact)
       state.activate()
       state.selectAudience(.contacts, for: .base)
-      try await waitUntil("setOtherParams holds before updating observed modes") {
-        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
-      }
-      device = makeDevice(radioID: harness.radioID, base: 1, location: 1, environment: 0)
-      await harness.transport.releaseReplies(for: .setOtherParams)
       try await waitUntil("first contact repair holds after target modes observed") {
         await harness.transport.heldReplyCount(for: .updateContact) == 1
       }
-      device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+      await emitSelfInfo(in: harness, base: 2, location: 1, environment: 0)
       await harness.transport.releaseReplies(for: .updateContact)
       try await waitUntil("repair stops after divergence") { !state.isSaving }
       #expect(await harness.transport.sentCount(for: .updateContact) == 1)
     }
 
-    try await withHarness(contacts: [contactA, contactB]) { harness in
-      var device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
+    ) { harness in
       let state = TelemetrySettingsState()
       configure(
         state,
         settingsService: { harness.services.settingsService },
         contactService: { harness.services.contactService },
-        device: { device }
+        device: { harness.manager.connectedDevice }
       )
       state.activate()
 
-      await harness.transport.holdReplies(for: .setOtherParams)
+      await harness.transport.holdReplies(for: .getContactByKey)
       state.selectAudience(.contacts, for: .base)
-      try await waitUntil("setOtherParams holds") {
-        await harness.transport.heldReplyCount(for: .setOtherParams) == 1
+      try await waitUntil("getContactByKey holds before first updateContact") {
+        await harness.transport.heldReplyCount(for: .getContactByKey) == 1
       }
-      device = makeDevice(radioID: harness.radioID, base: 0, location: 1, environment: 0)
-      await harness.transport.releaseReplies(for: .setOtherParams)
+      await emitSelfInfo(in: harness, base: 0, location: 1, environment: 0)
+      await harness.transport.releaseReplies(for: .getContactByKey)
       try await waitUntil("repair stops on unrelated mode jump") { !state.isSaving }
       #expect(await harness.transport.sentCount(for: .updateContact) == 0)
     }
@@ -433,49 +451,54 @@ struct TelemetrySettingsStateTests {
   func `radioID change or non-ready connection stops repair mid loop`() async throws {
     let contactA = makeMeshChatContact(keyByte: 0xA1, name: "Alice", flags: [.telemetryLocation])
     let contactB = makeMeshChatContact(keyByte: 0xB2, name: "Bob", flags: [.telemetryLocation])
-    try await withHarness(contacts: [contactA, contactB]) { harness in
-      let radioA = harness.radioID
-      let radioB = UUID()
-      var device = makeDevice(radioID: radioA, base: 2, location: 1, environment: 0)
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
+    ) { harness in
       let state = TelemetrySettingsState()
       configure(
         state,
         settingsService: { harness.services.settingsService },
         contactService: { harness.services.contactService },
-        device: { device }
+        device: { harness.manager.connectedDevice },
+        connectionState: { harness.manager.connectionState }
       )
 
       await harness.transport.holdReplies(for: .updateContact)
       state.activate()
       state.selectAudience(.contacts, for: .base)
-      try await waitUntil("first contact repair holds before radio switch") {
+      try await waitUntil("first contact repair holds before disconnect") {
         await harness.transport.heldReplyCount(for: .updateContact) == 1
       }
-      device = makeDevice(radioID: radioB, base: 1, location: 1, environment: 0)
+      let disconnectTask = Task { _ = await harness.manager.disconnect(reason: .userInitiated) }
+      try await waitUntil("manager disconnects") { harness.manager.services == nil }
       await harness.transport.releaseReplies(for: .updateContact)
-      try await waitUntil("repair stops on radioID change") { !state.isSaving }
+      await disconnectTask.value
+      try await waitUntil("repair stops on disconnect") { !state.isSaving }
       #expect(await harness.transport.sentCount(for: .updateContact) == 1)
     }
 
-    try await withHarness(contacts: [contactA, contactB]) { harness in
-      let device = makeDevice(radioID: harness.radioID, base: 2, location: 1, environment: 0)
-      var connectionState: DeviceConnectionState = .ready
+    try await withHarness(
+      contacts: [contactA, contactB],
+      telemetryModes: TelemetryModes(base: 2, location: 1, environment: 0)
+    ) { harness in
       let state = TelemetrySettingsState()
       configure(
         state,
         settingsService: { harness.services.settingsService },
         contactService: { harness.services.contactService },
-        device: { device },
-        connectionState: { connectionState }
+        device: { harness.manager.connectedDevice },
+        connectionState: { harness.manager.connectionState }
       )
 
       await harness.transport.holdReplies(for: .updateContact)
       state.activate()
       state.selectAudience(.contacts, for: .base)
-      try await waitUntil("repair holds before connection state drops") {
+      try await waitUntil("repair holds before remote link loss") {
         await harness.transport.heldReplyCount(for: .updateContact) == 1
       }
-      connectionState = .syncing
+      await harness.transport.simulateRemoteLoss()
+      try await waitUntil("manager observes remote link loss") { harness.manager.services == nil }
       await harness.transport.releaseReplies(for: .updateContact)
       try await waitUntil("repair stops on non-ready connection") { !state.isSaving }
       #expect(await harness.transport.sentCount(for: .updateContact) == 1)

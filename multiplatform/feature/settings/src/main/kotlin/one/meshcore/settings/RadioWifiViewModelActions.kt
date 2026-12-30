@@ -55,13 +55,13 @@ private suspend fun RadioWifiViewModel.performSnapshot(settings: SettingsService
     mutableState.update { it.copy(isLoading = true) }
     try {
         val status = settings.radioWifi.readStatus()
-        if (shouldApplySnapshot(targetRadioId)) {
+        if (shouldApplySnapshot(targetRadioId, settings)) {
             applyStatus(settings, status)
         }
     } catch (error: CancellationException) {
         throw error
     } catch (error: SettingsServiceError) {
-        if (shouldApplySnapshot(targetRadioId)) readFailed(targetRadioId, error)
+        if (shouldApplySnapshot(targetRadioId, settings)) readFailed(targetRadioId, settings, error)
     } finally {
         mutableState.update { it.copy(isLoading = false) }
         startOwedRead()
@@ -98,14 +98,14 @@ private fun RadioWifiViewModel.applyStatus(settings: SettingsService, status: Ra
     }
 }
 
-private suspend fun RadioWifiViewModel.shouldApplySnapshot(targetRadioId: Uuid): Boolean =
-    currentCoroutineContext().isActive && matches(targetRadioId)
+private suspend fun RadioWifiViewModel.shouldApplySnapshot(targetRadioId: Uuid, settings: SettingsService): Boolean =
+    currentCoroutineContext().isActive && matchesService(targetRadioId, settings)
 
-private suspend fun RadioWifiViewModel.readFailed(targetRadioId: Uuid, error: Throwable) {
-    if (!matches(targetRadioId)) return
+private suspend fun RadioWifiViewModel.readFailed(targetRadioId: Uuid, settings: SettingsService, error: Throwable) {
+    if (!matchesService(targetRadioId, settings)) return
     mutableState.update { it.copy(statusConnected = false, ipAddress = null) }
     val message = dependencies.errorText(error)
-    if (matches(targetRadioId)) mutableState.update { it.copy(errorMessage = message) }
+    if (matchesService(targetRadioId, settings)) mutableState.update { it.copy(errorMessage = message) }
 }
 
 suspend fun RadioWifiViewModel.setWifiEnabled(enabled: Boolean) {
@@ -133,14 +133,14 @@ suspend fun RadioWifiViewModel.confirm(action: RadioWifiConfirmation) {
 private suspend fun RadioWifiViewModel.writeEnabled(targetRadioId: Uuid, enabled: Boolean) {
     runWrite(targetRadioId) { settings ->
         settings.radioWifi.setEnabled(enabled)
-        if (matches(targetRadioId)) mutableState.update { it.copy(wifiEnabled = enabled) }
+        if (matchesService(targetRadioId, settings)) mutableState.update { it.copy(wifiEnabled = enabled) }
     }
 }
 
 private suspend fun RadioWifiViewModel.clearNetwork(targetRadioId: Uuid) {
     runWrite(targetRadioId) { settings ->
         settings.radioWifi.clear()
-        if (matches(targetRadioId)) {
+        if (matchesService(targetRadioId, settings)) {
             stateStore.clearSecrets()
             stateStore.loadedSsid = ""
             stateStore.networkConfirmed = true
@@ -158,7 +158,7 @@ private suspend fun RadioWifiViewModel.clearNetwork(targetRadioId: Uuid) {
 
 internal suspend fun RadioWifiViewModel.runWrite(targetRadioId: Uuid, operation: suspend (SettingsService) -> Unit) {
     val settings = settingsService ?: return
-    if (!canRunCommands || !matches(targetRadioId)) return
+    if (!canRunCommands || !matchesService(targetRadioId, settings)) return
     mutableState.update { it.copy(isWriting = true) }
     try {
         currentCoroutineContext().ensureActive()
@@ -166,12 +166,14 @@ internal suspend fun RadioWifiViewModel.runWrite(targetRadioId: Uuid, operation:
     } catch (error: CancellationException) {
         throw error
     } catch (error: SettingsServiceError) {
-        if (matches(targetRadioId)) {
+        if (matchesService(targetRadioId, settings)) {
             val message = dependencies.errorText(error)
-            if (matches(targetRadioId)) mutableState.update { it.copy(errorMessage = message) }
+            if (matchesService(targetRadioId, settings)) mutableState.update { it.copy(errorMessage = message) }
         }
     } finally {
-        if (matches(targetRadioId)) mutableState.update { it.copy(rebootPending = settings.radioWifiRebootPending) }
+        if (matchesService(targetRadioId, settings)) {
+            mutableState.update { it.copy(rebootPending = settings.radioWifiRebootPending) }
+        }
         mutableState.update { it.copy(isWriting = false) }
         startOwedRead()
     }
@@ -191,7 +193,7 @@ suspend fun RadioWifiViewModel.loadEditor() {
     try {
         val creds = settings.radioWifi.readCredentials()
         try {
-            if (matches(targetRadio) && currentCoroutineContext().isActive && state.value.editorOpen) {
+            if (matchesService(targetRadio, settings) && currentCoroutineContext().isActive && state.value.editorOpen) {
                 stateStore.loadedSsid = creds.ssid
                 stateStore.loadedPassword = creds.passwordString()
                 stateStore.editorCredentialsLoaded = true
@@ -210,9 +212,9 @@ suspend fun RadioWifiViewModel.loadEditor() {
     } catch (error: CancellationException) {
         throw error
     } catch (error: SettingsServiceError) {
-        if (matches(targetRadio)) {
+        if (matchesService(targetRadio, settings)) {
             val message = dependencies.errorText(error)
-            if (matches(targetRadio)) mutableState.update { it.copy(errorMessage = message) }
+            if (matchesService(targetRadio, settings)) mutableState.update { it.copy(errorMessage = message) }
         }
     } finally {
         mutableState.update { it.copy(isLoading = false) }
@@ -240,7 +242,7 @@ internal suspend fun RadioWifiViewModel.performSave(targetRadioId: Uuid, submiss
         val ssidToWrite = submission.ssid.takeIf { it != stateStore.loadedSsid }
         val passwordToWrite = submission.password.takeIf { submission.passwordChanged }
         settings.radioWifi.saveCredentials(ssidToWrite, passwordToWrite)
-        if (matches(targetRadioId)) {
+        if (matchesService(targetRadioId, settings)) {
             stateStore.loadedSsid = submission.ssid
             stateStore.loadedPassword = submission.password
             stateStore.networkConfirmed = true

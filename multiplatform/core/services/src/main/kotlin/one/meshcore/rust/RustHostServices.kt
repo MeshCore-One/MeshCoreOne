@@ -13,12 +13,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -145,6 +146,7 @@ import one.meshcore.tools.newNoiseFloorReadingId
 import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.RadioCapabilities
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.TraceExecutionMode
 import uniffi.mc1_app.TraceExecutionOutput
@@ -231,16 +233,29 @@ class RustHostServices(
     val scope = CoroutineScope(runtime.scope.coroutineContext + hostJob)
     private val sessionMutex = Mutex()
 
-    private val mutableActiveIdentity = MutableStateFlow<ConnectedRadioIdentity?>(null)
-    val activeIdentity: StateFlow<ConnectedRadioIdentity?> = mutableActiveIdentity.asStateFlow()
-    val activeRadioId: Uuid? get() = mutableActiveIdentity.value?.radioId
+    private val sessionIdentityOverride = MutableStateFlow<ConnectedRadioIdentity?>(null)
+    val activeIdentity: StateFlow<ConnectedRadioIdentity?> = combine(
+        host.connectionState,
+        sessionIdentityOverride,
+    ) { conn, override ->
+        resolveIdentity(conn, override)
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = resolveIdentity(host.connectionState.value, sessionIdentityOverride.value),
+    )
 
-    val selfPublicKey: ByteArray get() = mutableActiveIdentity.value?.selfPublicKey ?: ByteArray(0)
-    val maxContacts: Int get() = mutableActiveIdentity.value?.maxContacts ?: 0
+    private fun currentIdentity(): ConnectedRadioIdentity? =
+        resolveIdentity(host.connectionState.value, sessionIdentityOverride.value)
+
+    val activeRadioId: Uuid? get() = currentIdentity()?.radioId
+
+    val selfPublicKey: ByteArray get() = currentIdentity()?.selfPublicKey ?: ByteArray(0)
+    val maxContacts: Int get() = currentIdentity()?.maxContacts ?: 0
     val supportsChannelData: Boolean
-        get() = (mutableActiveIdentity.value?.firmwareVersion ?: 0) >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
+        get() = (currentIdentity()?.firmwareVersion ?: 0) >= CHANNEL_DATA_MIN_FIRMWARE_VERSION
     val devicePlatform: DevicePlatform
-        get() = mutableActiveIdentity.value?.devicePlatform ?: DevicePlatform.UNKNOWN
+        get() = currentIdentity()?.devicePlatform ?: DevicePlatform.UNKNOWN
 
     internal val connectionLogger = PersistentLogger(scope, category = "AndroidRadioTransport")
     internal val syncLogger = PersistentLogger(scope, category = "SyncCoordinator")
@@ -380,7 +395,7 @@ class RustHostServices(
     val rxLogEvents: SharedFlow<RxLogEntry> get() = host.rxLogEvents
 
     val settingsService = SettingsService(
-        firmwareVersionProvider = { mutableActiveIdentity.value?.firmwareVersion ?: 0 },
+        firmwareVersionProvider = { currentIdentity()?.firmwareVersion ?: 0 },
         rebootRadio = { host.applyRadioWrite(FfiRadioWrite.Reboot) },
         radioIdProvider = { activeRadioId },
         preferences = preferences,
@@ -391,8 +406,6 @@ class RustHostServices(
         radioWifiStateStore = radioWifiStateStore,
     )
 
-    // Tracks Ready in event order so initial SyncCompleted preceding Ready never double-fires onDeviceSynced.
-    @Volatile private var engineReady: Boolean = host.connectionState.value is EngineConnectionState.Ready
     private val rustEventJob: Job
     private val dirtyEpochJob: Job
     private val dmBudgetJob: Job?
@@ -611,9 +624,10 @@ class RustHostServices(
 
     suspend fun activateSession(identity: ConnectedRadioIdentity) {
         val isNewSession = sessionMutex.withLock {
-            val previous = mutableActiveIdentity.value
-            val radioChanged = previous?.radioId != identity.radioId
-            mutableActiveIdentity.value = identity.copy(selfPublicKey = identity.selfPublicKey.copyOf())
+            val previous = currentIdentity()
+            val radioChanged = previous?.radioId != identity.radioId ||
+                sessionIdentityOverride.value?.radioId != identity.radioId
+            sessionIdentityOverride.value = identity.copy(selfPublicKey = identity.selfPublicKey.copyOf())
             radioChanged
         }
         if (!isNewSession) return
@@ -645,7 +659,7 @@ class RustHostServices(
     suspend fun deactivateSession() {
         withContext(NonCancellable) {
             sessionMutex.withLock {
-                mutableActiveIdentity.value = null
+                sessionIdentityOverride.value = null
                 contactService.clearNodeStorageFull()
                 chatPrewarmRefresher.cancelPending()
                 radioWifiStateStore?.clearSession()
@@ -656,7 +670,7 @@ class RustHostServices(
     suspend fun close() {
         withContext(NonCancellable) {
             sessionMutex.withLock {
-                mutableActiveIdentity.value = null
+                sessionIdentityOverride.value = null
                 contactService.clearNodeStorageFull()
                 chatPrewarmRefresher.cancelPending()
                 radioWifiStateStore?.clearSession()
@@ -823,13 +837,11 @@ class RustHostServices(
             is PushEvent.ChannelSlotOccupantsChanged ->
                 slotOccupantChanged
                     ?.onOccupantChanged(event.radioId.toMc1Uuid(), event.changedSlots.map { it.toInt() }.toSet())
-            is PushEvent.ConnectionStateChanged -> {
-                engineReady = event.v1 is EngineConnectionState.Ready
-            }
+            is PushEvent.ConnectionStateChanged -> Unit
             is PushEvent.SyncCompleted -> {
                 val isCleanActiveSync =
                     matchesActiveRadio(event.radioId.toMc1Uuid()) && event.result.contacts == SyncPhaseStatus.CLEAN
-                val isEngineReady = engineReady && host.connectionState.value is EngineConnectionState.Ready
+                val isEngineReady = host.connectionState.value is EngineConnectionState.Ready
                 if (isCleanActiveSync && isEngineReady && shouldNotifySyncCompleted()) {
                     onDeviceSynced()
                 }
@@ -931,7 +943,7 @@ class RustHostServices(
         if (!event.isFromSelf) {
             val eventRadioId = event.radioId.toMc1Uuid()
             val roomSession = roomServerService.fetchSession(sessionId)
-            val selfNodeName = mutableActiveIdentity.value?.selfNodeName?.takeIf { it.isNotEmpty() }
+            val selfNodeName = currentIdentity()?.selfNodeName?.takeIf { it.isNotEmpty() }
                 ?: deviceStore.fetchDeviceByRadioId(eventRadioId)?.nodeName
                 ?: ""
             val hasSelfMention = (!message.hasInlineMedia || !MCOImageCodec.isMCOImageText(message.text)) &&
@@ -951,6 +963,43 @@ class RustHostServices(
             )
         }
     }
+}
+
+private fun resolveIdentity(conn: EngineConnectionState, override: ConnectedRadioIdentity?): ConnectedRadioIdentity? =
+    when (conn) {
+        is EngineConnectionState.Syncing -> identityFromEngine(
+            radioId = conn.radioId.toMc1Uuid(),
+            publicKey = conn.publicKey.toBytes(),
+            capabilities = conn.capabilities,
+            override = override,
+        )
+        is EngineConnectionState.Ready -> identityFromEngine(
+            radioId = conn.radioId.toMc1Uuid(),
+            publicKey = conn.publicKey.toBytes(),
+            capabilities = conn.capabilities,
+            override = override,
+        )
+        is EngineConnectionState.Disconnected,
+        is EngineConnectionState.Handshaking,
+        -> override
+    }
+
+private fun identityFromEngine(
+    radioId: Uuid,
+    publicKey: ByteArray,
+    capabilities: RadioCapabilities,
+    override: ConnectedRadioIdentity?,
+): ConnectedRadioIdentity {
+    val matching = override?.takeIf { it.radioId == radioId }
+    return ConnectedRadioIdentity(
+        radioId = radioId,
+        selfPublicKey = publicKey,
+        selfNodeName = matching?.selfNodeName.orEmpty(),
+        maxContacts = capabilities.maxContacts.toInt(),
+        maxChannels = capabilities.maxChannels.toInt(),
+        firmwareVersion = capabilities.firmwareVersion.toInt(),
+        devicePlatform = matching?.devicePlatform ?: DevicePlatform.UNKNOWN,
+    )
 }
 
 internal fun RustContactType.toRawInt(): Int = when (this) {

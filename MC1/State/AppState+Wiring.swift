@@ -6,10 +6,20 @@ private let discoverTraceLogger = PersistentLogger(subsystem: "com.mc1", categor
 // MARK: - Service Wiring Helpers
 
 extension AppState {
+  func wireChannelSlotOccupantChanges(host: RustRuntimeHost) {
+    channelSlotOccupantsTask?.cancel()
+    let changes = host.channelService.slotOccupantChanges()
+    channelSlotOccupantsTask = Task { [weak self] in
+      for await (radioID, indices) in changes {
+        guard let self, !Task.isCancelled else { return }
+        await handleChannelSlotOccupantChanged(radioID: radioID, indices: indices)
+      }
+    }
+  }
+
   /// Consume the sync coordinator's data event stream for SwiftUI observation
   /// (actors don't participate in SwiftUI's observation system).
   /// Message events are ignored here; `MessageEventDispatcher` owns them.
-  /// Re-subscribes per connection because `ServiceContainer` is rebuilt.
   func wireSyncDataEvents(snapshot: ConnectionSnapshot) {
     let store = connectionManager.persistenceStore
     wireSyncDataEvents(snapshot: snapshot, nodesContactExists: { id in
@@ -26,14 +36,14 @@ extension AppState {
     guard context.isCurrent(connectionManager) else { return }
     syncDataEventsTask?.cancel()
     let events = services.syncCoordinator.dataEvents()
-    let serviceID = ObjectIdentifier(services)
+    let generation = snapshot.generation
     syncDataEventsTask = Task { [weak self] in
       for await event in events {
         guard let self, !Task.isCancelled, context.isCurrent(connectionManager) else { return }
         switch event {
         case .contactsChanged:
           noteContactsChanged()
-          await invalidateMissingNodesContact(from: serviceID, contactExists: nodesContactExists)
+          await invalidateMissingNodesContact(from: generation, contactExists: nodesContactExists)
         case .conversationsChanged:
           refreshConversations()
         case .directMessageReceived, .channelMessageReceived, .roomMessageReceived, .reactionReceived:
@@ -49,7 +59,7 @@ extension AppState {
     let context = ConnectionCallbackContext(snapshot)
     let services = snapshot.services
     guard context.isCurrent(connectionManager) else { return }
-    let events = await services.settingsService.events()
+    let events = await services.host.settingsService.events()
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
     settingsEventsTask?.cancel()
     settingsEventsTask = Task { [weak self] in
@@ -86,10 +96,9 @@ extension AppState {
 
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
 
-    // Re-subscribe per connection to refresh Discover and apply committed deletions
-    // to the current selection and badge after captured notification cleanup.
+    // Scope Discover updates and committed deletions to the current connection and radio.
     advertisementEventsTask?.cancel()
-    let advertisementEvents = services.advertisementService.events()
+    let advertisementEvents = services.host.advertisementService.events(radioID: snapshot.device.radioID)
     let notificationService = services.notificationService
     advertisementEventsTask = Task { [weak self] in
       for await event in advertisementEvents {
@@ -179,7 +188,7 @@ extension AppState {
     let liveActivityManager = liveActivityManager
     let batteryMonitor = batteryMonitor
     rxLogEventsSubscriptionGeneration = snapshot.generation
-    let rxPulses = services.rxLogService.pulseStream()
+    let rxPulses = services.host.rxLogService.pulseStream()
     let performBatteryFetch: @MainActor @Sendable () async -> Void = {
       await batteryMonitor.fetchDeviceBattery(services: services, device: device)
     }

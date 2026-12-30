@@ -206,8 +206,10 @@ struct RepeaterStatusViewModelTests {
     await viewModel.requestNeighbors(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
-    #expect(snapshots.first?.neighborSnapshots?.isEmpty == false,
-            "Neighbor enrichment should persist even after throttled refresh")
+    #expect(snapshots.filter { $0.sampleKind == .status }.count == 1,
+            "Throttled status refresh should keep a single status snapshot")
+    #expect(snapshots.first { $0.sampleKind == .neighbors }?.neighborSnapshots?.isEmpty == false,
+            "Neighbor snapshot should persist even after throttled status refresh")
     await context.close()
   }
 
@@ -293,12 +295,12 @@ struct RepeaterStatusViewModelTests {
     await viewModel.requestStatus(for: session)
 
     let snapshots = await viewModel.helper.fetchHistory()
-    let enriched = snapshots.first
-    #expect(snapshots.count == 1, "In-window status capture should not create a second snapshot")
-    #expect(enriched?.uptimeSeconds != nil, "Telemetry-first snapshot should be enriched with status fields")
-    #expect(enriched?.telemetryEntries?.count == 1, "Telemetry entry should be preserved")
-    #expect(enriched?.uptimeSeconds == status.uptimeSeconds, "Status uptime should be backfilled")
-    #expect(enriched?.batteryMillivolts == status.batteryMillivolts, "Status battery should be backfilled")
+    let telemetryRow = snapshots.first { $0.sampleKind == .telemetry }
+    let statusRow = snapshots.first { $0.sampleKind == .status }
+    #expect(snapshots.count == 2, "Per-modality history records separate telemetry and status snapshots")
+    #expect(telemetryRow?.telemetryEntries?.count == 1, "Telemetry entry should be preserved")
+    #expect(statusRow?.uptimeSeconds == status.uptimeSeconds, "Status uptime should be persisted")
+    #expect(statusRow?.batteryMillivolts == status.batteryMillivolts, "Status battery should be persisted")
     await context.close()
   }
 

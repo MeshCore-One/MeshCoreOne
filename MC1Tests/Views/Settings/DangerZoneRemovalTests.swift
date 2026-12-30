@@ -147,7 +147,8 @@ struct DangerZoneRemovalTests {
       try await waitUntil {
         await (try? env.manager.persistenceStore.fetchPendingRadioErases())?.isEmpty == false
       }
-      await env.bluetooth.simulateAutoReconnecting(deviceID: source.device.id)
+      let sourcePeripheralID = try #require(source.device.bluetoothPeripheralID)
+      await env.bluetooth.simulateAutoReconnecting(deviceID: sourcePeripheralID)
       try await waitUntil { env.manager.currentConnection == nil }
       await env.bluetooth.discardHeldReplies(for: .getBattery)
       await env.bluetooth.releaseReplies(for: .getBattery)
@@ -160,7 +161,8 @@ struct DangerZoneRemovalTests {
       let successor = try #require(env.manager.currentConnection)
       #expect(successor.requestID == source.requestID)
       if loseSuccessor {
-        await env.bluetooth.simulateAutoReconnecting(deviceID: successor.device.id)
+        let successorPeripheralID = try #require(successor.device.bluetoothPeripheralID)
+        await env.bluetooth.simulateAutoReconnecting(deviceID: successorPeripheralID)
         try await waitUntil { env.manager.currentConnection == nil }
         try await waitUntil { env.manager.connectionTeardownCount == 0 }
       }

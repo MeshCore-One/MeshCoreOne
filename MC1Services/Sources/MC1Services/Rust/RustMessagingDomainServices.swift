@@ -12,27 +12,49 @@ public actor ContactService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let syncCoordinator: SyncCoordinator?
-  private let eventHub = StreamBroadcastHub<ContactServiceEvent>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
-  )
+  private let backing: ContactService?
+  private let cancellationToken: CancellationToken?
+  private let eventHub: StreamBroadcastHub<ContactServiceEvent>
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
     syncCoordinator: SyncCoordinator? = nil
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
+    let resolvedStore = dataStore ?? host.dataStore
     self.host = host
     self.dataStore = resolvedStore
     self.syncCoordinator = syncCoordinator
+    backing = nil
+    cancellationToken = nil
+    eventHub = StreamBroadcastHub<ContactServiceEvent>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    dataStore: RustDataStore,
+    syncCoordinator: SyncCoordinator?,
+    backing: ContactService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    self.dataStore = dataStore
+    self.syncCoordinator = syncCoordinator
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    eventHub = backing.eventHub
   }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public nonisolated func events() -> AsyncStream<ContactServiceEvent> {
-    eventHub.makeStream()
+    eventHub.makeStream(scopedTo: cancellationToken)
   }
 
   nonisolated func publishNodeDeleted() {
@@ -40,7 +62,9 @@ public actor ContactService {
   }
 
   public func stopEventMonitoring() {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public static func exportContactURI(name: String, publicKey: Data, type: ContactType) -> String {
@@ -598,18 +622,52 @@ public actor ChannelService {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
+  private let backing: ChannelService?
+  private let handlerToken = UUID()
+  private var activeHandlerToken: UUID?
   private var slotOccupantChangedHandler: (@Sendable (UUID, Set<UInt8>) async -> Void)?
+  private let slotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil
   ) {
     self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
+    backing = nil
+    slotOccupantHub = StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+    )
   }
 
-  public func stopEventMonitoring() {
+  init(
+    host: RustRuntimeHost,
+    dataStore: RustDataStore,
+    backing: ChannelService
+  ) {
+    self.host = host
+    self.dataStore = dataStore
+    self.backing = backing
+    slotOccupantHub = backing.slotOccupantHub
+  }
+
+  deinit {
+    if backing == nil {
+      slotOccupantHub.close()
+    }
+  }
+
+  public nonisolated func slotOccupantChanges() -> AsyncStream<(radioID: UUID, slots: Set<UInt8>)> {
+    slotOccupantHub.makeStream()
+  }
+
+  public func stopEventMonitoring() async {
+    if let backing {
+      await backing.clearSlotOccupantChangedHandler(matching: handlerToken)
+      return
+    }
     slotOccupantChangedHandler = nil
+    activeHandlerToken = nil
   }
 
   public static func hashSecret(_ passphrase: String) -> Data {
@@ -626,8 +684,28 @@ public actor ChannelService {
 
   public func setSlotOccupantChangedHandler(
     _ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void
-  ) {
+  ) async {
+    if let backing {
+      await backing.setSlotOccupantChangedHandler(handler, token: handlerToken)
+      return
+    }
+    activeHandlerToken = handlerToken
     slotOccupantChangedHandler = handler
+  }
+
+  private func setSlotOccupantChangedHandler(
+    _ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void,
+    token: UUID
+  ) {
+    activeHandlerToken = token
+    slotOccupantChangedHandler = handler
+  }
+
+  private func clearSlotOccupantChangedHandler(matching token: UUID) {
+    if activeHandlerToken == token {
+      activeHandlerToken = nil
+      slotOccupantChangedHandler = nil
+    }
   }
 
   public func setChannel(
@@ -709,6 +787,7 @@ public actor ChannelService {
   }
 
   func handleSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) async {
+    slotOccupantHub.publish((radioID: radioID, slots: slots))
     await slotOccupantChangedHandler?(radioID, slots)
   }
 }
@@ -717,9 +796,9 @@ public actor MessageService {
   public let host: RustRuntimeHost
   public let radioID: UUID?
   public let dataStore: RustDataStore
-  private let statusEventHub = StreamBroadcastHub<MessageStatusEvent>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
-  )
+  private let backing: MessageService?
+  private let cancellationToken: CancellationToken?
+  private let statusEventHub: StreamBroadcastHub<MessageStatusEvent>
 
   public init(
     host: RustRuntimeHost,
@@ -728,19 +807,43 @@ public actor MessageService {
   ) {
     self.host = host
     self.radioID = radioID
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
+    backing = nil
+    cancellationToken = nil
+    statusEventHub = StreamBroadcastHub<MessageStatusEvent>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    radioID: UUID,
+    dataStore: RustDataStore,
+    backing: MessageService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    self.radioID = radioID
+    self.dataStore = dataStore
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    statusEventHub = backing.statusEventHub
   }
 
   deinit {
-    statusEventHub.close()
+    if backing == nil {
+      statusEventHub.close()
+    }
   }
 
   public nonisolated func statusEvents() -> AsyncStream<MessageStatusEvent> {
-    statusEventHub.makeStream()
+    statusEventHub.makeStream(scopedTo: cancellationToken)
   }
 
   nonisolated func closeEventStreams() {
-    statusEventHub.close()
+    if backing == nil {
+      statusEventHub.close()
+    }
   }
 
   nonisolated func publishStatusEvent(_ event: MessageStatusEvent) {

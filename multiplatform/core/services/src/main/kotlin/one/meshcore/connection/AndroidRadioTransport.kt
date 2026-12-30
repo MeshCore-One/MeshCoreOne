@@ -38,6 +38,7 @@ import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.bridge.RustEngineBridge
 import one.meshcore.rust.bridge.RustEngineBridgeProvider
+import one.meshcore.rust.bridge.toTransport
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.ffi.toMc1Uuid
@@ -63,10 +64,10 @@ import one.meshcore.transport.deviceHandlePrefix
 import one.meshcore.transport.withOptionalWakeLock
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.RadioCapabilities
 import uniffi.mc1_ffi.FfiSessionAction
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.Volatile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -251,10 +252,6 @@ class AndroidRadioTransport(
         @Volatile var reachedReady: Boolean = false
 
         val dropDispatched = AtomicBoolean(false)
-        val bridgeDropReason = AtomicReference<Pair<ULong, LinkDropReason>?>(null)
-
-        fun reasonFor(gen: ULong?): LinkDropReason =
-            bridgeDropReason.get()?.takeIf { gen != null && it.first == gen }?.second ?: LinkDropReason.CONNECTION_LOST
     }
 
     private class SerializedOperation(val job: Job, val result: CompletableDeferred<Result<Unit>>) {
@@ -730,7 +727,6 @@ class AndroidRadioTransport(
         val hostChanged = cachedRustHost !== host
         cachedRustHost = host
         cachedRustBridge = bridge
-        bridge.onLinkDropped = ::handleBridgeLinkDropped
         hostServicesFor(host)
         if (rustEventJob?.isActive != true || hostChanged) {
             rustEventJob?.cancel()
@@ -757,30 +753,6 @@ class AndroidRadioTransport(
                 }
             }
         }
-    }
-
-    private fun handleBridgeLinkDropped(reason: LinkDropReason, droppedGen: ULong) {
-        val attempt = synchronized(eventLock) { activeAttempt } ?: return
-        val currentEngineGen = attempt.engineGen
-        if (currentEngineGen == droppedGen) {
-            attempt.bridgeDropReason.compareAndSet(null, droppedGen to reason)
-            dispatchBridgeLinkDrop(attempt, reason)
-        } else if (currentEngineGen == null) {
-            attempt.bridgeDropReason.compareAndSet(null, droppedGen to reason)
-            scope.launch {
-                val resolvedGen = try {
-                    attempt.engineGenDeferred.await()
-                } catch (_: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    null
-                }
-                if (resolvedGen == droppedGen) dispatchBridgeLinkDrop(attempt, reason)
-            }
-        }
-    }
-
-    private fun dispatchBridgeLinkDrop(attempt: ActiveRustAttempt, reason: LinkDropReason) {
-        dispatchAttemptDrop(attempt, reason, beforeReadyMessage = "Link dropped before Ready: $reason")
     }
 
     private fun dispatchAttemptDrop(attempt: ActiveRustAttempt, reason: LinkDropReason, beforeReadyMessage: String) {
@@ -874,7 +846,14 @@ class AndroidRadioTransport(
             is EngineConnectionState.Handshaking -> Unit
             is EngineConnectionState.Syncing -> {
                 val rid = event.radioId.toMc1Uuid()
-                publishRadioSession(host, attempt.endpoint, rid, attempt.sessionGen)
+                publishRadioSession(
+                    host = host,
+                    endpoint = attempt.endpoint,
+                    radioId = rid,
+                    sessionGen = attempt.sessionGen,
+                    publicKeyOverride = event.publicKey.toBytes(),
+                    capabilities = event.capabilities,
+                )
                 if (isCurrentAttempt(attempt)) {
                     activeSession.mutableConnectionState.value = RadioConnectionState.Syncing(attempt.endpoint.handle)
                 }
@@ -887,6 +866,7 @@ class AndroidRadioTransport(
                     radioId = rid,
                     sessionGen = attempt.sessionGen,
                     publicKeyOverride = event.publicKey.toBytes(),
+                    capabilities = event.capabilities,
                 )
                 if (isCurrentAttempt(attempt)) {
                     markReady(attempt.endpoint.handle)
@@ -903,11 +883,11 @@ class AndroidRadioTransport(
                 identityImportDeferred?.completeExceptionally(
                     MeshBridgeException(BridgeErrorCode.CONNECTION_LOST, "Disconnected during identity import"),
                 )
-                val reason = attempt.reasonFor(event.generation)
+                val reason = event.reason?.toTransport() ?: LinkDropReason.CONNECTION_LOST
                 dispatchAttemptDrop(
                     attempt,
                     reason,
-                    beforeReadyMessage = "Rust connection disconnected before Ready",
+                    beforeReadyMessage = "Rust connection disconnected before Ready: $reason",
                 )
             }
         }
@@ -919,6 +899,7 @@ class AndroidRadioTransport(
         radioId: Uuid,
         sessionGen: Long,
         publicKeyOverride: ByteArray? = null,
+        capabilities: RadioCapabilities? = null,
     ) = publishSessionMutex.withLock {
         val existing = activeSession.services
         val sameSession = existing != null &&
@@ -926,7 +907,8 @@ class AndroidRadioTransport(
             existing.activeRadioId == radioId &&
             activeSession.radioId == radioId
         val sameKey = publicKeyOverride == null || existing?.selfPublicKey?.contentEquals(publicKeyOverride) == true
-        if (sameSession && sameKey) return@withLock
+        val sameCaps = capabilities == null || existing?.maxContacts == capabilities.maxContacts.toInt()
+        if (sameSession && sameKey && sameCaps) return@withLock
         val device = rustDeviceStore.fetchDeviceByRadioId(radioId)
         val resolvedName = device?.nodeName.orEmpty()
         val resolvedPublicKey = publicKeyOverride ?: device?.publicKey ?: ByteArray(0)
@@ -944,9 +926,9 @@ class AndroidRadioTransport(
                 radioId = radioId,
                 selfPublicKey = resolvedPublicKey,
                 selfNodeName = resolvedName,
-                maxContacts = device?.maxContacts ?: 0,
-                maxChannels = device?.maxChannels ?: 0,
-                firmwareVersion = device?.firmwareVersion ?: 0,
+                maxContacts = capabilities?.maxContacts?.toInt() ?: device?.maxContacts ?: 0,
+                maxChannels = capabilities?.maxChannels?.toInt() ?: device?.maxChannels ?: 0,
+                firmwareVersion = capabilities?.firmwareVersion?.toInt() ?: device?.firmwareVersion ?: 0,
             ),
         )
         if (sessionGenerationCounter.get() != sessionGen) {
@@ -984,12 +966,19 @@ class AndroidRadioTransport(
 
     private fun applyLinkDropReconnectLocked(endpoint: RadioEndpoint, reason: LinkDropReason, forgotten: Boolean) {
         val userWants = wantsConnection && !forgotten
-        when {
-            reason == LinkDropReason.BOND_LOST -> Unit
-            !userWants -> activeSession.mutableConnectionState.value = disconnectedState()
-            endpoint is RadioEndpoint.Wifi -> startWifiReconnectLocked(endpoint)
-            pairingInProgress -> activeSession.mutableConnectionState.value = disconnectedState()
-            endpoint is RadioEndpoint.Ble -> startBleReconnectLocked(endpoint)
+        when (reason) {
+            LinkDropReason.BOND_LOST -> Unit
+            LinkDropReason.PEER_REMOVED,
+            LinkDropReason.LOCAL_DISCONNECT,
+            -> activeSession.mutableConnectionState.value = disconnectedState()
+            LinkDropReason.CONNECTION_LOST,
+            LinkDropReason.AUTO_RECONNECTING,
+            -> when {
+                !userWants -> activeSession.mutableConnectionState.value = disconnectedState()
+                endpoint is RadioEndpoint.Wifi -> startWifiReconnectLocked(endpoint)
+                pairingInProgress -> activeSession.mutableConnectionState.value = disconnectedState()
+                endpoint is RadioEndpoint.Ble -> startBleReconnectLocked(endpoint)
+            }
         }
     }
 

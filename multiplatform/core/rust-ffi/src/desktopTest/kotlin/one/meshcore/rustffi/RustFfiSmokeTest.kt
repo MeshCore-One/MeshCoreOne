@@ -7,6 +7,7 @@ import uniffi.mc1_ffi.FfiSecretWriteResult
 import uniffi.mc1_ffi.Mc1EventObserver
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.initLogging
+import uniffi.mc1_store.SecretScope
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -25,10 +26,17 @@ class RustFfiSmokeTest {
                 override fun onEvents(batch: FfiEventBatch) = Unit
             }
             val secretStore = object : FfiSecretStore {
-                override fun loadSecret(publicKey: ByteArray): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
-                override fun saveSecret(publicKey: ByteArray, secretUtf8: ByteArray): FfiSecretWriteResult =
+                override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult =
+                    FfiSecretLoadResult.NotFound
+
+                override fun saveSecret(
+                    scope: SecretScope,
+                    publicKey: PublicKey,
+                    secretUtf8: ByteArray,
+                ): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+
+                override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult =
                     FfiSecretWriteResult.Ok
-                override fun deleteSecret(publicKey: ByteArray): FfiSecretWriteResult = FfiSecretWriteResult.Ok
             }
             val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, secretStore)
             try {

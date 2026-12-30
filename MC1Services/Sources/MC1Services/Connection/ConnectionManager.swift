@@ -30,9 +30,9 @@ public final class ConnectionManager {
     connectionStateEvents.makeStream()
   }
 
-  public private(set) var connectedDevice: DeviceDTO?
+  public internal(set) var connectedDevice: DeviceDTO?
 
-  public private(set) var services: ServiceContainer?
+  public internal(set) var services: ServiceContainer?
 
   /// Current transport type (bluetooth or wifi)
   public private(set) var currentTransportType: TransportType?
@@ -142,26 +142,13 @@ public final class ConnectionManager {
   private var transportHandlersTask: Task<Void, Never>?
   var runtimePushMonitorTask: Task<Void, Never>?
   var pendingEstablishment: PendingEstablishment?
-  var pendingIdentityImport: PendingIdentityImport?
+  var activeIdentityRotation: (key: IdentityRotationKey, task: Task<Void, Never>)?
   var earlyGenerationSignals: [UInt64: EarlyGenerationSignals] = [:]
-  struct InFlightSwitchover {
-    let id: UUID
-    let rustGeneration: UInt64
-    let newRadioID: UUID
-    let newPublicKey: Data
-    let task: Task<Void, Never>
-  }
-
-  var inFlightSwitchover: InFlightSwitchover?
-
-  var inFlightSwitchoverTask: Task<Void, Never>? {
-    inFlightSwitchover?.task
-  }
+  var lastDisconnectedGeneration: (generation: UInt64, reason: AppleRustEngineBridge.LinkDropReason?)?
 
   var defaultsObserverTask: Task<Void, Never>?
   var lastPushedDMSendBudget: DMSendBudget?
   var lastPushedRemoteFloodFallback: Bool?
-  let linkDropReasons = Mutex<[UInt64: AppleRustEngineBridge.LinkDropReason]>([:])
   var pairingRemovalOutcomes: [UUID: AppleRustEngineBridge.PairingRemovalDisposition] = [:]
   var pairingRemovalErrors: [UUID: any Error] = [:]
 
@@ -172,7 +159,12 @@ public final class ConnectionManager {
   private(set) var wifiTransport: (any WiFiMeshTransport)?
 
   var desiredRequest: ConnectionRequest?
+  var terminalDisconnectID: UUID?
   var installedLink: ConnectionLink?
+
+  var currentOwnerID: UUID? {
+    desiredRequest?.id ?? terminalDisconnectID
+  }
 
   var currentLossReceipt: ConnectionLossReceipt?
   var retirementTask: Task<Void, Never>?
@@ -197,7 +189,7 @@ public final class ConnectionManager {
   }
 
   public func isCurrent(_ receipt: ConnectionLossReceipt) -> Bool {
-    desiredRequest?.id == receipt.requestID && installedLink == nil && currentLossReceipt?.id == receipt.id
+    currentOwnerID == receipt.requestID && installedLink == nil && currentLossReceipt?.id == receipt.id
   }
 
   public func isCurrent(_ result: ConnectionResult) -> Bool {
@@ -405,13 +397,13 @@ public final class ConnectionManager {
 
   /// Clears the last-connection slot when `deviceID` holds it.
   func clearPersistedConnection(for deviceID: UUID) async {
-    await clearPersistedConnection(for: deviceID, notifyingRequestID: desiredRequest?.id)
+    await clearPersistedConnection(for: deviceID, notifyingRequestID: currentOwnerID)
   }
 
   func clearPersistedConnection(for deviceID: UUID, notifyingRequestID: UUID?) async {
     let wasLastConnected = lastConnectionStore.deviceID == deviceID
     lastConnectionStore.clear(for: deviceID)
-    if wasLastConnected, desiredRequest?.id == notifyingRequestID {
+    if wasLastConnected, currentOwnerID == notifyingRequestID {
       onLastConnectedDeviceCleared?()
     }
   }
@@ -419,7 +411,7 @@ public final class ConnectionManager {
   func clearPersistedConnection(forRadioID radioID: UUID, notifyingRequestID: UUID?) async {
     let wasLastConnected = lastConnectionStore.radioID == radioID
     lastConnectionStore.clear(forRadioID: radioID)
-    if wasLastConnected, desiredRequest?.id == notifyingRequestID {
+    if wasLastConnected, currentOwnerID == notifyingRequestID {
       onLastConnectedDeviceCleared?()
     }
   }
@@ -521,11 +513,8 @@ public final class ConnectionManager {
     runtimePushMonitorTask = nil
     pendingEstablishment?.noteStreamEnded()
     pendingEstablishment = nil
-    pendingIdentityImport?.fail(ConnectionError.notConnected)
-    pendingIdentityImport = nil
     earlyGenerationSignals.removeAll()
-    inFlightSwitchover?.task.cancel()
-    inFlightSwitchover = nil
+    lastDisconnectedGeneration = nil
     if ownsEngineBridge {
       engineBridge?.close()
     }
@@ -541,7 +530,6 @@ public final class ConnectionManager {
     }
     engineBridge = resolvedBridge
     activeEngineBridgeBox.withLock { $0 = resolvedBridge }
-    configureEngineBridgeCallbacks(resolvedBridge)
     lastPushedDMSendBudget = nil
     lastPushedRemoteFloodFallback = nil
     startRuntimePushMonitor(for: host)
@@ -562,16 +550,6 @@ public final class ConnectionManager {
         )
       }
     )
-  }
-
-  private func configureEngineBridgeCallbacks(_ bridge: AppleRustEngineBridge) {
-    bridge.setOnLinkDropped { [weak self] reason, generation in
-      guard let self else { return }
-      self.linkDropReasons.withLock { $0[generation] = reason }
-      Task { @MainActor [weak self] in
-        await self?.handleBridgeLinkDropped(rustGeneration: generation)
-      }
-    }
   }
 
   private func startObservingDefaults() {
@@ -613,16 +591,6 @@ public final class ConnectionManager {
       } catch {
         logger.warning("Failed to push remote flood fallback preference: \(RustErrorBridge.describeError(error))")
       }
-    }
-  }
-
-  func consumedDropReason(for generation: UInt64) -> AppleRustEngineBridge.LinkDropReason? {
-    linkDropReasons.withLock { map in
-      defer {
-        map = map.filter { $0.key >= generation }
-        map.removeValue(forKey: generation)
-      }
-      return map[generation]
     }
   }
 
@@ -690,20 +658,6 @@ public final class ConnectionManager {
     logLifecycle("published", context: lifecycleContext(request: desiredRequest, attempt: desiredRequest?.attempt, link: link))
   }
 
-  func publishInPlaceSwitchover(replacing current: ConnectionLink, with replacement: ConnectionLink) {
-    guard installedLink === current, desiredRequest?.id == replacement.requestID else { return }
-    installedLink = replacement
-    services = replacement.services
-    connectedDevice = replacement.device
-    desiredRequest?.committedGeneration = replacement.generation
-    persistConnection(
-      deviceID: replacement.target.deviceID ?? replacement.device.bluetoothPeripheralID ?? replacement.device.radioID,
-      radioID: replacement.device.radioID,
-      deviceName: replacement.device.nodeName
-    )
-    logLifecycle("switchoverPublished", context: lifecycleContext(request: desiredRequest, attempt: nil, link: replacement))
-  }
-
   func publishPending(_ request: ConnectionRequest, phase: DeviceConnectionState) {
     guard desiredRequest === request, installedLink == nil else {
       logLifecycle("publicationRejected", context: lifecycleContext(request: request, attempt: request.attempt, link: nil), reason: "requestOrInstalledLink")
@@ -715,8 +669,6 @@ public final class ConnectionManager {
 
   @discardableResult
   func detachPublication(phase: DeviceConnectionState) -> ConnectionLink? {
-    inFlightSwitchover?.task.cancel()
-    inFlightSwitchover = nil
     let old = installedLink
     installedLink = nil
     services = nil

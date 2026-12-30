@@ -9,6 +9,27 @@ public final class AppleRustEngineBridge: Sendable {
     case autoReconnecting
     case bondLost
     case peerRemoved
+    case localDisconnect
+
+    var ffiValue: MC1FFIBindings.LinkDropReason {
+      switch self {
+      case .connectionLost: .connectionLost
+      case .autoReconnecting: .autoReconnecting
+      case .bondLost: .bondLost
+      case .peerRemoved: .peerRemoved
+      case .localDisconnect: .localDisconnect
+      }
+    }
+
+    init(ffi: MC1FFIBindings.LinkDropReason) {
+      switch ffi {
+      case .connectionLost: self = .connectionLost
+      case .autoReconnecting: self = .autoReconnecting
+      case .bondLost: self = .bondLost
+      case .peerRemoved: self = .peerRemoved
+      case .localDisconnect: self = .localDisconnect
+      }
+    }
   }
 
   public enum ConnectError: Error, LocalizedError, Sendable, Equatable {
@@ -86,7 +107,6 @@ public final class AppleRustEngineBridge: Sendable {
   private let cancelledWrites = Mutex<Set<WriteKey>>([])
   private let inFlightWrite = Mutex<InFlightWrite?>(nil)
   private let timerTask = Mutex<Task<Void, Never>?>(nil)
-  private let dropObserverBox = Mutex<(@Sendable (LinkDropReason, UInt64) throws -> Void)?>(nil)
   private let bleReconnectedBox = Mutex<(@Sendable (BLELifecycleOrigin) -> Void)?>(nil)
   private let bleLifecycleBox = Mutex<(@Sendable (BLELifecycleEvent) -> Void)?>(nil)
   private static let pairingSettledBufferCapacity = 16
@@ -164,10 +184,6 @@ public final class AppleRustEngineBridge: Sendable {
 
   public var isClosed: Bool {
     closedFlag.withLock { $0 }
-  }
-
-  public func setOnLinkDropped(_ observer: (@Sendable (LinkDropReason, UInt64) throws -> Void)?) {
-    dropObserverBox.withLock { $0 = observer }
   }
 
   public func setOnBLEReconnected(_ observer: (@Sendable (BLELifecycleOrigin) -> Void)?) {
@@ -288,13 +304,14 @@ public final class AppleRustEngineBridge: Sendable {
     } catch {
       _ = holder.abortIfAttaching(reason: nil)
       let generation = holder.generationOrNil
+      let reason = holder.abortedDropReason ?? .localDisconnect
       if let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
-        if let generation { await reportDisconnectedOnce(holder: holder, generation: generation) }
+        if let generation { await reportDisconnectedOnce(holder: holder, generation: generation, reason: reason) }
         await link.disconnect()
       }) {
         await detached.task.value
       } else if let generation {
-        await runUncancelled { [self] in await reportDisconnectedOnce(holder: holder, generation: generation) }
+        await runUncancelled { [self] in await reportDisconnectedOnce(holder: holder, generation: generation, reason: reason) }
       }
       throw error
     }
@@ -336,12 +353,12 @@ public final class AppleRustEngineBridge: Sendable {
       if let pendingWrite, !cancelledWrites.withLock({ $0.contains(pendingWrite.key) }) {
         _ = await pendingWrite.task.value
       }
-      await reportDisconnectedOnce(holder: holder, generation: generation)
+      await reportDisconnectedOnce(holder: holder, generation: generation, reason: .localDisconnect)
       await holder.link.disconnect()
     }) {
       await detached.task.value
     } else {
-      await runUncancelled { [self] in await reportTransportDisconnected(generation: generation) }
+      await runUncancelled { [self] in await reportTransportDisconnected(generation: generation, reason: .localDisconnect) }
     }
   }
 
@@ -454,8 +471,9 @@ public final class AppleRustEngineBridge: Sendable {
         holder.markAborted()
         if holder.markDisconnectedReported() {
           clearCancelledWrites(upTo: generation)
+          let reason = (holder.abortedDropReason ?? .localDisconnect).ffiValue
           invokeIgnoringClosed(runtime) {
-            try $0.transportDisconnected(generation: generation, clock: currentClock())
+            try $0.transportDisconnected(generation: generation, reason: reason, clock: currentClock())
           }
         }
         throw attachAbortedError(for: holder)
@@ -482,7 +500,7 @@ public final class AppleRustEngineBridge: Sendable {
       return ConnectError.bondLost
     case .peerRemoved:
       return ConnectError.peerRemoved
-    case .connectionLost, .autoReconnecting:
+    case .connectionLost, .autoReconnecting, .localDisconnect:
       return ConnectError.linkDropped(dropReason)
     }
   }
@@ -620,22 +638,8 @@ public final class AppleRustEngineBridge: Sendable {
       }
 
     case let .dropped(holder, generation, reason):
-      let observer = dropObserverBox.withLock { $0 }
       guard let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
-        do {
-          try await host.runWrite { [self] runtime in
-            // Deliver the typed drop reason before notifying Rust so generic Disconnected never clobbers it.
-            defer {
-              if holder.markDisconnectedReported() {
-                clearCancelledWrites(upTo: generation)
-                invokeIgnoringClosed(runtime) { try $0.transportDisconnected(generation: generation, clock: currentClock()) }
-              }
-            }
-            try observer?(reason, generation)
-          }
-        } catch {
-          logWarning("Link drop observer failed: \(RustErrorBridge.describeError(error))")
-        }
+        await reportDisconnectedOnce(holder: holder, generation: generation, reason: reason)
         await holder.link.disconnect()
       }) else { return }
       await detached.task.value
@@ -692,7 +696,9 @@ public final class AppleRustEngineBridge: Sendable {
   private func detachActiveLink(notifyEngine: Bool) async {
     guard let detached = detachLink(teardown: { [self] holder, generation in
       await holder.link.disconnect()
-      if notifyEngine, let generation { await reportDisconnectedOnce(holder: holder, generation: generation) }
+      if notifyEngine, let generation {
+        await reportDisconnectedOnce(holder: holder, generation: generation, reason: .localDisconnect)
+      }
     }) else { return }
     if let generation = detached.generation { clearCancelledWrites(upTo: generation) }
     cancelCurrentInFlightWrite()
@@ -743,15 +749,16 @@ public final class AppleRustEngineBridge: Sendable {
     }
   }
 
-  private func reportDisconnectedOnce(holder: ActiveLink, generation: UInt64) async {
+  private func reportDisconnectedOnce(holder: ActiveLink, generation: UInt64, reason: LinkDropReason) async {
     guard holder.markDisconnectedReported() else { return }
     clearCancelledWrites(upTo: generation)
-    await reportTransportDisconnected(generation: generation)
+    await reportTransportDisconnected(generation: generation, reason: reason)
   }
 
-  private func reportTransportDisconnected(generation: UInt64) async {
+  private func reportTransportDisconnected(generation: UInt64, reason: LinkDropReason) async {
+    let ffiReason = reason.ffiValue
     await invokeRuntimeWriteIgnoringClosed { [self] runtime in
-      try runtime.transportDisconnected(generation: generation, clock: currentClock())
+      try runtime.transportDisconnected(generation: generation, reason: ffiReason, clock: currentClock())
     }
   }
 

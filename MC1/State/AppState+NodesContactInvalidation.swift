@@ -2,12 +2,12 @@ import Foundation
 
 extension AppState {
   func invalidateMissingNodesContact(
-    from serviceID: ObjectIdentifier,
+    from generation: UUID,
     contactExists: @MainActor (UUID) async throws -> Bool
   ) async {
     guard let selected = navigation.nodesSelection?.contact,
           let radioID = currentRadioID, selected.radioID == radioID,
-          services.map({ ObjectIdentifier($0) }) == serviceID else { return }
+          connectionManager.currentConnection?.generation == generation else { return }
     let revision = navigation.nodesPresentationRevision
     let version = servicesVersion
     do {
@@ -15,7 +15,7 @@ extension AppState {
       // A successful store read may close only the presentation and connection that requested it.
       guard !Task.isCancelled, !exists, navigation.nodesSelection?.contact?.id == selected.id,
             navigation.nodesPresentationRevision == revision, currentRadioID == radioID,
-            servicesVersion == version, services.map({ ObjectIdentifier($0) }) == serviceID else { return }
+            servicesVersion == version, connectionManager.currentConnection?.generation == generation else { return }
       navigation.clearSelectedContact(matching: selected.id)
     } catch {
       return

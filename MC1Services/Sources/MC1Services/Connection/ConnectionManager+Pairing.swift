@@ -15,7 +15,7 @@ public extension ConnectionManager {
   func pairNewDevice() async throws -> ConnectionResult {
     guard !isPairingInProgress else { throw DevicePairingError.alreadyInProgress }
     let operationID = UUID()
-    let observedRequestID = desiredRequest?.id
+    let observedOwnerID = currentOwnerID
     pairingOperationID = operationID
     isPairingInProgress = true
     defer {
@@ -24,13 +24,13 @@ public extension ConnectionManager {
     await stopBLEScanning()
     try await pairing.activate()
     try Task.checkCancellation()
-    guard desiredRequest?.id == observedRequestID else { return .superseded }
+    guard currentOwnerID == observedOwnerID else { return .superseded }
     let deviceID = try await pairing.discoverDevice()
-    guard desiredRequest?.id == observedRequestID, pairingOperationID == operationID else { return .superseded }
+    guard currentOwnerID == observedOwnerID, pairingOperationID == operationID else { return .superseded }
     var handoffRequestID: UUID?
     do {
       try Task.checkCancellation()
-      guard desiredRequest?.id == observedRequestID else { return .superseded }
+      guard currentOwnerID == observedOwnerID else { return .superseded }
       let result = try await requestConnection(
         targets: [.bluetooth(deviceID)], origin: .pairing, forceReconnect: true
       )
@@ -53,7 +53,7 @@ public extension ConnectionManager {
         underlying: PairingError.connectionFailed(deviceID: deviceID, underlying: failure.underlying)
       )
     } catch is CancellationError {
-      await cleanupPartialPairing(deviceID: deviceID, requestID: handoffRequestID ?? observedRequestID)
+      await cleanupPartialPairing(deviceID: deviceID, requestID: handoffRequestID ?? observedOwnerID)
       return .cancelled
     }
   }
@@ -95,7 +95,7 @@ public extension ConnectionManager {
 
   private func cleanupPartialPairing(deviceID: UUID, requestID: UUID?) async {
     let cleanup = Task { @MainActor in
-      guard self.desiredRequest?.id == requestID, self.connectedDevice?.bluetoothPeripheralID != deviceID else { return }
+      guard self.currentOwnerID == requestID, self.connectedDevice?.bluetoothPeripheralID != deviceID else { return }
       let admitted = self.desiredRequest?.target == .bluetooth(deviceID)
       guard !admitted || self.installedLink == nil else { return }
       let device = try? await self.persistenceStore.fetchDevice(bluetoothPeripheralID: deviceID)
@@ -322,7 +322,7 @@ extension ConnectionManager: DevicePairingDelegate {
       radioID: identity.radioID,
       bluetoothPeripheralID: id,
       identity: identity,
-      requestID: desiredRequest?.id,
+      requestID: currentOwnerID,
       generation: installedLink?.generation
     )
     let work = startRemoval(

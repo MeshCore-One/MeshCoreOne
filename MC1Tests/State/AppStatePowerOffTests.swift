@@ -64,7 +64,7 @@ struct AppStatePowerOffTests {
     #expect(replacementServices !== originalServices)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(harness.appState.connectionState == .ready)
-    #expect(harness.appState.connectionManager.connectedDevice?.id == replacementID)
+    #expect(harness.appState.connectionManager.connectedDevice?.bluetoothPeripheralID == replacementID)
   }
 
   @Test

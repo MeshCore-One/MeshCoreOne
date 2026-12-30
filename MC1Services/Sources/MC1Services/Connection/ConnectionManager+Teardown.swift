@@ -10,7 +10,7 @@ extension ConnectionManager {
   ) -> ConnectionRetirement {
     let predecessor = retirementTask
     let oldLink = installedLink
-    let receipt = ConnectionLossReceipt(requestID: desiredRequest?.id ?? UUID(), retiredGeneration: oldLink?.generation)
+    let receipt = ConnectionLossReceipt(requestID: currentOwnerID ?? UUID(), retiredGeneration: oldLink?.generation)
     currentLossReceipt = receipt
     let candidate = previousRequest?.attempt?.resource
     let candidateServices = previousRequest?.attempt?.preparedServices

@@ -58,7 +58,7 @@ import Testing
       #expect(dismissed == false)
       #expect(viewModel.errorMessage == nil)
       #expect(manager.connectionState == .ready)
-      #expect(manager.connectedDevice?.id == deviceID)
+      #expect(manager.connectedDevice?.bluetoothPeripheralID == deviceID)
       #expect(manager.connectionIntent.wantsConnection)
     }
   }

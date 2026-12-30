@@ -582,7 +582,6 @@ public final class ConnectionManagerTestHarness {
     }
     manager.defaultsObserverTask?.cancel()
     manager.runtimePushMonitorTask?.cancel()
-    manager.inFlightSwitchoverTask?.cancel()
     await manager.engineBridge?.closeAndWait()
     runtime.shutdown()
     UserDefaults().removePersistentDomain(forName: suiteName)

@@ -345,7 +345,10 @@ class AppRootViewModel(
     private var cachedRemoteCliKey: RemoteCliCacheKey? = null
     private var cachedRemoteCliModel: NodeCliViewModel? = null
     private var cachedSensorKey: SensorCacheKey? = null
+    private var cachedSensorTarget: MutableStateFlow<RemoteAdminTargetDto>? = null
     private var cachedSensorModels: Pair<SensorSettingsViewModel, NodeCliViewModel>? = null
+
+    private fun servicesForRadio(radioId: Uuid) = activeSession?.services?.takeIf { it.activeRadioId == radioId }
 
     fun authViewModelFor(
         contact: ContactDto,
@@ -365,13 +368,15 @@ class AppRootViewModel(
             role = role,
             requireAdmin = requireAdmin,
             dependencies = NodeAuthViewModel.Dependencies(
-                repeaterAdminService = { activeSession?.services?.repeaterAdminService },
-                roomServerService = { activeSession?.services?.roomServerService },
-                sensorAdminService = { activeSession?.services?.sensorAdminService },
+                repeaterAdminService = { servicesForRadio(contact.radioID)?.repeaterAdminService },
+                roomServerService = { servicesForRadio(contact.radioID)?.roomServerService },
+                sensorAdminService = { servicesForRadio(contact.radioID)?.sensorAdminService },
                 passwordStore = { nodePasswordStore },
-                contactService = { activeSession?.services?.contactService },
+                contactService = { servicesForRadio(contact.radioID)?.contactService },
                 radioId = { currentRadioId() },
-                isRadioConnected = { connectionState.value.isConnected },
+                isRadioConnected = {
+                    connectionState.value.isConnected && activeSession?.radioId == contact.radioID
+                },
                 discoveredNodeStore = { discoveredNodeStore },
                 errorText = { error ->
                     ctx?.let { resolveNodeAuthErrorText(it.localizedForAppLocale(), error) } ?: error.message.orEmpty()
@@ -401,15 +406,15 @@ class AppRootViewModel(
             scope = viewModelScope,
             publicKey = contact.publicKey,
             dependencies = NodeTelemetryViewModel.Dependencies(
-                requestTelemetry = { ::requestContactTelemetry },
+                requestTelemetry = { { publicKey -> requestContactTelemetry(contact.radioID, publicKey) } },
                 expectedPrefix = prefix.takeIf { it.size == PUBLIC_KEY_PREFIX_LENGTH },
                 ocvValues = BatteryOcv.activeArray(contact),
             ),
         ).also { cachedTelemetryModel = it }
     }
 
-    private suspend fun requestContactTelemetry(publicKey: ByteArray): TelemetryResponse {
-        val services = activeSession?.services ?: throw MeshError.NotConnected
+    private suspend fun requestContactTelemetry(radioId: Uuid, publicKey: ByteArray): TelemetryResponse {
+        val services = servicesForRadio(radioId) ?: throw MeshError.NotConnected
         return try {
             services.requestTelemetry(publicKey, MeshRequestPriority.INTERACTIVE)
         } catch (error: MeshBridgeException) {
@@ -439,6 +444,7 @@ class AppRootViewModel(
                 sessionId = { null },
                 remoteTarget = CliRemoteTarget.RADIO,
                 sendRawCommand = { command, timeout ->
+                    if (activeSession?.radioId != contact.radioID) throw RemoteNodeError.NotConnected
                     val port = radioActionsPort ?: throw RemoteNodeError.NotConnected
                     try {
                         port.sendRadioCliCommand(contact.publicKey, command, timeout)
@@ -460,19 +466,30 @@ class AppRootViewModel(
     ): Pair<SensorSettingsViewModel, NodeCliViewModel> {
         val key = SensorCacheKey(ready.id, ready.radioID)
         val existing = cachedSensorModels
-        if (existing != null && cachedSensorKey == key) return existing
+        if (existing != null && cachedSensorKey == key) {
+            cachedSensorTarget?.value = ready
+            return existing
+        }
         existing?.let { (settings, cli) ->
             settings.close()
             cli.close()
         }
+        val targetState = MutableStateFlow(ready)
         cachedSensorKey = key
+        cachedSensorTarget = targetState
         val ctx = requireNotNull(appContext ?: fallbackContext)
         val settings = SensorSettingsViewModel(
             scope = viewModelScope,
             sessionId = ready.id,
             dependencies = SensorSettingsViewModel.Dependencies(
-                sensorAdminService = { activeSession?.services?.sensorAdminService },
-                isSessionAuthorized = { ready.isConnected && ready.isAdmin && connectionState.value.isReady },
+                sensorAdminService = { servicesForRadio(ready.radioID)?.sensorAdminService },
+                isSessionAuthorized = {
+                    val current = targetState.value
+                    current.isConnected &&
+                        current.isAdmin &&
+                        servicesForRadio(ready.radioID) != null &&
+                        connectionState.value.isReady
+                },
                 errorText = { error ->
                     resolveRemoteNodeErrorText(ctx, error)
                         ?: ctx.getString(R.string.contacts_common_error_occurred)
@@ -508,6 +525,7 @@ class AppRootViewModel(
             cli.close()
         }
         cachedSensorModels = null
+        cachedSensorTarget = null
         cachedSensorKey = null
         super.onCleared()
     }

@@ -500,9 +500,16 @@ impl PacketPath {
         path_nodes: &[u8],
         route_type: Option<RouteType>,
     ) -> Option<Self> {
-        if let Some(rt) = route_type
-            && !rt.is_flood()
-        {
+        if let Some(rt) = route_type {
+            if rt.is_flood() {
+                let d = decode_path_len(path_length)?;
+                let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
+                return Some(Self::TraversedFloodHops {
+                    hash_width,
+                    hop_count: d.hop_count,
+                    hops: split_hops_lossy(hash_width, d.byte_length, path_nodes),
+                });
+            }
             if path_length == INBOUND_DIRECT_PATH_LEN_SENTINEL {
                 return Some(Self::RemainingDirectHops {
                     hash_width: RoutingHashWidth::OneByte,

@@ -1,18 +1,6 @@
 import Foundation
 
 extension ConnectionManager {
-  func handleBridgeLinkDropped(rustGeneration: UInt64) async {
-    guard let link = installedLink,
-          link.rustGeneration == rustGeneration,
-          link.target.transportType == .wifi,
-          !radioEraseBlocksReconnect else { return }
-    await handleWiFiDisconnection(
-      error: nil,
-      remoteLossAt: CFAbsoluteTimeGetCurrent(),
-      source: link.resource.wifi
-    )
-  }
-
   func handleWiFiDisconnection(
     error: Error?, remoteLossAt: CFAbsoluteTime?, source: (any WiFiMeshTransport)? = nil
   ) async {

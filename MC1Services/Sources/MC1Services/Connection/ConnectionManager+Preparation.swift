@@ -97,9 +97,6 @@ extension ConnectionManager {
       try requireAttemptOwnership(request, attempt)
       publishPending(request, phase: .connected)
       return resource
-
-    case .simulator, .disconnected:
-      preconditionFailure("Simulator and disconnected targets do not open physical resources")
     }
   }
 
@@ -125,15 +122,15 @@ extension ConnectionManager {
         radioID = resolved
         break handshakeLoop
       case .disconnected:
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
+        throw errorForDisconnectReason(
+          pending.disconnectReason,
           attempt: attempt,
           fallback: ConnectionError.initializationFailed("Failed to initialize radio session")
         )
       case .streamEnded:
         try Task.checkCancellation()
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
+        throw errorForDisconnectReason(
+          pending.disconnectReason,
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
@@ -195,8 +192,8 @@ extension ConnectionManager {
         guard owns(request), installedLink === link else {
           return resultForRetiredLink(request)
         }
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
+        throw errorForDisconnectReason(
+          pending.disconnectReason,
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
@@ -205,8 +202,8 @@ extension ConnectionManager {
         guard owns(request), installedLink === link else {
           return resultForRetiredLink(request)
         }
-        throw errorForDisconnectedGeneration(
-          rustGeneration,
+        throw errorForDisconnectReason(
+          pending.disconnectReason,
           attempt: attempt,
           fallback: ConnectionError.notConnected
         )
@@ -288,12 +285,12 @@ extension ConnectionManager {
     }
   }
 
-  private func errorForDisconnectedGeneration(
-    _ generation: UInt64,
+  private func errorForDisconnectReason(
+    _ reason: AppleRustEngineBridge.LinkDropReason?,
     attempt: ConnectionAttempt,
     fallback: any Error
   ) -> any Error {
-    guard let reason = consumedDropReason(for: generation) else {
+    guard let reason else {
       return fallback
     }
     switch reason {
@@ -304,7 +301,7 @@ extension ConnectionManager {
     case .autoReconnecting:
       attempt.preservePhysicalOnDrop = true
       return ConnectionError.notConnected
-    case .connectionLost:
+    case .connectionLost, .localDisconnect:
       return ConnectionError.notConnected
     }
   }

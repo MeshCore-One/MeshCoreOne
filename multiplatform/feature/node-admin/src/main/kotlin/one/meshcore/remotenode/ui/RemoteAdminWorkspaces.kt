@@ -109,7 +109,7 @@ class RemoteAdminFamily(
         nodeSnapshotService = { if (isCurrent()) ownership.nodeSnapshotService() else null },
         radioId = { if (isCurrent()) this.target.radioID else null },
         isRadioConnected = { isCurrent() && ownership.isRadioConnected() },
-        deviceHashSize = ownership.deviceHashSize,
+        deviceHashSize = { if (isCurrent()) ownership.deviceHashSize() else null },
     )
     val familyScope: CoroutineScope get() = scope
     val currentTarget: RemoteAdminTargetDto get() = target

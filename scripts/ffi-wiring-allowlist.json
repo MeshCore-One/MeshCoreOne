@@ -9,9 +9,6 @@
   "kotlin": {
     "unwired_commands": {
       "CliCompletionTarget.REMOTE_UNION": "Android maps untyped remote target (null) to REMOTE_REPEATER; Apple uses REMOTE_UNION for untyped remote completions",
-      "LinkDropReason.AUTO_RECONNECTING": "Apple-only iOS CoreBluetooth auto-reconnecting drop reason; staged pending Android host wiring",
-      "LinkDropReason.LOCAL_DISCONNECT": "Staged local disconnect drop reason pending Android host wiring",
-      "LinkDropReason.PEER_REMOVED": "Apple-only iOS peer pairing removed drop reason; staged pending Android host wiring",
       "PairingOutcome.CANCELLED": "Apple-only iOS AccessorySetupKit user cancellation; Android BLE unpair reports REMOVED or FAILED",
       "SyncPhaseStatus.FAILED": "Android only gates sync completion on contacts == SyncPhaseStatus.CLEAN; Apple also distinguishes .failed"
     },
@@ -28,9 +25,7 @@
   },
   "swift": {
     "unwired_commands": {
-      "FfiSessionAction.SetTextRulesPreference": "Retired on Apple (Mc1Runtime syncs SQLite TextRules automatically); still called by Android RustNodeReadStores",
       "IpLiteralClassification.NOT_IP_LITERAL": "Apple only checks classifyIpLiteral == .privateOrReserved; Android also checks != NOT_IP_LITERAL in IpAddressClassifier.isIpLiteral",
-      "LinkDropReason.LOCAL_DISCONNECT": "Staged local disconnect drop reason pending Apple host wiring",
       "ParsedMeshCoreUrl.SendAdvert": "Android-only meshcore://advert deep link; Apple uses App Intents",
       "ParsedMeshCoreUrl.SendMessage": "Android-only meshcore://send deep link; Apple uses App Intents",
       "ParsedSendMessageKind.CHANNEL": "Android-only meshcore://send target kind; Apple uses App Intents",

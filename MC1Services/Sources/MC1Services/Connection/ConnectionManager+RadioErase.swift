@@ -52,7 +52,7 @@ extension ConnectionManager {
       radioID: device.radioID,
       bluetoothPeripheralID: bluetoothPeripheralID,
       device: device,
-      requestID: desiredRequest?.id,
+      requestID: currentOwnerID,
       generation: installedLink?.generation
     )
     guard ownsRemovalSource(context) else { return .superseded }
@@ -165,7 +165,7 @@ extension ConnectionManager {
           radioID: target.radioID,
           wifiMethod: resolvedWiFiMethod
         ),
-        requestID: desiredRequest?.id,
+        requestID: currentOwnerID,
         generation: eraseTarget.generation
       )
       radioEraseTargets[target.radioID] = eraseTarget
@@ -416,7 +416,8 @@ extension ConnectionManager {
        owns(request),
        connectionIntent.wantsConnection,
        !(shouldDeferOpportunisticReconnect && request.origin != .pairing),
-       linkDropReasons.withLock({ $0[link.rustGeneration] }) == .autoReconnecting {
+       lastDisconnectedGeneration?.generation == link.rustGeneration,
+       lastDisconnectedGeneration?.reason == .autoReconnecting {
       let liveOrigin = await transport.lifecycleOrigin
       let alreadyReconnected = await transport.isConnected
       guard installedLink === link,

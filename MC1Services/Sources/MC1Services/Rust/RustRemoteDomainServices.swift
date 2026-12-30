@@ -37,25 +37,54 @@ public actor RemoteNodeService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let auditLogger = CommandAuditLogger()
-  private let eventHub = StreamBroadcastHub<RemoteNodeEvent>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.stateStreamBufferCapacity)
-  )
-  private var activeKeepAliveSessionID: UUID?
+  private let backing: RemoteNodeService?
+  private let cancellationToken: CancellationToken?
+  private let eventHub: StreamBroadcastHub<RemoteNodeEvent>
+  private var activeKeepAliveSession: (id: UUID, generation: UInt64?)?
+
+  var currentActiveKeepAliveSessionID: UUID? {
+    get async {
+      if let backing {
+        return await backing.currentActiveKeepAliveSessionID
+      }
+      return activeKeepAliveSession?.id
+    }
+  }
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil
   ) {
     self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
+    backing = nil
+    cancellationToken = nil
+    eventHub = StreamBroadcastHub<RemoteNodeEvent>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.stateStreamBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    dataStore: RustDataStore,
+    backing: RemoteNodeService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    self.dataStore = dataStore
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    eventHub = backing.eventHub
   }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public nonisolated func events() -> AsyncStream<RemoteNodeEvent> {
-    eventHub.makeStream()
+    eventHub.makeStream(scopedTo: cancellationToken)
   }
 
   nonisolated func publishSessionState(rawSessionID: Data, isConnected: Bool) {
@@ -64,7 +93,9 @@ public actor RemoteNodeService {
   }
 
   public func stopEventMonitoring() async {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public func hasPassword(forContact contact: ContactDTO, scope: RemoteSecretScope) async -> Bool {
@@ -729,10 +760,17 @@ public actor RemoteNodeService {
   }
 
   public func logout(sessionID: UUID) async throws {
+    if let backing {
+      try await backing.logout(sessionID: sessionID)
+      return
+    }
     do {
       try await host.dispatch(.logoutRemoteNode(targetId: sessionID.ffiBytes))
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
+    }
+    if activeKeepAliveSession?.id == sessionID {
+      activeKeepAliveSession = nil
     }
     eventHub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: false))
   }
@@ -750,23 +788,54 @@ public actor RemoteNodeService {
   }
 
   public func startSessionKeepAlive(sessionID: UUID) async {
+    if let backing {
+      await backing.startSessionKeepAlive(sessionID: sessionID)
+      return
+    }
     guard let session = try? await dataStore.fetchRoomMembership(id: sessionID),
           host.connectionState.radioIDOrNil == session.radioID else {
       return
     }
-    activeKeepAliveSessionID = sessionID
+    activeKeepAliveSession = (id: sessionID, generation: host.connectionState.generationOrNil)
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: sessionID.ffiBytes))
   }
 
   public func stopSessionKeepAlive(sessionID: UUID) async {
-    guard activeKeepAliveSessionID == sessionID else { return }
-    activeKeepAliveSessionID = nil
+    if let backing {
+      await backing.stopSessionKeepAlive(sessionID: sessionID)
+      return
+    }
+    guard activeKeepAliveSession?.id == sessionID else { return }
+    activeKeepAliveSession = nil
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
   }
 
   public func stopAllKeepAlives() async {
-    activeKeepAliveSessionID = nil
+    if let backing {
+      await backing.stopAllKeepAlives()
+      return
+    }
+    activeKeepAliveSession = nil
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
+  }
+
+  func clearActiveKeepAliveOnDisconnect(generation: UInt64?) {
+    guard let active = activeKeepAliveSession else { return }
+    if let generation, let activeGeneration = active.generation, generation != activeGeneration {
+      return
+    }
+    if generation == nil,
+       let activeGeneration = active.generation,
+       host.connectionState.generationOrNil == activeGeneration {
+      return
+    }
+    activeKeepAliveSession = nil
+  }
+
+  func clearActiveKeepAlive(matchingRawID rawID: Data) {
+    guard let sessionID = UUID(ffiBytes: rawID),
+          activeKeepAliveSession?.id == sessionID else { return }
+    activeKeepAliveSession = nil
   }
 
   fileprivate struct ActiveRemoteSession: Sendable {
@@ -953,18 +1022,18 @@ public actor RemoteAdminService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let remoteNodeService: RemoteNodeService
-  public let radioID: UUID
+  public let radioID: UUID?
   public let role: RemoteNodeRole
 
   public init(
     host: RustRuntimeHost,
     remoteNodeService: RemoteNodeService,
     dataStore: RustDataStore? = nil,
-    radioID: UUID,
+    radioID: UUID? = nil,
     role: RemoteNodeRole
   ) {
     self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
     self.remoteNodeService = remoteNodeService
     self.radioID = radioID
     self.role = role
@@ -978,7 +1047,7 @@ public actor RemoteAdminService {
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> RemoteAdminTargetDTO {
-    guard radioID == self.radioID,
+    guard self.radioID == nil || radioID == self.radioID,
           contact.radioID == radioID,
           host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
@@ -1220,27 +1289,49 @@ public actor RoomServerService {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public let radioID: UUID
-  private let eventHub = StreamBroadcastHub<RoomServerEvent>(
-    bufferingPolicy: .bufferingNewest(RoomServerService.eventBufferCapacity)
-  )
+  public let radioID: UUID?
+  private let backing: RoomServerService?
+  private let cancellationToken: CancellationToken?
+  private let eventHub: StreamBroadcastHub<RoomServerEvent>
 
   public init(
     host: RustRuntimeHost,
     dataStore: RustDataStore? = nil,
-    radioID: UUID
+    radioID: UUID? = nil
   ) {
     self.host = host
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
     self.radioID = radioID
+    backing = nil
+    cancellationToken = nil
+    eventHub = StreamBroadcastHub<RoomServerEvent>(
+      bufferingPolicy: .bufferingNewest(RoomServerService.eventBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    dataStore: RustDataStore,
+    radioID: UUID,
+    backing: RoomServerService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    self.dataStore = dataStore
+    self.radioID = radioID
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    eventHub = backing.eventHub
   }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public nonisolated func events() -> AsyncStream<RoomServerEvent> {
-    eventHub.makeStream()
+    eventHub.makeStream(scopedTo: cancellationToken)
   }
 
   nonisolated func publishMessageStatus(rawMessageID: Data, status ffiStatus: MC1FFIBindings.RoomMessageStatus) {
@@ -1256,7 +1347,9 @@ public actor RoomServerService {
   }
 
   nonisolated func closeEvents() {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public func joinRoom(
@@ -1267,7 +1360,7 @@ public actor RoomServerService {
     pathLength: UInt8 = 0,
     onRetryingViaFlood: (@Sendable () -> Void)? = nil
   ) async throws -> RoomMembershipDTO {
-    guard radioID == self.radioID,
+    guard self.radioID == nil || radioID == self.radioID,
           contact.radioID == radioID,
           host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
@@ -1325,7 +1418,8 @@ public actor RoomServerService {
   }
 
   public func refreshMessages(for room: RoomMembershipDTO) async throws {
-    guard room.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
+    guard radioID == nil || room.radioID == radioID,
+          host.connectionState.radioIDOrNil == room.radioID else {
       throw RemoteNodeError.notConnected
     }
     let rawID = room.id.ffiBytes
@@ -1362,7 +1456,7 @@ public actor RoomServerService {
   }
 
   public func retryMessage(id: UUID) async throws -> RoomMessageDTO {
-    guard host.connectionState.radioIDOrNil == radioID else {
+    if let radioID, host.connectionState.radioIDOrNil != radioID {
       throw RemoteNodeError.notConnected
     }
     guard let message = try await dataStore.fetchRoomMessage(id: id) else {
@@ -1388,8 +1482,25 @@ public actor RoomServerService {
     limit: Int? = nil,
     offset: Int? = nil
   ) async throws -> [RoomMessageDTO] {
+    guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil else {
+      throw RemoteNodeError.notConnected
+    }
+    return try await fetchMessages(
+      radioID: targetRadioID,
+      sessionID: sessionID,
+      limit: limit,
+      offset: offset
+    )
+  }
+
+  public func fetchMessages(
+    radioID targetRadioID: UUID,
+    sessionID: UUID,
+    limit: Int? = nil,
+    offset: Int? = nil
+  ) async throws -> [RoomMessageDTO] {
     try await dataStore.fetchRoomMessages(
-      radioID: radioID,
+      radioID: targetRadioID,
       roomMembershipID: sessionID,
       limit: limit,
       offset: offset
@@ -1401,13 +1512,15 @@ public actor RoomServerService {
   }
 
   private func requireActiveSession(_ sessionID: UUID) async throws -> RoomMembershipDTO {
-    guard host.connectionState.radioIDOrNil == radioID else {
+    guard let activeRadioID = host.connectionState.radioIDOrNil,
+          radioID == nil || radioID == activeRadioID else {
       throw RemoteNodeError.notConnected
     }
     guard let membership = try await dataStore.fetchRoomMembership(id: sessionID) else {
       throw RemoteNodeError.sessionNotFound
     }
-    guard membership.radioID == radioID, host.connectionState.radioIDOrNil == radioID else {
+    guard membership.radioID == activeRadioID,
+          host.connectionState.radioIDOrNil == activeRadioID else {
       throw RemoteNodeError.notConnected
     }
     return membership

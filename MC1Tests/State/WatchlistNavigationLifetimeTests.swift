@@ -14,17 +14,16 @@ struct WatchlistNavigationLifetimeTests {
     defer { Task { await harness.close() } }
     let snapshot = try await harness.connect()
     let appState = harness.appState
-    let services = snapshot.services
     let repeater = makeRepeater(radioID: radioID, name: "Ridge")
     let routes = NodesNavigationState(containerMode: .compactStack)
     appState.navigation.navigateToWatchlist(radioID: radioID)
     routes.openContact(repeater, in: appState.navigation)
     let root = try #require(NodesNavigationState.root(in: appState.navigation))
 
-    await appState.invalidateMissingNodesContact(from: ObjectIdentifier(services)) { _ in true }
+    await appState.invalidateMissingNodesContact(from: snapshot.generation) { _ in true }
     #expect(appState.navigation.nodesSelection?.contact?.id == repeater.id)
 
-    await appState.invalidateMissingNodesContact(from: ObjectIdentifier(services)) { _ in false }
+    await appState.invalidateMissingNodesContact(from: snapshot.generation) { _ in false }
     #expect(appState.navigation.nodesSelection?.contact == nil)
     #expect(routes.compactPath(in: appState.navigation) == [root])
   }

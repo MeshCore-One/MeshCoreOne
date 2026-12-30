@@ -122,7 +122,10 @@ extension ConnectionManager {
 
   func handleBLELifecycleEvent(_ event: BLELifecycleEvent) async {
     let origin = event.origin
-    guard let request = desiredRequest, request.target == .bluetooth(origin.deviceID),
+    guard let request = desiredRequest,
+          request.origin != .simulator,
+          request.target == .bluetooth(origin.deviceID)
+          || (currentTransportType == .bluetooth && installedLink?.device.bluetoothPeripheralID == origin.deviceID),
           connectionIntent.wantsConnection,
           origin.eventTime >= request.admittedAt || request.physicalOrigin?.generation == origin.generation else { return }
     if let accepted = request.physicalOrigin, origin.generation < accepted.generation { return }
@@ -204,6 +207,10 @@ extension ConnectionManager {
   private func retireLostBLE(_ request: ConnectionRequest, origin: BLELifecycleOrigin, error: BLEError?) async {
     guard owns(request), !radioEraseBlocksReconnect else { return }
     if let accepted = request.physicalOrigin, accepted.generation > origin.generation { return }
+    if installedLink == nil, activeBLERecovery == nil, request.attempt == nil, connectionState == .disconnected {
+      if case .authenticationFailed = error { surfaceAuthenticationFailure(deviceID: origin.deviceID) }
+      return
+    }
     clearBLERecovery()
     let barrier = beginOwnedRetirement(previousRequest: request, phase: .disconnected, closePhysical: false)
     await barrier.value

@@ -181,8 +181,9 @@ struct ChatViewModelPaginationTests {
       messages.append(message)
     }
     let hiddenReactionID = includesHiddenReaction ? messages[total - 2].id : nil
-    let initialVisibleIDs = messages.suffix(ChatCoordinator.pageSize).filter { $0.id != hiddenReactionID }.map(\.id)
-    let remainingVisibleIDs = messages.dropLast().filter { $0.id != hiddenReactionID }.map(\.id)
+    let visibleMessages = messages.filter { $0.id != hiddenReactionID }
+    let initialVisibleIDs = visibleMessages.suffix(ChatCoordinator.pageSize).map(\.id)
+    let remainingVisibleIDs = visibleMessages.dropLast().map(\.id)
 
     let viewModel = ChatViewModel()
     viewModel.configureForTesting(dependencies: .testDefaults(
@@ -212,7 +213,7 @@ struct ChatViewModelPaginationTests {
     #expect(viewModel.messages.contains { $0.id == messages[olderCount - 1].id })
     #expect(viewModel.messages.map(\.id) == remainingVisibleIDs)
     #expect(viewModel.items.map(\.id) == remainingVisibleIDs)
-    #expect(viewModel.totalFetchedCount == total - 1)
+    #expect(viewModel.totalFetchedCount == remainingVisibleIDs.count)
     #expect(viewModel.hasMoreMessages == false)
     #expect(viewModel.errorMessage == nil)
   }
@@ -315,6 +316,7 @@ struct ChatViewModelChannelPaginationTests {
 
     // Ascending timestamps → display order is oldest-first; the first unread row
     // sits at index total - unread.
+    var seededMessages: [MessageDTO] = []
     var idsOldestFirst: [UUID] = []
     for index in 0..<total {
       let message = createChannelMessage(
@@ -324,8 +326,9 @@ struct ChatViewModelChannelPaginationTests {
         senderName: "User\(index % 3)"
       )
       idsOldestFirst.append(message.id)
-      try await dataStore.saveMessage(message)
+      seededMessages.append(message)
     }
+    try await dataStore.saveMessages(seededMessages, channel: channel)
     let expectedDividerID = idsOldestFirst[total - unread]
 
     let viewModel = ChatViewModel()

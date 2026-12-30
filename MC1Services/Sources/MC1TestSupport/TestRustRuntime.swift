@@ -697,7 +697,7 @@ final class TestRustRuntime: Sendable {
       endpoint: resolvedEndpoint
     )
     for await state in states {
-      if case let .ready(readyGen, radioId, _) = state,
+      if case let .ready(readyGen, radioId, _, _, _) = state,
          readyGen == generation {
         return (generation, radioId.uuid)
       }
@@ -816,7 +816,7 @@ public final class TestRustContainer: Sendable {
     let phaseStream = host.connectionPhaseUpdates()
     let generation = try await bridge.attachBLE(transport: transport, deviceID: deviceID)
     for await phase in phaseStream {
-      if case let .ready(readyGen, radioID, _) = phase, readyGen == generation {
+      if case let .ready(readyGen, radioID, _, _, _) = phase, readyGen == generation {
         return (bridge, radioID)
       }
     }

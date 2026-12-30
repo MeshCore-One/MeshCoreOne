@@ -235,7 +235,8 @@ struct MessageBubbleConfigurationTests {
       heardRepeats: 0,
       retryAttempt: 0,
       maxRetryAttempts: 0,
-      deduplicationKey: seqKey
+      deduplicationKey: seqKey,
+      transportRawValue: MessageTransport.channelDataMeshSeq.rawValue
     )
     let dirtyResolved = MessageBubbleConfiguration.resolveSenderName(
       for: dirtyIncoming,
@@ -266,7 +267,8 @@ struct MessageBubbleConfigurationTests {
       heardRepeats: 0,
       retryAttempt: 0,
       maxRetryAttempts: 0,
-      deduplicationKey: seqKey
+      deduplicationKey: seqKey,
+      transportRawValue: MessageTransport.channelDataMeshSeq.rawValue
     )
     let emptyFallback = MessageBubbleConfiguration.resolveSenderName(
       for: allInvisibleSender,

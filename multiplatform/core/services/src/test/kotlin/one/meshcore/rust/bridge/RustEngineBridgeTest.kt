@@ -73,6 +73,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import uniffi.mc1_app.LinkDropReason as FfiLinkDropReason
 
 private class FakeBridgeClock(initialMono: Long = 1_000L, private val unixSecs: UInt = 1_700_000_000u) :
     RustBridgeClock {
@@ -741,7 +742,7 @@ class RustEngineBridgeTest {
             val liveGen = assertNotNull(runtime.host.connectionState.value.generationOrNull)
 
             runtime.host.runBlockingWrite { rt ->
-                rt.transportDisconnected(liveGen, runtime.host.currentClock())
+                rt.transportDisconnected(liveGen, FfiLinkDropReason.CONNECTION_LOST, runtime.host.currentClock())
             }
 
             withTimeout(5_000L) {
@@ -904,20 +905,13 @@ class RustEngineBridgeTest {
             val battery = withTimeout(5_000L) { host.execOp { rt, c -> rt.getBattery(c) } }
             assertEquals(4_050u.toUShort(), battery.levelMv)
 
-            val inboundFaultFired = AtomicBoolean(false)
-            bridge.onLinkDropped = { _, _ ->
-                if (inboundFaultFired.compareAndSet(false, true)) {
-                    throw IllegalStateException("simulated inbound observer fault")
-                }
-            }
             innerLink.drop(LinkDropReason.CONNECTION_LOST)
-            withTimeout(5_000L) {
+            val disconnected = withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Disconnected }
+                    as EngineConnectionState.Disconnected
             }
-            assertTrue(inboundFaultFired.get(), "Positive witness: inbound fault must fire")
-            withTimeout(5_000L) {
-                while (warnings.none { it.contains("inbound step failed") }) kotlinx.coroutines.delay(5)
-            }
+            assertEquals(gen1, disconnected.generation)
+            assertEquals(FfiLinkDropReason.CONNECTION_LOST, disconnected.reason)
 
             val link2 = TestMeshLink(publicKey = ByteArray(32) { 0x61 }, nodeName = "FaultRadio")
             val gen2 = bridge.attachLink(link2, RadioEndpoint.Wifi("127.0.0.1", 5000, displayName = "Fault"))
@@ -1093,11 +1087,16 @@ class RustEngineBridgeTest {
             ioDispatcher = Dispatchers.IO,
             scope = scope,
         )
-        val droppedEvents = CopyOnWriteArrayList<Pair<LinkDropReason, ULong>>()
+        val droppedEvents = CopyOnWriteArrayList<Pair<FfiLinkDropReason?, ULong?>>()
         val firstDropReceived = CompletableDeferred<Unit>()
-        bridge.onLinkDropped = { reason, generation ->
-            droppedEvents.add(reason to generation)
-            firstDropReceived.complete(Unit)
+        val eventWatcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            host.events.collect { ev ->
+                val state = (ev as? PushEvent.ConnectionStateChanged)?.v1 as? EngineConnectionState.Disconnected
+                if (state != null) {
+                    droppedEvents.add(state.reason to state.generation)
+                    firstDropReceived.complete(Unit)
+                }
+            }
         }
         try {
             val radioPk = ByteArray(32) { 0x65 }
@@ -1113,7 +1112,7 @@ class RustEngineBridgeTest {
                 firstDropReceived.await()
                 host.connectionState.first { it is EngineConnectionState.Disconnected }
             }
-            assertEquals(listOf(LinkDropReason.CONNECTION_LOST to gen1), droppedEvents.toList())
+            assertEquals(listOf(FfiLinkDropReason.CONNECTION_LOST to gen1), droppedEvents.toList())
 
             val racingInner = TestMeshLink(publicKey = radioPk, nodeName = "DropRace")
             val capturedListener = AtomicReference<MeshLinkListener?>(null)
@@ -1145,8 +1144,15 @@ class RustEngineBridgeTest {
             withTimeout(5_000L) {
                 host.connectionState.first { it is EngineConnectionState.Ready && it.generation == gen3 }
             }
-            assertEquals(listOf(LinkDropReason.CONNECTION_LOST to gen1), droppedEvents.toList())
+            assertEquals(
+                listOf(
+                    FfiLinkDropReason.CONNECTION_LOST to gen1,
+                    FfiLinkDropReason.LOCAL_DISCONNECT to gen2,
+                ),
+                droppedEvents.toList(),
+            )
         } finally {
+            eventWatcher.cancel()
             bridge.close()
             host.close()
             scope.cancel()
@@ -1155,7 +1161,7 @@ class RustEngineBridgeTest {
     }
 
     @Test
-    fun attachLinkDropDuringConnectFiresSingleDisconnectWithoutOnLinkDropped(): Unit = runBlocking {
+    fun attachLinkDropDuringConnectFiresSingleDisconnectPerGeneration(): Unit = runBlocking {
         initLogging()
         TestRustRuntime("mc1-rust-attach-drop-").use { rt ->
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1167,8 +1173,6 @@ class RustEngineBridgeTest {
                 ioDispatcher = Dispatchers.IO,
                 scope = scope,
             )
-            val onLinkDroppedCount = AtomicInteger(0)
-            bridge.onLinkDropped = { _, _ -> onLinkDroppedCount.incrementAndGet() }
             val disconnectedGens = CopyOnWriteArrayList<ULong>()
             val eventWatcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 rt.host.events.collect { ev ->
@@ -1234,11 +1238,6 @@ class RustEngineBridgeTest {
                 }
                 assertTrue(supersededFired.get(), "Positive witness: link superseded during attachLink")
                 kotlinx.coroutines.delay(50)
-                assertEquals(
-                    0,
-                    onLinkDroppedCount.get(),
-                    "Drop-during-attach must not fire both connect exception and onLinkDropped",
-                )
                 assertTrue(
                     disconnectedGens.groupingBy { it }.eachCount().values.all { it <= 1 },
                     "transportDisconnected must fire at most once per generation: $disconnectedGens",

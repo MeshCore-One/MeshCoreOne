@@ -29,7 +29,7 @@ private func createContact(
     nodeType: ContactNodeType(contactType: type),
     flags: 0,
     outPathLength: outPathLength,
-    outPath: Data(),
+    outPath: outPathLength == 0xFF ? Data() : Data(repeating: 0xAA, count: Int(outPathLength & 0x3F)),
     lastAdvertTimestamp: lastAdvertTimestamp,
     latitude: latitude,
     longitude: longitude,

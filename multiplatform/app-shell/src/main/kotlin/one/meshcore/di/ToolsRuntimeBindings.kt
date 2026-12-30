@@ -65,15 +65,31 @@ interface ToolsRuntimeBindings {
             sendDiscover = { filter, prefixOnly ->
                 val services = activeSession.services
                     ?: error("No radio session for discovery")
+                val radioId = activeSession.radioId
+                if (radioId == null || services.activeRadioId != radioId) {
+                    throw CancellationException("Radio session changed before discovery")
+                }
                 services.sendNodeDiscoverRequest(filter = filter, prefixOnly = prefixOnly)
             },
-            events = { activeSession.services?.discoverEvents },
-            contactService = { activeSession.services?.contactService },
+            events = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.discoverEvents
+            },
+            contactService = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.contactService
+            },
             discoveredNodeStore = { discoveredNodeStore },
             meshNodeDirectoryStore = { meshNodeDirectoryStore },
             radioId = { activeSession.radioId },
-            isRadioConnected = { activeSession.services != null },
-            maxContacts = { activeSession.services?.maxContacts },
+            isRadioConnected = {
+                val radioId = activeSession.radioId
+                radioId != null && activeSession.services?.activeRadioId == radioId
+            },
+            maxContacts = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.maxContacts
+            },
         ),
         nowEpochMillis = clock::nowEpochMillis,
     )
@@ -85,7 +101,12 @@ interface ToolsRuntimeBindings {
         activePartition: ActivePartitionTracker,
     ): TracePathWaiter = TracePathWaiter(
         TracePathWaiter.Dependencies(
-            events = { activeSession.services?.traceEvents },
+            events = {
+                val expectedRadio = activePartition.currentRadioId()
+                activeSession.services?.takeIf {
+                    expectedRadio != null && it.activeRadioId == expectedRadio
+                }?.traceEvents
+            },
             radioId = { activePartition.currentRadioId() },
         ),
     )
@@ -107,15 +128,21 @@ interface ToolsRuntimeBindings {
         val deviceName = preferences.lastConnectedDeviceName()
             ?: appContext.getString(R.string.tools_intent_status_radio_fallback_name)
         currentCoroutineContext().ensureActive()
-        if (expectedRadio == null || activePartition.currentRadioId() != expectedRadio) {
+        if (expectedRadio == null ||
+            activePartition.currentRadioId() != expectedRadio ||
+            activeSession.radioId != expectedRadio
+        ) {
             throw CancellationException()
         }
         if (pathBytes.isEmpty()) {
             return@runner TraceResult.failure(failureMessages.noResponse, pathBytes, hashSize)
         }
         try {
-            val liveServices = activeSession.services
+            val liveServices = activeSession.services?.takeIf { it.activeRadioId == expectedRadio }
                 ?: return@runner TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
+            if (activeSession.radioId != expectedRadio || activePartition.currentRadioId() != expectedRadio) {
+                throw CancellationException()
+            }
             val hashWidth = TraceHashWidth.fromWireFlags(flags)
                 ?: return@runner TraceResult.failure(failureMessages.sendFailed, pathBytes, hashSize)
             when (
@@ -185,9 +212,21 @@ interface ToolsRuntimeBindings {
     ): TracePathWorkspace = TracePathWorkspace(
         scope = scope,
         dependencies = TracePathWorkspace.Dependencies(
-            runner = { runTracePath.takeIf { activeSession.services != null } },
+            runner = {
+                val expectedRadio = activePartition.currentRadioId()
+                runTracePath.takeIf {
+                    expectedRadio != null &&
+                        activeSession.radioId == expectedRadio &&
+                        activeSession.services?.activeRadioId == expectedRadio
+                }
+            },
             builder = TracePathBuilder.Dependencies(
-                contactService = { activeSession.services?.contactService },
+                contactService = {
+                    val expectedRadio = activePartition.currentRadioId()
+                    activeSession.services?.takeIf {
+                        expectedRadio != null && it.activeRadioId == expectedRadio
+                    }?.contactService
+                },
                 radioId = { activePartition.currentRadioId() },
                 supportsHashSizeOverride = { activeDeviceSettings.radio?.supportsTraceHashSizeOverride == true },
                 discoveredNodes = { radio ->

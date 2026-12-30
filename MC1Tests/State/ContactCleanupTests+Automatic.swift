@@ -47,16 +47,16 @@ extension ContactCleanupTests {
       Issue.record("Expected replacement connect to become operational")
       return
     }
-    let replacement = snapshot.services
+    let replacementGeneration = snapshot.generation
     appState.staleNodeCleanupBackoffUntil.removeAll()
 
     appState.performStaleNodeCleanup()
-    #expect(appState.staleNodeCleanupServiceID == ObjectIdentifier(replacement))
+    #expect(appState.staleNodeCleanupGeneration == replacementGeneration)
     let current = try #require(appState.staleNodeCleanupTask)
     await old.value
     try await waitForRemoveCommands(2, radio: env.radio)
     #expect(appState.staleNodeCleanupTask?.isCancelled == false)
-    #expect(appState.staleNodeCleanupServiceID == ObjectIdentifier(replacement))
+    #expect(appState.staleNodeCleanupGeneration == replacementGeneration)
     #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     await env.radio.releaseReplies(for: .removeContact)
     await current.value

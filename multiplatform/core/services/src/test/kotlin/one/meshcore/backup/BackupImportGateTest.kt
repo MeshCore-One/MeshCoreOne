@@ -463,8 +463,8 @@ class BackupImportResultTest {
                 BackupModelKind.ROOM_MEMBERSHIPS to PerTypeCounts(31uL, 37uL, 41uL, 0uL),
                 BackupModelKind.REMOTE_ADMIN_TARGETS to PerTypeCounts(149uL, 151uL, 157uL, 0uL),
                 BackupModelKind.MESSAGES to PerTypeCounts(43uL, 47uL, 53uL, 59uL),
-                BackupModelKind.REACTIONS to PerTypeCounts(61uL, 0uL, 67uL, 71uL),
-                BackupModelKind.MESSAGE_REPEATS to PerTypeCounts(73uL, 0uL, 79uL, 0uL),
+                BackupModelKind.REACTIONS to PerTypeCounts(61uL, 163uL, 67uL, 71uL),
+                BackupModelKind.MESSAGE_REPEATS to PerTypeCounts(73uL, 0uL, 79uL, 167uL),
                 BackupModelKind.ROOM_MESSAGES to PerTypeCounts(83uL, 0uL, 89uL, 0uL),
                 BackupModelKind.SAVED_TRACE_PATHS to PerTypeCounts(97uL, 101uL, 103uL, 0uL),
                 BackupModelKind.BLOCKED_CHANNEL_SENDERS to PerTypeCounts(107uL, 0uL, 109uL, 0uL),
@@ -500,10 +500,12 @@ class BackupImportResultTest {
         assertEquals(53, mapped.messagesSkipped)
         assertEquals(59, mapped.messagesDropped)
         assertEquals(61, mapped.reactionsInserted)
+        assertEquals(163, mapped.reactionsMerged)
         assertEquals(67, mapped.reactionsSkipped)
         assertEquals(71, mapped.reactionsDropped)
         assertEquals(73, mapped.messageRepeatsInserted)
         assertEquals(79, mapped.messageRepeatsSkipped)
+        assertEquals(167, mapped.messageRepeatsDropped)
         assertEquals(83, mapped.roomMessagesInserted)
         assertEquals(89, mapped.roomMessagesSkipped)
         assertEquals(97, mapped.savedTracePathsInserted)
@@ -524,5 +526,8 @@ class BackupImportResultTest {
             ),
             mapped.restoredDevices,
         )
+        assertTrue(BackupImportResult(reactionsMerged = 1).hasRestoredChanges)
+        assertEquals(1, BackupImportResult(reactionsMerged = 1).totalMerged)
+        assertEquals(1, BackupImportResult(messageRepeatsDropped = 1).totalDropped)
     }
 }

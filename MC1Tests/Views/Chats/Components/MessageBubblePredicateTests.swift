@@ -90,7 +90,7 @@ struct MessageBubblePredicateTests {
     #expect(channelBundle.item.footer.showHop == false)
 
     let direct = makeMessage(pathLength: 0xFF, routeType: nil)
-    #expect(direct.hopCount == nil)
+    #expect(direct.hopCount == 0)
     #expect(direct.isDirectRouted)
     #expect(IncomingHopDetail.hopLabel(for: direct) == L10n.Chats.Chats.Message.Hops.direct)
     let undecodedFlood = makeMessage(channelID: UUID(), pathLength: 0xFF, routeType: .flood)

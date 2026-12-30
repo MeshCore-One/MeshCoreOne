@@ -17,13 +17,13 @@ extension ConnectionManager {
       radioID: device.radioID,
       bluetoothPeripheralID: device.bluetoothPeripheralID ?? installedLink?.target.deviceID,
       device: device,
-      requestID: desiredRequest?.id,
+      requestID: currentOwnerID,
       generation: installedLink?.generation
     )
   }
 
   func captureRemoval(radioID: UUID) async throws -> ConnectionRemovalContext {
-    let requestID = desiredRequest?.id
+    let requestID = currentOwnerID
     let generation = installedLink?.generation
     let device = try await persistenceStore.fetchDevice(radioID: radioID)
     return ConnectionRemovalContext(
@@ -36,7 +36,7 @@ extension ConnectionManager {
   }
 
   func captureRemoval(bluetoothPeripheralID: UUID) async throws -> ConnectionRemovalContext {
-    let requestID = desiredRequest?.id
+    let requestID = currentOwnerID
     let generation = installedLink?.generation
     let device = try await persistenceStore.fetchDevice(bluetoothPeripheralID: bluetoothPeripheralID)
     return ConnectionRemovalContext(
@@ -101,7 +101,7 @@ extension ConnectionManager {
   }
 
   func ownsRemovalSource(_ context: ConnectionRemovalContext) -> Bool {
-    desiredRequest?.id == context.requestID
+    currentOwnerID == context.requestID
       && (context.generation == nil || desiredRequest?.committedGeneration == context.generation)
   }
 

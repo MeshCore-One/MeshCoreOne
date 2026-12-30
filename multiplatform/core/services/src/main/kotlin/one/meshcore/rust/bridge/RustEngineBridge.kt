@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
+import uniffi.mc1_app.LinkDropReason as FfiLinkDropReason
 
 class RustEngineBridge(
     private val host: RustRuntimeHost,
@@ -69,9 +70,6 @@ class RustEngineBridge(
     private fun logWarning(message: String) {
         onWarning?.invoke(message) ?: logger.warning(message)
     }
-
-    @kotlin.concurrent.Volatile
-    var onLinkDropped: ((reason: LinkDropReason, generation: ULong) -> Unit)? = null
 
     private class ActiveLink(val link: MeshLink, val generation: CompletableDeferred<ULong> = CompletableDeferred()) {
         val state = AtomicInteger(STATE_ATTACHING)
@@ -172,7 +170,10 @@ class RustEngineBridge(
                 holder.generation.cancel()
                 clearLinkHolder(holder)
                 withContext(NonCancellable) {
-                    if (gen != null) reportDisconnectedOnce(holder, gen)
+                    if (gen != null) {
+                        val reason = holder.abortedDropReason.get() ?: LinkDropReason.LOCAL_DISCONNECT
+                        reportDisconnectedOnce(holder, gen, reason)
+                    }
                     link.disconnect()
                 }
             }
@@ -204,7 +205,8 @@ class RustEngineBridge(
             holder.generation.cancel()
             if (holder.disconnectedReported.compareAndSet(false, true)) {
                 clearCancelledWritesUpTo(gen)
-                runCatching { rt.transportDisconnected(gen, currentClock()) }
+                val reason = (holder.abortedDropReason.get() ?: LinkDropReason.LOCAL_DISCONNECT).toFfi()
+                runCatching { rt.transportDisconnected(gen, reason, currentClock()) }
             }
             throw attachAbortedException(holder, "during transportConnected")
         }
@@ -238,19 +240,19 @@ class RustEngineBridge(
         }
     }
 
-    suspend fun disconnectGeneration(generation: ULong) {
+    suspend fun disconnectGeneration(generation: ULong, reason: LinkDropReason = LinkDropReason.LOCAL_DISCONNECT) {
         val holder = activeLink.get()
         if (holder != null && holder.generationOrNull() == generation && activeLink.compareAndSet(holder, null)) {
             holder.state.set(ActiveLink.STATE_ABORTED)
             holder.link.setListener(null)
             holder.generation.cancel()
             try {
-                reportDisconnectedOnce(holder, generation)
+                reportDisconnectedOnce(holder, generation, reason)
             } finally {
                 withContext(NonCancellable) { holder.link.disconnect() }
             }
         } else {
-            reportTransportDisconnected(generation)
+            reportTransportDisconnected(generation, reason)
         }
     }
 
@@ -386,13 +388,7 @@ class RustEngineBridge(
             is InboundSignal.Dropped -> {
                 val gen = awaitGenerationOrNull(signal.holder)
                 if (clearLinkHolder(signal.holder) && gen != null) {
-                    // Deliver the typed drop reason before Rust emits generic Disconnected,
-                    // still notifying Rust if the observer throws.
-                    try {
-                        onLinkDropped?.invoke(signal.reason, gen)
-                    } finally {
-                        reportDisconnectedOnce(signal.holder, gen)
-                    }
+                    reportDisconnectedOnce(signal.holder, gen, signal.reason)
                 }
             }
         }
@@ -429,7 +425,10 @@ class RustEngineBridge(
         }
     }
 
-    private suspend fun detachActiveLink(notifyEngine: Boolean) {
+    private suspend fun detachActiveLink(
+        notifyEngine: Boolean,
+        reason: LinkDropReason = LinkDropReason.LOCAL_DISCONNECT,
+    ) {
         val holder = activeLink.getAndSet(null) ?: return
         holder.state.set(ActiveLink.STATE_ABORTED)
         holder.link.setListener(null)
@@ -440,7 +439,7 @@ class RustEngineBridge(
             holder.link.disconnect()
         } finally {
             if (notifyEngine && gen != null) {
-                withContext(NonCancellable) { reportDisconnectedOnce(holder, gen) }
+                withContext(NonCancellable) { reportDisconnectedOnce(holder, gen, reason) }
             }
         }
     }
@@ -482,15 +481,15 @@ class RustEngineBridge(
     private suspend fun reportWriteCompleted(generation: ULong, writeId: ULong, outcome: WriteOutcome) =
         callIgnoringClosed { it.writeCompleted(generation, writeId, outcome, currentClock()) }
 
-    private suspend fun reportDisconnectedOnce(holder: ActiveLink, generation: ULong) {
+    private suspend fun reportDisconnectedOnce(holder: ActiveLink, generation: ULong, reason: LinkDropReason) {
         if (holder.disconnectedReported.compareAndSet(false, true)) {
             clearCancelledWritesUpTo(generation)
-            reportTransportDisconnected(generation)
+            reportTransportDisconnected(generation, reason)
         }
     }
 
-    private suspend fun reportTransportDisconnected(generation: ULong) =
-        callIgnoringClosed { it.transportDisconnected(generation, currentClock()) }
+    private suspend fun reportTransportDisconnected(generation: ULong, reason: LinkDropReason) =
+        callIgnoringClosed { it.transportDisconnected(generation, reason.toFfi(), currentClock()) }
 
     private suspend fun callIgnoringClosed(block: (Mc1Runtime) -> Unit) {
         try {
@@ -534,4 +533,20 @@ class SystemRustBridgeClock(private val wakefulScheduler: WakefulScheduler = Wak
 
 fun interface RustEngineBridgeProvider {
     suspend fun awaitBridge(): RustEngineBridge
+}
+
+internal fun LinkDropReason.toFfi(): FfiLinkDropReason = when (this) {
+    LinkDropReason.CONNECTION_LOST -> FfiLinkDropReason.CONNECTION_LOST
+    LinkDropReason.AUTO_RECONNECTING -> FfiLinkDropReason.AUTO_RECONNECTING
+    LinkDropReason.BOND_LOST -> FfiLinkDropReason.BOND_LOST
+    LinkDropReason.PEER_REMOVED -> FfiLinkDropReason.PEER_REMOVED
+    LinkDropReason.LOCAL_DISCONNECT -> FfiLinkDropReason.LOCAL_DISCONNECT
+}
+
+internal fun FfiLinkDropReason.toTransport(): LinkDropReason = when (this) {
+    FfiLinkDropReason.CONNECTION_LOST -> LinkDropReason.CONNECTION_LOST
+    FfiLinkDropReason.AUTO_RECONNECTING -> LinkDropReason.AUTO_RECONNECTING
+    FfiLinkDropReason.BOND_LOST -> LinkDropReason.BOND_LOST
+    FfiLinkDropReason.PEER_REMOVED -> LinkDropReason.PEER_REMOVED
+    FfiLinkDropReason.LOCAL_DISCONNECT -> LinkDropReason.LOCAL_DISCONNECT
 }

@@ -377,7 +377,7 @@ public struct MessageDTO: Sendable, Equatable, Hashable, Identifiable {
     PacketPath.decodeMessage(
       pathLength: pathLength,
       pathNodes: pathNodes ?? Data(),
-      routeType: routeType?.rawValue
+      routeType: routeType?.rawValue ?? (channelID != nil ? RouteType.flood.rawValue : nil)
     )
   }
 

@@ -12,35 +12,57 @@ public actor SettingsService {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public nonisolated let radioID: UUID
+  public nonisolated let radioID: UUID?
   private let cancellationToken: CancellationToken
+  private let backing: SettingsService?
 
-  private let eventHub = StreamBroadcastHub<SettingsEvent>(
-    bufferingPolicy: .bufferingNewest(SettingsService.eventBufferCapacity)
-  )
+  private let eventHub: StreamBroadcastHub<SettingsEvent>
 
   public init(
     host: RustRuntimeHost,
-    radioID: UUID,
+    radioID: UUID? = nil,
     dataStore: RustDataStore? = nil,
     cancellationToken: CancellationToken = CancellationToken()
   ) {
     self.host = host
     self.radioID = radioID
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
     self.cancellationToken = cancellationToken
+    backing = nil
+    eventHub = StreamBroadcastHub<SettingsEvent>(
+      bufferingPolicy: .bufferingNewest(SettingsService.eventBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    radioID: UUID,
+    dataStore: RustDataStore,
+    cancellationToken: CancellationToken,
+    backing: SettingsService
+  ) {
+    self.host = host
+    self.radioID = radioID
+    self.dataStore = dataStore
+    self.cancellationToken = cancellationToken
+    self.backing = backing
+    eventHub = backing.eventHub
   }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public func events() -> AsyncStream<SettingsEvent> {
-    eventHub.makeStream()
+    eventHub.makeStream(scopedTo: backing != nil ? cancellationToken : nil)
   }
 
   nonisolated func closeEvents() {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public func getBattery() async throws -> MC1Services.BatteryInfo {
@@ -469,12 +491,23 @@ public actor SettingsService {
   }
 
   public nonisolated var isRadioWiFiRebootPending: Bool {
-    host.isRadioWiFiRebootPending(radioID: radioID)
+    guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil else { return false }
+    return host.isRadioWiFiRebootPending(radioID: targetRadioID)
+  }
+
+  public nonisolated func isRadioWiFiRebootPending(radioID targetRadioID: UUID) -> Bool {
+    host.isRadioWiFiRebootPending(radioID: targetRadioID)
   }
 
   public nonisolated func radioWiFiRebootPendingUpdates() -> (Bool, AsyncStream<Bool>) {
+    guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil else {
+      return (false, AsyncStream { $0.finish() })
+    }
+    return radioWiFiRebootPendingUpdates(radioID: targetRadioID)
+  }
+
+  public nonisolated func radioWiFiRebootPendingUpdates(radioID targetRadioID: UUID) -> (Bool, AsyncStream<Bool>) {
     let (snapshot, stream) = host.radioWiFiRebootPendingUpdates()
-    let targetRadioID = radioID
     let initial = snapshot.contains(targetRadioID)
     let filtered = AsyncStream<Bool> { continuation in
       let task = Task {
@@ -498,9 +531,7 @@ public actor SettingsService {
   }
 
   public func importIdentityKey(_ privateKey64: Data) async throws {
-    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
-      throw SettingsServiceError.notConnected
-    }
+    _ = try requireActiveRadioID()
     do {
       try await host.runWrite { [host] runtime in
         try runtime.importIdentityKey(privateKey64: privateKey64, clock: host.currentClock())
@@ -510,12 +541,20 @@ public actor SettingsService {
     }
   }
 
+  private func requireActiveRadioID() throws -> UUID {
+    guard cancellationToken.isActive, let activeRadioID = host.connectionState.radioIDOrNil else {
+      throw SettingsServiceError.notConnected
+    }
+    if let radioID, radioID != activeRadioID {
+      throw SettingsServiceError.notConnected
+    }
+    return activeRadioID
+  }
+
   private func runSettingsOp<T: Sendable>(
     _ body: @Sendable (Mc1Runtime, EngineClock) async throws -> T
   ) async throws -> T {
-    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
-      throw SettingsServiceError.notConnected
-    }
+    _ = try requireActiveRadioID()
     do {
       return try await host.runAsyncOp(body)
     } catch {
@@ -526,9 +565,7 @@ public actor SettingsService {
   private func runCancellableSettingsOp<T: Sendable>(
     _ body: @Sendable (Mc1Runtime, EngineClock, FfiCancelToken) async throws -> T
   ) async throws -> T {
-    guard cancellationToken.isActive, host.connectionState.radioIDOrNil == radioID else {
-      throw SettingsServiceError.notConnected
-    }
+    _ = try requireActiveRadioID()
     do {
       return try await host.runCancellableAsyncOp(body)
     } catch {
@@ -543,7 +580,8 @@ public actor SettingsService {
   }
 
   private func requireCurrentDevice() async throws -> DeviceDTO {
-    guard cancellationToken.isActive, let device = try await dataStore.fetchDevice(radioID: radioID) else {
+    let targetRadioID = try requireActiveRadioID()
+    guard let device = try await dataStore.fetchDevice(radioID: targetRadioID) else {
       throw SettingsServiceError.notConnected
     }
     return device
@@ -666,13 +704,26 @@ public actor NodeConfigService {
 }
 
 public actor AdvertisementService {
+  private struct ScopedEvent: Sendable {
+    let radioID: UUID
+    let event: AdvertisementEvent
+  }
+
+  private struct NotificationRegistration {
+    let token: UUID
+    let radioID: UUID
+    weak var service: NotificationService?
+  }
+
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let notificationService: NotificationService?
-  private var monitoredRadioID: UUID?
-  private let eventHub = StreamBroadcastHub<AdvertisementEvent>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
-  )
+  private let backing: AdvertisementService?
+  private let cancellationToken: CancellationToken?
+  private let registrationToken = UUID()
+  private let monitoredRadioIDBox: Mutex<UUID?>
+  private let eventHub: StreamBroadcastHub<ScopedEvent>
+  private var registeredNotifications: [UUID: NotificationRegistration] = [:]
 
   public init(
     host: RustRuntimeHost,
@@ -681,29 +732,102 @@ public actor AdvertisementService {
     notificationService: NotificationService? = nil
   ) {
     self.host = host
-    monitoredRadioID = radioID
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    monitoredRadioIDBox = Mutex(radioID)
+    self.dataStore = dataStore ?? host.dataStore
     self.notificationService = notificationService
+    backing = nil
+    cancellationToken = nil
+    eventHub = StreamBroadcastHub<ScopedEvent>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    radioID: UUID,
+    dataStore: RustDataStore,
+    notificationService: NotificationService?,
+    backing: AdvertisementService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    monitoredRadioIDBox = Mutex(radioID)
+    self.dataStore = dataStore
+    self.notificationService = notificationService
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    eventHub = backing.eventHub
   }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public nonisolated func events() -> AsyncStream<AdvertisementEvent> {
-    eventHub.makeStream()
+    events(radioID: monitoredRadioIDBox.withLock { $0 })
   }
 
-  public func startEventMonitoring(radioID: UUID) {
-    monitoredRadioID = radioID
+  public nonisolated func events(radioID targetRadioID: UUID?) -> AsyncStream<AdvertisementEvent> {
+    let scopedStream = eventHub.makeStream(scopedTo: cancellationToken)
+    return AsyncStream(bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)) { continuation in
+      let task = Task {
+        for await item in scopedStream {
+          if let targetRadioID, item.radioID != targetRadioID { continue }
+          continuation.yield(item.event)
+        }
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in
+        task.cancel()
+      }
+    }
+  }
+
+  public func startEventMonitoring(radioID: UUID) async {
+    monitoredRadioIDBox.withLock { $0 = radioID }
+    if let backing, let notificationService {
+      await backing.registerNotificationService(
+        notificationService,
+        forRadioID: radioID,
+        token: registrationToken
+      )
+    }
   }
 
   public func stopEventMonitoring() async {
+    if let backing {
+      let radioID = monitoredRadioIDBox.withLock { $0 }
+      if let radioID {
+        await backing.unregisterNotificationService(forRadioID: radioID, token: registrationToken)
+      }
+      return
+    }
     eventHub.close()
   }
 
+  private func registerNotificationService(
+    _ service: NotificationService,
+    forRadioID radioID: UUID,
+    token: UUID
+  ) {
+    registeredNotifications[radioID] = NotificationRegistration(
+      token: token,
+      radioID: radioID,
+      service: service
+    )
+  }
+
+  private func unregisterNotificationService(forRadioID radioID: UUID, token: UUID) {
+    if registeredNotifications[radioID]?.token == token {
+      registeredNotifications.removeValue(forKey: radioID)
+    }
+  }
+
   public func sendSelfAdvertisement(flood: Bool) async throws {
-    if let monitoredRadioID, host.connectionState.radioIDOrNil != monitoredRadioID {
+    if let monitoredRadioID = monitoredRadioIDBox.withLock({ $0 }),
+       host.connectionState.radioIDOrNil != monitoredRadioID {
       throw MeshCoreError.notConnected
     }
     do {
@@ -720,34 +844,44 @@ public actor AdvertisementService {
     case let .contactAdvertisementApplied(radioID, publicKey):
       guard matchesMonitoredRadio(radioID) else { return }
       let contact = try? await dataStore.fetchContact(radioID: radioID.uuid, publicKey: publicKey.data)
-      eventHub.publish(.contactUpdated(contact: contact, scope: nil))
+      eventHub.publish(ScopedEvent(radioID: radioID.uuid, event: .contactUpdated(contact: contact, scope: nil)))
 
     case let .newContactDiscovered(radioID, rawContactID, _, name, contactTypeRaw, _):
       guard matchesMonitoredRadio(radioID),
             let contactID = UUID(ffiBytes: rawContactID),
             let contactType = ContactType(rawValue: contactTypeRaw) else { return }
-      eventHub.publish(.newContactDiscovered(name: name, contactID: contactID, contactType: contactType))
-      eventHub.publish(.contactUpdated(contact: nil, scope: nil))
+      eventHub.publish(
+        ScopedEvent(
+          radioID: radioID.uuid,
+          event: .newContactDiscovered(name: name, contactID: contactID, contactType: contactType)
+        )
+      )
+      eventHub.publish(ScopedEvent(radioID: radioID.uuid, event: .contactUpdated(contact: nil, scope: nil)))
 
     case let .orphanDirectMessagesAdopted(radioID, adopted):
       guard matchesMonitoredRadio(radioID) else { return }
       let contactIDs = adopted.compactMap { UUID(ffiBytes: $0.contactId) }
       if !contactIDs.isEmpty {
-        eventHub.publish(.orphanDirectMessagesAdopted(contactIDs: contactIDs))
-        eventHub.publish(.conversationsChanged)
+        eventHub.publish(
+          ScopedEvent(radioID: radioID.uuid, event: .orphanDirectMessagesAdopted(contactIDs: contactIDs))
+        )
+        eventHub.publish(ScopedEvent(radioID: radioID.uuid, event: .conversationsChanged))
       }
 
     case let .nodeStorageFullChanged(radioID, isFull):
       guard matchesMonitoredRadio(radioID) else { return }
-      eventHub.publish(.nodeStorageFullChanged(isFull: isFull))
+      eventHub.publish(ScopedEvent(radioID: radioID.uuid, event: .nodeStorageFullChanged(isFull: isFull)))
 
     case let .contactsDeleted(radioID, rawContactIDs, _):
       guard matchesMonitoredRadio(radioID) else { return }
       let contactIDs = rawContactIDs.compactMap(UUID.init(ffiBytes:))
       if !contactIDs.isEmpty {
-        await notificationService?.removeDeliveredNotifications(forContactIDs: Set(contactIDs))
-        eventHub.publish(.contactDeletedCleanup(contactIDs: contactIDs))
-        eventHub.publish(.contactUpdated(contact: nil, scope: nil))
+        let cleaner = notificationService ?? registeredNotifications[radioID.uuid]?.service
+        await cleaner?.removeDeliveredNotifications(forContactIDs: Set(contactIDs))
+        eventHub.publish(
+          ScopedEvent(radioID: radioID.uuid, event: .contactDeletedCleanup(contactIDs: contactIDs))
+        )
+        eventHub.publish(ScopedEvent(radioID: radioID.uuid, event: .contactUpdated(contact: nil, scope: nil)))
       }
 
     default:
@@ -756,7 +890,7 @@ public actor AdvertisementService {
   }
 
   private func matchesMonitoredRadio(_ radioID: RadioId) -> Bool {
-    guard let monitoredRadioID else { return true }
+    guard let monitoredRadioID = monitoredRadioIDBox.withLock({ $0 }) else { return true }
     return radioID.uuid == monitoredRadioID
   }
 }
@@ -765,9 +899,9 @@ public final class RxLogService: Sendable {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let monitoredRadioID: Mutex<UUID?>
-  private let regionUpdateHub = StreamBroadcastHub<[UUID]>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)
-  )
+  private let backing: RxLogService?
+  private let cancellationToken: CancellationToken?
+  private let regionUpdateHub: StreamBroadcastHub<[UUID]>
 
   public init(
     host: RustRuntimeHost,
@@ -776,11 +910,33 @@ public final class RxLogService: Sendable {
   ) {
     self.host = host
     monitoredRadioID = Mutex(radioID)
-    self.dataStore = dataStore ?? RustDataStore(host: host)
+    self.dataStore = dataStore ?? host.dataStore
+    backing = nil
+    cancellationToken = nil
+    regionUpdateHub = StreamBroadcastHub<[UUID]>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)
+    )
+  }
+
+  init(
+    host: RustRuntimeHost,
+    radioID: UUID,
+    dataStore: RustDataStore,
+    backing: RxLogService,
+    cancellationToken: CancellationToken
+  ) {
+    self.host = host
+    monitoredRadioID = Mutex(radioID)
+    self.dataStore = dataStore
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    regionUpdateHub = backing.regionUpdateHub
   }
 
   deinit {
-    regionUpdateHub.close()
+    if backing == nil {
+      regionUpdateHub.close()
+    }
   }
 
   public func entryStream() -> AsyncStream<RxLogEntryDTO> {
@@ -805,7 +961,7 @@ public final class RxLogService: Sendable {
   }
 
   public func regionUpdateEvents() -> AsyncStream<[UUID]> {
-    regionUpdateHub.makeStream()
+    regionUpdateHub.makeStream(scopedTo: cancellationToken)
   }
 
   func publishRegionUpdates(rawIDs: [Data]) {
@@ -820,45 +976,61 @@ public final class RxLogService: Sendable {
   }
 
   public func stopEventMonitoring() {
-    regionUpdateHub.close()
+    if backing == nil {
+      regionUpdateHub.close()
+    }
   }
 
   public func loadExistingEntries() async -> [RxLogEntryDTO] {
     guard let radioID = resolvedRadioID() else { return [] }
-    return await (try? dataStore.fetchRxLogEntries(radioID: radioID)) ?? []
+    return await loadExistingEntries(radioID: radioID)
+  }
+
+  public func loadExistingEntries(radioID: UUID) async -> [RxLogEntryDTO] {
+    await (try? dataStore.fetchRxLogEntries(radioID: radioID)) ?? []
   }
 
   public func clearEntries() async {
     guard let radioID = resolvedRadioID() else { return }
+    await clearEntries(radioID: radioID)
+  }
+
+  public func clearEntries(radioID: UUID) async {
     try? await dataStore.clearRxLogEntries(radioID: radioID)
   }
 
   private func resolvedRadioID() -> UUID? {
-    if let radioID = monitoredRadioID.withLock({ $0 }) {
-      return radioID
-    }
-    switch host.connectionPhase {
-    case let .syncing(_, radioID), let .ready(_, radioID, _):
-      return radioID
-    case .disconnected, .handshaking:
-      return nil
-    }
+    monitoredRadioID.withLock { $0 } ?? host.connectionPhase.radioID
   }
 }
 
 public final class HeardRepeatsService: Sendable {
-  private let eventHub = StreamBroadcastHub<HeardRepeatEvent>(
-    bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
-  )
+  private let backing: HeardRepeatsService?
+  private let cancellationToken: CancellationToken?
+  private let eventHub: StreamBroadcastHub<HeardRepeatEvent>
 
-  public init() {}
+  public init() {
+    backing = nil
+    cancellationToken = nil
+    eventHub = StreamBroadcastHub<HeardRepeatEvent>(
+      bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
+    )
+  }
+
+  init(backing: HeardRepeatsService, cancellationToken: CancellationToken) {
+    self.backing = backing
+    self.cancellationToken = cancellationToken
+    eventHub = backing.eventHub
+  }
 
   deinit {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 
   public func events() -> AsyncStream<HeardRepeatEvent> {
-    eventHub.makeStream()
+    eventHub.makeStream(scopedTo: cancellationToken)
   }
 
   func publish(rawMessageID: Data, count: Int64) {
@@ -867,7 +1039,9 @@ public final class HeardRepeatsService: Sendable {
   }
 
   public func stopEventMonitoring() {
-    eventHub.close()
+    if backing == nil {
+      eventHub.close()
+    }
   }
 }
 
@@ -889,7 +1063,7 @@ struct SyncStageState: Sendable, Equatable {
     switch event {
     case let .connectionStateChanged(connectionState):
       switch connectionState {
-      case let .ready(_, eventRadioID, _):
+      case let .ready(_, eventRadioID, _, _, _):
         if radioID == nil || radioID == eventRadioID.uuid {
           stage = .idle
           radioID = nil

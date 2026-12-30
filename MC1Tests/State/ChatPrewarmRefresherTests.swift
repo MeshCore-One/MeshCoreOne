@@ -112,11 +112,16 @@ struct ClosedChatTailSyncTests {
     )
   }
 
-  private func makeContact(radioID: UUID, id: UUID = UUID(), unreadCount: Int = 0) -> ContactDTO {
+  private func makeContact(
+    radioID: UUID,
+    id: UUID = UUID(),
+    publicKey: Data? = nil,
+    unreadCount: Int = 0
+  ) -> ContactDTO {
     ContactDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
+      publicKey: publicKey ?? Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: "TestContact",
       nodeType: .chat,
       flags: 0,
@@ -262,7 +267,8 @@ struct ClosedChatTailSyncTests {
     let contactID = UUID()
     // The event-time DTO carries the pre-increment count: fully read at capture.
     let staleContact = makeContact(radioID: radioID, id: contactID, unreadCount: 0)
-    try await dataStore.saveMessage(makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 1000, text: "old"))
+    let oldMessage = makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 1000, text: "old")
+    try await dataStore.saveMessages([oldMessage], contact: staleContact)
 
     await warmCoordinator(registry: registry, dataStore: dataStore, conversation: .dm(staleContact))
     let id = ChatConversationID.dm(radioID: radioID, contactID: contactID)
@@ -273,8 +279,8 @@ struct ClosedChatTailSyncTests {
     // A message arrives while the chat is closed; the store now records one
     // unread for the contact, later than the event-time DTO.
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 2000, text: "new")
-    try await dataStore.saveMessage(newMessage)
-    try await dataStore.saveContact(makeContact(radioID: radioID, id: contactID, unreadCount: 1))
+    let freshContact = makeContact(radioID: radioID, id: contactID, publicKey: staleContact.publicKey, unreadCount: 1)
+    try await dataStore.saveMessages([newMessage], contact: freshContact)
 
     let refresher = ClosedChatTailSync(
       hooks: makeHooks(registry: registry, dataStore: dataStore),

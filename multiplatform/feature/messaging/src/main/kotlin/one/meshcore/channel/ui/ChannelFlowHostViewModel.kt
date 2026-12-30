@@ -1,16 +1,16 @@
 package one.meshcore.channel.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import one.meshcore.channel.ChannelOptionsController
 import one.meshcore.channel.CreateChannelController
 import one.meshcore.channel.JoinChannelLinkController
@@ -21,12 +21,8 @@ import one.meshcore.channel.JoinPublicChannelController
 import one.meshcore.channel.ScanChannelController
 import one.meshcore.navigation.MeshCoreDeepLink
 
-internal class ChannelFlowHostViewModel : ViewModel() {
-    @Volatile
-    private var currentProviders: ChannelFlowProviders? = null
-
-    @Volatile
-    private var currentSlots: List<Int> = emptyList()
+internal class ChannelFlowHostViewModel(private val providers: ChannelFlowProviders) : ViewModel() {
+    private val currentSlots = MutableStateFlow<List<Int>>(emptyList())
 
     private var optionsController: ChannelOptionsController? = null
     private var activeOption: ChannelOption? = null
@@ -39,23 +35,15 @@ internal class ChannelFlowHostViewModel : ViewModel() {
     private var hashtagRawKey: String? = null
     private var hashtagFromMessageController: JoinHashtagFromMessageController? = null
 
-    fun updateInputs(providers: ChannelFlowProviders, availableSlots: List<Int> = currentSlots) {
-        currentProviders = providers
-        currentSlots = availableSlots
-    }
-
     fun commitScope(): CoroutineScope = viewModelScope
 
-    fun optionsController(providers: ChannelFlowProviders): ChannelOptionsController {
-        updateInputs(providers)
-        return optionsController ?: ChannelOptionsController(
-            ChannelOptionsController.Dependencies(
-                channelService = { currentProviders?.channelService() },
-                radioId = { currentProviders?.radioId() },
-                maxChannels = { currentProviders?.maxChannels() },
-            ),
-        ).also { optionsController = it }
-    }
+    fun optionsController(): ChannelOptionsController = optionsController ?: ChannelOptionsController(
+        ChannelOptionsController.Dependencies(
+            channelService = { providers.channelService() },
+            radioId = { providers.radioId() },
+            maxChannels = { providers.maxChannels() },
+        ),
+    ).also { optionsController = it }
 
     fun resetActiveChildIfDifferent(next: ChannelOption?) {
         if (activeOption != next) {
@@ -72,115 +60,100 @@ internal class ChannelFlowHostViewModel : ViewModel() {
         return CoroutineScope(viewModelScope.coroutineContext + job)
     }
 
-    fun joinPrivateController(
-        providers: ChannelFlowProviders,
-        availableSlots: List<Int>,
-    ): JoinPrivateChannelController {
-        updateInputs(providers, availableSlots)
+    fun joinPrivateController(availableSlots: List<Int>): JoinPrivateChannelController {
+        currentSlots.value = availableSlots
         resetActiveChildIfDifferent(ChannelOption.JOIN_PRIVATE)
         val existing = activeChildController as? JoinPrivateChannelController
         if (existing != null) return existing
         return JoinPrivateChannelController(
             JoinPrivateChannelController.Dependencies(
-                { currentProviders?.channelService() },
-                { currentProviders?.radioId() },
-                { currentSlots },
+                { providers.channelService() },
+                { providers.radioId() },
+                { currentSlots.value },
             ),
         ).also { activeChildController = it }
     }
 
-    fun joinPublicController(providers: ChannelFlowProviders): JoinPublicChannelController {
-        updateInputs(providers)
+    fun joinPublicController(): JoinPublicChannelController {
         resetActiveChildIfDifferent(ChannelOption.JOIN_PUBLIC)
         val existing = activeChildController as? JoinPublicChannelController
         if (existing != null) return existing
         return JoinPublicChannelController(
             JoinPublicChannelController.Dependencies(
-                channelService = { currentProviders?.channelService() },
-                radioId = { currentProviders?.radioId() },
+                channelService = { providers.channelService() },
+                radioId = { providers.radioId() },
             ),
         ).also { activeChildController = it }
     }
 
-    fun joinHashtagController(
-        providers: ChannelFlowProviders,
-        availableSlots: List<Int>,
-    ): JoinHashtagChannelController {
-        updateInputs(providers, availableSlots)
+    fun joinHashtagController(availableSlots: List<Int>): JoinHashtagChannelController {
+        currentSlots.value = availableSlots
         resetActiveChildIfDifferent(ChannelOption.JOIN_HASHTAG)
         val existing = activeChildController as? JoinHashtagChannelController
         if (existing != null) return existing
         return JoinHashtagChannelController(
             JoinHashtagChannelController.Dependencies(
-                { currentProviders?.channelService() },
-                { currentProviders?.radioId() },
-                { currentSlots },
+                { providers.channelService() },
+                { providers.radioId() },
+                { currentSlots.value },
             ),
         ).also { activeChildController = it }
     }
 
-    fun scanChannelController(providers: ChannelFlowProviders, availableSlots: List<Int>): ScanChannelController {
-        updateInputs(providers, availableSlots)
+    fun scanChannelController(availableSlots: List<Int>): ScanChannelController {
+        currentSlots.value = availableSlots
         resetActiveChildIfDifferent(ChannelOption.SCAN_QR)
         val existing = activeChildController as? ScanChannelController
         if (existing != null) return existing
         return ScanChannelController(
             ScanChannelController.Dependencies(
-                { currentProviders?.channelService() },
-                { currentProviders?.radioId() },
-                { currentSlots },
+                { providers.channelService() },
+                { providers.radioId() },
+                { currentSlots.value },
                 providers.floodPersistLogger,
             ),
         ).also { activeChildController = it }
     }
 
-    fun createChannelController(providers: ChannelFlowProviders, availableSlots: List<Int>): CreateChannelController {
-        updateInputs(providers, availableSlots)
+    fun createChannelController(availableSlots: List<Int>): CreateChannelController {
+        currentSlots.value = availableSlots
         resetActiveChildIfDifferent(ChannelOption.CREATE_PRIVATE)
         val existing = activeChildController as? CreateChannelController
         if (existing != null) return existing
         return CreateChannelController(
             CreateChannelController.Dependencies(
-                channelService = { currentProviders?.channelService() },
-                radioId = { currentProviders?.radioId() },
-                availableSlots = { currentSlots },
+                channelService = { providers.channelService() },
+                radioId = { providers.radioId() },
+                availableSlots = { currentSlots.value },
             ),
         ).also { activeChildController = it }
     }
 
-    fun joinChannelLinkController(
-        channel: MeshCoreDeepLink.Channel,
-        providers: ChannelFlowProviders,
-    ): JoinChannelLinkController {
-        updateInputs(providers)
+    fun joinChannelLinkController(channel: MeshCoreDeepLink.Channel): JoinChannelLinkController {
         val existing = linkController
         if (existing != null && linkChannelKey == channel) return existing
         linkChannelKey = channel
         return JoinChannelLinkController(
             channel,
             JoinChannelLinkController.Dependencies(
-                { currentProviders?.channelService() },
-                { currentProviders?.radioId() },
-                { currentProviders?.maxChannels() },
+                { providers.channelService() },
+                { providers.radioId() },
+                { providers.maxChannels() },
                 providers.floodPersistLogger,
             ),
         ).also { linkController = it }
     }
 
-    fun joinHashtagFromMessageController(
-        rawChannelName: String,
-        providers: ChannelFlowProviders,
-    ): JoinHashtagFromMessageController {
-        updateInputs(providers)
+    fun joinHashtagFromMessageController(rawChannelName: String): JoinHashtagFromMessageController {
         val existing = hashtagFromMessageController
         if (existing != null && hashtagRawKey == rawChannelName) return existing
         hashtagRawKey = rawChannelName
         return JoinHashtagFromMessageController(
             rawChannelName,
             JoinHashtagFromMessageController.Dependencies(
-                { currentProviders?.channelService() },
-                { currentProviders?.radioId() },
-                { currentProviders?.maxChannels() },
+                { providers.channelService() },
+                { providers.radioId() },
+                { providers.maxChannels() },
             ),
         ).also { hashtagFromMessageController = it }
     }
@@ -190,7 +163,6 @@ internal class ChannelFlowHostViewModel : ViewModel() {
         activeChildController = null
         linkController = null
         hashtagFromMessageController = null
-        currentProviders = null
         super.onCleared()
     }
 }
@@ -198,15 +170,18 @@ internal class ChannelFlowHostViewModel : ViewModel() {
 @Composable
 internal fun rememberChannelFlowHostViewModel(
     providers: ChannelFlowProviders,
-    availableSlots: List<Int> = emptyList(),
     key: String? = null,
 ): ChannelFlowHostViewModel {
     val owner = LocalViewModelStoreOwner.current
-    val host = if (owner != null) {
-        viewModel<ChannelFlowHostViewModel>(key = key)
+    return if (owner != null) {
+        val factory = remember(providers) {
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = ChannelFlowHostViewModel(providers) as T
+            }
+        }
+        viewModel<ChannelFlowHostViewModel>(key = key, factory = factory)
     } else {
-        remember(key) { ChannelFlowHostViewModel() }
+        remember(key, providers) { ChannelFlowHostViewModel(providers) }
     }
-    SideEffect { host.updateInputs(providers, availableSlots) }
-    return host
 }

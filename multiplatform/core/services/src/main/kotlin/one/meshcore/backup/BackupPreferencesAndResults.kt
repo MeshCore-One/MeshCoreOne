@@ -94,10 +94,12 @@ data class BackupImportResult(
     val messagesSkipped: Int = 0,
     val messagesDropped: Int = 0,
     val reactionsInserted: Int = 0,
+    val reactionsMerged: Int = 0,
     val reactionsSkipped: Int = 0,
     val reactionsDropped: Int = 0,
     val messageRepeatsInserted: Int = 0,
     val messageRepeatsSkipped: Int = 0,
+    val messageRepeatsDropped: Int = 0,
     val roomMessagesInserted: Int = 0,
     val roomMessagesSkipped: Int = 0,
     val savedTracePathsInserted: Int = 0,
@@ -124,7 +126,7 @@ data class BackupImportResult(
     val totalMerged: Int
         get() = devicesMerged + contactsMerged + channelsMerged +
             roomMembershipsMerged + remoteAdminTargetsMerged + messagesMerged +
-            savedTracePathsMerged
+            reactionsMerged + savedTracePathsMerged
 
     val totalSkipped: Int
         get() = messagesSkipped + contactsSkipped + channelsSkipped + devicesSkipped +
@@ -133,7 +135,8 @@ data class BackupImportResult(
             blockedChannelSendersSkipped + nodeStatusSnapshotsSkipped + discoveredNodesSkipped
 
     val totalDropped: Int
-        get() = channelsDropped + messagesDropped + reactionsDropped + discoveredNodesDropped
+        get() = channelsDropped + messagesDropped + reactionsDropped +
+            messageRepeatsDropped + discoveredNodesDropped
 
     val hasRestoredChanges: Boolean
         get() = totalInserted > 0 || totalMerged > 0 || userDefaultsRestored

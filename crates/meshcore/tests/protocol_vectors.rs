@@ -1507,6 +1507,34 @@ fn encode_command_rejects_malformed_uniffi_mesh_path() {
     }
 }
 
+#[test]
+fn packet_path_from_message_wire_distinguishes_flood_sentinel_from_direct() {
+    assert_eq!(
+        PacketPath::from_message_wire(0xFF, &[], Some(RouteType::Flood)),
+        None
+    );
+    assert_eq!(
+        PacketPath::from_message_wire(0xFF, &[], Some(RouteType::TcFlood)),
+        None
+    );
+    assert_eq!(
+        PacketPath::from_message_wire(0xFF, &[], Some(RouteType::Direct)),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
+    );
+    assert_eq!(
+        PacketPath::from_message_wire(0x02, &[0xAA, 0xBB], Some(RouteType::Flood)),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 2,
+            hops: vec![vec![0xAA], vec![0xBB]],
+        })
+    );
+}
+
 proptest! {
     #[test]
     fn parsers_never_panic(data in prop::collection::vec(any::<u8>(), 0..256)) {

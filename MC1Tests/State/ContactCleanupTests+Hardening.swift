@@ -198,7 +198,8 @@ extension ContactCleanupTests {
       await replyOK(on: env.radio)
       await disconnectTask.value
     } else {
-      let origin = BLELifecycleOrigin(deviceID: device.id, generation: 1, eventTime: request.admittedAt)
+      let peripheralID = try #require(device.bluetoothPeripheralID)
+      let origin = BLELifecycleOrigin(deviceID: peripheralID, generation: 1, eventTime: request.admittedAt)
       let lossTask = Task {
         await env.manager.handleBLELifecycleEvent(.disconnected(origin, error: nil))
       }

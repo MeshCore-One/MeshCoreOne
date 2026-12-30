@@ -641,8 +641,8 @@ class Mc1FfiContractTest {
                     mapOf(TextRulesKind.DIRECT_MESSAGE to TextRulesSelection.All),
                     listOf(TextRule(ByteArray(16) { 0x51 }, "spam", TextRuleLookIn.MESSAGE, TextRuleMatchKind.CONTAINS)),
                 )
-                runtime.dispatchSessionAction(FfiSessionAction.SetTextRulesPreference(pref), EngineClock(5_020UL, 1_700_001_010u))
-                runtime.dispatchSessionAction(FfiSessionAction.SetTextRulesPreference(null), EngineClock(5_025UL, 1_700_001_010u))
+                runtime.saveTextRulesPreference(pref)
+                runtime.saveTextRulesPreference(TextRulesPreference(emptyMap(), emptyList()))
                 runtime.inboundFrame(
                     gen,
                     byteArrayOf(0x88.toByte(), 20, (-70).toByte(), 0x11, 0x00) + ByteArray(32) { 0x15 },

@@ -291,29 +291,6 @@ struct SensorSettingsViewModelTests {
   }
 
   @Test
-  func `rebind ignores a foreign radio and an obsolete connection`() async throws {
-    let h = try await Harness()
-    let replacement = RemoteNodeService(host: h.container.host, dataStore: h.store)
-    for (radioID, isCurrent) in [(UUID(), true), (h.descriptor.radioID, false)] {
-      await h.workspaces.rebindLiveModelsAfterInPlaceReconnect(
-        radioID: radioID,
-        repeaterAdminService: { nil },
-        roomAdminService: { nil },
-        contactService: { nil },
-        snapshotDataStore: { nil },
-        deviceHashSize: { nil },
-        remoteNodeService: { replacement },
-        dataStore: { h.store },
-        connectionState: { .ready },
-        isCurrent: { isCurrent }
-      )
-      #expect(h.model.isBound(to: h.remote))
-      #expect(h.model.isAuthorized)
-    }
-    await h.close()
-  }
-
-  @Test
   func `reboot waits for host acceptance then disables further commands`() async throws {
     let h = try await Harness()
     do {

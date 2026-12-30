@@ -41,7 +41,10 @@ class FrameTooLargeException(val frameBytes: Int, val maxPayloadBytes: Int) :
 
 enum class LinkDropReason {
     CONNECTION_LOST,
+    AUTO_RECONNECTING,
     BOND_LOST,
+    PEER_REMOVED,
+    LOCAL_DISCONNECT,
 }
 
 interface MeshLinkListener {

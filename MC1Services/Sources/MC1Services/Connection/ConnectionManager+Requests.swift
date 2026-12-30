@@ -6,7 +6,7 @@ private enum AdmissionWorkerInstallation {
 
 extension ConnectionManager {
   public var connectionRequestID: UUID? {
-    desiredRequest?.id
+    currentOwnerID
   }
 
   public func isCurrent(_ failure: ConnectionRequestFailure) -> Bool {
@@ -77,6 +77,7 @@ extension ConnectionManager {
       continuing: origin == .recovery || origin == .launch ? previous : nil
     )
     desiredRequest = request
+    terminalDisconnectID = nil
     logLifecycle("admitted", context: lifecycleContext(request: request, attempt: nil, link: nil))
     previous?.revokeAttempt()
     previous?.worker?.cancel()
@@ -174,7 +175,7 @@ extension ConnectionManager {
         do {
           try requireOwnership(request)
           if attempt == 1 {
-            if request.target == .simulator { return try await establishSimulator(request) }
+            if request.origin == .simulator { return try await establishSimulator(request) }
             if case let .bluetooth(deviceID) = request.target,
                try await handOffBluetoothIfNeeded(request, deviceID: deviceID) {
               return .handoff(requestID: request.id)
@@ -224,7 +225,7 @@ extension ConnectionManager {
   }
 
   private func connectAttemptBudget(for request: ConnectionRequest) -> Int {
-    guard case .bluetooth = request.target else { return 1 }
+    guard request.origin != .simulator, case .bluetooth = request.target else { return 1 }
     return (request.forceReconnect && !pairing.hasSystemPairingRegistry)
       ? Self.unverifiedConnectAttempts
       : Self.defaultConnectAttempts

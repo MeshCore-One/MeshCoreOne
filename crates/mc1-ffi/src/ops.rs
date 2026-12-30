@@ -15,7 +15,6 @@ use mc1_app::{
 };
 use mc1_codecs::{ChannelId, ChannelSecret16, LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::MessagePayloadKind;
-use mc1_store::store::TextRulesPreference;
 use meshcore::{
     AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MeshContact, MessageSentInfo,
     OwnerInfoResponse, PathInfo, RadioStats, RoutingHashWidth, SelfInfo, StatusResponse,
@@ -59,9 +58,6 @@ pub enum FfiSessionAction {
     },
     SetActiveRoomMembership {
         room_membership_id: Option<UuidBytes>,
-    },
-    SetTextRulesPreference {
-        preference: Option<TextRulesPreference>,
     },
     BeginRadioErase {
         radio_id: RadioId,
@@ -338,7 +334,6 @@ impl FfiSessionAction {
             Self::SetActiveRoomMembership { room_membership_id } => {
                 Ei::SetActiveRoomMembership { room_membership_id }
             }
-            Self::SetTextRulesPreference { preference } => Ei::SetTextRulesPreference(preference),
             Self::BeginRadioErase {
                 radio_id,
                 is_factory_reset,

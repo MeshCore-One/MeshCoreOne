@@ -335,7 +335,6 @@ struct ConnectionManagerLifecycleTests {
     defer {
       manager.defaultsObserverTask?.cancel()
       manager.runtimePushMonitorTask?.cancel()
-      manager.inFlightSwitchoverTask?.cancel()
       runtime.shutdown()
       UserDefaults().removePersistentDomain(forName: suiteName)
     }

@@ -541,8 +541,8 @@ struct MC1FFIContractTests {
         selections: [.directMessage: .all],
         rules: [TextRule(id: Data(repeating: 0x51, count: 16), phrase: "spam", lookIn: .message, matchKind: .contains)]
       )
-      try runtime.dispatchSessionAction(action: .setTextRulesPreference(preference: pref), clock: EngineClock(monotonic: 5020, unix: 1_700_001_010))
-      try runtime.dispatchSessionAction(action: .setTextRulesPreference(preference: nil), clock: EngineClock(monotonic: 5025, unix: 1_700_001_010))
+      try runtime.saveTextRulesPreference(preference: pref)
+      try runtime.saveTextRulesPreference(preference: TextRulesPreference(selections: [:], rules: []))
       try runtime.inboundFrame(
         generation: gen, bytes: Data([0x88, 20, UInt8(bitPattern: Int8(-70)), 0x11, 0x00]) + Data(repeating: 0x15, count: 32),
         clock: EngineClock(monotonic: 5030, unix: 1_700_001_011)

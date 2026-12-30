@@ -70,9 +70,9 @@ fun JoinPrivateChannelScreen(
     onJoined: (ChannelDto?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val host = rememberChannelFlowHostViewModel(providers, availableSlots)
+    val host = rememberChannelFlowHostViewModel(providers)
     val commitScope = host.childCommitScope()
-    val controller = host.joinPrivateController(providers, availableSlots)
+    val controller = host.joinPrivateController(availableSlots)
     val state by controller.state.collectAsStateWithLifecycle()
 
     ScopedSecureWindowEffect()
@@ -139,7 +139,7 @@ fun JoinPublicChannelScreen(
 ) {
     val host = rememberChannelFlowHostViewModel(providers)
     val commitScope = host.childCommitScope()
-    val controller = host.joinPublicController(providers)
+    val controller = host.joinPublicController()
     val state by controller.state.collectAsStateWithLifecycle()
 
     ChannelFlowScaffold(stringResource(R.string.chats_join_public_title), onBack, modifier) { padding ->
@@ -188,9 +188,9 @@ fun JoinHashtagChannelScreen(
     onJoined: (ChannelDto?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val host = rememberChannelFlowHostViewModel(providers, availableSlots)
+    val host = rememberChannelFlowHostViewModel(providers)
     val commitScope = host.childCommitScope()
-    val controller = host.joinHashtagController(providers, availableSlots)
+    val controller = host.joinHashtagController(availableSlots)
     val state by controller.state.collectAsStateWithLifecycle()
     val channelService = providers.channelService()
     val radioId = providers.radioId()
@@ -292,7 +292,7 @@ fun JoinChannelLinkSheet(
 ) {
     val host = rememberChannelFlowHostViewModel(providers, key = "join-link-${channel.secret.contentHashCode()}")
     val commitScope = host.commitScope()
-    val controller = host.joinChannelLinkController(channel, providers)
+    val controller = host.joinChannelLinkController(channel)
     val state by controller.state.collectAsStateWithLifecycle()
     ScopedSecureWindowEffect()
     val haptics = rememberAppHaptics()
@@ -342,7 +342,7 @@ fun JoinHashtagFromMessageSheet(
 ) {
     val host = rememberChannelFlowHostViewModel(providers, key = "join-hashtag-$rawChannelName")
     val commitScope = host.commitScope()
-    val controller = host.joinHashtagFromMessageController(rawChannelName, providers)
+    val controller = host.joinHashtagFromMessageController(rawChannelName)
     val state by controller.state.collectAsStateWithLifecycle()
     ScopedSecureWindowEffect()
     val haptics = rememberAppHaptics()
@@ -536,9 +536,9 @@ fun ChannelScanScreen(
     onJoined: (ChannelDto?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val host = rememberChannelFlowHostViewModel(providers, availableSlots)
+    val host = rememberChannelFlowHostViewModel(providers)
     val commitScope = host.childCommitScope()
-    val controller = host.scanChannelController(providers, availableSlots)
+    val controller = host.scanChannelController(availableSlots)
     val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.successTick) { if (state.successTick > 0) providers.onScanHaptic() }
 
@@ -676,9 +676,9 @@ fun CreateChannelScreen(
     onComplete: (ChannelDto?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val host = rememberChannelFlowHostViewModel(providers, availableSlots)
+    val host = rememberChannelFlowHostViewModel(providers)
     val commitScope = host.childCommitScope()
-    val controller = host.createChannelController(providers, availableSlots)
+    val controller = host.createChannelController(availableSlots)
     val state by controller.state.collectAsStateWithLifecycle()
     ScopedSecureWindowEffect()
     val title = if (state.isCreated) {

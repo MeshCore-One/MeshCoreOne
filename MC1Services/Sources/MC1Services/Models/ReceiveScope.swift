@@ -2,12 +2,18 @@ import Foundation
 import Synchronization
 
 public final class CancellationToken: Sendable {
-  private let cancelled = Mutex(false)
+  private struct State: Sendable {
+    var isCancelled = false
+    var nextID: UInt64 = 1
+    var handlers: [UInt64: @Sendable () -> Void] = [:]
+  }
+
+  private let state = Mutex(State())
 
   public init() {}
 
   public var isCancelled: Bool {
-    cancelled.withLock { $0 }
+    state.withLock { $0.isCancelled }
   }
 
   public var isActive: Bool {
@@ -15,11 +21,38 @@ public final class CancellationToken: Sendable {
   }
 
   public func cancel() {
-    cancelled.withLock { $0 = true }
+    let handlers = state.withLock { current -> [@Sendable () -> Void] in
+      guard !current.isCancelled else { return [] }
+      current.isCancelled = true
+      let pending = Array(current.handlers.values)
+      current.handlers.removeAll()
+      return pending
+    }
+    for handler in handlers {
+      handler()
+    }
   }
 
   public func checkActive() throws {
     guard isActive else { throw CancellationError() }
+  }
+
+  func registerOnCancel(_ handler: @escaping @Sendable () -> Void) -> UInt64? {
+    let (tokenID, fireImmediately) = state.withLock { current -> (UInt64?, Bool) in
+      guard !current.isCancelled else { return (nil, true) }
+      let id = current.nextID
+      current.nextID &+= 1
+      current.handlers[id] = handler
+      return (id, false)
+    }
+    if fireImmediately {
+      handler()
+    }
+    return tokenID
+  }
+
+  func unregisterOnCancel(_ id: UInt64) {
+    _ = state.withLock { $0.handlers.removeValue(forKey: id) }
   }
 }
 

@@ -114,7 +114,6 @@ import uniffi.mc1_ffi.FfiNodeSnapshotQuery
 import uniffi.mc1_ffi.FfiRemoteAdminTargetQuery
 import uniffi.mc1_ffi.FfiRoomMembershipQuery
 import uniffi.mc1_ffi.FfiSavedTracePathQuery
-import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
 import uniffi.mc1_ffi.RemoteAdminTargetView
@@ -1155,10 +1154,6 @@ class RustTextRulesRepository(private val hostProvider: RustRuntimeHostProvider)
 
     suspend fun savePreference(preference: TextRulesPreference) =
         hostProvider.awaitHost().runBlockingWrite { it.saveTextRulesPreference(preference.toFfiPreference()) }
-
-    suspend fun setPreference(preference: TextRulesPreference?) = hostProvider.awaitHost().dispatch(
-        FfiSessionAction.SetTextRulesPreference(preference?.toFfiPreference()),
-    )
 
     suspend fun conversations(kind: TextRulesPreference.Kind? = null): List<TextRulesPreference.Conversation> =
         hostProvider.io { rt ->

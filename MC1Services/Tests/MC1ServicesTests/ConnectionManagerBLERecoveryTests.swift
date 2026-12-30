@@ -455,4 +455,40 @@ struct ConnectionManagerBLERecoveryTests {
       }
     }
   }
+
+  @Test
+  func `unintended BLE disconnect matches bluetoothPeripheralID and ignores mismatched radioID when they differ`() async throws {
+    try await ConnectionManagerTestHarness.withHarness { harness in
+      let manager = harness.manager
+      var lostReceipts: [ConnectionLossReceipt] = []
+      manager.onConnectionLost = { lostReceipts.append($0) }
+
+      _ = try await harness.connectBLE()
+      let device = try #require(manager.connectedDevice)
+      let request = try #require(manager.desiredRequest)
+      let peripheralID = try #require(device.bluetoothPeripheralID)
+      #expect(peripheralID == harness.peripheralID)
+      #expect(peripheralID != device.radioID)
+
+      let wrongOrigin = BLELifecycleOrigin(
+        deviceID: device.radioID,
+        generation: 1,
+        eventTime: request.admittedAt
+      )
+      await manager.handleBLELifecycleEvent(.disconnected(wrongOrigin, error: nil))
+      #expect(manager.connectionState == .ready)
+      #expect(manager.services != nil)
+      #expect(lostReceipts.isEmpty)
+
+      let matchingOrigin = BLELifecycleOrigin(
+        deviceID: peripheralID,
+        generation: 1,
+        eventTime: request.admittedAt
+      )
+      await manager.handleBLELifecycleEvent(.disconnected(matchingOrigin, error: nil))
+      #expect(manager.connectionState == .disconnected)
+      #expect(manager.services == nil)
+      #expect(lostReceipts.count == 1)
+    }
+  }
 }

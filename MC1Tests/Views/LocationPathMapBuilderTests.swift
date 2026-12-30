@@ -190,7 +190,7 @@ struct LocationPathMapBuilderTests {
       snapshot(offsetMinutes: Double(-80 + i * 10), lat: 37.0 + Double(i) * 0.01, lon: -122.0)
     }
     let built = LocationPathMapBuilder.build(from: snapshots, decimatePins: false)
-    let buckets = built.points.dropLast().compactMap(\.hopIndex) // every point but the hero
+    let buckets = built.points.dropLast().compactMap(\.trailRecencyBucket) // every point but the hero
 
     #expect(buckets.first == 0, "The oldest fix is the coolest bucket")
     #expect(buckets.last == PinSpriteRenderer.recencyBucketCount - 1, "The newest dot is the hottest bucket")

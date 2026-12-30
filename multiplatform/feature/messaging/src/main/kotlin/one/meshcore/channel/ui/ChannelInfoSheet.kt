@@ -777,7 +777,7 @@ fun ChannelOptionsSheet(
     modifier: Modifier = Modifier,
 ) {
     val host = rememberChannelFlowHostViewModel(providers)
-    val controller = host.optionsController(providers)
+    val controller = host.optionsController()
     val state by controller.state.collectAsStateWithLifecycle()
     val channelService = providers.channelService()
     val radioId = providers.radioId()

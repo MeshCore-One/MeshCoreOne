@@ -197,9 +197,7 @@ fn is_coalescible_push_event(ev: &PushEvent) -> bool {
         | P::ReactionCommitted { .. }
         | P::ReactionStatusResolved { .. }
         | P::ReactionDeleted { .. }
-        | P::RoomMessageStatusUpdated { .. }
-        | P::WatchlistPhaseChanged { .. }
-        | P::WatchlistTargetCompleted { .. } => true,
+        | P::RoomMessageStatusUpdated { .. } => true,
         P::ConnectionStateChanged(_)
         | P::IdentityImportSucceeded { .. }
         | P::IdentityImportFailed(_)
@@ -222,6 +220,8 @@ fn is_coalescible_push_event(ev: &PushEvent) -> bool {
         | P::RoomMembershipRemoved { .. }
         | P::RemoteAdminTargetRemoved { .. }
         | P::WatchlistRefreshStarted { .. }
+        | P::WatchlistPhaseChanged { .. }
+        | P::WatchlistTargetCompleted { .. }
         | P::WatchlistFailuresUpdated { .. }
         | P::WatchlistRefreshFinished { .. }
         | P::RadioWiFiChanged { .. }
@@ -952,5 +952,60 @@ mod tests {
             }) if s == "NodeName"
         ));
         dispatcher.shutdown();
+    }
+
+    #[test]
+    fn watchlist_lifecycle_events_preserve_fifo_order_in_single_batch() {
+        let mut q = DispatcherQueue::default();
+        let radio_id = mc1_codecs::RadioId([0x11; 16]);
+        for ev in [
+            PushEvent::WatchlistRefreshStarted { radio_id, total: 1 },
+            PushEvent::WatchlistPhaseChanged {
+                radio_id,
+                contact_id: [0x22; 16],
+                phase: mc1_app::WatchlistPhase::FetchingStatus,
+            },
+            PushEvent::WatchlistFailuresUpdated {
+                radio_id,
+                failures: Vec::new(),
+            },
+            PushEvent::WatchlistTargetCompleted {
+                radio_id,
+                contact_id: [0x22; 16],
+                outcome: mc1_app::WatchlistTargetOutcome::Succeeded,
+                completed: 1,
+                total: 1,
+            },
+            PushEvent::WatchlistRefreshFinished {
+                radio_id,
+                completed: 1,
+                total: 1,
+                cancelled: false,
+            },
+        ] {
+            q.enqueue_push(ev, false);
+        }
+        let (batch, _, _) = q.drain_batch();
+        assert_eq!(batch.events.len(), 5);
+        assert!(matches!(
+            batch.events[0],
+            PushEvent::WatchlistRefreshStarted { .. }
+        ));
+        assert!(matches!(
+            batch.events[1],
+            PushEvent::WatchlistPhaseChanged { .. }
+        ));
+        assert!(matches!(
+            batch.events[2],
+            PushEvent::WatchlistFailuresUpdated { .. }
+        ));
+        assert!(matches!(
+            batch.events[3],
+            PushEvent::WatchlistTargetCompleted { .. }
+        ));
+        assert!(matches!(
+            batch.events[4],
+            PushEvent::WatchlistRefreshFinished { .. }
+        ));
     }
 }

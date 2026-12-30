@@ -25,11 +25,16 @@ struct ChatTimelineFreshnessTests {
     return PersistenceStore(modelContainer: container)
   }
 
-  private func makeContact(radioID: UUID, id: UUID = UUID(), unreadCount: Int = 0) -> ContactDTO {
+  private func makeContact(
+    radioID: UUID,
+    id: UUID = UUID(),
+    publicKey: Data? = nil,
+    unreadCount: Int = 0
+  ) -> ContactDTO {
     ContactDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
+      publicKey: publicKey ?? Data((0..<ProtocolLimits.publicKeySize).map { _ in UInt8.random(in: 0...255) }),
       name: "TestContact",
       nodeType: .chat,
       flags: 0,
@@ -131,14 +136,13 @@ struct ChatTimelineFreshnessTests {
     let contactID = UUID()
 
     // One read message, one that arrived during the push transition.
-    try await dataStore.saveMessage(makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 1000, text: "old"))
+    let oldMessage = makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 1000, text: "old")
     let newMessage = makeDirectMessage(radioID: radioID, contactID: contactID, timestamp: 2000, text: "new")
-    try await dataStore.saveMessage(newMessage)
-    // The store's current truth: one unread.
-    try await dataStore.saveContact(makeContact(radioID: radioID, id: contactID, unreadCount: 1))
+    let freshContact = makeContact(radioID: radioID, id: contactID, unreadCount: 1)
+    try await dataStore.saveMessages([oldMessage, newMessage], contact: freshContact)
 
     // The DTO the row was tapped with, captured before the arrival: zero unread.
-    let staleContact = makeContact(radioID: radioID, id: contactID, unreadCount: 0)
+    let staleContact = makeContact(radioID: radioID, id: contactID, publicKey: freshContact.publicKey, unreadCount: 0)
 
     let coordinator = registry.coordinator(for: .dm(radioID: radioID, contactID: contactID))
     let timeline = ChatTimeline(role: .prime)

@@ -29,7 +29,7 @@ extension AppState {
       connectionState: { self.connectionState },
       connectedDevice: { self.connectionSnapshot(for: radioID)?.device },
       currentRadioID: { self.currentRadioID },
-      inlineImageDimensionsStore: { self.connectionSnapshot(for: radioID)?.services.inlineImageDimensionsStore },
+      inlineImageDimensionsStore: { self.currentRadioID == radioID ? self.connectionManager.rustHost?.inlineImageDimensionsStore : nil },
       prefetchDataStore: { self.connectionSnapshot(for: radioID)?.services.dataStore }
     )
   }
@@ -40,7 +40,7 @@ extension AppState {
       registry: { self.ensureChatCoordinatorRegistry() },
       dataStore: { self.offlineDataStore },
       connectedDeviceNodeName: { self.connectedDevice?.nodeName },
-      inlineImageDimensionsStore: { self.services?.inlineImageDimensionsStore },
+      inlineImageDimensionsStore: { self.connectionManager.rustHost?.inlineImageDimensionsStore },
       prefetchDataStore: { self.services?.dataStore }
     )
   }

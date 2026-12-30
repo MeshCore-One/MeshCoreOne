@@ -76,6 +76,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import uniffi.mc1_app.LinkDropReason as FfiLinkDropReason
 
 class TestRustRuntime(
     prefix: String = "mc1-rust-test-",
@@ -399,7 +400,7 @@ private fun registerSeededDeviceIdentity(
     }
 
     mono += 10UL
-    runtime.transportDisconnected(readyGen, EngineClock(mono, unix))
+    runtime.transportDisconnected(readyGen, FfiLinkDropReason.LOCAL_DISCONNECT, EngineClock(mono, unix))
     while (true) {
         val ev = events.poll(SEED_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             ?: error("Timed out disconnecting seeded device ${dev.nodeName}")

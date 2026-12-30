@@ -10,12 +10,12 @@ extension ConnectionManager {
         ? candidate : nil
     }
     let active = resource?.isActive ?? attempt?.isActive
-    let requestID = request?.id ?? link?.requestID
+    let requestID = request?.id ?? link?.requestID ?? terminalDisconnectID
     let origin = link != nil && attempt != nil ? request?.physicalOrigin : nil
     let cycle = activeBLERecovery.flatMap { $0.requestID == requestID ? $0 : nil }
     let deviceID = link?.device.radioID ?? attempt?.identity.bluetoothPeripheralID ?? origin?.deviceID ?? request?.target.deviceID
     let target = link?.target ?? attempt?.target ?? request?.target
-    let transport = target == .disconnected ? nil : target?.transportType
+    let transport = target?.transportType
     return "request=\(requestID?.uuidString ?? "none"), "
       + "attempt=\(attempt.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
       + "link=\(link?.generation.uuidString ?? "none"), "
@@ -34,7 +34,7 @@ extension ConnectionManager {
     let resource = installedLink?.resource ?? desiredRequest?.attempt?.resource
     logger.info(
       "[ConnectionLifecycle] event=\(event), \(context), "
-        + "currentRequest=\(desiredRequest?.id.uuidString ?? "none"), "
+        + "currentRequest=\(currentOwnerID?.uuidString ?? "none"), "
         + "currentLink=\(installedLink?.generation.uuidString ?? "none"), "
         + "currentResource=\(resource.map { String(describing: ObjectIdentifier($0)) } ?? "none"), "
         + "state=\(String(describing: connectionState))"

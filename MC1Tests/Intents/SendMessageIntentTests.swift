@@ -424,7 +424,9 @@ struct SendMessageIntentTests {
     )
     #expect(v11Outcome == .queued)
     let v11Saved = try #require(try await v11.services.dataStore.fetchMessages(radioID: Self.radioID, channelID: v11Channel.id).first)
-    #expect(v11Saved.text == canonical)
+    #expect(v11Saved.text.isEmpty)
+    #expect(v11Saved.payloadKind == .meshSeq)
+    #expect(v11Saved.meshSeq != nil)
     #expect(v11Saved.senderNodeName == v11.device.nodeName)
     #expect(try await Self.messageTransportRawValue(dataStore: v11.services.dataStore, messageID: v11Saved.id) == 2)
 
@@ -615,7 +617,9 @@ struct SendMessageIntentTests {
     #expect(messages.count == 1)
     let saved = try #require(messages.first)
     #expect(try await run.services.dataStore.hasPendingSend(messageID: saved.id))
-    #expect(saved.text == trimmed)
+    #expect(saved.text.isEmpty)
+    #expect(saved.payloadKind == .mcoImage)
+    #expect(saved.mcoImage != nil)
     #expect(saved.senderNodeName == run.device.nodeName)
   }
 

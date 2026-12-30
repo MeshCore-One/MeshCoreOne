@@ -233,11 +233,34 @@ struct ChatReconnectPopulateTests {
   @Test
   func `refreshWindow reconciles a silent store status rewrite`() async throws {
     let env = try await makeLoadedEnvironment()
-    let target = try #require(env.viewModel.messages.last)
-    #expect(target.status == .received)
+    let outgoing = MessageDTO(
+      id: UUID(),
+      radioID: env.contact.radioID,
+      contactID: env.contact.id,
+      channelID: nil,
+      text: "outgoing message",
+      timestamp: 2000,
+      createdAt: Date(timeIntervalSince1970: 2000),
+      direction: .outgoing,
+      status: .dmOutgoing(.sent),
+      textType: .plain,
+      ackCode: nil,
+      pathLength: 0,
+      snr: nil,
+      senderKeyPrefix: nil,
+      senderNodeName: nil,
+      replyToID: nil,
+      roundTripTime: nil,
+      heardRepeats: 0,
+      retryAttempt: 0,
+      maxRetryAttempts: 0
+    )
+    try await env.dataStore.saveMessage(outgoing)
+    #expect(await env.viewModel.primeInitialMessages(for: env.contact, populateMode: .refreshWindow))
+    #expect(env.viewModel.messagesByID[outgoing.id]?.status == .dmOutgoing(.sent))
 
-    try await env.dataStore.updateMessageStatus(id: target.id, status: .dmOutgoing(.failed))
-    #expect(env.viewModel.messagesByID[target.id]?.status == .received)
+    try await env.dataStore.updateMessageStatus(id: outgoing.id, status: .dmOutgoing(.failed))
+    #expect(env.viewModel.messagesByID[outgoing.id]?.status == .dmOutgoing(.sent))
 
     let loaded = await env.viewModel.primeInitialMessages(
       for: env.contact,
@@ -245,7 +268,7 @@ struct ChatReconnectPopulateTests {
     )
 
     #expect(loaded)
-    #expect(env.viewModel.messagesByID[target.id]?.status == .dmOutgoing(.failed))
+    #expect(env.viewModel.messagesByID[outgoing.id]?.status == .dmOutgoing(.failed))
   }
 
   @Test

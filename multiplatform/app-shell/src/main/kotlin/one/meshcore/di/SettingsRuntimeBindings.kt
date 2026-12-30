@@ -50,12 +50,27 @@ interface SettingsRuntimeBindings {
     ): RemoteAdminWorkspaces = RemoteAdminWorkspaces(
         scope = scope,
         dependencies = RemoteAdminWorkspaces.Dependencies(
-            repeaterAdminService = { activeSession.services?.repeaterAdminService },
-            roomAdminService = { activeSession.services?.roomAdminService },
-            contactService = { activeSession.services?.contactService },
-            nodeSnapshotService = { activeSession.services?.nodeSnapshotService },
+            repeaterAdminService = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.repeaterAdminService
+            },
+            roomAdminService = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.roomAdminService
+            },
+            contactService = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.contactService
+            },
+            nodeSnapshotService = {
+                val radioId = activeSession.radioId
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.nodeSnapshotService
+            },
             radioId = { activeSession.radioId },
-            isRadioConnected = { activeSession.services != null },
+            isRadioConnected = {
+                val radioId = activeSession.radioId
+                radioId != null && activeSession.services?.activeRadioId == radioId
+            },
             deviceHashSize = { activeDeviceSettings.routingHopBytes() },
         ),
     )

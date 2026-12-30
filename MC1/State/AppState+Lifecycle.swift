@@ -112,8 +112,8 @@ extension AppState {
       batteryMonitor.startRefreshLoop(services: services, device: connectedDevice)
     }
 
-    if connectionState == .ready, let currentServices = services {
-      let shouldPublish = cleanRecipientServiceID == ObjectIdentifier(currentServices)
+    if connectionState == .ready {
+      let shouldPublish = cleanRecipientGeneration == connectionManager.currentConnection?.generation
       performStaleNodeCleanup(publishRecipients: shouldPublish)
     }
 

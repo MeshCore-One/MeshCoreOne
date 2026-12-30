@@ -34,11 +34,15 @@ struct DeviceInfoTelemetryViewModelTests {
       let radioID = try #require(opened.box.device?.radioID)
       #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).isEmpty)
       let saved = try await otherStore.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey)
-      #expect(saved.count == 1)
-      #expect(saved.first?.latitude == latitude)
-      #expect(saved.first?.telemetryEntries?.count == 1)
-      #expect(saved.first?.telemetryEntries?.first?.channel == 1)
-      #expect(saved.first?.selfRadioID == radioID)
+      let telemetryRows = saved.filter { $0.sampleKind == .telemetry }
+      let locationRows = saved.filter { $0.sampleKind == .locationFix }
+      #expect(telemetryRows.count == 1)
+      #expect(locationRows.count == 1)
+      #expect(locationRows.first?.latitude == latitude)
+      #expect(locationRows.first?.selfRadioID == radioID)
+      #expect(telemetryRows.first?.telemetryEntries?.count == 1)
+      #expect(telemetryRows.first?.telemetryEntries?.first?.channel == 1)
+      #expect(telemetryRows.first?.selfRadioID == radioID)
 
       let points = opened.model.cachedDataPoints
       opened.box.device = opened.box.device?.copy {
@@ -74,7 +78,7 @@ struct DeviceInfoTelemetryViewModelTests {
       await opened.transport.releaseNextHeldReply(for: .getSelfTelemetry)
       await first.value
       #expect(opened.model.isLoadingTelemetry == false)
-      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).count == 1)
+      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).filter { $0.sampleKind == .telemetry }.count == 1)
 
       opened.clock.setUnixSeconds(opened.clock.unixSeconds() + 3600)
       opened.clock.advance(milliseconds: 3_600_000)
@@ -85,7 +89,7 @@ struct DeviceInfoTelemetryViewModelTests {
       await opened.transport.releaseNextHeldReply(for: .getSelfTelemetry)
       await second.value
       #expect(opened.model.isLoadingTelemetry == false)
-      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).count == 2)
+      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).filter { $0.sampleKind == .telemetry }.count == 2)
       await opened.close()
     } catch {
       await opened.close()
@@ -109,7 +113,7 @@ struct DeviceInfoTelemetryViewModelTests {
       await opened.transport.releaseNextHeldReply(for: .getSelfTelemetry)
       await task.value
       #expect(opened.model.currentLocationFix?.latitude == latitude)
-      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).count == 1)
+      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).filter { $0.sampleKind == .telemetry }.count == 1)
       await opened.close()
     } catch {
       await opened.close()
@@ -142,7 +146,7 @@ struct DeviceInfoTelemetryViewModelTests {
       await second.value
       #expect(opened.model.currentLocationFix?.latitude == latitude)
       #expect(opened.model.isLoadingTelemetry == false)
-      #expect(try await replacementStore.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).count == 1)
+      #expect(try await replacementStore.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).filter { $0.sampleKind == .telemetry }.count == 1)
       #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).isEmpty)
       await replacement.close()
       await opened.close()
@@ -263,7 +267,7 @@ struct DeviceInfoTelemetryViewModelTests {
       #expect(opened.model.telemetrySectionError == L10n.Localizable.Error.MeshCore.timeout)
       #expect(opened.model.cachedDataPoints == points)
       #expect(opened.model.telemetryLoaded)
-      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).count == 1)
+      #expect(try await opened.store.fetchSelfTelemetrySnapshots(radioID: radioID, nodePublicKey: publicKey).filter { $0.sampleKind == .telemetry }.count == 1)
       #expect(opened.model.isLoadingTelemetry == false)
       await opened.close()
     } catch {

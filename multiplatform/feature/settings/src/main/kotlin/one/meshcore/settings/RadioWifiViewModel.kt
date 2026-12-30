@@ -148,4 +148,7 @@ class RadioWifiViewModel(
     internal fun captureRadioId(): Uuid? = radioId?.takeIf(::matches)
 
     internal fun matches(targetRadioId: Uuid): Boolean = isReady && settingsService != null && radioId == targetRadioId
+
+    internal fun matchesService(targetRadioId: Uuid, settings: SettingsService): Boolean =
+        matches(targetRadioId) && settingsService === settings
 }

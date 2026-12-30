@@ -35,7 +35,7 @@ struct PairingRecoveryOwnershipTests {
 
       #expect(env.app.connectionUI.connectionAlert.isPresented)
       let failure = try #require(env.app.connectionUI.connectionAlert.pairingFailure)
-      #expect(failure.deviceID == env.device.id)
+      #expect(failure.deviceID == env.device.bluetoothPeripheralID)
       #expect(failure.episodeID == episode)
       #expect(env.picker.showPickerCallCount == 0)
       #expect(env.manager.isCurrent(previous))
@@ -86,7 +86,7 @@ struct PairingRecoveryOwnershipTests {
 
       env.app.startDeviceScan()
       let failure = try #require(env.app.connectionUI.connectionAlert.pairingFailure)
-      #expect(failure.deviceID == env.device.id)
+      #expect(failure.deviceID == env.device.bluetoothPeripheralID)
       #expect(failure.episodeID == episode)
       #expect(env.picker.showPickerCallCount == 0)
       gate.continuation.finish()

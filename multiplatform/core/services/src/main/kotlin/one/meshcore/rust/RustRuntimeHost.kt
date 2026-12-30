@@ -57,6 +57,7 @@ import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.IdentityReceiptFailure
 import uniffi.mc1_app.OpError
 import uniffi.mc1_app.PushEvent
+import uniffi.mc1_app.RadioCapabilities
 import uniffi.mc1_app.TransportDirective
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiCancelToken
@@ -136,6 +137,20 @@ val EngineConnectionState.radioIdOrNull: RadioId?
     get() = when (this) {
         is EngineConnectionState.Syncing -> radioId
         is EngineConnectionState.Ready -> radioId
+        is EngineConnectionState.Disconnected, is EngineConnectionState.Handshaking -> null
+    }
+
+val EngineConnectionState.publicKeyOrNull: PublicKey?
+    get() = when (this) {
+        is EngineConnectionState.Syncing -> publicKey
+        is EngineConnectionState.Ready -> publicKey
+        is EngineConnectionState.Disconnected, is EngineConnectionState.Handshaking -> null
+    }
+
+val EngineConnectionState.capabilitiesOrNull: RadioCapabilities?
+    get() = when (this) {
+        is EngineConnectionState.Syncing -> capabilities
+        is EngineConnectionState.Ready -> capabilities
         is EngineConnectionState.Disconnected, is EngineConnectionState.Handshaking -> null
     }
 
@@ -430,7 +445,7 @@ class RustRuntimeHost private constructor(
         synchronized(rxLogStreamingLock) {
             rxLogStreamingEnabledFlow.value = false
         }
-        connectionStateFlow.value = EngineConnectionState.Disconnected(null)
+        connectionStateFlow.value = EngineConnectionState.Disconnected(null, null)
         secretStore.close()
         transportRelay.close()
         subscriberHub.close()
@@ -449,7 +464,9 @@ class RustRuntimeHost private constructor(
             passwordStore: NodePasswordStore? = null,
         ): RustRuntimeHost {
             val transportRelay = TransportRelay()
-            val connectionStateFlow = MutableStateFlow<EngineConnectionState>(EngineConnectionState.Disconnected(null))
+            val connectionStateFlow = MutableStateFlow<EngineConnectionState>(
+                EngineConnectionState.Disconnected(null, null),
+            )
             val dirtyEpochs = MutableStateFlow(DirtyScopeEpochs())
             val rxPacketPulsesFlow = MutableSharedFlow<RxPacketPulse>(
                 extraBufferCapacity = RX_LOG_EVENTS_CAPACITY,

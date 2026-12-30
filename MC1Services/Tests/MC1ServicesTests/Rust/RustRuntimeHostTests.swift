@@ -105,10 +105,11 @@ struct RustRuntimeHostTests {
     let link = TestMeshLink(publicKey: liveKey, nodeName: "LiveCompanion", batteryMillivolts: 4120)
     let (generation, liveRadioID) = try await fixture.connectLink(link)
     #expect(generation >= 1)
-    if case let .ready(phaseGen, phaseRadioID, phaseKey) = fixture.host.connectionPhase {
+    if case let .ready(phaseGen, phaseRadioID, phaseKey, _, capabilities) = fixture.host.connectionPhase {
       #expect(phaseGen == generation)
       #expect(phaseRadioID == liveRadioID)
       #expect(phaseKey == liveKey)
+      #expect(capabilities.firmwareVersion > 0)
     } else {
       Issue.record("Expected ready connectionPhase, got \(fixture.host.connectionPhase)")
     }
@@ -194,7 +195,7 @@ struct RustRuntimeHostTests {
       endpoint: .wifi(host: "127.0.0.1", port: 5000, displayName: "FramedTCPNode")
     )
     for await state in states {
-      if case let .ready(readyGen, _, _) = state, readyGen == tcpGen {
+      if case let .ready(readyGen, _, _, _, _) = state, readyGen == tcpGen {
         break
       }
     }
@@ -230,7 +231,7 @@ struct RustRuntimeHostTests {
     let earlyCollector = Task {
       for await event in earlyStream {
         earlyEventsBox.withLock { $0.append(event) }
-        if case .connectionStateChanged(.disconnected(.some)) = event {
+        if case .connectionStateChanged(.disconnected(.some, _)) = event {
           break
         }
       }
@@ -249,7 +250,7 @@ struct RustRuntimeHostTests {
 
     let earlyEvents = earlyEventsBox.withLock { $0 }
     let earlySawReadyTransition = earlyEvents.contains { event in
-      if case let .connectionStateChanged(.ready(readyGen, _, _)) = event {
+      if case let .connectionStateChanged(.ready(readyGen, _, _, _, _)) = event {
         return readyGen == generation
       }
       return false
@@ -266,7 +267,7 @@ struct RustRuntimeHostTests {
     var lateEvents: [PushEvent] = []
     for await event in lateStream {
       lateEvents.append(event)
-      if case let .connectionStateChanged(.disconnected(disconnectedGen)) = event,
+      if case let .connectionStateChanged(.disconnected(disconnectedGen, _)) = event,
          disconnectedGen == generation {
         break
       }
@@ -282,7 +283,7 @@ struct RustRuntimeHostTests {
     }
     #expect(!lateSawSameBatchEvent)
     let lateSawSubsequentDisconnect = lateEvents.contains { event in
-      if case let .connectionStateChanged(.disconnected(disconnectedGen)) = event {
+      if case let .connectionStateChanged(.disconnected(disconnectedGen, _)) = event {
         return disconnectedGen == generation
       }
       return false
@@ -293,45 +294,27 @@ struct RustRuntimeHostTests {
   @Test(arguments: [
     AppleRustEngineBridge.LinkDropReason.bondLost,
     AppleRustEngineBridge.LinkDropReason.peerRemoved,
-    AppleRustEngineBridge.LinkDropReason.connectionLost
+    AppleRustEngineBridge.LinkDropReason.connectionLost,
+    AppleRustEngineBridge.LinkDropReason.autoReconnecting,
+    AppleRustEngineBridge.LinkDropReason.localDisconnect
   ])
-  func `Typed link-drop reason fires strictly before Rust emits generic Disconnected even if observer throws`(
+  func `Typed link-drop reason propagates directly on EngineConnectionState disconnected without a drop observer`(
     expectedReason: AppleRustEngineBridge.LinkDropReason
   ) async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
 
-    enum EventStep: Equatable, Sendable {
-      case typedDrop(AppleRustEngineBridge.LinkDropReason, UInt64, wasStillReady: Bool)
-      case rustDisconnected(UInt64?)
-    }
-
-    let timeline = Mutex<[EventStep]>([])
+    let observedDisconnect = Mutex<(generation: UInt64?, reason: AppleRustEngineBridge.LinkDropReason?)?>(nil)
     let disconnectedSignal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let pushStream = fixture.host.pushEvents()
     let pushWatcher = Task {
       for await event in pushStream {
-        if case let .connectionStateChanged(.disconnected(gen)) = event {
-          timeline.withLock { $0.append(.rustDisconnected(gen)) }
+        if case let .connectionStateChanged(.disconnected(gen, ffiReason)) = event {
+          let mapped = ffiReason.map(AppleRustEngineBridge.LinkDropReason.init(ffi:))
+          observedDisconnect.withLock { $0 = (gen, mapped) }
           disconnectedSignal.continuation.yield()
           break
         }
-      }
-    }
-
-    let observerThrew = Mutex(false)
-    fixture.bridge.setOnLinkDropped { reason, generation in
-      let stillReady = if case .ready = fixture.host.connectionState {
-        true
-      } else {
-        false
-      }
-      timeline.withLock {
-        $0.append(.typedDrop(reason, generation, wasStillReady: stillReady))
-      }
-      if expectedReason == .peerRemoved {
-        observerThrew.withLock { $0 = true }
-        throw SimulatedObserverFault()
       }
     }
 
@@ -346,16 +329,10 @@ struct RustRuntimeHostTests {
     _ = await iterator.next()
     await pushWatcher.value
 
-    if expectedReason == .peerRemoved {
-      #expect(observerThrew.withLock { $0 })
-    }
-    let recorded = timeline.withLock { $0 }
-    #expect(
-      recorded == [
-        .typedDrop(expectedReason, generation, wasStillReady: true),
-        .rustDisconnected(generation)
-      ]
-    )
+    let recorded = try #require(observedDisconnect.withLock { $0 })
+    #expect(recorded.generation == generation)
+    #expect(recorded.reason == expectedReason)
+    #expect(fixture.host.connectionPhase == .disconnected(generation: generation, reason: expectedReason))
   }
 
   @Test
@@ -983,19 +960,16 @@ struct RustRuntimeHostTests {
       host.shutdown()
     }
 
-    enum DropTimelineEvent: Equatable, Sendable {
-      case bridgeDrop(AppleRustEngineBridge.LinkDropReason, UInt64)
-      case rustDisconnected(UInt64?)
+    struct ObservedDisconnect: Equatable, Sendable {
+      let generation: UInt64?
+      let reason: AppleRustEngineBridge.LinkDropReason?
     }
 
-    let timeline = Mutex<[DropTimelineEvent]>([])
+    let timeline = Mutex<[ObservedDisconnect]>([])
     let disconnectedLifecycleErrors = Mutex<[BLEError?]>([])
     let reconnectedSignal = AsyncStream<BLELifecycleOrigin>.makeStream()
-    let disconnectSignal = AsyncStream<UInt64?>.makeStream()
+    let disconnectSignal = AsyncStream<ObservedDisconnect>.makeStream()
 
-    bridge.setOnLinkDropped { reason, generation in
-      timeline.withLock { $0.append(.bridgeDrop(reason, generation)) }
-    }
     bridge.setOnBLEReconnected { origin in
       reconnectedSignal.continuation.yield(origin)
     }
@@ -1008,9 +982,13 @@ struct RustRuntimeHostTests {
     let pushStream = host.pushEvents()
     let disconnectWatcher = Task {
       for await event in pushStream {
-        if case let .connectionStateChanged(.disconnected(generation)) = event {
-          timeline.withLock { $0.append(.rustDisconnected(generation)) }
-          disconnectSignal.continuation.yield(generation)
+        if case let .connectionStateChanged(.disconnected(generation, ffiReason)) = event {
+          let entry = ObservedDisconnect(
+            generation: generation,
+            reason: ffiReason.map(AppleRustEngineBridge.LinkDropReason.init(ffi:))
+          )
+          timeline.withLock { $0.append(entry) }
+          disconnectSignal.continuation.yield(entry)
         }
       }
     }
@@ -1024,7 +1002,7 @@ struct RustRuntimeHostTests {
     )
     var readyRadioID: UUID?
     for await state in states {
-      if case let .ready(readyGen, radioId, key) = state, readyGen == generation1 {
+      if case let .ready(readyGen, radioId, key, _, _) = state, readyGen == generation1 {
         #expect(key.data == radioKey)
         readyRadioID = radioId.uuid
         break
@@ -1062,7 +1040,7 @@ struct RustRuntimeHostTests {
     )
 
     let disconnectedGen1 = await disconnectIterator.next()
-    #expect(disconnectedGen1 == .some(generation1))
+    #expect(disconnectedGen1 == ObservedDisconnect(generation: generation1, reason: .autoReconnecting))
     try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
       await stateMachine.currentPhase.name == "autoReconnecting"
     }
@@ -1086,7 +1064,7 @@ struct RustRuntimeHostTests {
     )
     #expect(generation2 > generation1)
     for await state in reconnectStates {
-      if case let .ready(readyGen, readyRadio, _) = state, readyGen == generation2 {
+      if case let .ready(readyGen, readyRadio, _, _, _) = state, readyGen == generation2 {
         #expect(readyRadio.uuid == radioID)
         break
       }
@@ -1110,7 +1088,7 @@ struct RustRuntimeHostTests {
     )
 
     let disconnectedGen2 = await disconnectIterator.next()
-    #expect(disconnectedGen2 == .some(generation2))
+    #expect(disconnectedGen2 == ObservedDisconnect(generation: generation2, reason: .bondLost))
     try await waitUntil(timeout: .seconds(5), pollingInterval: .milliseconds(5)) {
       await stateMachine.currentPhase.name == "idle"
     }
@@ -1123,13 +1101,8 @@ struct RustRuntimeHostTests {
     }
 
     let recordedTimeline = timeline.withLock { $0 }
-    let autoDropIndex = try #require(recordedTimeline.firstIndex(of: .bridgeDrop(.autoReconnecting, generation1)))
-    let rustDrop1Index = try #require(recordedTimeline.firstIndex(of: .rustDisconnected(generation1)))
-    #expect(autoDropIndex < rustDrop1Index)
-
-    let bondDropIndex = try #require(recordedTimeline.firstIndex(of: .bridgeDrop(.bondLost, generation2)))
-    let rustDrop2Index = try #require(recordedTimeline.firstIndex(of: .rustDisconnected(generation2)))
-    #expect(bondDropIndex < rustDrop2Index)
+    #expect(recordedTimeline.contains(ObservedDisconnect(generation: generation1, reason: .autoReconnecting)))
+    #expect(recordedTimeline.contains(ObservedDisconnect(generation: generation2, reason: .bondLost)))
 
     disconnectWatcher.cancel()
     await bridge.closeAndWait()
@@ -1253,7 +1226,7 @@ struct RustRuntimeHostTests {
     )
     var readyRadioID: UUID?
     for await state in connectionStates {
-      if case let .ready(readyGen, readyRadio, _) = state, readyGen == generation {
+      if case let .ready(readyGen, readyRadio, _, _, _) = state, readyGen == generation {
         readyRadioID = readyRadio.uuid
         break
       }
@@ -1316,10 +1289,18 @@ struct RustRuntimeHostTests {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
 
-    let observedDrops = Mutex<[(AppleRustEngineBridge.LinkDropReason, UInt64)]>([])
-    fixture.bridge.setOnLinkDropped { reason, generation in
-      observedDrops.withLock { $0.append((reason, generation)) }
+    let observedDisconnectedReasons = Mutex<[(UInt64?, AppleRustEngineBridge.LinkDropReason?)]>([])
+    let pushStream = fixture.host.pushEvents()
+    let pushWatcher = Task {
+      for await event in pushStream {
+        if case let .connectionStateChanged(.disconnected(gen, ffiReason)) = event {
+          observedDisconnectedReasons.withLock {
+            $0.append((gen, ffiReason.map(AppleRustEngineBridge.LinkDropReason.init(ffi:))))
+          }
+        }
+      }
     }
+    defer { pushWatcher.cancel() }
 
     func connectRetainingLink(_ link: StaleCallbackRetainingLink) async throws -> (UInt64, UUID) {
       let states = fixture.host.connectionStates()
@@ -1329,7 +1310,7 @@ struct RustRuntimeHostTests {
         endpoint: .bluetooth(peripheralUUID: transportID, displayName: link.inner.nodeName)
       )
       for await state in states {
-        if case let .ready(readyGen, radioId, _) = state,
+        if case let .ready(readyGen, radioId, _, _, _) = state,
            readyGen == generation {
           return (generation, radioId.uuid)
         }
@@ -1416,13 +1397,95 @@ struct RustRuntimeHostTests {
       try runtime.fetchRxLogEntries(radioId: RadioId(activeRadioID), limit: 50, offset: 0).count
     }
     #expect(rxAfter == rxBefore + 1)
-    #expect(observedDrops.withLock { $0.isEmpty })
-    if case let .ready(phaseGen, phaseRadioID, _) = fixture.host.connectionPhase {
+    #expect(!observedDisconnectedReasons.withLock { $0.contains { $0.1 == .bondLost } })
+    if case let .ready(phaseGen, phaseRadioID, _, _, _) = fixture.host.connectionPhase {
       #expect(phaseGen == genActive)
       #expect(phaseRadioID == activeRadioID)
     } else {
       Issue.record("Expected active generation \(genActive) to stay ready, got \(fixture.host.connectionPhase)")
     }
+  }
+
+  @Test
+  @MainActor
+  func `Process-lifetime domain clients persist across reconnects while ServiceContainer preserves per-snapshot identity and clears keepalive on disconnect`() async throws {
+    let fixture = try TestRustRuntime()
+    defer { fixture.shutdown() }
+
+    let host = fixture.host
+    let hostDebugLog = host.debugLogBuffer
+    let hostDimensions = host.inlineImageDimensionsStore
+    let hostRemote = host.remoteNodeService
+    let hostMessage = host.messageService
+    let hostSettings = host.settingsService
+
+    let linkKey = Data(repeating: 0x41, count: TestMeshLink.publicKeyLength)
+    let link0 = TestMeshLink(publicKey: linkKey, nodeName: "PersistentRadio")
+    let (_, radioID) = try await fixture.connectLink(link0)
+    await fixture.bridge.disconnectRequested()
+    try await waitUntil("initial link should disconnect before seeding room membership") {
+      if case .disconnected = host.connectionPhase { return true }
+      return false
+    }
+
+    let roomID = UUID()
+    let roomKey = Data(repeating: 0x52, count: TestMeshLink.publicKeyLength)
+    try await host.dataStore.saveRoomMembershipDTO(
+      RoomMembershipDTO(
+        id: roomID,
+        radioID: radioID,
+        publicKey: roomKey,
+        name: "Lobby",
+        isConnected: true
+      )
+    )
+
+    let link1 = TestMeshLink(publicKey: linkKey, nodeName: "PersistentRadio")
+    let (gen1, radioID1) = try await fixture.connectLink(link1)
+    #expect(radioID1 == radioID)
+
+    let snapshot1 = ServiceContainer.forTesting(host: host, radioID: radioID, connectionGeneration: gen1)
+    await snapshot1.remoteNodeService.startSessionKeepAlive(sessionID: roomID)
+    #expect(await hostRemote.currentActiveKeepAliveSessionID == roomID)
+    #expect(await snapshot1.remoteNodeService.currentActiveKeepAliveSessionID == roomID)
+
+    #expect(snapshot1.debugLogBuffer === hostDebugLog)
+    #expect(snapshot1.inlineImageDimensionsStore === hostDimensions)
+
+    link1.drop(reason: .connectionLost)
+    try await waitUntil("disconnect should clear activeKeepAliveSessionID on host RemoteNodeService") {
+      await hostRemote.currentActiveKeepAliveSessionID == nil
+    }
+    await snapshot1.tearDown()
+
+    let link2 = TestMeshLink(
+      publicKey: Data(repeating: 0x41, count: TestMeshLink.publicKeyLength),
+      nodeName: "PersistentRadio"
+    )
+    let (gen2, radioID2) = try await fixture.connectLink(link2)
+    #expect(radioID2 == radioID)
+
+    let snapshot2 = ServiceContainer.forTesting(host: host, radioID: radioID2, connectionGeneration: gen2)
+    defer { Task { await snapshot2.tearDown() } }
+
+    #expect(host.debugLogBuffer === hostDebugLog)
+    #expect(host.inlineImageDimensionsStore === hostDimensions)
+    #expect(host.remoteNodeService === hostRemote)
+    #expect(host.messageService === hostMessage)
+    #expect(host.settingsService === hostSettings)
+
+    #expect(snapshot2.debugLogBuffer === hostDebugLog)
+    #expect(snapshot2.inlineImageDimensionsStore === hostDimensions)
+    #expect(snapshot1 !== snapshot2)
+    #expect(snapshot1.remoteNodeService !== snapshot2.remoteNodeService)
+    #expect(snapshot1.settingsService !== snapshot2.settingsService)
+    #expect(snapshot1.binaryProtocolService !== snapshot2.binaryProtocolService)
+    #expect(snapshot1.contactService !== snapshot2.contactService)
+
+    await snapshot2.remoteNodeService.startSessionKeepAlive(sessionID: roomID)
+    #expect(await hostRemote.currentActiveKeepAliveSessionID == roomID)
+    try await snapshot2.remoteNodeService.logout(sessionID: roomID)
+    #expect(await hostRemote.currentActiveKeepAliveSessionID == nil)
   }
 
   @Test
@@ -1434,7 +1497,7 @@ struct RustRuntimeHostTests {
       let states = fixture.host.connectionStates()
       let gen = try await fixture.bridge.attachLink(link, endpoint: .bluetooth(peripheralUUID: UUID(), displayName: link.inner.nodeName))
       for await state in states {
-        if case let .ready(readyGen, _, _) = state, readyGen == gen { return gen }
+        if case let .ready(readyGen, _, _, _, _) = state, readyGen == gen { return gen }
       }
       throw CancellationError()
     }

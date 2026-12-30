@@ -35,17 +35,18 @@ extension AppState {
 
   func handleDeviceSynced(hasCleanRecipientData: Bool) async {
     let services = connectionManager.services
-    if hasCleanRecipientData, let services {
-      cleanRecipientServiceID = ObjectIdentifier(services)
+    let generation = connectionManager.currentConnection?.generation
+    if hasCleanRecipientData, let generation {
+      cleanRecipientGeneration = generation
     }
     let startedCleanup = performStaleNodeCleanup(publishRecipients: hasCleanRecipientData)
     if startedCleanup { return }
 
-    if let services,
+    if let generation,
        let task = staleNodeCleanupTask,
-       staleNodeCleanupServiceID == ObjectIdentifier(services) {
+       staleNodeCleanupGeneration == generation {
       await task.value
-      guard hasCleanRecipientData, connectionManager.services === services else { return }
+      guard hasCleanRecipientData, connectionManager.currentConnection?.generation == generation else { return }
       await publishShortcutRecipientsIfChanged(expectedServices: services)
       return
     }

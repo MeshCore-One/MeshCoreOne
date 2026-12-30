@@ -5,25 +5,23 @@ final class ConnectionRequest {
   enum Target: Equatable {
     case bluetooth(UUID)
     case wifi(host: String, port: UInt16)
-    case simulator
-    case disconnected
 
     var deviceID: UUID? {
       if case let .bluetooth(id) = self { return id }
-      if case .simulator = self { return MockDataProvider.simulatorDeviceID }
       return nil
     }
 
     var transportType: TransportType {
-      if case .wifi = self { return .wifi }
-      return .bluetooth
+      switch self {
+      case .bluetooth: .bluetooth
+      case .wifi: .wifi
+      }
     }
 
-    var method: ConnectionMethod? {
+    var method: ConnectionMethod {
       switch self {
       case let .bluetooth(id): .bluetooth(peripheralUUID: id, displayName: nil)
       case let .wifi(host, port): .wifi(host: host, port: port, displayName: nil)
-      case .simulator, .disconnected: nil
       }
     }
   }

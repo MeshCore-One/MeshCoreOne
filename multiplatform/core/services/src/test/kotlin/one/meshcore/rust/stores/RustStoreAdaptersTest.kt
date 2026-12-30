@@ -325,7 +325,7 @@ class RustStoreAdaptersTest {
                 lookIn = TextRulesPreference.Rule.LookIn.MESSAGE_OR_SENDER,
                 match = TextRulesPreference.Rule.Match.CONTAINS,
             )
-            repo.setPreference(TextRulesPreference(rules = listOf(rule)))
+            repo.savePreference(TextRulesPreference(rules = listOf(rule)))
             val ts = 1_700_000_200
             val hdr = byteArrayOf(
                 0x08,

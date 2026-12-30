@@ -295,7 +295,7 @@ struct SystemPairingSetupAppStateTests {
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup?.accessories.map(\.id) == [leftoverID])
     #expect(harness.appState.connectionManager.connectionState == .ready)
-    #expect(harness.appState.connectionManager.connectedDevice?.id == liveID)
+    #expect(harness.appState.connectionManager.connectedDevice?.bluetoothPeripheralID == liveID)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(harness.mockASK.showPickerCallCount == 0)
 
@@ -303,7 +303,7 @@ struct SystemPairingSetupAppStateTests {
 
     #expect(harness.appState.connectionUI.pendingSystemPairingSetup == nil)
     #expect(harness.appState.connectionManager.connectionState == .ready)
-    #expect(harness.appState.connectionManager.connectedDevice?.id == liveID)
+    #expect(harness.appState.connectionManager.connectedDevice?.bluetoothPeripheralID == liveID)
     #expect(harness.appState.connectionManager.connectionIntent.wantsConnection)
     #expect(!harness.appState.connectionManager.shouldDeferOpportunisticReconnect)
   }

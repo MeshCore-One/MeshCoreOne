@@ -8,11 +8,16 @@ public struct PresetLocation: Codable, Sendable, Equatable, Hashable {
   public let countyKey: String?
   public let source: Source
 
+  // swiftformat:disable redundantRawValues
+  // swiftlint:disable redundant_string_enum_value
   public enum Source: String, Codable, Sendable, Hashable {
     // Raw values are pinned to match the persisted 1.x JSON format under "userPrefs.region".
-    case location
-    case manual
+    case location = "location"
+    case manual = "manual"
   }
+
+  // swiftlint:enable redundant_string_enum_value
+  // swiftformat:enable redundantRawValues
 
   public init(
     countryCode: String,
