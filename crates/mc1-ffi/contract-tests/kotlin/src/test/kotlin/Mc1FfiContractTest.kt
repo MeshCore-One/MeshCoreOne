@@ -1897,6 +1897,24 @@ class Mc1FfiContractTest {
                 assertEquals(TraceHashWidth.FOUR_BYTE, savedTraces[0].hashWidth)
                 assertTrue(savedTraces[0].isAutoReturn)
 
+                val eightByteTraceId = ByteArray(16) { 0x79 }
+                runtime.applyPureStoreMutation(
+                    PureStoreMutation.CreateSavedTracePath(
+                        id = eightByteTraceId,
+                        radioId = radioId,
+                        name = "EightByteLoop",
+                        pathBytes = byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88.toByte()),
+                        hashWidth = TraceHashWidth.EIGHT_BYTE,
+                        isAutoReturn = false,
+                        createdDate = 1_700_000_022.0,
+                        initialRun = null,
+                    ),
+                )
+                val savedEightTraces = runtime.fetchSavedTracePaths(FfiSavedTracePathQuery.ById(eightByteTraceId))
+                assertEquals(1, savedEightTraces.size)
+                assertEquals(TraceHashWidth.EIGHT_BYTE, savedEightTraces[0].hashWidth)
+                assertFalse(savedEightTraces[0].isAutoReturn)
+
                 val sentFrame = byteArrayOf(0x06, 0x00, 0x00, 0x00, 0x00, 0x00) + putU32Le(1_500u)
                 val traceOut = runBlocking {
                     val job = async(Dispatchers.IO) {
@@ -1933,6 +1951,20 @@ class Mc1FfiContractTest {
                 )
                 val scopedCh = runtime.fetchChannel(FfiChannelQuery.ById(ChannelId.fromBytes(publicCh.id)))!!
                 assertEquals(FloodScope.Named("bay-area"), scopedCh.floodScope)
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.AddKnownRegion(radioId, "bay-area"),
+                    2_360UL,
+                    1_700_000_026u,
+                )
+                observer.drainAll()
+                runtime.applyEngineMutation(
+                    EngineStoreMutation.RemoveKnownRegion(radioId, "bay-area"),
+                    2_370UL,
+                    1_700_000_027u,
+                )
+                assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x04) != 0 })
+                val resetCh = runtime.fetchChannel(FfiChannelQuery.ById(ChannelId.fromBytes(publicCh.id)))!!
+                assertEquals(FloodScope.Inherit, resetCh.floodScope)
 
                 // Admin RoomMembership supports remote CLI and non-deleting disconnect
                 val roomLogin = runBlocking {
@@ -2071,7 +2103,7 @@ class Mc1FfiContractTest {
                 assertEquals(radioId, pulse1!!.radioId)
                 assertEquals(1_700_000_050L * 1_000L, pulse1.receivedAtMs)
                 assertEquals(0, observer.snapshotRxLogEntriesCount())
-                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x20) == 0 })
+                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x40) == 0 })
 
                 observer.drainAll()
                 runtime.setRxLogStreamingEnabled(true)
@@ -2085,8 +2117,12 @@ class Mc1FfiContractTest {
                 assertNotNull(pulse2)
                 assertNotNull(entry2)
                 assertArrayEquals(pulse2!!.entryId, entry2!!.id)
-                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x20) == 0 })
+                assertTrue(observer.snapshotDirtyScopes().all { (it.toInt() and 0x40) == 0 })
                 runtime.setRxLogStreamingEnabled(false)
+
+                observer.drainAll()
+                runtime.applyPureStoreMutation(PureStoreMutation.ClearRxLogEntries(radioId))
+                assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x40) != 0 })
 
                 // GetDeviceGpsState & RepairTelemetryBaseGrants.
                 val gps = runBlocking {

@@ -1978,6 +1978,15 @@ struct MC1FFIContractTests {
       let savedTraces = try runtime.fetchSavedTracePaths(query: .byId(id: tracePathId))
       #expect(savedTraces.count == 1 && savedTraces[0].hashWidth == .fourByte && savedTraces[0].isAutoReturn)
 
+      let eightByteTraceId = Data(repeating: 0x79, count: 16)
+      try runtime.applyPureStoreMutation(mutation: .createSavedTracePath(
+        id: eightByteTraceId, radioId: radioId, name: "EightByteLoop",
+        pathBytes: Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]), hashWidth: .eightByte, isAutoReturn: false,
+        createdDate: 1_700_000_022, initialRun: nil
+      ))
+      let savedEightTraces = try runtime.fetchSavedTracePaths(query: .byId(id: eightByteTraceId))
+      #expect(savedEightTraces.count == 1 && savedEightTraces[0].hashWidth == .eightByte && !savedEightTraces[0].isAutoReturn)
+
       let traceTask = Task {
         try await runtime.executeTrace(
           radioId: radioId, tag: 0x5566_7788, hashWidth: .fourByte,
@@ -2015,6 +2024,18 @@ struct MC1FFIContractTests {
       ))
       let scopedCh = try #require(try runtime.fetchChannel(query: .byId(channelId: ChannelId(data: publicCh.id))))
       #expect(scopedCh.floodScope == .named("bay-area"))
+      try runtime.applyEngineMutation(
+        mutation: .addKnownRegion(radioId: radioId, region: "bay-area"),
+        monotonicMs: 2360, unixSecs: 1_700_000_026
+      )
+      observer.drainAll()
+      try runtime.applyEngineMutation(
+        mutation: .removeKnownRegion(radioId: radioId, region: "bay-area"),
+        monotonicMs: 2370, unixSecs: 1_700_000_027
+      )
+      #expect(observer.waitDirtyScopes { ($0 & 0x04) != 0 } != nil)
+      let resetCh = try #require(try runtime.fetchChannel(query: .byId(channelId: ChannelId(data: publicCh.id))))
+      #expect(resetCh.floodScope == .inherit)
 
       // Admin RoomMembership supports remote CLI and non-deleting disconnect
       let joinTask = Task {
@@ -2145,7 +2166,7 @@ struct MC1FFIContractTests {
       #expect(pulse1.radioId == radioId)
       #expect(pulse1.receivedAtMs == Int64(1_700_000_050) * 1000)
       #expect(observer.snapshotRxLogEntriesCount() == 0)
-      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x20) == 0 })
+      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x40) == 0 })
 
       observer.drainAll()
       runtime.setRxLogStreamingEnabled(enabled: true)
@@ -2157,8 +2178,12 @@ struct MC1FFIContractTests {
       let pulse2 = try #require(observer.waitRxPulse())
       let entry2 = try #require(observer.waitRxLogEntry())
       #expect(pulse2.entryId == entry2.id)
-      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x20) == 0 })
+      #expect(observer.snapshotDirtyScopes().allSatisfy { ($0 & 0x40) == 0 })
       runtime.setRxLogStreamingEnabled(enabled: false)
+
+      observer.drainAll()
+      try runtime.applyPureStoreMutation(mutation: .clearRxLogEntries(radioId: radioId))
+      #expect(observer.waitDirtyScopes { ($0 & 0x40) != 0 } != nil)
 
       // GetDeviceGpsState & RepairTelemetryBaseGrants.
       let gpsTask = Task {

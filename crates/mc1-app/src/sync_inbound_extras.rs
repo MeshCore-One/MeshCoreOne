@@ -409,8 +409,9 @@ impl AppEngine {
         dto.has_wire_send_time = has_wire_send_time;
         dto.has_inline_media = false;
         dto.transport_raw_value = Some(decoded.payload_kind.to_transport().as_i64() as u8);
+        let is_viewing = self.is_viewing_channel(radio_id, channel_id);
         if let ChannelMessageSaveOutcome::Duplicate(existing_id) =
-            self.store.save_received_channel_message(&dto)?
+            self.store.save_received_channel_message(&dto, is_viewing)?
         {
             if let Some(existing) = self.store.fetch_message(existing_id)?
                 && existing.direction != MESSAGE_DIRECTION_OUTGOING
@@ -431,7 +432,6 @@ impl AppEngine {
             let hash = generate_untimed_hash(data);
             self.flush_pending_channel_reactions(radio_id, channel_id, &sender, &hash, dto.id, fx)?;
         }
-        self.update_channel_counters_after_receive(channel_id, received_at, false)?;
         emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
     }

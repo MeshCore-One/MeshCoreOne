@@ -1882,6 +1882,19 @@ fn stage_upcasts_v1_v2_trace_paths_flood_scopes_and_preferences_and_enforces_ver
         );
     }
 
+    let staged_eight = stage_val(&v2_env(json!({}), 8), tmp.path(), &cancel).unwrap();
+    let conn_eight = Connection::open(staged_eight.staging_path().unwrap()).unwrap();
+    assert_eq!(
+        conn_eight
+            .query_row::<(i64, bool), _, _>(
+                "SELECT hash_width, is_auto_return FROM saved_trace_paths LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?))
+            )
+            .unwrap(),
+        (8, false)
+    );
+
     assert!(matches!(
         stage_val(&v2_env(json!({}), 3), tmp.path(), &cancel),
         Err(BackupError::Json(_))

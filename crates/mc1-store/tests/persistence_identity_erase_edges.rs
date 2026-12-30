@@ -2959,3 +2959,144 @@ fn scoped_orphan_secrets_are_independent_across_delete_erase_and_ghost_adoption(
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn remove_device_known_region_resets_matching_named_channels_only() {
+    use mc1_codecs::ChannelSlotIndex;
+    use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert, FloodScope};
+    use std::collections::BTreeSet;
+
+    let (_dir, store) = open_temp_store();
+    let r1 = seed_uuid(9810);
+    let r2 = seed_uuid(9811);
+    store
+        .save_device(&make_device(
+            r1,
+            seed_pubkey(0xD1, 0).to_vec(),
+            "R1",
+            PairingState::Paired,
+            vec![],
+            vec!["#cascadia".to_owned(), "#north".to_owned()],
+        ))
+        .unwrap();
+    store
+        .save_device(&make_device(
+            r2,
+            seed_pubkey(0xD2, 0).to_vec(),
+            "R2",
+            PairingState::Paired,
+            vec![],
+            vec!["#cascadia".to_owned()],
+        ))
+        .unwrap();
+
+    let upsert = |slot: u8, name: &str, secret_byte: u8| ChannelSlotUpsert::InsertNew {
+        slot: ChannelSlotIndex(slot),
+        name: name.to_owned(),
+        secret: meshcore::Secret::new([secret_byte; 16]),
+    };
+    let r1_chs = store
+        .apply_channel_batch_sync_plan(
+            r1,
+            &ChannelBatchSyncPlan {
+                upserts: vec![
+                    upsert(0, "Matching", 0x11),
+                    upsert(1, "OtherRegion", 0x22),
+                    upsert(2, "UnscopedCh", 0x33),
+                ],
+                deletions: vec![],
+                message_wipes: vec![],
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let r2_chs = store
+        .apply_channel_batch_sync_plan(
+            r2,
+            &ChannelBatchSyncPlan {
+                upserts: vec![upsert(0, "PeerMatching", 0x44)],
+                deletions: vec![],
+                message_wipes: vec![],
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+
+    let ch_match = r1_chs[0].id.0;
+    let ch_other = r1_chs[1].id.0;
+    let ch_unscoped = r1_chs[2].id.0;
+    let ch_r2 = r2_chs[0].id.0;
+
+    store
+        .set_channel_flood_scope(ch_match, FloodScope::named("#cascadia"))
+        .unwrap();
+    store
+        .set_channel_flood_scope(ch_other, FloodScope::named("#north"))
+        .unwrap();
+    store
+        .set_channel_flood_scope(ch_unscoped, FloodScope::Unscoped)
+        .unwrap();
+    store
+        .set_channel_flood_scope(ch_r2, FloodScope::named("#cascadia"))
+        .unwrap();
+
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_match)
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Named("#cascadia".to_owned())
+    );
+
+    store.remove_device_known_region(r1, "#cascadia").unwrap();
+
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(r1)
+            .unwrap()
+            .unwrap()
+            .known_regions,
+        vec!["#north".to_owned()]
+    );
+    assert_eq!(
+        store
+            .fetch_device_by_radio_id(r2)
+            .unwrap()
+            .unwrap()
+            .known_regions,
+        vec!["#cascadia".to_owned()]
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_match)
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Inherit
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_other)
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Named("#north".to_owned())
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_unscoped)
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Unscoped
+    );
+    assert_eq!(
+        store
+            .fetch_channel_by_id(ch_r2)
+            .unwrap()
+            .unwrap()
+            .flood_scope,
+        FloodScope::Named("#cascadia".to_owned())
+    );
+}

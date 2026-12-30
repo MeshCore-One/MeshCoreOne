@@ -645,11 +645,14 @@ impl SqliteStore {
                 "DELETE FROM radio_regions WHERE radio_id = ?1 AND name = ?2;",
                 params![&radio_id[..], region],
             )?;
-            tx.execute(
-                "UPDATE channels SET flood_scope_mode_raw_value = 'inherit', region_scope = NULL
-                 WHERE radio_id = ?1 AND flood_scope_mode_raw_value = 'specific' AND region_scope = ?2;",
-                params![&radio_id[..], region],
-            )?;
+            let scope = crate::channel_slots::FloodScope::named(region);
+            if matches!(scope, crate::channel_slots::FloodScope::Named(_)) {
+                tx.execute(
+                    "UPDATE channels SET flood_scope = 'inherit'
+                     WHERE radio_id = ?1 AND flood_scope = ?2;",
+                    params![&radio_id[..], scope.to_sql_string()],
+                )?;
+            }
             Ok(())
         })
     }

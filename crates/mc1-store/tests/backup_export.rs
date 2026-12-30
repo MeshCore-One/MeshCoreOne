@@ -1208,6 +1208,18 @@ fn export_and_commit_v3_roundtrips_trace_paths_flood_scopes_preferences_and_unkn
             None,
         )
         .unwrap();
+    let tp_eight = src
+        .create_saved_trace_path_with_id(
+            id_b(88),
+            rid,
+            "EightByteTrace",
+            &[0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80],
+            TraceHashWidth::EightByte,
+            false,
+            300.0,
+            None,
+        )
+        .unwrap();
 
     let ud_out = BackupUserDefaultsDto {
         preset_location: Some(PresetLocation {
@@ -1239,6 +1251,13 @@ fn export_and_commit_v3_roundtrips_trace_paths_flood_scopes_preferences_and_unkn
     assert!(ud_json.contains_key("translationTargetPreference"));
     assert!(!ud_json.contains_key("translationTargetLanguage"));
     assert!(!ud_json.contains_key("useDefaultTranslationApp"));
+
+    let traces_json = env["savedTracePaths"].as_array().unwrap();
+    assert!(
+        traces_json
+            .iter()
+            .any(|t| t["name"] == "EightByteTrace" && t["hashWidth"] == "eightByte")
+    );
 
     let staged = stage_backup(BackupSource::Path(out.clone()), tmp.path(), &cancel).unwrap();
     assert_eq!(staged.user_defaults.as_ref(), Some(&ud_out));
@@ -1298,6 +1317,9 @@ fn export_and_commit_v3_roundtrips_trace_paths_flood_scopes_preferences_and_unkn
     let got_manual = dst.fetch_saved_trace_path(tp_manual.id).unwrap().unwrap();
     assert_eq!(got_manual.hash_width, TraceHashWidth::FourByte);
     assert!(!got_manual.is_auto_return);
+    let got_eight = dst.fetch_saved_trace_path(tp_eight.id).unwrap().unwrap();
+    assert_eq!(got_eight.hash_width, TraceHashWidth::EightByte);
+    assert!(!got_eight.is_auto_return);
 
     let mut local_non_default = BackupUserDefaultsDto {
         preset_location: Some(PresetLocation {

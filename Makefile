@@ -264,7 +264,7 @@ rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF align
 	CFLAGS_x86_64_linux_android="-fvisibility=hidden -ffile-prefix-map=$(CARGO_HOME_DIR)=/cargo -ffile-prefix-map=$(WS_ROOT)=/workspace" \
 	CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix $(WS_ROOT)=/workspace --remap-path-prefix $(CARGO_HOME_DIR)/registry/src=/cargo/registry/src" \
 	cargo ndk -t x86_64 -- rustc -p mc1-ffi --release --lib --crate-type cdylib
-	mkdir -p target/android/unstripped/arm64-v8a target/android/unstripped/x86_64 target/android/jniLibs/arm64-v8a target/android/jniLibs/x86_64 target/android/kotlin
+	mkdir -p target/android/unstripped/arm64-v8a target/android/unstripped/x86_64 target/android/jniLibs/arm64-v8a target/android/jniLibs/x86_64
 	cp target/aarch64-linux-android/release/libmc1_ffi.so target/android/unstripped/arm64-v8a/libmc1_ffi.so
 	cp target/x86_64-linux-android/release/libmc1_ffi.so target/android/unstripped/x86_64/libmc1_ffi.so
 	"$(NDK_LLVM_BIN)/llvm-strip" -o target/android/jniLibs/arm64-v8a/libmc1_ffi.so target/android/unstripped/arm64-v8a/libmc1_ffi.so
@@ -278,6 +278,8 @@ rust-android: ## Build Android cdylibs, verify hidden sqlite3_* & 16KB ELF align
 			echo "ERROR: $$abi .so is not 16 KB page aligned" >&2; exit 1; \
 		fi; \
 	done
+	rm -rf target/android/kotlin
+	mkdir -p target/android/kotlin
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/android/unstripped/arm64-v8a/libmc1_ffi.so --language kotlin --out-dir target/android/kotlin
 	mkdir -p target/android/kotlin/one/meshcore/rustffi
 	cp crates/mc1-ffi/bindings/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt target/android/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt
@@ -300,13 +302,16 @@ rust-ffi-test-swift: rust-ios ## Run Swift 6 strict-concurrency FFI binding cont
 	TMPDIR="$(WS_ROOT)/tmp/swift-cache/tmp" \
 	$(SWIFT) test --disable-sandbox --cache-path "$(WS_ROOT)/tmp/swift-cache/spm" --package-path crates/mc1-ffi/contract-tests/swift
 
-rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host and multiplatform Kotlin UniFFI bindings
+rust-host-kotlin: ## Build host libmc1_ffi cdylib and regenerate host Kotlin UniFFI bindings
 	cargo rustc -p mc1-ffi --release --lib --crate-type cdylib
-	mkdir -p target/host-kotlin target/android/kotlin
+	rm -rf target/host-kotlin
+	mkdir -p target/host-kotlin
 	cargo run -p mc1-ffi --features bindgen-cli --bin uniffi-bindgen -- generate --library target/release/libmc1_ffi.$(HOST_DYLIB_EXT) --language kotlin --out-dir target/host-kotlin
 	mkdir -p target/host-kotlin/one/meshcore/rustffi
 	cp crates/mc1-ffi/bindings/kotlin/one/meshcore/rustffi/FfiCustomTypes.kt target/host-kotlin/one/meshcore/rustffi/FfiCustomTypes.kt
-	cp -R target/host-kotlin/. target/android/kotlin/
+	@if [ ! -d target/android/jniLibs ] && [ ! -d target/android/kotlin ]; then \
+		mkdir -p target/android/kotlin && cp -R target/host-kotlin/. target/android/kotlin/; \
+	fi
 	$(if $(POST_RUST_HOST),$(POST_RUST_HOST))
 
 GRADLE ?= gradle

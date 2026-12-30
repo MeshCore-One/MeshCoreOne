@@ -283,7 +283,7 @@ macro_rules! saved_trace_paths_cols_ddl {
     radio_id BLOB NOT NULL,
     name TEXT NOT NULL,
     path_bytes BLOB NOT NULL,
-    hash_width INTEGER NOT NULL DEFAULT 1 CHECK (hash_width IN (1, 2, 4)),
+    hash_width INTEGER NOT NULL DEFAULT 1 CHECK (hash_width IN (1, 2, 4, 8)),
     is_auto_return INTEGER NOT NULL DEFAULT 0 CHECK (is_auto_return IN (0, 1)),
     created_date REAL NOT NULL"#
     };

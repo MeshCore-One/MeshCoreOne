@@ -598,8 +598,9 @@ impl AppEngine {
         dto.sender_node_name = sender_opt.map(ToOwned::to_owned);
         dto.deduplication_key = Some(dedup_key);
         dto.contains_self_mention = self_mention;
+        let is_viewing = self.is_viewing_channel(radio_id, channel_id);
         if let ChannelMessageSaveOutcome::Duplicate(existing_id) =
-            self.store.save_received_channel_message(&dto)?
+            self.store.save_received_channel_message(&dto, is_viewing)?
         {
             for entry in &matching_rx {
                 self.admit_rx_entry_path(existing_id, entry, fx)?;
@@ -614,7 +615,6 @@ impl AppEngine {
                 generate_message_hash(&dto.text, dto.sender_timestamp.unwrap_or(dto.timestamp));
             self.flush_pending_channel_reactions(radio_id, channel_id, sender, &hash, dto.id, fx)?;
         }
-        self.update_channel_counters_after_receive(channel_id, received_at, self_mention)?;
         emit_inbound_committed(fx, radio_id, dto.id, None, Some(channel_id), suppress);
         Ok(())
     }
@@ -666,25 +666,10 @@ impl AppEngine {
             .collect())
     }
 
-    pub(crate) fn update_channel_counters_after_receive(
-        &self,
-        channel_id: UuidBytes,
-        received_at: f64,
-        contains_self_mention: bool,
-    ) -> AppRes {
-        self.store
-            .update_channel_last_message(channel_id, Some(received_at))?;
-        let is_viewing = self.is_in_foreground
+    pub(crate) fn is_viewing_channel(&self, radio_id: RadioId, channel_id: UuidBytes) -> bool {
+        self.is_in_foreground
             && self
-                .session()
-                .is_some_and(|s| s.sync.active_conversation_channel == Some(channel_id));
-        if !is_viewing {
-            self.store.increment_channel_unread_count(channel_id)?;
-            if contains_self_mention {
-                self.store
-                    .increment_channel_unread_mention_count(channel_id)?;
-            }
-        }
-        Ok(())
+                .session_for(radio_id)
+                .is_some_and(|s| s.sync.active_conversation_channel == Some(channel_id))
     }
 }

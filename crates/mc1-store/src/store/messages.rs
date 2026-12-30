@@ -708,13 +708,18 @@ fn mark_mentions_seen_tx(
         |r| Ok(blob_uuid(r, 0)?),
     )?;
     if !ids.is_empty() {
-        tx.execute(
-            &format!("UPDATE messages SET mention_seen = 1 WHERE {where_sql};"),
-            p,
-        )?;
+        let mut stmt = tx.prepare("UPDATE messages SET mention_seen = 1 WHERE id = ?1;")?;
+        for id in &ids {
+            stmt.execute([&id[..]])?;
+        }
     }
     Ok(ids)
 }
+
+pub const DIRECT_UNSEEN_MENTIONS_WHERE: &str =
+    "contact_id = ?1 AND channel_id IS NULL AND contains_self_mention = 1 AND mention_seen = 0";
+pub const CHANNEL_UNSEEN_MENTIONS_WHERE: &str =
+    "channel_id = ?1 AND +radio_id = ?2 AND contains_self_mention = 1 AND mention_seen = 0";
 
 impl SqliteStore {
     pub fn mark_mention_seen(&self, message_id: UuidBytes) -> Result<(), StorageError> {
@@ -730,11 +735,7 @@ impl SqliteStore {
         contact_id: UuidBytes,
     ) -> Result<Vec<UuidBytes>, StorageError> {
         self.with_write_tx(|tx| {
-            mark_mentions_seen_tx(
-                tx,
-                "contact_id = ?1 AND channel_id IS NULL AND contains_self_mention != 0 AND mention_seen = 0",
-                [&contact_id[..]],
-            )
+            mark_mentions_seen_tx(tx, DIRECT_UNSEEN_MENTIONS_WHERE, [&contact_id[..]])
         })
     }
 
@@ -746,7 +747,7 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             mark_mentions_seen_tx(
                 tx,
-                "channel_id = ?1 AND +radio_id = ?2 AND contains_self_mention != 0 AND mention_seen = 0",
+                CHANNEL_UNSEEN_MENTIONS_WHERE,
                 params![&channel_id[..], &radio_id[..]],
             )
         })
@@ -1496,6 +1497,7 @@ impl SqliteStore {
     pub fn save_received_channel_message(
         &self,
         dto: &MessageDto,
+        is_viewing_channel: bool,
     ) -> Result<ChannelMessageSaveOutcome, StorageError> {
         self.with_write_tx(|tx| {
             let transport = resolve_message_dto_transport(dto);
@@ -1519,7 +1521,39 @@ impl SqliteStore {
             {
                 return Ok(ChannelMessageSaveOutcome::Duplicate(existing_id));
             }
-            insert_message_with_transport_tx(tx, dto, transport)?;
+            let admitted_seq = insert_message_with_transport_tx(tx, dto, transport)?;
+            if let Some(channel_id) = dto.channel_id {
+                tx.execute(
+                    "UPDATE channels
+                     SET last_message_date = CASE
+                         WHEN last_message_date IS NULL OR last_message_date < ?2 THEN ?2
+                         ELSE last_message_date
+                     END
+                     WHERE id = ?1;",
+                    params![&channel_id[..], dto.created_at],
+                )?;
+                if is_viewing_channel {
+                    tx.execute(
+                        "UPDATE channels
+                         SET has_unread_reminder = 0,
+                             last_read_watermark = CASE
+                                 WHEN last_read_watermark IS NULL THEN ?2
+                                 ELSE MAX(last_read_watermark, ?2)
+                             END
+                         WHERE id = ?1;",
+                        params![&channel_id[..], admitted_seq],
+                    )?;
+                } else {
+                    let mention_inc: i64 = i64::from(dto.contains_self_mention);
+                    tx.execute(
+                        "UPDATE channels
+                         SET unread_count = unread_count + 1,
+                             unread_mention_count = unread_mention_count + ?2
+                         WHERE id = ?1;",
+                        params![&channel_id[..], mention_inc],
+                    )?;
+                }
+            }
             Ok(ChannelMessageSaveOutcome::Saved)
         })
     }

@@ -5,7 +5,8 @@ use mc1_store::store::rooms::{
     ROOM_PERMISSION_READ_WRITE,
 };
 use meshcore::protocol_limits::{
-    MAX_DIRECT_MESSAGE_LENGTH, MAX_REMOTE_PASSWORD_BYTES, MAX_USABLE_NAME_BYTES,
+    MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES, MAX_DIRECT_MESSAGE_LENGTH, MAX_REMOTE_PASSWORD_BYTES,
+    MAX_USABLE_NAME_BYTES,
 };
 use meshcore::{
     CliResponse, ContactFlags, OtherParamsConfig, PERM_ACL_ADMIN, PERM_ACL_READ_WRITE,
@@ -43,7 +44,7 @@ pub const TELEMETRY_AUDIENCE_CONTACTS: u8 = 1;
 
 pub const FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES: usize = CLI_REPLY_MAX_BYTES - NUL_BYTE_LEN;
 const _: () = assert!(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES == 159);
-pub const MAX_REGION_NAME_BYTES: usize = MAX_USABLE_NAME_BYTES;
+pub const MAX_REGION_NAME_BYTES: usize = MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES;
 pub const FIRMWARE_REGION_NULL_TOKEN: &str = "<null>";
 pub const UNSCOPED_REGION_NAME: &str = "*";
 const DEFAULT_SCOPE_REPLY_MARKER: &str = "default scope is";
@@ -900,6 +901,52 @@ mod tests {
                 next: Some(1),
             }
         );
+
+        let val_len = key_len - 2;
+        let truncated_val = "v".repeat(val_len);
+        let paged_kv = format!("{header}\nk={truncated_val}... next:1");
+        assert_eq!(
+            parse_sensor_settings_page(&paged_kv, 0).unwrap(),
+            SensorSettingsPage {
+                total: 2,
+                settings: vec![SensorSetting {
+                    key: "k".into(),
+                    value: truncated_val,
+                }],
+                next: Some(1),
+            }
+        );
+
+        let utf8_split_val = format!("{}é", "v".repeat(val_len - 1));
+        let paged_mid_utf8 = format!("{header}\nk={utf8_split_val}... next:1");
+        assert_eq!(
+            parse_sensor_settings_page(&paged_mid_utf8, 0),
+            Err(OpError::InvalidResponse)
+        );
+
+        let utf8_exact_val = format!("{}é", "v".repeat(val_len - 2));
+        let paged_exact_utf8 = format!("{header}\nk={utf8_exact_val}... next:1");
+        assert_eq!(
+            parse_sensor_settings_page(&paged_exact_utf8, 0).unwrap(),
+            SensorSettingsPage {
+                total: 2,
+                settings: vec![SensorSetting {
+                    key: "k".into(),
+                    value: utf8_exact_val,
+                }],
+                next: Some(1),
+            }
+        );
+
+        assert_eq!(
+            parse_sensor_settings_page("1 vars\nmalformed_no_equals", 0),
+            Err(OpError::InvalidResponse)
+        );
+        assert_eq!(
+            parse_sensor_settings_page("2 vars\ngps=1\nmalformed_no_equals", 0),
+            Err(OpError::InvalidResponse)
+        );
+
         assert_eq!(validate_sensor_setting_reply("ok"), Ok(()));
         assert_eq!(
             validate_sensor_setting_reply("can't find custom var"),
@@ -984,6 +1031,19 @@ mod tests {
             validate_remote_identity_fields(Some(&"a".repeat(32)), Some(f64::NAN), Some(181.0));
         assert!(
             bad_id.name_too_long && bad_id.latitude_out_of_range && bad_id.longitude_out_of_range
+        );
+
+        assert_eq!(MAX_REGION_NAME_BYTES, 30);
+        assert_eq!(remote_node_settings_limits().max_region_name_bytes, 30);
+        let max_region = "r".repeat(30);
+        assert_eq!(
+            validate_region_token(&max_region, Some(MAX_REGION_NAME_BYTES)),
+            Ok(max_region.as_str())
+        );
+        let too_long_region = "r".repeat(31);
+        assert_eq!(
+            validate_region_token(&too_long_region, Some(MAX_REGION_NAME_BYTES)),
+            Err(OpError::InvalidInput)
         );
     }
 

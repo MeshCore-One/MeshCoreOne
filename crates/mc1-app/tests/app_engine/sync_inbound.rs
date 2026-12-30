@@ -480,13 +480,17 @@ fn duplicate_mco_image_and_clockless_mesh_seq_return_duplicate_harvest_paths_and
     let mut dup_img = img_msg.clone();
     dup_img.id = seed_uuid(6201);
     assert_eq!(
-        store.save_received_channel_message(&dup_img).unwrap(),
+        store
+            .save_received_channel_message(&dup_img, false)
+            .unwrap(),
         ChannelMessageSaveOutcome::Duplicate(img_id)
     );
     let mut dup_seq = seq_msg.clone();
     dup_seq.id = seed_uuid(6202);
     assert_eq!(
-        store.save_received_channel_message(&dup_seq).unwrap(),
+        store
+            .save_received_channel_message(&dup_seq, false)
+            .unwrap(),
         ChannelMessageSaveOutcome::Duplicate(seq_id)
     );
 
@@ -678,4 +682,245 @@ fn inbound_messages_use_received_status_and_normalized_channel_sender_matching()
         .unwrap();
     assert_eq!(room_msg.status, RoomMessageStatus::Received);
     assert!(room_msg.admitted_seq > ch_msg.admitted_seq);
+}
+
+#[test]
+fn live_channel_receive_while_viewing_advances_watermark_clears_reminder_and_survives_backup_merge()
+{
+    use crate::common::raw::complete_handshake_with_state;
+    use mc1_codecs::ChannelSlotIndex;
+    use mc1_store::backup::commit::commit_staged_backup;
+    use mc1_store::backup::dto::{MessageDto, MessageStatus};
+    use mc1_store::backup::export::{ExportMetadata, export_backup_to_path};
+    use mc1_store::backup::stage::{BackupSource, stage_backup};
+    use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
+    use mc1_store::db::StoragePaths;
+    use mc1_store::store::messages::MESSAGE_DIRECTION_INCOMING;
+    use std::sync::atomic::AtomicBool;
+
+    let (dir, store, mut engine) = open_engine();
+    let radio_pk = seed_pubkey(0x7D);
+    let ch_secret = [0x61u8; 16];
+    let (g, _, _) = complete_handshake_with_state(
+        &mut engine,
+        radio_pk,
+        "ViewerHost",
+        14,
+        None,
+        &[],
+        &[(0, "Public".into(), ch_secret)],
+        clock(0, 0),
+    );
+    let radio_id = engine.active().unwrap().radio_id().unwrap().0;
+    let ch_id = store
+        .fetch_channel_by_index(radio_id, 0)
+        .unwrap()
+        .unwrap()
+        .id;
+
+    store.set_channel_read_state(ch_id, false).unwrap();
+    let before = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert!(before.has_unread_reminder);
+    assert_eq!(before.last_read_watermark, None);
+    assert_eq!(before.unread_count, 0);
+
+    let _ = engine
+        .step(
+            EngineInput::SetActiveConversation {
+                contact_id: None,
+                channel_id: Some(ch_id),
+            },
+            clock(100, 1),
+        )
+        .unwrap();
+
+    let fx_txt = rx(
+        &mut engine,
+        g,
+        channel_message_frame(0, 0, 0, FIXED_EPOCH + 10, "Alice: ping @[ViewerHost]"),
+        clock(200, 10),
+    );
+    assert!(committed(&fx_txt));
+    let txt_msg = store
+        .fetch_channel_message_window(radio_id, ch_id, None, 10)
+        .unwrap()
+        .messages
+        .pop()
+        .unwrap();
+    assert!(txt_msg.contains_self_mention);
+    let after_txt = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(after_txt.last_read_watermark, Some(txt_msg.admitted_seq));
+    assert!(!after_txt.has_unread_reminder);
+    assert_eq!(after_txt.unread_count, 0);
+    assert_eq!(after_txt.unread_mention_count, 0);
+
+    store.set_channel_read_state(ch_id, false).unwrap();
+    assert!(
+        store
+            .fetch_channel_by_id(ch_id)
+            .unwrap()
+            .unwrap()
+            .has_unread_reminder
+    );
+
+    let img_dg = encode_channel_app_data_envelope(&[0x14, 0x11, 0, 0, 0, 1, 0x8F], "Alice");
+    let fx_dg = rx(
+        &mut engine,
+        g,
+        channel_data_frame(12, 0, 0, MCO_IMAGE_APP_DATA_TYPE, &img_dg),
+        clock(300, 20),
+    );
+    assert!(committed(&fx_dg));
+    let dg_id = fx_dg
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .unwrap();
+    let dg_msg = store.fetch_message(dg_id).unwrap().unwrap();
+    assert!(dg_msg.admitted_seq > txt_msg.admitted_seq);
+    let after_dg = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(after_dg.last_read_watermark, Some(dg_msg.admitted_seq));
+    assert!(!after_dg.has_unread_reminder);
+    assert_eq!(after_dg.unread_count, 0);
+    assert_eq!(after_dg.unread_mention_count, 0);
+
+    let _ = engine
+        .step(
+            EngineInput::SetActiveConversation {
+                contact_id: None,
+                channel_id: None,
+            },
+            clock(350, 25),
+        )
+        .unwrap();
+
+    let fx_unread = rx(
+        &mut engine,
+        g,
+        channel_message_frame(0, 0, 0, FIXED_EPOCH + 30, "Bob: later @[ViewerHost]"),
+        clock(400, 30),
+    );
+    assert!(committed(&fx_unread));
+    let unread_id = fx_unread
+        .iter()
+        .find_map(|e| match e {
+            EngineEffect::Push(mc1_app::PushEvent::InboundMessageCommitted {
+                message_id, ..
+            }) => Some(*message_id),
+            _ => None,
+        })
+        .unwrap();
+    let unread_msg = store.fetch_message(unread_id).unwrap().unwrap();
+    assert!(unread_msg.admitted_seq > dg_msg.admitted_seq);
+    let after_unread = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    assert_eq!(after_unread.last_read_watermark, Some(dg_msg.admitted_seq));
+    assert_eq!(after_unread.unread_count, 1);
+    assert_eq!(after_unread.unread_mention_count, 1);
+
+    let peer_dir = dir.path().join("peer");
+    let peer_store = SqliteStore::open(StoragePaths::with_single_dir(&peer_dir)).unwrap();
+    let mut peer_dev = store.fetch_device_by_radio_id(radio_id).unwrap().unwrap();
+    let peer_rid = seed_uuid(9770);
+    peer_dev.radio_id = peer_rid;
+    peer_store.save_device(&peer_dev).unwrap();
+    let peer_ch_id = peer_store
+        .apply_channel_batch_sync_plan(
+            peer_rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: ChannelSlotIndex(0),
+                    name: "Public".into(),
+                    secret: meshcore::Secret::new(ch_secret),
+                }],
+                deletions: vec![],
+                message_wipes: vec![],
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+    let foreign_msg = MessageDto {
+        admitted_seq: 0,
+        id: seed_uuid(9771),
+        radio_id: peer_rid,
+        contact_id: None,
+        channel_id: Some(peer_ch_id),
+        text: "Carol: from backup".into(),
+        timestamp: FIXED_EPOCH + 40,
+        created_at: f64::from(FIXED_EPOCH + 40),
+        sort_date: f64::from(FIXED_EPOCH + 40),
+        direction: MESSAGE_DIRECTION_INCOMING,
+        status: MessageStatus::Received,
+        text_type: 0,
+        ack_code: None,
+        path_length: 0,
+        snr: None,
+        rssi: None,
+        path_nodes: None,
+        sender_key_prefix: None,
+        sender_node_name: Some("Carol".into()),
+        reply_to_id: None,
+        round_trip_time: None,
+        heard_repeats: 0,
+        send_count: 0,
+        retry_attempt: 0,
+        max_retry_attempts: 0,
+        deduplication_key: None,
+        link_preview_url: None,
+        link_preview_title: None,
+        link_preview_image_data: None,
+        link_preview_icon_data: None,
+        link_preview_fetched: false,
+        contains_self_mention: false,
+        mention_seen: false,
+        failure_seen: false,
+        timestamp_corrected: false,
+        sender_timestamp: None,
+        reaction_summary: None,
+        route_type: None,
+        region_scope: None,
+        region_scope_matches: vec![],
+        transport_raw_value: Some(0),
+        payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
+        media_blob: None,
+        has_wire_send_time: true,
+        has_inline_media: false,
+    };
+    assert_eq!(
+        peer_store
+            .save_received_channel_message(&foreign_msg, false)
+            .unwrap(),
+        mc1_store::store::messages::ChannelMessageSaveOutcome::Saved
+    );
+
+    let backup_path = dir.path().join("peer.mc1backup");
+    let cancel = AtomicBool::new(false);
+    export_backup_to_path(
+        &peer_store,
+        &backup_path,
+        &ExportMetadata {
+            export_date: f64::from(FIXED_EPOCH + 50),
+            app_version: "2.0.0".into(),
+            app_build: "1".into(),
+            user_defaults: None,
+        },
+        &cancel,
+    )
+    .unwrap();
+    let staged = stage_backup(BackupSource::Path(backup_path), dir.path(), &cancel).unwrap();
+    commit_staged_backup(&store, staged, FIXED_EPOCH + 50, None, &cancel).unwrap();
+
+    let after_merge = store.fetch_channel_by_id(ch_id).unwrap().unwrap();
+    let dg_after_merge = store.fetch_message(dg_id).unwrap().unwrap();
+    assert_eq!(
+        after_merge.last_read_watermark,
+        Some(dg_after_merge.admitted_seq)
+    );
+    assert_eq!(after_merge.unread_count, 2);
+    assert_eq!(after_merge.unread_mention_count, 1);
 }

@@ -12,7 +12,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_ch_radio_ts ON messages(channel_id, radi
 CREATE INDEX IF NOT EXISTS idx_messages_ch_radio_sender_ts ON messages(channel_id, radio_id, sender_timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_contact_sort ON messages(contact_id, sort_date, timestamp, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_messages_contact_mention
-    ON messages(contact_id) WHERE contains_self_mention = 1 AND mention_seen = 0;
+    ON messages(contact_id, timestamp) WHERE contains_self_mention = 1 AND mention_seen = 0;
 CREATE INDEX IF NOT EXISTS idx_messages_channel_mention
     ON messages(channel_id, timestamp) WHERE contains_self_mention = 1 AND mention_seen = 0;
 CREATE INDEX IF NOT EXISTS idx_messages_radio_sender_sts

@@ -856,12 +856,12 @@ fn delivered_guard_atomic_channel_dedup_orphan_dup_delete_and_sort_date_recomput
     );
     ch_msg.deduplication_key = Some("ch-atomic-dk".to_owned());
     assert_eq!(
-        store.save_received_channel_message(&ch_msg).unwrap(),
+        store.save_received_channel_message(&ch_msg, false).unwrap(),
         ChannelMessageSaveOutcome::Saved
     );
     ch_msg.id = seed_uuid(955);
     assert_eq!(
-        store.save_received_channel_message(&ch_msg).unwrap(),
+        store.save_received_channel_message(&ch_msg, false).unwrap(),
         ChannelMessageSaveOutcome::Duplicate(ch_first_id)
     );
 

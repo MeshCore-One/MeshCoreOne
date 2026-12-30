@@ -1473,8 +1473,18 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
         TraceHashWidth::from_byte_len(4),
         Some(TraceHashWidth::FourByte)
     );
+    assert_eq!(
+        TraceHashWidth::from_byte_len(8),
+        Some(TraceHashWidth::EightByte)
+    );
+    assert_eq!(TraceHashWidth::from_byte_len(16), None);
     assert_eq!(TraceHashWidth::from_i64(3), None);
-    assert_eq!(TraceHashWidth::from_wire_flags(3), None);
+    assert_eq!(TraceHashWidth::from_i64(8), Some(TraceHashWidth::EightByte));
+    assert_eq!(
+        TraceHashWidth::from_wire_flags(3),
+        Some(TraceHashWidth::EightByte)
+    );
+    assert_eq!(TraceHashWidth::from_wire_flags(4), None);
 
     let palindrome_manual = store
         .create_saved_trace_path(
@@ -1509,6 +1519,20 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
             None,
         )
         .unwrap();
+    let eight_byte = store
+        .create_saved_trace_path(
+            rid,
+            "EightByte",
+            &[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+                0x17, 0x18,
+            ],
+            TraceHashWidth::EightByte,
+            false,
+            350.0,
+            None,
+        )
+        .unwrap();
 
     let fetched_manual = store
         .fetch_saved_trace_path(palindrome_manual.id)
@@ -1527,6 +1551,13 @@ fn saved_trace_path_persists_hash_width_and_is_auto_return_and_rejects_width_thr
     let fetched_four = store.fetch_saved_trace_path(four_byte.id).unwrap().unwrap();
     assert_eq!(fetched_four.hash_width, TraceHashWidth::FourByte);
     assert!(fetched_four.is_auto_return);
+
+    let fetched_eight = store
+        .fetch_saved_trace_path(eight_byte.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched_eight.hash_width, TraceHashWidth::EightByte);
+    assert!(!fetched_eight.is_auto_return);
 
     let invalid_insert = store.with_write_tx(|tx| {
         tx.execute(

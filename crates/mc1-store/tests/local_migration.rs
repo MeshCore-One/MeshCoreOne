@@ -1954,7 +1954,9 @@ fn migration_preserves_end_snr_and_leaves_outgoing_dedup_key_null() {
         ..migrated_in
     };
     assert_eq!(
-        store.save_received_channel_message(&next_in).unwrap(),
+        store
+            .save_received_channel_message(&next_in, false)
+            .unwrap(),
         ChannelMessageSaveOutcome::Saved
     );
     let replay_in = MessageDto {
@@ -1963,7 +1965,9 @@ fn migration_preserves_end_snr_and_leaves_outgoing_dedup_key_null() {
         ..next_in
     };
     assert_eq!(
-        store.save_received_channel_message(&replay_in).unwrap(),
+        store
+            .save_received_channel_message(&replay_in, false)
+            .unwrap(),
         ChannelMessageSaveOutcome::Duplicate(ch_in_id)
     );
 }

@@ -920,6 +920,28 @@ impl AppEngine {
             emit_trace_done(fx, op_id, Err(OpError::NotConnected));
             return Ok(());
         }
+        if self.has_active_op(op_id) {
+            emit_trace_done(fx, op_id, Err(OpError::Cancelled));
+            return Ok(());
+        }
+        let mut lq = VecDeque::new();
+        let handle = match self.enqueue_command_into(
+            CommandTag::LocalRadioOp(op_id),
+            Command::SendTrace {
+                tag,
+                auth_code,
+                hash_width,
+                path,
+            },
+            clock,
+            &mut lq,
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                emit_trace_done(fx, op_id, Err(map_enqueue_err(err)));
+                return Ok(());
+            }
+        };
         if let Some(s) = self.session_mut() {
             if !s.active_trace_tags.contains(&tag) {
                 crate::sync_inbound_extras::bounded_push_back(&mut s.active_trace_tags, 16, tag);
@@ -934,19 +956,11 @@ impl AppEngine {
                     stage: PendingTraceStage::Submitting,
                 },
             );
+            s.settings
+                .local_ops
+                .insert(op_id, (handle, LocalRadioOp::TraceExecute));
         }
-        self.enqueue_local_radio_op(
-            op_id,
-            Command::SendTrace {
-                tag,
-                auth_code,
-                hash_width,
-                path,
-            },
-            LocalRadioOp::TraceExecute,
-            clock,
-            fx,
-        )
+        self.drain_link_queue(lq, clock, fx)
     }
 
     pub(crate) fn complete_pending_trace_data(

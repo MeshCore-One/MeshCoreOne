@@ -273,6 +273,7 @@ pub enum TraceHashWidth {
     OneByte = 1,
     TwoByte = 2,
     FourByte = 4,
+    EightByte = 8,
 }
 
 impl TraceHashWidth {
@@ -289,6 +290,7 @@ impl TraceHashWidth {
             1 => Some(Self::OneByte),
             2 => Some(Self::TwoByte),
             4 => Some(Self::FourByte),
+            8 => Some(Self::EightByte),
             _ => None,
         }
     }
@@ -298,6 +300,7 @@ impl TraceHashWidth {
             1 => Some(Self::OneByte),
             2 => Some(Self::TwoByte),
             4 => Some(Self::FourByte),
+            8 => Some(Self::EightByte),
             _ => None,
         }
     }
@@ -307,6 +310,7 @@ impl TraceHashWidth {
             Self::OneByte => 0,
             Self::TwoByte => 1,
             Self::FourByte => 2,
+            Self::EightByte => 3,
         }
     }
 
@@ -315,6 +319,7 @@ impl TraceHashWidth {
             0 => Some(Self::OneByte),
             1 => Some(Self::TwoByte),
             2 => Some(Self::FourByte),
+            3 => Some(Self::EightByte),
             _ => None,
         }
     }
@@ -328,6 +333,7 @@ impl TraceHashWidth {
             Self::OneByte => "oneByte",
             Self::TwoByte => "twoByte",
             Self::FourByte => "fourByte",
+            Self::EightByte => "eightByte",
         }
     }
 }
@@ -537,7 +543,7 @@ impl PacketPath {
         if payload_type == PayloadType::Trace {
             return None;
         }
-        if route_type.is_flood() || payload_type == PayloadType::Advert {
+        if route_type.is_flood() {
             let d = decode_path_len(path_length)?;
             let hash_width = RoutingHashWidth::from_byte_len(d.hash_size)?;
             return Some(Self::TraversedFloodHops {
@@ -1110,7 +1116,7 @@ impl ParsedRxLogData {
                 let hash_width = mesh_path.hash_width()?;
                 let hop_count = mesh_path.hop_count()?;
                 let hops = mesh_path.hops().map(|h| h.to_vec()).collect();
-                if self.route_type.is_flood() || self.payload_type == PayloadType::Advert {
+                if self.route_type.is_flood() {
                     Some(PacketPath::TraversedFloodHops {
                         hash_width,
                         hop_count,

@@ -2654,3 +2654,208 @@ fn admitted_seq_covering_indexes_use_seekle_without_deferred_seek_and_enforce_sp
         RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Failed)
     );
 }
+
+#[test]
+fn mark_mentions_seen_queries_use_partial_indexes_without_temp_btree() {
+    use mc1_codecs::ChannelSlotIndex;
+    use mc1_store::backup::dto::{MessageDto, MessageStatus};
+    use mc1_store::channel_slots::{ChannelBatchSyncPlan, ChannelSlotUpsert};
+    use mc1_store::store::messages::{
+        CHANNEL_UNSEEN_MENTIONS_WHERE, DIRECT_UNSEEN_MENTIONS_WHERE, MESSAGE_DIRECTION_INCOMING,
+    };
+    use meshcore::{ContactFlags, ContactType, MeshContact, MeshPath};
+    use rusqlite::params;
+    use std::collections::BTreeSet;
+
+    let dir = tempdir().expect("tempdir");
+    let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).expect("open store");
+    let rid = u16_id(990);
+    store
+        .with_write_tx(|tx| {
+            tx.execute(
+                "INSERT INTO radios (
+                    radio_id, public_key, node_name, firmware_version, firmware_version_string,
+                    manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth,
+                    spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude,
+                    ble_pin, client_repeat, path_hash_mode, manual_add_contacts, auto_add_config,
+                    auto_add_max_hops, multi_acks, telemetry_mode_base, telemetry_mode_loc,
+                    telemetry_mode_env, advert_location_policy, last_connected, last_contact_sync,
+                    pairing_state
+                ) VALUES (
+                    ?1, ?2, 'MentionRadio', 14, '1.14', 'M', '2026', 100, 8, 915000, 250000, 10, 5,
+                    20, 22, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000.0, 0, 'paired'
+                );",
+                params![&rid[..], &[0x71u8; 32][..]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (cid, _) = store
+        .save_contact_from_frame(
+            rid,
+            &MeshContact {
+                public_key: [0x72; 32],
+                contact_type: ContactType::Chat,
+                flags: ContactFlags(0),
+                out_path: MeshPath::flood(),
+                advertised_name: "Alice".to_owned(),
+                last_advertisement_secs: 0,
+                latitude_e6: 0,
+                longitude_e6: 0,
+                last_modified_secs: 0,
+            },
+        )
+        .unwrap();
+    let ch_id = store
+        .apply_channel_batch_sync_plan(
+            rid,
+            &ChannelBatchSyncPlan {
+                upserts: vec![ChannelSlotUpsert::InsertNew {
+                    slot: ChannelSlotIndex(0),
+                    name: "Public".to_owned(),
+                    secret: meshcore::Secret::new([0x88; 16]),
+                }],
+                deletions: vec![],
+                message_wipes: vec![],
+                occupant_changed_slots: BTreeSet::new(),
+            },
+        )
+        .unwrap()[0]
+        .id
+        .0;
+
+    let make_mention =
+        |id: [u8; 16], contact_id: Option<[u8; 16]>, channel_id: Option<[u8; 16]>, ts: u32| {
+            MessageDto {
+                admitted_seq: 0,
+                id,
+                radio_id: rid,
+                contact_id,
+                channel_id,
+                text: "hi @[MentionRadio]".to_owned(),
+                timestamp: ts,
+                created_at: f64::from(ts),
+                sort_date: f64::from(ts),
+                direction: MESSAGE_DIRECTION_INCOMING,
+                status: MessageStatus::Received,
+                text_type: 0,
+                ack_code: None,
+                path_length: 0,
+                snr: None,
+                rssi: None,
+                path_nodes: None,
+                sender_key_prefix: None,
+                sender_node_name: None,
+                reply_to_id: None,
+                round_trip_time: None,
+                heard_repeats: 0,
+                send_count: 0,
+                retry_attempt: 0,
+                max_retry_attempts: 0,
+                deduplication_key: None,
+                link_preview_url: None,
+                link_preview_title: None,
+                link_preview_image_data: None,
+                link_preview_icon_data: None,
+                link_preview_fetched: false,
+                contains_self_mention: true,
+                mention_seen: false,
+                failure_seen: false,
+                timestamp_corrected: false,
+                sender_timestamp: None,
+                reaction_summary: None,
+                route_type: None,
+                region_scope: None,
+                region_scope_matches: vec![],
+                transport_raw_value: Some(0),
+                payload_kind: mc1_store::backup::dto::MessagePayloadKind::Text,
+                media_blob: None,
+                has_wire_send_time: true,
+                has_inline_media: false,
+            }
+        };
+    let dm_m1 = u16_id(992);
+    let dm_m2 = u16_id(993);
+    let ch_m1 = u16_id(994);
+    let ch_m2 = u16_id(995);
+    store
+        .save_message(&make_mention(dm_m2, Some(cid), None, 200))
+        .unwrap();
+    store
+        .save_message(&make_mention(dm_m1, Some(cid), None, 100))
+        .unwrap();
+    store
+        .save_message(&make_mention(ch_m2, None, Some(ch_id), 250))
+        .unwrap();
+    store
+        .save_message(&make_mention(ch_m1, None, Some(ch_id), 150))
+        .unwrap();
+
+    store
+        .with_read(|conn| {
+            let eqp = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+                let mut stmt = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .expect("prepare EQP");
+                stmt.query_map(p, |r| r.get::<_, String>(3))
+                    .expect("query EQP")
+                    .map(|res| res.expect("detail"))
+                    .collect()
+            };
+
+            let dm_select_sql = format!(
+                "SELECT id FROM messages WHERE {DIRECT_UNSEEN_MENTIONS_WHERE} ORDER BY timestamp ASC;"
+            );
+            let dm_plan = eqp(&dm_select_sql, params![&cid[..]]);
+            assert!(
+                dm_plan
+                    .iter()
+                    .any(|d| d.contains("idx_messages_contact_mention")),
+                "dm select: expected idx_messages_contact_mention, got: {dm_plan:?}"
+            );
+            assert!(
+                !dm_plan.iter().any(|d| d.contains("USE TEMP B-TREE")),
+                "dm select: unexpected temp B-tree: {dm_plan:?}"
+            );
+
+            let ch_select_sql = format!(
+                "SELECT id FROM messages WHERE {CHANNEL_UNSEEN_MENTIONS_WHERE} ORDER BY timestamp ASC;"
+            );
+            let ch_plan = eqp(&ch_select_sql, params![&ch_id[..], &rid[..]]);
+            assert!(
+                ch_plan
+                    .iter()
+                    .any(|d| d.contains("idx_messages_channel_mention")),
+                "ch select: expected idx_messages_channel_mention, got: {ch_plan:?}"
+            );
+            assert!(
+                !ch_plan.iter().any(|d| d.contains("USE TEMP B-TREE")),
+                "ch select: unexpected temp B-tree: {ch_plan:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        store.mark_direct_mentions_seen_returning_ids(cid).unwrap(),
+        vec![dm_m1, dm_m2]
+    );
+    assert!(
+        store
+            .mark_direct_mentions_seen_returning_ids(cid)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .mark_channel_mentions_seen_returning_ids(rid, ch_id)
+            .unwrap(),
+        vec![ch_m1, ch_m2]
+    );
+    assert!(
+        store
+            .mark_channel_mentions_seen_returning_ids(rid, ch_id)
+            .unwrap()
+            .is_empty()
+    );
+}

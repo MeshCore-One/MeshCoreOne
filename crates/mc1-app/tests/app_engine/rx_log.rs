@@ -1341,4 +1341,184 @@ fn execute_trace_and_rx_log_surface_trace_hop_entries_and_packet_paths() {
             hops: Vec::new(),
         })
     );
+
+    let direct_adv_hdr = (PayloadType::Advert.as_byte() << 2) | RouteType::Direct.as_byte();
+    let mut direct_adv_raw = vec![direct_adv_hdr, 0x00];
+    direct_adv_raw.extend_from_slice(&[0x55; 32]);
+    let _ = rx(
+        &mut e,
+        g,
+        rx_log_frame(14, -68, &direct_adv_raw),
+        clock(cur.monotonic.0 + 75, 17),
+    );
+    let flood_adv_hdr = (PayloadType::Advert.as_byte() << 2) | RouteType::Flood.as_byte();
+    let mut flood_adv_raw = vec![flood_adv_hdr, 0x01, 0x77];
+    flood_adv_raw.extend_from_slice(&[0x66; 32]);
+    let _ = rx(
+        &mut e,
+        g,
+        rx_log_frame(9, -76, &flood_adv_raw),
+        clock(cur.monotonic.0 + 80, 18),
+    );
+    let latest = store.fetch_rx_log_entries(rid.0, 2).unwrap();
+    assert_eq!(
+        latest[0].packet_path(),
+        Some(PacketPath::TraversedFloodHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 1,
+            hops: vec![vec![0x77]],
+        })
+    );
+    assert_eq!(
+        latest[1].packet_path(),
+        Some(PacketPath::RemainingDirectHops {
+            hash_width: RoutingHashWidth::OneByte,
+            hop_count: 0,
+            hops: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn failed_execute_trace_enqueue_leaves_no_pending_trace_and_rejects_duplicate_active_op_id() {
+    use crate::common::raw::{ack_writes, message_sent_frame};
+    use mc1_app::{OpCompletion, OpError, RemoteOpId, TraceExecutionMode, TraceExecutionOutput};
+    use meshcore::{ResponseCode, TraceHashWidth};
+
+    let (_d, store, mut e) = open_engine();
+    let rid = RadioId(seed_uuid(8960));
+    let self_pk = [0x24; 32];
+    store
+        .save_device(&seed_device(rid.0, self_pk, "TraceHygiene"))
+        .unwrap();
+    let (g, cur, _, _) = drive_to_ready_with(
+        &mut e,
+        self_pk,
+        "TraceHygiene",
+        14,
+        "RAK 4631",
+        None,
+        &[],
+        &[],
+        clock(1_000, 10),
+    );
+
+    let bad_op = RemoteOpId(5101);
+    let fx_misaligned = e
+        .step(
+            EngineInput::ExecuteTrace {
+                op_id: bad_op,
+                radio_id: rid,
+                tag: 0x1111_2222,
+                auth_code: 0,
+                hash_width: TraceHashWidth::TwoByte,
+                path: vec![0xAA, 0xBB, 0xCC],
+                mode: TraceExecutionMode::PathTrace,
+            },
+            clock(cur.monotonic.0 + 10, 11),
+        )
+        .unwrap();
+    assert!(fx_misaligned.iter().any(|eff| matches!(
+        eff,
+        EngineEffect::Op(OpCompletion::TraceCompleted {
+            op_id,
+            result: Err(_),
+        }) if *op_id == bad_op
+    )));
+
+    let fx_reuse = e
+        .step(
+            EngineInput::ExecuteTrace {
+                op_id: bad_op,
+                radio_id: rid,
+                tag: 0x2222_3333,
+                auth_code: 0,
+                hash_width: TraceHashWidth::OneByte,
+                path: vec![0xAA],
+                mode: TraceExecutionMode::PathTrace,
+            },
+            clock(cur.monotonic.0 + 20, 12),
+        )
+        .unwrap();
+    let sent = ack_writes(&mut e, &fx_reuse, clock(cur.monotonic.0 + 22, 12));
+    assert_eq!(sent.len(), 1);
+    let _ = rx(
+        &mut e,
+        g,
+        message_sent_frame(0, [0x33, 0x33, 0x22, 0x22], 500),
+        clock(cur.monotonic.0 + 25, 12),
+    );
+
+    let fx_dup = e
+        .step(
+            EngineInput::ExecuteTrace {
+                op_id: bad_op,
+                radio_id: rid,
+                tag: 0x3333_4444,
+                auth_code: 0,
+                hash_width: TraceHashWidth::OneByte,
+                path: vec![0xBB],
+                mode: TraceExecutionMode::PathTrace,
+            },
+            clock(cur.monotonic.0 + 30, 13),
+        )
+        .unwrap();
+    assert!(fx_dup.iter().any(|eff| matches!(
+        eff,
+        EngineEffect::Op(OpCompletion::TraceCompleted {
+            op_id,
+            result: Err(OpError::Cancelled),
+        }) if *op_id == bad_op
+    )));
+
+    let mut trace_frame = vec![ResponseCode::TraceData.as_byte(), 0, 1, 0];
+    trace_frame.extend_from_slice(&0x2222_3333u32.to_le_bytes());
+    trace_frame.extend_from_slice(&0u32.to_le_bytes());
+    trace_frame.extend_from_slice(&[0xAA, 8u8, 12u8]);
+    let fx_complete = rx(&mut e, g, trace_frame, clock(cur.monotonic.0 + 40, 14));
+    assert!(fx_complete.iter().any(|eff| matches!(
+        eff,
+        EngineEffect::Op(OpCompletion::TraceCompleted {
+            op_id,
+            result: Ok(TraceExecutionOutput::TraceData { .. }),
+        }) if *op_id == bad_op
+    )));
+
+    let empty_op = RemoteOpId(5102);
+    let fx_empty = e
+        .step(
+            EngineInput::ExecuteTrace {
+                op_id: empty_op,
+                radio_id: rid,
+                tag: 0x4444_5555,
+                auth_code: 0,
+                hash_width: TraceHashWidth::OneByte,
+                path: Vec::new(),
+                mode: TraceExecutionMode::PathTrace,
+            },
+            clock(cur.monotonic.0 + 50, 15),
+        )
+        .unwrap();
+    assert!(fx_empty.iter().any(|eff| matches!(
+        eff,
+        EngineEffect::Op(OpCompletion::TraceCompleted {
+            op_id,
+            result: Err(_),
+        }) if *op_id == empty_op
+    )));
+
+    let fx_disc = e
+        .step(
+            EngineInput::TransportDisconnected {
+                generation: g,
+                reason: mc1_app::LinkDropReason::ConnectionLost,
+            },
+            clock(cur.monotonic.0 + 60, 16),
+        )
+        .unwrap();
+    assert!(
+        !fx_disc
+            .iter()
+            .any(|eff| matches!(eff, EngineEffect::Op(OpCompletion::TraceCompleted { .. })))
+    );
 }

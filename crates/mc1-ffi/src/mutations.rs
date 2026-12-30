@@ -795,7 +795,7 @@ pub(crate) fn execute_engine_store_mutation(
         }
         M::RemoveKnownRegion { radio_id, region } => {
             apply_known_region(store, engine, radio_id, &region, false, clock, &mut effects)?;
-            DEV | RX
+            DEV | RX | CHAN
         }
         M::DemoteDeviceToGhost { radio_id } => {
             ensure_not_active_radio(engine, radio_id, "demote")?;

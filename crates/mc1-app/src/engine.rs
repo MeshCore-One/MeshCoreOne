@@ -631,6 +631,7 @@ impl AppEngine {
                     .as_ref()
                     .is_some_and(|o| o.op_id() == op_id)
                 || s.settings.local_ops.contains_key(&op_id)
+                || s.settings.pending_traces.contains_key(&op_id)
         })
     }
 

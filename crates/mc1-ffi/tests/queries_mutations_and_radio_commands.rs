@@ -2009,6 +2009,29 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
     assert_eq!(traces[0].hash_width, TraceHashWidth::FourByte);
     assert!(traces[0].is_auto_return);
 
+    let saved_eight_trace_id = id(0x89);
+    env.rt
+        .apply_pure_store_mutation(PureStoreMutation::CreateSavedTracePath {
+            id: Some(saved_eight_trace_id),
+            radio_id: r.radio_id,
+            name: "EightByteLoop".into(),
+            path_bytes: vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            hash_width: TraceHashWidth::EightByte,
+            is_auto_return: false,
+            created_date: f64::from(UNIX + 22),
+            initial_run: None,
+        })
+        .unwrap();
+    let eight_traces = env
+        .rt
+        .fetch_saved_trace_paths(FfiSavedTracePathQuery::ById {
+            id: saved_eight_trace_id,
+        })
+        .unwrap();
+    assert_eq!(eight_traces.len(), 1);
+    assert_eq!(eight_traces[0].hash_width, TraceHashWidth::EightByte);
+    assert!(!eight_traces[0].is_auto_return);
+
     let radio_id = r.radio_id;
     let trace_h = env.spawn_op(move |rt| async move {
         rt.execute_trace(
@@ -2079,6 +2102,41 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         .unwrap()
         .expect("updated channel");
     assert_eq!(updated_ch.flood_scope, FloodScope::Named("bay-area".into()));
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::AddKnownRegion {
+                radio_id: r.radio_id,
+                region: "bay-area".into(),
+            },
+            2_700,
+            UNIX + 26,
+        )
+        .unwrap();
+    let _ = env.obs.batches();
+    env.rt
+        .apply_engine_mutation(
+            EngineStoreMutation::RemoveKnownRegion {
+                radio_id: r.radio_id,
+                region: "bay-area".into(),
+            },
+            2_710,
+            UNIX + 27,
+        )
+        .unwrap();
+    assert!(
+        env.obs
+            .wait_dirty_scopes(|bits| (bits & (DIRTY_DEV | DIRTY_RX | DIRTY_CHAN))
+                == (DIRTY_DEV | DIRTY_RX | DIRTY_CHAN))
+            .is_some()
+    );
+    let reset_ch = env
+        .rt
+        .fetch_channel(FfiChannelQuery::ById {
+            channel_id: ChannelId(public_ch.id),
+        })
+        .unwrap()
+        .expect("reset channel");
+    assert_eq!(reset_ch.flood_scope, FloodScope::Inherit);
 
     // 5. Admin RoomMembership supports remote CLI and non-deleting disconnect via FFI.
     let join_h = env.spawn_op(move |rt| async move {

@@ -171,6 +171,7 @@ pub(crate) mod trace_hash_width_serde {
             "oneByte" => Ok(TraceHashWidth::OneByte),
             "twoByte" => Ok(TraceHashWidth::TwoByte),
             "fourByte" => Ok(TraceHashWidth::FourByte),
+            "eightByte" => Ok(TraceHashWidth::EightByte),
             other => Err(D::Error::custom(format!("unknown TraceHashWidth: {other}"))),
         }
     }
