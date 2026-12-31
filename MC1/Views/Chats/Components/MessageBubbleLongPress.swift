@@ -27,19 +27,8 @@ enum MessageActionsPresentation {
 }
 
 extension View {
-  /// Attaches the bubble's actions-sheet long-press: a sustained press fires
-  /// `onFire`, drives the shared press state, and bumps the haptic trigger.
-  /// Apply to every sub-view that should open the actions sheet; the visual
-  /// response is rendered once by `messageBubbleLongPressEffect`.
-  ///
-  /// Built on `onLongPressGesture` rather than a hand-rolled `LongPressGesture`:
-  /// SwiftUI's modifier is scroll-aware, so a drag yields to the enclosing list's
-  /// pan and a quick tap falls through to a native `Text` link. A raw gesture
-  /// (`.gesture`/`.simultaneousGesture`/`.highPriorityGesture`) reserves the touch
-  /// and breaks either scrolling or link taps.
-  ///
-  /// On Mac a secondary (right) click fires the same action, since the tiled-view
-  /// backend no longer supplies a context-menu interaction to route it through.
+  /// Uses `onLongPressGesture` so drags yield to list scrolling and taps reach
+  /// `Text` links; secondary click triggers the same action on Mac.
   func messageBubbleLongPressGesture(
     isPressing: Binding<Bool>,
     trigger: Binding<Int>,

@@ -559,7 +559,7 @@ final class LineOfSightViewModel {
     }
 
     // For off-path repeater, concatenate A→R and R→B profiles
-    // Note: elevationProfileRB already has distances adjusted (offset by AR distance)
+    // elevationProfileRB already has distances adjusted by the AR distance.
     // from analyzeWithRepeaterOffPath(), so we use it directly without re-adjusting
     guard !elevationProfileAR.isEmpty, !elevationProfileRB.isEmpty else {
       return elevationProfile // Fallback if off-path profiles not yet loaded

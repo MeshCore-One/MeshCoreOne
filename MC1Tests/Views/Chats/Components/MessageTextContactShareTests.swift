@@ -77,7 +77,7 @@ struct MessageTextContactShareTests {
     #expect(!hasContactLink, "Stray bracket must not produce a contact link")
   }
 
-  // MARK: - Pass ordering regression
+  // MARK: - Pass ordering
 
   @Test
   func `Token adjacent to a URL styles both the contact link and the URL link`() {

@@ -2,8 +2,8 @@ import Foundation
 @testable import MC1Services
 import Testing
 
-@Suite("RxLogEntryDTO channel text")
-struct RxLogEntryDTOChannelTextTests {
+@Suite("RxLogEntryDTO")
+struct RxLogEntryDTOTests {
   @Test
   func `group text splits sender name from body`() {
     let entry = makeDTO(payloadType: .groupText, decodedText: "Alice: hi there")

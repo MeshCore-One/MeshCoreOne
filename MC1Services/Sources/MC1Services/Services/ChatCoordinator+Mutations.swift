@@ -327,27 +327,9 @@ extension ChatCoordinator {
     renderStateID &+= 1
   }
 
-  /// Apply a status-only update to a message in place. Mutates the canonical
-  /// `MessageDTO` (so `BubbleStatusRow` re-reads the new label) and the
-  /// rendered `MessageItem`'s envelope and footer (so `bubbleColor` and
-  /// `accessibilityMessageLabel` reflect the new status). No DB read.
-  ///
-  /// `roundTripTime` is preserved when nil so .sent transitions don't clobber
-  /// an existing RTT recorded by a prior .delivered event.
-  ///
-  /// Mirrors the monotonic guard in `PersistenceStore.updateMessageAck`: once
-  /// the DTO has reached `.delivered`, a later `.sent` write from the
-  /// send-return path is skipped so the authoritative delivery state is
-  /// preserved. Without this guard, the DM-send-return then ACK-listener race
-  /// produces a visible `.delivered` then `.sent` downgrade in the UI when
-  /// the listener wins.
-  ///
-  /// A second guard blocks `.failed` from being downgraded to `.pending` by
-  /// a non-user-initiated path. Legitimate user-initiated retry sites set
-  /// `userInitiated: true` so the flip lands; event-stream `applyStatusUpdate`
-  /// callers (ack / send confirmation) never carry `.pending`, so the
-  /// default avoids the visible `.failed` then `.pending` flicker when a
-  /// stale event lands after the queue marked the row terminal.
+  /// Applies a status-only update in place without a database read.
+  /// Preserves `roundTripTime` when nil, skips `.delivered -> .sent` downgrades,
+  /// and blocks `.failed -> .pending` unless `userInitiated` is true.
   ///
   /// The `.delivered` downgrade guard is also relaxed for `userInitiated`
   /// transitions so a user-initiated resend can visibly flip a delivered

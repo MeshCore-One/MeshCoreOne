@@ -1,15 +1,8 @@
 import MC1Services
 import SwiftUI
 
-/// The string-shrinking pre-pass of the linkifier. Two transforms rewrite the raw
-/// message body to a shorter display string before any range-based detection runs:
-///
-/// - `@[name]` mention tokens become `@name`.
-/// - `<pubkey:type:name>` contact-share tokens become the sanitized display name.
-///
-/// Both produce a styled, linkable span. Freezing the display string here means every
-/// later detector (URL, hashtag, meshcore, coordinate) runs on one stable string, so the
-/// index-desync trap of the old interleaved passes is gone by construction.
+/// Rewrites `@[name]` mentions to `@name` and `<pubkey:type:name>` tokens to the
+/// sanitized display name before range-based detectors run on the frozen string.
 enum MessageTextNormalizer {
   /// Style inputs threaded from the live theme/contrast environment, used to resolve a
   /// mention's identity color at normalization time so downstream stages carry only

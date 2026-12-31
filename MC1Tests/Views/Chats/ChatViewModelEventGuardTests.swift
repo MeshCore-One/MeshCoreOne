@@ -171,4 +171,44 @@ struct ChatViewModelEventGuardTests {
       ) == .messageStatusResolved(messageID: id, status: .dmOutgoing(.sent), roundTripTime: nil, timestampUpdated: false)
     )
   }
+
+  /// Guards `appendMessageIfNew` against reading stale `renderState.itemIndexByID`
+  /// while an off-main `buildItems()` cycle is in flight.
+  @Test
+  func `appendMessageIfNew skips a message already present in messagesByID`() {
+    let viewModel = ChatViewModel()
+    let coordinator = ChatCoordinator.makeTestFixture()
+    viewModel.bindTestCoordinator(coordinator)
+
+    let message = MessageDTO(
+      id: UUID(),
+      radioID: UUID(),
+      contactID: UUID(),
+      channelID: nil,
+      text: "hello",
+      timestamp: 1000,
+      createdAt: Date(timeIntervalSince1970: 1000),
+      direction: .outgoing,
+      status: .dmOutgoing(.sent),
+      textType: .plain,
+      ackCode: nil,
+      pathLength: 0,
+      snr: nil,
+      senderKeyPrefix: nil,
+      senderNodeName: nil,
+      replyToID: nil,
+      roundTripTime: nil,
+      heardRepeats: 0,
+      retryAttempt: 0,
+      maxRetryAttempts: 0
+    )
+
+    _ = coordinator.append(message)
+
+    viewModel.appendMessageIfNew(message)
+
+    #expect(viewModel.messages.count == 1,
+            "appendMessageIfNew must not duplicate when messagesByID already holds the id")
+    #expect(viewModel.messagesByID.count == 1)
+  }
 }

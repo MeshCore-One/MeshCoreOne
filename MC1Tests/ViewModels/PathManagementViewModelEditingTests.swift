@@ -250,7 +250,7 @@ struct PathManagementViewModelEditingTests {
 
   @Test
   func `normalizeHop widens via publicKey even when stored is already at target width`() {
-    // Defensive: resolved hop at the correct width — normalize is idempotent.
+    // Resolved hop already at the target width stays idempotent.
     let pk = Data([0xA1, 0xB2] + Array(repeating: 0x00, count: 30))
     let hop = PathHop(hashBytes: Data([0xA1, 0xB2]), publicKey: pk, resolvedName: "H1")
     let normalized = PathManagementViewModel.normalizeHop(hop, targetHashSize: 2)

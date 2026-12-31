@@ -3,10 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 
-/// Pure-math coverage for `RSSITuning`, the signal-strength math shared by the iOS device
-/// picker (`DeviceSelectionSheet`) and the macOS scan picker (`DeviceScannerSheet`). A
-/// regression in a threshold comparison or sign would degrade signal bars on both platforms
-/// at once, so the deterministic helpers are pinned here.
+/// Covers `RSSITuning` signal-strength thresholds and hysteresis helpers.
 @Suite("RSSITuning Tests")
 struct RSSITuningTests {
   // Aliases so the hysteresis-band arithmetic reads against the production constants rather than

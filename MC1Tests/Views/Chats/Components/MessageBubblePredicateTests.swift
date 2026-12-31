@@ -50,9 +50,7 @@ struct MessageBubblePredicateTests {
     (true, RouteType.flood, "United States" as String?, "United States" as String?), // happy path
     (true, RouteType.tcFlood, "United States" as String?, "United States" as String?), // tcFlood is flood
     (true, RouteType.flood, nil, nil), // no scope to show
-    // Direct-routed messages must hide region even when flag is on and scope is populated.
-    // This is the regression row for the previously-shipped bug where regionToShow lacked
-    // the isFloodRouted gate that its sibling showHop already had.
+    // Direct-routed messages hide region even when the flag is on and scope is populated.
     (true, RouteType.direct, "United States" as String?, nil),
     (true, RouteType.tcDirect, "United States" as String?, nil), // tcDirect is direct
     (false, RouteType.flood, "United States" as String?, nil), // user setting off
@@ -146,13 +144,10 @@ struct MessageBubblePredicateTests {
     // Region only contributes
     HasFooterCase(showHopFlag: false, showRegionFlag: true, routeType: .flood,
                   regionScope: "US", formattedPath: nil, expected: true),
-    // Region flag on but direct-routed must NOT contribute (regression row for the
-    // previously-shipped missing-isFloodRouted-gate bug, expressed in OR composition).
+    // Region flag on with direct routing does not contribute to footer presence.
     HasFooterCase(showHopFlag: false, showRegionFlag: true, routeType: .direct,
                   regionScope: "US", formattedPath: nil, expected: false),
-    // Region + path on with hop off: isolates the case where region is the only
-    // gate-sensitive contributor. Catches a future regression where regionToShow
-    // loses its gate but a co-contributing axis (hop) would otherwise mask it.
+    // Region + path on with hop off isolates region gating from hop gating.
     HasFooterCase(showHopFlag: false, showRegionFlag: true, routeType: .flood,
                   regionScope: "US", formattedPath: "A3,7F", expected: true),
     // All three on
@@ -176,9 +171,7 @@ struct MessageBubblePredicateTests {
 
   @Test
   func `accessibilityMessageLabel: direct-routed message must not include region fragment`() {
-    // Mirrors the predicate-level regression row at the consumer site: even with
-    // showIncomingRegion=true and a populated regionScope, a direct-routed message
-    // must not assemble the region accessibility fragment into the screen-reader label.
+    // Direct-routed messages omit the region accessibility fragment even when enabled.
     let message = makeMessage(routeType: .direct, regionScope: "United States")
     let bundle = MessageBubbleTestData.messageItem(
       message: message,

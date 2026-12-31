@@ -6,11 +6,9 @@ import os
 import Testing
 
 /// Covers phase-continuation safety around state restoration and teardown:
-/// a connect parked in `.waitingForBluetooth` must never be clobbered without
-/// resuming, an `isReconnecting` disconnect with no owned peripheral must not
-/// resurrect `.autoReconnecting`, a `.discoveryComplete` teardown must preserve
-/// its error classification for the in-flight `connect()`, and `shutdown()`
-/// must cancel the RSSI keepalive it bypasses `cleanupPhaseResources` for.
+/// parked connects are resumed, orphan `isReconnecting` disconnects do not
+/// resurrect `.autoReconnecting`, and `.discoveryComplete` teardowns preserve
+/// their error classification for the in-flight `connect()`.
 @Suite("BLEStateMachine restoration and teardown safety")
 struct BLEStateMachineRestorationAndTeardownTests {
   private var bondInvalidationError: NSError {

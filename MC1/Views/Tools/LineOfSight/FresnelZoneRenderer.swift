@@ -10,7 +10,7 @@ enum FresnelZoneRenderer {
   ///   - refractionK: Effective earth radius factor for earth bulge calculation
   /// - Returns: Array of ProfileSample with computed LOS heights and Fresnel radii
   ///
-  /// Note: When passing a segment slice (e.g., R→B), the samples may have non-zero
+  /// When passing a segment slice (e.g., R→B), samples may have non-zero
   /// distanceFromAMeters values. This method calculates Fresnel zones relative to
   /// the segment boundaries while preserving original x-coordinates for rendering.
   static func buildProfileSamples(

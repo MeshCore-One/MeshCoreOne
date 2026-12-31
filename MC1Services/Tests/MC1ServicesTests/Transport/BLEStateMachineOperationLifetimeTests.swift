@@ -3,8 +3,8 @@ import Foundation
 @testable import MC1Services
 import Testing
 
-@Suite("BLEStateMachine production operation lifetimes")
-struct BLEStateMachineReliabilityTests {
+@Suite("BLEStateMachine operation lifetimes")
+struct BLEStateMachineOperationLifetimeTests {
   @Test(arguments: [false, true])
   func `cancelled queued writer cannot strand its successor`(firstTimesOut: Bool) async throws {
     let harness = BLETransportHarness()

@@ -237,11 +237,7 @@ struct ChatCoordinatorTests {
     #expect(coordinator.messagesByID[reloadedInitial.id]?.status == .dmOutgoing(.failed))
   }
 
-  /// Regression: once a row has flipped to `.failed`, a stale event-stream
-  /// `applyStatusUpdate(.pending)` (e.g., a delayed `messageStatusResolved`
-  /// landing after the queue marked the row terminal) must not flicker the
-  /// bubble back to "Sending". Only an explicit user-initiated retry
-  /// (`userInitiated: true`) is allowed to downgrade `.failed → .pending`.
+  /// Once a row is `.failed`, only an explicit `userInitiated` retry may return it to `.pending`.
   @Test
   func `applyStatusUpdate blocks .failed -> .pending unless userInitiated`() {
     let coordinator = ChatCoordinator.makeTestFixture()
@@ -344,11 +340,7 @@ struct ChatCoordinatorTests {
     #expect(replacedEmpty.messages.isEmpty)
   }
 
-  /// Same regression scope as `applyReloadedIDs_invokesRenderItemRebuilder`,
-  /// but verifies the rebuilder is not invoked for IDs that are not present
-  /// in the coordinator's canonical `messages` array. Paginated-out
-  /// messages must not fire a per-ID rebuild because there is no
-  /// corresponding `MessageItem` to refresh.
+  /// Verifies the rebuilder is skipped for IDs absent from `messages` (e.g., paginated out).
   @Test
   func `applyReloadedIDs skips renderItemRebuilder for unknown IDs`() async throws {
     let radioID = UUID()

@@ -1,4 +1,3 @@
-// NotificationServiceTests.swift
 import Foundation
 @testable import MC1Services
 import Testing

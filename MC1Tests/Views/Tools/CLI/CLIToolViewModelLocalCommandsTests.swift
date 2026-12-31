@@ -241,7 +241,7 @@ struct CLIToolViewModelLocalCommandsTests {
     #expect(viewModel.outputLines.last?.type == .error)
   }
 
-  // MARK: - Remote passthrough regression
+  // MARK: - Remote passthrough
 
   @Test
   func `local get on a remote session does not touch the settings service`() async {

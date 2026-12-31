@@ -304,13 +304,7 @@ public enum MessageFragmentBuilder {
       regionToShow = nil
       regionMatchNames = []
     }
-    // Send time shows inside every bubble — incoming and outgoing, DM and
-    // channel. It is the sole time surface now that the centered cluster
-    // marker is gone, so it is unconditional (no toggle, not gated on
-    // `isFloodRouted`). Shows the clock-corrected `senderDate`, not the raw
-    // wire value, so a skewed sender clock doesn't put a misleading timestamp
-    // in the bubble; the badge flags the substitution and the raw value is
-    // available in the message info sheet.
+    // Use clock-corrected `senderDate` so skewed sender clocks do not display misleading timestamps.
     let sendTimeToShow: Date? = message.senderDate
     return MessageFooter(
       showHop: showHop,

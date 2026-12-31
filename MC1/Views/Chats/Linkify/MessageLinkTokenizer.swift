@@ -2,11 +2,8 @@ import CoreLocation
 import MC1Services
 import SwiftUI
 
-/// Detects every link kind in one pass over the normalized message string and merges the
-/// results into a single sorted, non-overlapping `[LinkToken]`. Each detector runs exactly
-/// once; overlaps are resolved by the fixed `LinkToken.Kind` priority, replacing the old
-/// linkifier's threaded `urlRanges`/`linkRanges`/`excludedRanges` snapshots and its
-/// reverse-iteration index bookkeeping.
+/// Detects every link kind in one pass over the normalized string and returns
+/// sorted, non-overlapping `[LinkToken]` resolved by `LinkToken.Kind` priority.
 enum MessageLinkTokenizer {
   /// Style inputs threaded from the live theme/contrast environment for the kinds the
   /// tokenizer detects directly (URL, meshcore link, hashtag, coordinate). Mention and

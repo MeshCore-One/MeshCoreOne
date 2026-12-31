@@ -1,12 +1,8 @@
 import Foundation
 internal import MC1FFIBindings
 
-/// Geographic catalog used to translate `CLPlacemark` results into the
-/// `PresetLocation` keys consumed by `RadioPresets.recommended(for:)`.
-///
-/// Vocabulary note: the existing `RegionDiscoveryService` uses "region" to
-/// mean a *firmware mesh region* (named flood-routing scope on a repeater).
-/// This file's "region" vocabulary refers to *user geographic location*.
+/// Geographic catalog translating `CLPlacemark` results into `PresetLocation` keys
+/// (distinct from mesh routing regions in `RegionDiscoveryService`).
 public enum RegionalAreas {
   public struct Country: Sendable, Identifiable {
     public let id: String // ISO α-2

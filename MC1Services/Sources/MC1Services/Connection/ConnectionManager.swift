@@ -42,7 +42,7 @@ public final class ConnectionManager {
   /// Bluetooth is off or unauthorized; iOS surfaces the same conditions through its system picker.
   public internal(set) var bluetoothAvailability: BluetoothAvailability = .ready
 
-  /// The user's connection intent. Replaces shouldBeConnected, userExplicitlyDisconnected, and pendingForceFullSync.
+  /// Current user connection intent driving connect, reconnect, and disconnect flows.
   var connectionIntent: ConnectionIntent = .none
 
   /// Device whose pairing-failure recovery has already been surfaced this failure
@@ -61,9 +61,7 @@ public final class ConnectionManager {
   /// Distinct from `isPairingInProgress` so setup confirmation is not treated as a live picker.
   public var isPairingFlowActive = false
 
-  /// Single source of truth for "stand down, an explicit connect flow is running."
-  /// Opportunistic reconnect call sites consult this; or new conditions in here
-  /// when the next contention class shows up, so every site picks them up.
+  /// True while an explicit connect or removal flow should suppress opportunistic reconnects.
   public var shouldDeferOpportunisticReconnect: Bool {
     isPairingInProgress || isPairingFlowActive || removalOperationID != nil || radioEraseBlocksReconnect
   }

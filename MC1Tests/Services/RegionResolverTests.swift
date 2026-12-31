@@ -24,12 +24,7 @@ struct RegionResolverTests {
 
   // MARK: - Failure paths
 
-  //
-  // These tests exercise the `location.isAuthorized` guard — the resolver
-  // returns nil before the geocoder runs when authorization is undetermined.
-  // Success-path coverage requires injecting a stubbed `LocationService`, which
-  // is a follow-up (LocationService is not currently abstracted behind a
-  // protocol).
+  // Exercises the `location.isAuthorized` guard returning nil before invoking the geocoder.
 
   @Test
   func `nil isoCountryCode → nil`() async {

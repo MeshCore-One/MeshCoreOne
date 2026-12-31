@@ -2,8 +2,8 @@ import Foundation
 @testable import MC1Services
 import Testing
 
-@Suite("DeviceDTO Client Repeat Tests")
-struct DeviceDTOClientRepeatTests {
+@Suite("DeviceDTO")
+struct DeviceDTOTests {
   // MARK: - Test Data
 
   private static let testSelfInfo = SelfInfo(

@@ -125,15 +125,14 @@ struct FragmentLayoutTests {
     #expect(layout.siblings.isEmpty)
   }
 
-  // MARK: - Reproduces the pre-refactor scans
+  // MARK: - Partition matches linear scans
 
   @Test(arguments: kindMatrix)
   func `partition matches the linear scans it replaces`(scenario: KindScenario) {
     let content = scenario.kinds.map(Self.fragment(for:))
     let layout = FragmentLayout(content: content)
 
-    // Box: the first text and first inline image, exactly as the old
-    // BubbleFragmentStack `textPayload`/`inlineImageFragment` scans found them.
+    // First text and first inline image appear in the primary box.
     let expectedBoxText = content.contains { if case .text = $0 { true } else { false } }
     let expectedBoxImage = content.contains { if case .inlineImage = $0 { true } else { false } }
     #expect((layout.textPayload != nil) == expectedBoxText)
@@ -141,8 +140,7 @@ struct FragmentLayoutTests {
     #expect((layout.mcoImage != nil) == content.contains { if case .mcoImage = $0 { true } else { false } })
     #expect((!layout.meshSeqs.isEmpty) == content.contains { if case .meshSeq = $0 { true } else { false } })
 
-    // Siblings: content minus text/inlineImage, in order, exactly as the old
-    // UnifiedMessageBubble ForEach + EmptyView arm produced them.
+    // Siblings preserve order for fragments outside the primary box.
     let expectedSiblings = content.filter {
       switch $0 {
       case .text, .inlineImage, .mcoImage, .meshSeq: false

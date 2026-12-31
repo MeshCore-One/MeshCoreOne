@@ -993,7 +993,7 @@ struct LegacySwiftDataMigratorTests {
     #expect(try Data(contentsOf: workspace.paths.legacyTextRulesURL) == originalTextRulesBytes)
   }
 
-  // MARK: - Edge-Case & Crash-Recovery Regressions
+  // MARK: - Edge-Case & Crash-Recovery Tests
 
   @Test
   func `collapses duplicate empty-publicKey devices onto highest-ranked survivor and remaps children and UserDefaults`() async throws {
@@ -3707,7 +3707,7 @@ struct LegacySwiftDataMigratorTests {
     ]))
   }
 
-  // MARK: - Canonicalization & Migration Regression Tests
+  // MARK: - Canonicalization & Migration Tests
 
   @Test
   @MainActor

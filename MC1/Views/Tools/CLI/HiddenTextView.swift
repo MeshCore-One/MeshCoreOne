@@ -218,7 +218,7 @@ class FocusableTextView: UITextView {
       UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleDownArrow)),
       tab
     ]
-    // Note: Left/right arrows handled via pressesBegan to intercept before UITextView's default handling
+    // Left/right arrows use pressesBegan to intercept before UITextView's default handling.
   }
 
   @objc private func handleUpArrow() {

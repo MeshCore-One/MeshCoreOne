@@ -38,7 +38,7 @@ struct RefundLinkSection: View {
   /// exclude any non-nil `revocationDate` — otherwise the "Request a refund" link stays visible
   /// after a refund and points at the just-revoked transaction, which then returns
   /// `RefundRequestError.duplicateRequest`.
-  /// Internal (not private) for `@testable` access from `RefundLinkSectionTests`.
+  /// Internal for `@testable` access from `RefundLinkSectionTests`.
   func latestRefundableTransactionID() async -> StoreKit.Transaction.ID? {
     guard case let .verified(transaction) = await Transaction.latest(for: StoreCatalog.Theme.bundleAll),
           transaction.revocationDate == nil

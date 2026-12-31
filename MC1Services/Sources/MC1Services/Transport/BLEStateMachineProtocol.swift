@@ -55,14 +55,9 @@ public protocol BLEStateMachineProtocol: Actor {
   /// Call before dropping the last reference to the actor.
   func shutdown()
 
-  /// Notifies the state machine that the app entered background.
-  /// Cancels foreground-only timeouts (auto-reconnect discovery) while
-  /// preserving the RSSI keepalive for background connection maintenance.
+  /// Cancels foreground-only timeouts (auto-reconnect discovery) when entering background.
   func appDidEnterBackground() async
 
-  /// Notifies the state machine that the app became active.
-  /// Defensively restarts RSSI keepalive if connected, and re-arms
-  /// auto-reconnect discovery timeout with generation fencing if in
-  /// the auto-reconnecting phase.
+  /// Re-arms auto-reconnect discovery timeout with generation fencing when active.
   func appDidBecomeActive() async
 }

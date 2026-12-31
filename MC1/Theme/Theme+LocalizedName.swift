@@ -1,10 +1,7 @@
 import Foundation
 
 extension Theme {
-  /// The user-facing theme name, resolved through static `L10n` members for the known themes
-  /// (compile-time-safe key references). A theme added to the registry without a case here is a
-  /// bug: it traps in debug (caught by `ThemeLocalizedNameTests`) and, in release, falls back to
-  /// a dynamic lookup of `displayNameKey` so the user never sees a raw dotted key string.
+  /// Localized theme name; traps in debug if missing and falls back to `displayNameKey` in release.
   var localizedName: String {
     switch id {
     case Theme.default.id: return L10n.Settings.Support.Theme.default

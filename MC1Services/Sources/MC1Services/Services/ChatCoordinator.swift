@@ -16,15 +16,8 @@ public enum ChatWriterRole: String, Sendable {
   case prime
 }
 
-/// Per-(radio, conversation) source of truth for chat timeline state.
-///
-/// Replaces the parallel-storage model on `ChatViewModel`. Two
-/// `ChatViewModel`s pointing at the same conversation — iPad split view,
-/// sheet dismissal, navigation transitions — share one `ChatCoordinator`;
-/// the registry resolves instances by `ChatConversationID`.
-///
-/// Owned by `ChatCoordinatorRegistry` on `AppState`. Lifetime is bounded
-/// by LRU eviction and backup restore, not by the connection.
+/// Per-(radio, conversation) source of truth for chat timeline state, shared by
+/// views referencing the same `ChatConversationID` and owned by `ChatCoordinatorRegistry`.
 @Observable
 @MainActor
 public final class ChatCoordinator {

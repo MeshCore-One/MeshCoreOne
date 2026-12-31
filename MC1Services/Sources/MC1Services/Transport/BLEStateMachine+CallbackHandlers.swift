@@ -306,8 +306,7 @@ extension BLEStateMachine {
       "[BLE] Did disconnect: \(peripheral.identifier.uuidString.prefix(8)), peripheralState: \(pState), isReconnecting: \(isReconnecting), phase: \(phase.name), elapsed: \(elapsedStr)s, error: \(errorInfo)"
     )
 
-    // C7: Ignore stale disconnects for peripherals that don't match the active session.
-    // A delayed callback from an old peripheral must not cancel the current session.
+    // Ignore stale disconnects for peripherals that do not match the active session.
     if let activePeripheral = phase.peripheral,
        activePeripheral.identifier != peripheral.identifier {
       logger.warning("[BLE] Ignoring stale didDisconnect for \(peripheral.identifier.uuidString.prefix(8)), active: \(activePeripheral.identifier.uuidString.prefix(8))")
@@ -396,10 +395,7 @@ extension BLEStateMachine {
     // resumed/failed, preventing orphaned continuations and waiter starvation.
     cancelPendingWriteOperations()
 
-    // Clean up current state but preserve peripheral for reconnection.
-    // transition() handles dataContinuation cleanup when leaving .connected.
-    // Note: We handle phase continuations manually below since cancelCurrentOperation
-    // would transition to .idle, but we need to go to .autoReconnecting.
+    // Phase continuations are handled below because cancelCurrentOperation transitions to .idle.
     let setupError = ReconnectPolicy.makeConnectionError(error, fallback: "Disconnected during setup")
     switch phase {
     case let .connecting(_, continuation, timeoutTask):
@@ -421,7 +417,6 @@ extension BLEStateMachine {
     reconnectPolicy.episodeBegan()
     transition(to: .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil))
 
-    // C5: Arm the auto-reconnect discovery timeout (same as restoration path)
     armAutoReconnectDiscoveryTimeout(for: peripheral, generation: connectionGeneration)
 
     // Notify handler so UI can show "connecting" state
@@ -585,7 +580,6 @@ extension BLEStateMachine {
       return
     }
 
-    // C9: Verify notification subscription actually succeeded
     guard characteristic.isNotifying else {
       logger.warning("[BLE] Notification subscription completed without isNotifying=true")
       centralManager?.cancelPeripheralConnection(expected)
@@ -612,7 +606,6 @@ extension BLEStateMachine {
       return
     }
 
-    // C9: Verify characteristic UUID matches RX and notification is active
     guard characteristic.uuid == rxCharacteristicUUID else {
       logger.debug("[BLE] Auto-reconnect: ignoring notification state for non-RX characteristic \(characteristic.uuid.uuidString.prefix(8))")
       return
@@ -687,7 +680,6 @@ extension BLEStateMachine {
       return
     }
 
-    // C8: Reject stale write callbacks from a previous (timed-out) write
     if writeSequence != pendingWriteSequence {
       logger.warning("[BLE] Stale didWriteValue: seq=\(writeSequence), expected=\(pendingWriteSequence), ignoring")
       return

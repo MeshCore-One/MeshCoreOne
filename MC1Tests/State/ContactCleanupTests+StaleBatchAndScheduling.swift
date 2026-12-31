@@ -9,7 +9,7 @@ extension ContactCleanupTests {
   func `removeStaleNodes removes oldest first, respects batch cap, and excludes V-contact`() async throws {
     let expectedRemoved = ContactService.staleCleanupBatchLimit
     let expectedDeferred = 5
-    let env = try await makeHardeningEnvironment(
+    let env = try await makeCleanupEnvironment(
       staleCount: expectedRemoved + expectedDeferred,
       includeVContact: true
     )
@@ -42,7 +42,7 @@ extension ContactCleanupTests {
   @Test
   func `automatic cleanup skips in background and runs on foreground return preserving shortcut publish`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 2, includeOpsChannel: true)
+    let env = try await makeCleanupEnvironment(staleCount: 2, includeOpsChannel: true)
     defer { env.stop() }
 
     let appState = AppState(
@@ -81,7 +81,7 @@ extension ContactCleanupTests {
   @Test
   func `backgrounding before batch execution defers cleanup without deleting or stamping cooldown`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3)
+    let env = try await makeCleanupEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -120,7 +120,7 @@ extension ContactCleanupTests {
   @Test
   func `partial error arms 15-minute backoff without stamping cooldown and force clears it`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3)
+    let env = try await makeCleanupEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -165,7 +165,7 @@ extension ContactCleanupTests {
     userDisconnected: Bool
   ) async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3)
+    let env = try await makeCleanupEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -205,7 +205,7 @@ extension ContactCleanupTests {
   @Test
   func `onAutoReconnectStarted cancels active cleanup and arms backoff`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 3)
+    let env = try await makeCleanupEnvironment(staleCount: 3)
     defer { env.stop() }
 
     let appState = AppState(
@@ -237,7 +237,7 @@ extension ContactCleanupTests {
   @Test
   func `capped backlog pass arms 15-minute backoff without stamping cooldown until final pass`() async throws {
     configureAutomaticCleanup()
-    let env = try await makeHardeningEnvironment(staleCount: 22)
+    let env = try await makeCleanupEnvironment(staleCount: 22)
     defer { env.stop() }
 
     let appState = AppState(
@@ -284,7 +284,7 @@ extension ContactCleanupTests {
 }
 
 private extension ContactCleanupTests {
-  struct HardeningEnvironment {
+  struct CleanupEnvironment {
     let container: TestRustContainer
     let manager: ConnectionManager
     let services: ServiceContainer
@@ -307,11 +307,11 @@ private extension ContactCleanupTests {
     }
   }
 
-  func makeHardeningEnvironment(
+  func makeCleanupEnvironment(
     staleCount: Int,
     includeVContact: Bool = false,
     includeOpsChannel: Bool = false
-  ) async throws -> HardeningEnvironment {
+  ) async throws -> CleanupEnvironment {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let selfKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
     let radioID = UUID()
@@ -412,7 +412,7 @@ private extension ContactCleanupTests {
     await stateMachine.setStubbedConnectedDeviceID(deviceID)
     let services = try #require(manager.services)
     await radio.holdReplies(for: .removeContact)
-    return HardeningEnvironment(
+    return CleanupEnvironment(
       container: container,
       manager: manager,
       services: services,

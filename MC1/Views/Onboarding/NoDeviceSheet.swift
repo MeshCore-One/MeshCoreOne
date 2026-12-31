@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Shown when the user taps "I don't have a device yet" on the Pair screen.
-/// Confirms exiting onboarding into the empty main app — does NOT unlock demo
-/// mode and does NOT route through `.region`/`.preset`.
+/// Confirms exiting onboarding into the empty main app without unlocking demo
+/// mode or routing through `.region` or `.preset`.
 struct NoDeviceSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.appState) private var appState

@@ -874,7 +874,7 @@ extension LinkPreviewServiceTests {
     #expect(ImageURLDetector.downsampledImage(from: bombData) == nil)
   }
 
-  // MARK: - Hardened fetchMetadata Integration Tests
+  // MARK: - fetchMetadata Integration Tests
 
   @Test(arguments: ["http://127.0.0.1/secret", "http://100.64.0.1/secret"])
   func `fetchMetadata blocks 3xx redirects to private hosts and ignores 3xx HTML body`(target: String) async throws {

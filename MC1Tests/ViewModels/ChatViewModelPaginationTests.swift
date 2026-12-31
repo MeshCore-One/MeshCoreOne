@@ -589,13 +589,13 @@ struct ChatViewModelDisplayItemsPaginationTests {
 @MainActor
 struct CrossBoundaryReorderingTests {
   @Test
-  func `Reordering fixes same-sender cluster split across pagination boundary`() {
+  func `Reordering keeps same-sender cluster intact across pagination boundary`() {
     // Scenario: Sender sends msg1 (t=100), msg2 (t=101), msg3 (t=102) rapidly.
     // Mesh delivers them out of order: msg3, msg1, msg2.
     // msg3 ends up on page 2 (older), msg1 and msg2 on page 1 (newer).
     //
     // Each page is reordered independently, but the cross-boundary cluster
-    // (msg3 on page 2, msg1+msg2 on page 1) is NOT reordered until merge.
+    // (msg3 on page 2, msg1+msg2 on page 1) is not reordered until merge.
 
     let radioID = UUID()
     let contactID = UUID()
@@ -683,12 +683,12 @@ struct CrossBoundaryReorderingTests {
     let result = MessageDTO.reorderSameSenderClusters(merged)
 
     // The 10-second gap between oldMsg and newMsg1 exceeds the 5s window,
-    // so they should NOT be clustered — order stays as-is
+    // so they should not be clustered — order stays as-is
     #expect(result.map(\.text) == ["old", "new1", "new2"])
   }
 }
 
-// MARK: - Channel Sender Registration (Pagination Regression)
+// MARK: - Channel Sender Registration
 
 @Suite("ChatViewModel Channel Sender Registration")
 @MainActor

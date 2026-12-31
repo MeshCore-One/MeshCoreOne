@@ -84,9 +84,7 @@
       let stillConnected = await transport.isConnected
       #expect(stillConnected, "Transport should still be connected after second connect()")
 
-      // Give time for any spurious second accept to arrive.
-      // A fixed sleep is correct here: we're waiting for something that should NOT
-      // happen, so there's no condition to poll for.
+      // Fixed sleep: verifying a spurious second accept does not occur.
       try await Task.sleep(for: .milliseconds(50))
 
       let finalCount = acceptCount.withLock { $0 }

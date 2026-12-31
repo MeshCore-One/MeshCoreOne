@@ -525,8 +525,7 @@ struct NeighborSNRMapBuilderTests {
 
   // MARK: - SNR bucketing
 
-  /// The 0.0 and -6.0 cases sit on `SNRQuality`'s strict-greater thresholds, so they catch a
-  /// `>` to `>=` regression that the interior values would not.
+  /// The 0.0 and -6.0 boundaries pin `SNRQuality`'s strict-greater thresholds.
   @Test(arguments: [
     (snr: 7.0 as Double?, style: MapLine.LineStyle.traceGood),
     (snr: 3.0, style: .traceGood),

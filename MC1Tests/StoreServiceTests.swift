@@ -1,7 +1,9 @@
+@testable import MC1
 @testable import MC1Services
 @testable import MC1TestSupport
 import StoreKit
 import StoreKitTest
+import SwiftUI
 import Testing
 
 @MainActor
@@ -283,3 +285,64 @@ final class StoreServiceTests {
     return false
   }
 }
+
+/// SKTestSession-driven coverage for `RefundLinkSection.latestRefundableTransactionID()`.
+/// Retained as its own suite type so `STORE_SUITES` selectors continue to match.
+@MainActor
+@Suite("RefundLinkSection helpers", .serialized, .enabled(if: StoreKitTestAvailability.servesProducts))
+final class RefundLinkSectionTests {
+  let session: SKTestSession
+
+  init() throws {
+    session = try SKTestSession(configurationFileNamed: "MC1")
+    session.disableDialogs = true
+    // Reset Ask-to-Buy: SKTestSession does not clear this on storekitd across instances.
+    session.askToBuyEnabled = false
+    session.clearTransactions()
+  }
+
+  deinit { session.clearTransactions() }
+
+  @Test
+  func `latestRefundableTransactionID excludes a refunded (revoked) bundle transaction`() async throws {
+    let bundle = try #require(
+      try await Product.products(for: [StoreCatalog.Theme.bundleAll]).first
+    )
+    try await purchaseUnfinished(bundle)
+
+    let section = RefundLinkSection()
+    let preRefundID = await section.latestRefundableTransactionID()
+    #expect(preRefundID != nil)
+
+    let txn = try #require(session.allTransactions().first {
+      $0.productIdentifier == StoreCatalog.Theme.bundleAll
+    })
+    try session.refundTransaction(identifier: txn.identifier)
+
+    try await waitUntil(timeout: .seconds(5)) {
+      guard case let .verified(latest) =
+        await Transaction.latest(for: StoreCatalog.Theme.bundleAll)
+      else { return false }
+      return latest.revocationDate != nil
+    }
+
+    let postRefundID = await section.latestRefundableTransactionID()
+    #expect(postRefundID == nil)
+  }
+
+  private func purchaseUnfinished(_ product: Product, attempts: Int = 4) async throws {
+    for attempt in 1...attempts {
+      do {
+        let result = try await product.purchase()
+        guard case .success = result else {
+          throw RefundLinkTestError.purchaseDidNotSucceed
+        }
+        return
+      } catch let error as StoreKitError {
+        guard case .unknown = error, attempt < attempts else { throw error }
+      }
+    }
+  }
+}
+
+private enum RefundLinkTestError: Error { case purchaseDidNotSucceed }

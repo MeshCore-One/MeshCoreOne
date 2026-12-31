@@ -165,16 +165,16 @@ struct RustDataStoreTests {
     let cancel = FfiCancelToken()
     try configure(writer, cancel)
     try writer.finalize(
-      fingerprint: "slice-3c-seed-\(UUID().uuidString)",
+      fingerprint: "datastore-seed-\(UUID().uuidString)",
       cancel: cancel
     )
     return root
   }
 
-  // MARK: - Bug-Locking Test #10a: RecentlyBlockedMessageDTO UTF-16 NSRange Alignment
+  // MARK: - RecentlyBlockedMessageDTO UTF-16 NSRange Alignment
 
   @Test
-  func `Bug-Locking #10a: RecentlyBlockedMessageDTO highlight NSRanges align across ZWJ emoji Cyrillic and CJK`() async throws {
+  func `RecentlyBlockedMessageDTO highlight NSRanges align across ZWJ emoji Cyrillic and CJK`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
@@ -373,10 +373,10 @@ struct RustDataStoreTests {
     #expect(try await store.fetchLinkPreview(url: "https://meshcore.one/modern") == nil)
   }
 
-  // MARK: - Bug-Locking Test #10c: ContactDTO.hasAvatar & Lazy Avatar Hydration
+  // MARK: - ContactDTO.hasAvatar & Lazy Avatar Hydration
 
   @Test
-  func `Bug-Locking #10c: ContactDTO reflects ContactDto.hasAvatar and lazy fetchContactAvatars loads and removes bytes`() async throws {
+  func `ContactDTO reflects ContactDto.hasAvatar and lazy fetchContactAvatars loads and removes bytes`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
@@ -626,7 +626,7 @@ struct RustDataStoreTests {
     #expect(refreshedChannel.unreadMentionCount == 0)
   }
 
-  // MARK: - ChannelId Wave 2 FFI Contracts (bySecret, fetchRadioChannelSlots, deleteChannel, channelNotSlotted)
+  // MARK: - ChannelId FFI Contracts (bySecret, fetchRadioChannelSlots, deleteChannel, channelNotSlotted)
 
   @Test
   func `ChannelId FFI contracts support secret lookup, slot bindings, unslotted send rejection, and slotted vs unslotted delete`() async throws {
@@ -807,14 +807,14 @@ struct RustDataStoreTests {
     }
   }
 
-  // MARK: - Wave 3A.4b: Binary Channel Datagrams & Structured Outgoing Reactions
+  // MARK: - Binary Channel Datagrams & Structured Outgoing Reactions
 
   @Test
   func `Binary channel datagram send and resend project bytes content and reaction target`() async throws {
     let fixture = try TestRustRuntime()
     defer { fixture.shutdown() }
     let store = RustDataStore(host: fixture.host)
-    let link = TestMeshLink(nodeName: "Wave3Radio", firmwareVersion: 11)
+    let link = TestMeshLink(nodeName: "DatagramRadio", firmwareVersion: 11)
     let (_, radioID) = try await fixture.connectLink(link)
     let messageService = MessageService(host: fixture.host, radioID: radioID, dataStore: store)
 
@@ -825,7 +825,7 @@ struct RustDataStoreTests {
     let encodedImg = try MCOImageCodec.encodeRaster(
       MCOImageRaster(width: 16, height: 16, profile: 2, pixels: pixels),
       transport: .channelData,
-      senderNameByteCount: "Wave3Radio".utf8.count,
+      senderNameByteCount: "DatagramRadio".utf8.count,
       nonce: 42
     )
     let imgMessage = try await messageService.enqueueChannelMessage(
@@ -847,8 +847,8 @@ struct RustDataStoreTests {
     } else {
       Issue.record("Expected .mcoImageBytes content, got \(String(describing: imgMessage.content))")
     }
-    let imgTarget = try #require(imgMessage.channelReactionTarget(localNodeName: "Wave3Radio"))
-    #expect(imgTarget.senderName == "Wave3Radio")
+    let imgTarget = try #require(imgMessage.channelReactionTarget(localNodeName: "DatagramRadio"))
+    #expect(imgTarget.senderName == "DatagramRadio")
     #expect(!imgTarget.messageHash.isEmpty)
 
     try await waitUntil("MCOImage datagram should reach sent status") {
@@ -861,7 +861,7 @@ struct RustDataStoreTests {
       isResend: true,
       messageText: "",
       messageTimestamp: imgMessage.timestamp,
-      localNodeName: "Wave3Radio"
+      localNodeName: "DatagramRadio"
     )
     try await messageService.enqueueChannel(resendEnvelope)
     try await waitUntil("MCOImage datagram resend should increment sendCount") {
@@ -871,7 +871,7 @@ struct RustDataStoreTests {
     let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
     let seqBlob = try MeshSeqTransport.dataField(
       text: ringtone,
-      senderName: "Wave3Radio",
+      senderName: "DatagramRadio",
       sendTime: TestMeshLink.defaultUnixSeconds + 31
     )
     let seqMessage = try await messageService.enqueueChannelDatagram(
@@ -891,8 +891,8 @@ struct RustDataStoreTests {
       Issue.record("Expected .meshSeqBytes content, got \(String(describing: seqMessage.content))")
     }
     #expect(seqMessage.meshSeq != nil)
-    let seqTarget = try #require(seqMessage.channelReactionTarget(localNodeName: "Wave3Radio"))
-    #expect(seqTarget.senderName == "Wave3Radio")
+    let seqTarget = try #require(seqMessage.channelReactionTarget(localNodeName: "DatagramRadio"))
+    #expect(seqTarget.senderName == "DatagramRadio")
   }
 
   @Test

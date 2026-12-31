@@ -101,4 +101,23 @@ struct TranslationSessionLauncherTests {
     #expect(configuration == nil)
     #expect(performCount == 1)
   }
+
+  @Test
+  func `replacing with the same language pair invalidates so Equatable changes`() {
+    let source = Locale.Language(identifier: "de")
+    let target = Locale.Language(identifier: "en")
+    let first = TranslationSession.Configuration.replacing(
+      nil,
+      source: source,
+      target: target
+    )
+    let same = TranslationSession.Configuration.replacing(
+      first,
+      source: source,
+      target: target
+    )
+    #expect(same.source == first.source)
+    #expect(same.target == first.target)
+    #expect(same != first)
+  }
 }

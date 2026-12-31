@@ -1,6 +1,7 @@
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import Foundation
 @testable import MC1Services
+@testable import MC1TestSupport
 import ObjectiveC
 import os
 import Testing
@@ -607,5 +608,622 @@ private final class ScanTrackingCentralManager: CBCentralManager, @unchecked Sen
 
   override func stopScan() {
     lockState.withLock { $0.stopScanCallCount += 1 }
+  }
+}
+
+// MARK: - BLE native ingress diagnostic correlation
+
+@Suite("BLE native ingress diagnostic correlation", .serialized)
+@MainActor
+struct BLEIngressDiagnosticsTests {
+  private static let maxSharedBufferAttempts = 5
+
+  private func runWithOwnedBuffer<T>(
+    isComplete: (T) -> Bool,
+    _ body: (Fixture) async throws -> T
+  ) async throws -> T {
+    try await DebugLogGlobalTestLock.withLock {
+      var lastResult: T?
+      for _ in 0..<Self.maxSharedBufferAttempts {
+        let fixture = try await Fixture.make()
+        let result: T
+        do {
+          result = try await body(fixture)
+        } catch {
+          await fixture.close()
+          throw error
+        }
+        let stillOwned = DebugLogBuffer.shared === fixture.buffer && DebugLogBuffer.isCollectionEnabled
+        await fixture.close()
+        lastResult = result
+        if isComplete(result) || stillOwned {
+          return result
+        }
+      }
+      return try #require(lastResult)
+    }
+  }
+
+  @Test
+  func `stream totals track stream sequence across native renewal`() async throws {
+    struct Outcome {
+      let received: [Data]
+      let connectCount: Int
+      let messages: [String]
+
+      var isComplete: Bool {
+        messages.contains { $0.contains("Ingress finished") && $0.contains("stream=2 ") }
+      }
+    }
+
+    let outcome = try await runWithOwnedBuffer(isComplete: \.isComplete) { fixture in
+      let firstStream = await fixture.machine.receivedData
+      fixture.native.rx.value = Data([1])
+      for _ in 0..<514 {
+        fixture.bridge.peripheral(fixture.native.peripheral, didUpdateValueFor: fixture.native.rx, error: nil)
+      }
+      let consumer = Task { for await _ in firstStream {} }
+      consumer.cancel()
+      await consumer.value
+      fixture.bridge.peripheral(fixture.native.peripheral, didUpdateValueFor: fixture.native.rx, error: nil)
+
+      await fixture.machine.refreshDataStream()
+      let nextStream = await fixture.machine.receivedData
+      let stale = BLETransportHarness(deviceID: fixture.native.deviceID)
+      stale.rx.value = Data([9])
+      fixture.bridge.peripheral(stale.peripheral, didUpdateValueFor: stale.rx, error: nil)
+      fixture.native.rx.value = Data([2])
+      fixture.bridge.peripheral(fixture.native.peripheral, didUpdateValueFor: fixture.native.rx, error: nil)
+      await fixture.machine.shutdown()
+      var received: [Data] = []
+      for await frame in nextStream {
+        received.append(frame)
+      }
+      let messages = try await fixture.records { records in
+        records.contains { $0.contains("Ingress finished") && $0.contains("stream=2 ") }
+      }
+      return Outcome(
+        received: received,
+        connectCount: fixture.native.connectCount,
+        messages: messages
+      )
+    }
+
+    #expect(outcome.received == [Data([2])])
+    #expect(outcome.connectCount == 1)
+    let first = outcome.messages.first { $0.contains("Ingress finished") && $0.contains("stream=1 ") }
+    let next = outcome.messages.first { $0.contains("Ingress finished") && $0.contains("stream=2 ") }
+    #expect(first?.contains("accepted=512 dropped=2 rejected=0 terminated=1") == true)
+    #expect(next?.contains("accepted=1 dropped=0 rejected=1 terminated=0") == true)
+    #expect(outcome.messages.contains { $0.contains("reason=buffer-full") && $0.contains("dropped=1") })
+    #expect(outcome.messages.contains { $0.contains("reason=stream-terminated") && $0.contains("terminated=1") })
+    #expect(outcome.messages.contains { $0.contains("Ingress rejected origin") && $0.contains("rejected=1") })
+    for message in outcome.messages where message.contains("[BLE] Ingress") {
+      for field in ["payload=", "pin=", "password=", "host=", "secret="] {
+        #expect(!message.localizedCaseInsensitiveContains(field))
+      }
+    }
+  }
+
+  @MainActor
+  private struct Fixture {
+    let native: BLETransportHarness
+    let machine: BLEStateMachine
+    let bridge: BLEDelegateHandler
+    let runtime: TestRustRuntime
+    let store: RustDataStore
+    let buffer: DebugLogBuffer
+    let previousBuffer: DebugLogBuffer?
+    let capturedPreference: Any?
+
+    static func make(power: CBManagerState = .poweredOn) async throws -> Self {
+      let native = BLETransportHarness()
+      native.power = power
+      let machine = BLEStateMachine(centralManager: native.central)
+      let bridge = await machine.delegateHandler
+      native.enableAutomaticCallbacks(bridge, onWrite: { _ in [] })
+      await machine.setDeviceID(native.deviceID)
+      let runtime = try TestRustRuntime()
+      let store = RustDataStore(host: runtime.host)
+      let buffer = DebugLogBuffer(dataStore: store)
+      let previous = DebugLogBuffer.shared
+      let captured = UserDefaults.standard.object(forKey: AppStorageKey.collectDebugLogs.rawValue)
+      DebugLogBuffer.enableCollection()
+      DebugLogBuffer.shared = buffer
+      do {
+        try await machine.connect()
+        return Self(
+          native: native, machine: machine, bridge: bridge,
+          runtime: runtime, store: store, buffer: buffer, previousBuffer: previous, capturedPreference: captured
+        )
+      } catch {
+        await machine.shutdown()
+        await buffer.shutdown()
+        runtime.shutdown()
+        if DebugLogBuffer.shared === buffer { DebugLogBuffer.shared = previous }
+        restorePreference(captured)
+        throw error
+      }
+    }
+
+    func records(until isComplete: ([String]) -> Bool) async throws -> [String] {
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      var messages: [String] = []
+      repeat {
+        await buffer.flush()
+        messages = try await store.fetchDebugLogEntries(since: .distantPast, limit: 2000).map(\.message)
+        if isComplete(messages) { return messages }
+        if DebugLogBuffer.shared !== buffer || !DebugLogBuffer.isCollectionEnabled {
+          return messages
+        }
+        await Task.yield()
+      } while ContinuousClock.now < deadline
+      return messages
+    }
+
+    private static func restorePreference(_ value: Any?) {
+      if let value {
+        UserDefaults.standard.set(value, forKey: AppStorageKey.collectDebugLogs.rawValue)
+      } else {
+        UserDefaults.standard.removeObject(forKey: AppStorageKey.collectDebugLogs.rawValue)
+      }
+    }
+
+    func close() async {
+      await machine.shutdown()
+      await buffer.shutdown()
+      runtime.shutdown()
+      if DebugLogBuffer.shared === buffer { DebugLogBuffer.shared = previousBuffer }
+      Self.restorePreference(capturedPreference)
+    }
+  }
+}
+
+// MARK: - BLEStateMachine empty-GATT failure
+
+@Suite("BLEStateMachine empty-GATT failure", .serialized)
+struct BLEStateMachineEmptyGATTHoldTests {
+  private func makeMachine() async -> (BLEStateMachine, HoldTestCentralManager, HoldTestPeripheral, HoldDisconnectionRecorder) {
+    HoldTestPeripheral.reset()
+    let sm = BLEStateMachine()
+    let central = HoldTestCentralManager(delegate: nil, queue: nil)
+    await sm.injectCentralManager(central)
+    let peripheral = makeLeakedHoldPeripheral()
+    let recorder = HoldDisconnectionRecorder()
+    await sm.setLifecycleEventHandler { event, _ in
+      guard case let .disconnected(origin, error) = event else { return }
+      recorder.append(deviceID: origin.deviceID, error: error)
+    }
+    await sm.primeAutoReconnectingPhase(peripheral: peripheral)
+    return (sm, central, peripheral, recorder)
+  }
+
+  private func nordicService(characteristics: [CBCharacteristic]?) -> CBMutableService {
+    let service = CBMutableService(type: CBUUID(string: BLEServiceUUID.nordicUART), primary: true)
+    service.characteristics = characteristics
+    return service
+  }
+
+  private func assertBoundedRetriesThenTeardown(
+    sm: BLEStateMachine,
+    central: HoldTestCentralManager,
+    peripheral: HoldTestPeripheral,
+    recorder: HoldDisconnectionRecorder,
+    trigger: () async -> Void
+  ) async {
+    for attempt in 1...2 {
+      await trigger()
+      #expect(await sm.currentPhase.name == "autoReconnecting")
+      #expect(central.cancelledPeripherals.isEmpty)
+      #expect(recorder.events.isEmpty)
+      #expect(HoldTestPeripheral.discoverServicesCallCount == attempt)
+    }
+    await trigger()
+    #expect(await sm.currentPhase.name == "idle")
+    #expect(central.cancelledPeripherals == [peripheral.identifier])
+    #expect(recorder.events.count == 1)
+  }
+
+  // MARK: - Bounded retries on empty/partial GATT
+
+  @Test
+  func `empty service discovery retries twice before tearing down to idle`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+    HoldTestPeripheral.storedServices = []
+
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidDiscoverServices(peripheral, error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  @Test
+  func `missing characteristics with nil error retries twice before tearing down to idle`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidDiscoverCharacteristics(peripheral, service: nordicService(characteristics: []), error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  @Test
+  func `notification subscription not notifying with nil error retries twice before tearing down to idle`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      let rx = CBMutableCharacteristic(
+        type: CBUUID(string: BLEServiceUUID.rxCharacteristic),
+        properties: [.notify],
+        value: nil,
+        permissions: [.readable]
+      )
+      await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
+    }
+    guard case .connectionFailed = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .connectionFailed, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  @Test
+  func `notifying subscription with tx-rx missing from phase retries twice before tearing down to idle`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+    let rx = NotifyingHoldCharacteristic.makeLeaked()
+
+    await assertBoundedRetriesThenTeardown(sm: sm, central: central, peripheral: peripheral, recorder: recorder) {
+      await sm.handleDidUpdateNotificationState(peripheral, characteristic: rx, error: nil)
+    }
+    guard case .characteristicNotFound = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .characteristicNotFound, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  // MARK: - Error mapping and explicit disconnect
+
+  @Test
+  func `service discovery with a CB error still tears down through the error mapping`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+    _ = central
+
+    HoldTestPeripheral.storedServices = []
+    let attError = NSError(domain: CBATTErrorDomain, code: CBATTError.insufficientEncryption.rawValue)
+    await sm.handleDidDiscoverServices(peripheral, error: attError)
+
+    #expect(await sm.currentPhase.name == "idle")
+    #expect(recorder.events.count == 1)
+    guard case .authenticationFailed = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .authenticationFailed, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  @Test
+  func `characteristic discovery with a CB error still tears down through the error mapping`() async {
+    let (sm, _, peripheral, recorder) = await makeMachine()
+
+    let genericError = NSError(domain: CBErrorDomain, code: CBError.connectionTimeout.rawValue)
+    await sm.handleDidDiscoverCharacteristics(peripheral, service: nordicService(characteristics: nil), error: genericError)
+
+    #expect(await sm.currentPhase.name == "idle")
+    #expect(recorder.events.count == 1)
+    guard case .connectionFailed = recorder.events.first?.error as? BLEError else {
+      Issue.record("Expected .connectionFailed, got \(String(describing: recorder.events.first?.error))")
+      return
+    }
+  }
+
+  @Test
+  func `explicit disconnect during auto-reconnect still cleans up fully without notifying loss`() async {
+    let (sm, central, peripheral, recorder) = await makeMachine()
+
+    await sm.disconnect()
+
+    #expect(await sm.currentPhase.name == "idle")
+    #expect(recorder.events.isEmpty, "Explicit disconnect must never emit a disconnected event")
+    #expect(central.cancelledPeripherals.contains(peripheral.identifier),
+            "Explicit disconnect must cancel the standing auto-reconnect")
+  }
+}
+
+private final class HoldDisconnectionRecorder: @unchecked Sendable {
+  private(set) var events: [(deviceID: UUID, error: Error?)] = []
+
+  func append(deviceID: UUID, error: Error?) {
+    events.append((deviceID, error))
+  }
+}
+
+private final class HoldTestCentralManager: CBCentralManager, @unchecked Sendable {
+  private(set) nonisolated(unsafe) var cancelledPeripherals: [UUID] = []
+
+  override func connect(_ peripheral: CBPeripheral, options: [String: Any]? = nil) {}
+
+  override func cancelPeripheralConnection(_ peripheral: CBPeripheral) {
+    cancelledPeripherals.append(peripheral.identifier)
+  }
+}
+
+private enum HoldPeripheralStore {
+  nonisolated(unsafe) static var retained: [AnyObject] = []
+}
+
+private final class HoldTestPeripheral: CBPeripheral, @unchecked Sendable {
+  static let uuid = UUID()
+  nonisolated(unsafe) static var storedServices: [CBService]?
+  nonisolated(unsafe) static var discoverServicesCallCount = 0
+
+  static func reset() {
+    storedServices = nil
+    discoverServicesCallCount = 0
+  }
+
+  override var identifier: UUID {
+    Self.uuid
+  }
+
+  override var state: CBPeripheralState {
+    .connected
+  }
+
+  override var services: [CBService]? {
+    Self.storedServices
+  }
+
+  override var delegate: CBPeripheralDelegate? {
+    get { nil }
+    set {}
+  }
+
+  override func discoverServices(_ serviceUUIDs: [CBUUID]?) {
+    Self.discoverServicesCallCount += 1
+  }
+
+  override func discoverCharacteristics(_ characteristicUUIDs: [CBUUID]?, for service: CBService) {}
+
+  override func setNotifyValue(_ enabled: Bool, for characteristic: CBCharacteristic) {}
+}
+
+private final class NotifyingHoldCharacteristic: CBCharacteristic, @unchecked Sendable {
+  override var uuid: CBUUID {
+    CBUUID(string: BLEServiceUUID.rxCharacteristic)
+  }
+
+  override var isNotifying: Bool {
+    true
+  }
+
+  static func makeLeaked() -> NotifyingHoldCharacteristic {
+    let characteristic = instantiateObjCObject(NotifyingHoldCharacteristic.self)
+    HoldPeripheralStore.retained.append(characteristic)
+    return characteristic
+  }
+}
+
+private func makeLeakedHoldPeripheral() -> HoldTestPeripheral {
+  let peripheral = instantiateObjCObject(HoldTestPeripheral.self)
+  HoldPeripheralStore.retained.append(peripheral)
+  return peripheral
+}
+
+private extension BLEStateMachine {
+  func injectCentralManager(_ manager: CBCentralManager) {
+    centralManager = manager
+  }
+
+  func primeAutoReconnectingPhase(peripheral: CBPeripheral) {
+    phase = .autoReconnecting(peripheral: peripheral, tx: nil, rx: nil)
+    phaseStartTime = Date()
+  }
+}
+
+// MARK: - BLE delegate callback origin admission
+
+@Suite("BLE delegate callback origin admission")
+struct BLEStateMachineCallbackAdmissionTests {
+  @Test
+  func `data from replaced peripheral and characteristic does not enter current stream`() async throws {
+    let active = BLETransportHarness()
+    let old = BLETransportHarness(deviceID: active.deviceID)
+    let machine = BLEStateMachine(centralManager: active.central)
+    let stream = try await active.connect(machine)
+    let bridge = await machine.delegateHandler
+    old.rx.value = Data([1])
+    active.tx.value = Data([2])
+    active.rx.value = Data([3])
+
+    bridge.peripheral(old.peripheral, didUpdateValueFor: old.rx, error: nil)
+    bridge.peripheral(active.peripheral, didUpdateValueFor: active.tx, error: nil)
+    bridge.peripheral(active.peripheral, didUpdateValueFor: old.rx, error: nil)
+    bridge.peripheral(active.peripheral, didUpdateValueFor: active.rx, error: nil)
+    await machine.shutdown()
+    var received: [Data] = []
+    for await frame in stream {
+      received.append(frame)
+    }
+    #expect(received == [Data([3])])
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func `wrong-origin ACK cannot consume the current write sequence`(oldFails: Bool, wrongCharacteristic: Bool) async throws {
+    let active = BLETransportHarness()
+    let old = BLETransportHarness(deviceID: active.deviceID)
+    let machine = BLEStateMachine(centralManager: active.central)
+    _ = try await active.connect(machine)
+    let sender = Task { () -> Bool in
+      do { try await machine.send(Data([1])); return true } catch { return false }
+    }
+    try #require(await active.awaitCondition { active.writePayloads.count == 1 })
+    let bridge = await machine.delegateHandler
+    let failure = NSError(domain: CBErrorDomain, code: CBError.connectionFailed.rawValue)
+    bridge.peripheral(
+      wrongCharacteristic ? active.peripheral : old.peripheral,
+      didWriteValueFor: wrongCharacteristic ? old.tx : active.tx, error: oldFails ? failure : nil
+    )
+    bridge.peripheral(active.peripheral, didWriteValueFor: active.tx, error: oldFails ? nil : failure)
+    #expect(await sender.value == oldFails)
+    await machine.shutdown()
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func `restoration stands down after normal setup owns the machine`(discovering: Bool, sameRadio: Bool) async throws {
+    let active = BLETransportHarness()
+    let restored = BLETransportHarness(deviceID: sameRadio ? active.deviceID : UUID())
+    let machine = BLEStateMachine(centralManager: active.central)
+    let pending = Task { try await machine.connect(to: active.deviceID) }
+    try #require(await active.awaitCondition { active.connectCount == 1 })
+    let bridge = await machine.delegateHandler
+    if discovering {
+      bridge.centralManager(active.central, didConnect: active.peripheral)
+      try #require(await active.awaitCondition { active.serviceDiscoveryCount == 1 })
+    }
+    let before = await machine.currentPhase
+    let continuation: CheckedContinuation<Void, Error>
+    switch before {
+    case let .connecting(_, pending, _), let .discoveringServices(_, pending): continuation = pending
+    default:
+      await machine.shutdown()
+      _ = await pending.result
+      Issue.record("Expected active production setup")
+      return
+    }
+    let generation = await machine.currentConnectionGeneration
+    let delivery = try #require(bridge.restoreState(from: restored.peripheral))
+    await delivery.value
+    let after = await machine.currentPhase
+    #expect(after.kind == before.kind)
+    #expect(after.peripheral === active.peripheral)
+    #expect(await machine.currentConnectionGeneration == generation)
+    #expect(active.cancellationCount == (sameRadio ? 0 : 1))
+    // A displaced setup continuation still needs completion during failing-test cleanup.
+    if after.kind != before.kind { continuation.resume(throwing: CancellationError()) }
+    await machine.shutdown()
+    _ = await pending.result
+  }
+}
+
+// MARK: - BLE write submission
+
+@Suite("BLE write submission")
+struct BLEStateMachineWriteSubmissionTests {
+  @Test
+  func `a disconnected slot throws before writeValue and a dropped link resumes the pending write`() async throws {
+    let harness = BLETransportHarness()
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+    defer { Task { await machine.shutdown() } }
+
+    harness.peripheralState = .disconnected
+    await #expect(throws: MeshTransportError.notConnected) {
+      try await machine.send(Data([0x01]))
+    }
+    #expect(harness.writePayloads.isEmpty)
+
+    harness.peripheralState = .connected
+    let pending = Task {
+      try await machine.send(Data([0x02]))
+    }
+    let wrote = await harness.awaitCondition { harness.writePayloads == [Data([0x02])] }
+    try #require(wrote)
+    await machine.disconnect()
+
+    let error = await #expect(throws: BLEError.self) {
+      try await pending.value
+    }
+    guard case .notConnected? = error else {
+      Issue.record("Expected the pending write to resume notConnected, got \(String(describing: error))")
+      return
+    }
+  }
+
+  @Test
+  func `notifyingSubmitted waits for write queue and skips if cancelled before writeValue`() async throws {
+    let harness = BLETransportHarness()
+    let clock = BLETestOperationClock()
+    let machine = BLEStateMachine(
+      centralManager: harness.central,
+      operationClock: clock.clock
+    )
+    _ = try await harness.connect(machine)
+
+    let first = Task { try await machine.send(Data([0x01])) }
+    try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x01])] })
+
+    let queuedNotified = OSAllocatedUnfairLock(initialState: false)
+    let queued = Task {
+      try await machine.send(Data([0x02])) {
+        queuedNotified.withLock { $0 = true }
+      }
+    }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 })
+    #expect(!queuedNotified.withLock { $0 })
+
+    let cancelledNotified = OSAllocatedUnfairLock(initialState: false)
+    let cancelledQueued = Task {
+      try await machine.send(Data([0x03])) {
+        cancelledNotified.withLock { $0 = true }
+      }
+    }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 2 })
+    cancelledQueued.cancel()
+    await #expect(throws: CancellationError.self) {
+      try await cancelledQueued.value
+    }
+    #expect(!cancelledNotified.withLock { $0 })
+
+    await harness.acknowledge(machine)
+    try await first.value
+
+    try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x01]), Data([0x02])] })
+    #expect(queuedNotified.withLock { $0 })
+
+    await harness.acknowledge(machine)
+    try await queued.value
+    #expect(harness.writePayloads == [Data([0x01]), Data([0x02])])
+    await machine.shutdown()
+  }
+
+  @Test
+  func `cancelUnsubmittedWrites fails queued withResponse waiters while keeping in-flight write intact`() async throws {
+    let harness = BLETransportHarness()
+    let machine = BLEStateMachine(centralManager: harness.central)
+    _ = try await harness.connect(machine)
+
+    let submitted = Task { try await machine.send(Data([0x10])) }
+    try #require(await harness.awaitCondition { harness.writePayloads == [Data([0x10])] })
+
+    let queuedNotified = OSAllocatedUnfairLock(initialState: false)
+    let queuedFirst = Task {
+      try await machine.send(Data([0x20])) {
+        queuedNotified.withLock { $0 = true }
+      }
+    }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 1 })
+
+    let queuedSecond = Task { try await machine.send(Data([0x30])) }
+    try #require(await harness.awaitCondition { await machine.queuedWriteCount == 2 })
+
+    await machine.cancelUnsubmittedWrites()
+
+    await #expect(throws: MeshTransportError.cancelledBeforeSubmission) {
+      try await queuedFirst.value
+    }
+    await #expect(throws: MeshTransportError.cancelledBeforeSubmission) {
+      try await queuedSecond.value
+    }
+    #expect(!queuedNotified.withLock { $0 })
+    #expect(await machine.queuedWriteCount == 0)
+    #expect(harness.writePayloads == [Data([0x10])])
+
+    await harness.acknowledge(machine)
+    try await submitted.value
+    await machine.shutdown()
   }
 }

@@ -386,8 +386,7 @@ import Foundation
       }
     }
 
-    /// Remove an accessory from the system
-    /// Note: iOS 26 shows a confirmation dialog to the user
+    /// Removes an accessory from the system (iOS prompts the user to confirm).
     func removeAccessory(_ accessory: ASAccessory) async throws {
       guard let session else {
         throw AccessorySetupKitError.sessionNotActive

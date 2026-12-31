@@ -3,11 +3,7 @@ import Foundation
 @testable import MC1Services
 import Testing
 
-/// Behavioral coverage for `RSSIScanTracker`, the scan-orchestration model shared by the iOS
-/// device picker (`DeviceSelectionSheet`) and the macOS scan picker (`DeviceScannerSheet`). The
-/// pure signal math lives in `RSSITuning` (see `RSSITuningTests`); this suite pins the stateful
-/// wiring around it — RSSI smoothing across packets, name preservation, the unusable-reading skip,
-/// and stale-peripheral expiry — so a silent regression in either picker's device list is caught.
+/// Covers `RSSIScanTracker` smoothing, name preservation, unusable-reading skips, and expiry.
 @Suite("RSSIScanTracker Tests")
 @MainActor
 struct RSSIScanTrackerTests {

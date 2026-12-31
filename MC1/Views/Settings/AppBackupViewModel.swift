@@ -3,10 +3,8 @@ import MC1Services
 import os
 import UIKit
 
-/// Import flow state. Collapsing the five overlapping booleans the view
-/// model used to carry into a single enum makes invalid combinations
-/// (e.g. `isImporting && importResult != nil`) unrepresentable, and
-/// separates the sheet-scoped error surface from the top-level alert.
+/// Import flow lifecycle state; keeps invalid combinations unrepresentable and
+/// separates sheet-scoped errors from the top-level alert.
 enum ImportState {
   case idle
   case parsing

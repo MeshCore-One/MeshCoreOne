@@ -1,8 +1,7 @@
 import MC1Services
 import SwiftUI
 
-/// Onboarding step 5. Lists presets for the selected place; falls back to
-/// locale-sorted alternatives when `regionSelection` is nil.
+/// Lists presets for the selected place; falls back to locale-sorted alternatives when nil.
 struct PresetStepView: View {
   @Environment(\.appState) private var appState
 

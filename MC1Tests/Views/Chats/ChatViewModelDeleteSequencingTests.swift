@@ -63,9 +63,8 @@ struct ChatViewModelDeleteSequencingTests {
 
   // MARK: - Change-gate ↔ mask coupling
 
-  /// A stale reload that still reads a just-deleted row recomputes to a value-identical
-  /// (hidden) snapshot, so the restored gate suppresses the republish and does not bump the
-  /// generation. This is the regression lock for the gate and the mask↔gate coupling.
+  /// A stale reload reading a just-deleted row produces a value-identical hidden snapshot,
+  /// so the change gate suppresses republishing and does not bump the generation.
   @Test func `masked stale reload produces no generation bump`() {
     let room = makeRoom(name: "Room")
     let viewModel = ConversationListViewModel()

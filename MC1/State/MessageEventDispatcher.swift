@@ -1,19 +1,8 @@
 import Foundation
 import MC1Services
 
-/// Owns the service event-stream subscriptions that feed `MessageEventStream`
-/// and the session-state counter on `AppState`. Extracted from
-/// `AppState.wireMessageEvents` to keep `AppState` focused on app-level state.
-///
-/// Holds `AppState` weakly to avoid extending its lifetime; the stream is held
-/// strongly because the dispatcher is the sole producer.
-///
-/// Each subscription is registered synchronously in the wiring method before
-/// its consuming task starts, so events emitted during the connection-ready /
-/// sync-start window are never dropped. Each consuming task then `for await`s
-/// the captured stream. `ServiceContainer.tearDown()` finishes every stream
-/// and `cancelAll()` cancels the tasks, so neither a stale container nor a
-/// stale subscription can outlive a reconnect.
+/// Owns the service event-stream subscriptions feeding `MessageEventStream` and
+/// the session-state counter on `AppState`, holding `AppState` weakly.
 @MainActor
 final class MessageEventDispatcher {
   private weak var appState: AppState?

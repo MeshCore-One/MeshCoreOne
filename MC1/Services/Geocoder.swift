@@ -15,9 +15,7 @@ struct GeocodeResult: Equatable {
   let subAdministrativeArea: String?
 }
 
-/// `CLGeocoder`-backed implementation. Retains a single `CLGeocoder` instance
-/// so cancellation actually cancels the in-flight request — using a fresh
-/// instance per call (the previous shape) made `cancelGeocode()` a no-op.
+/// Retains one `CLGeocoder` instance so `cancelGeocode()` cancels in-flight work.
 final class AppleGeocoder: Geocoder, @unchecked Sendable {
   private let geocoder = CLGeocoder()
 

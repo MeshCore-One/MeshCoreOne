@@ -5,8 +5,8 @@ import MC1FFIBindings
 @testable import MC1TestSupport
 import Testing
 
-@Suite("Rust FFI Bindings Smoke")
-struct RustFFIBindingsSmokeTests {
+@Suite("Rust FFI Bindings")
+struct RustFFIBindingsTests {
   @Test
   func `RF, MCOimg, MeshSeq, and MECP codecs marshal round-trips across FFI`() async throws {
     let samples = [

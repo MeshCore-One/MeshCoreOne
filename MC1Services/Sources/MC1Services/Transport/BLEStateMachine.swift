@@ -773,9 +773,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     }
   }
 
-  // Note: `isolated deinit` would be the ideal safety net here, but it requires
-  // a deployment target of macOS 15.4 / iOS 18.4+. Since we target iOS 18.0,
-  // callers must call shutdown() explicitly before dropping the actor reference.
+  // Callers must call shutdown() explicitly before dropping the actor reference (`isolated deinit` requires iOS 18.4+).
 
   /// Disconnects from the current device.
   func disconnect() async {

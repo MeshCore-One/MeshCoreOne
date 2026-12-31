@@ -1,8 +1,7 @@
 import MC1Services
 import SwiftUI
 
-/// Onboarding step 4. Resolves region from location when authorized; falls
-/// silently to the manual picker on any failure (denied, timeout, no network).
+/// Resolves region from location when authorized; falls silently to the manual picker on failure.
 struct RegionStepView: View {
   @Environment(\.appState) private var appState
 

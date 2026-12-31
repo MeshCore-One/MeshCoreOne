@@ -564,7 +564,7 @@ struct RelayAnalysisTests {
       viewModel.canAnalyze
     }
 
-    // Create and set profile AFTER points are set
+    // Create and set profile after points are set
     let profile = (0...100).map { i in
       ElevationSample(
         coordinate: CLLocationCoordinate2D(
@@ -604,7 +604,7 @@ struct RelayAnalysisTests {
       viewModel.canAnalyze
     }
 
-    // Create and set profile AFTER points are set
+    // Create and set profile after points are set
     let profile = (0...100).map { i in
       ElevationSample(
         coordinate: CLLocationCoordinate2D(

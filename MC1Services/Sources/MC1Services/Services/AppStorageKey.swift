@@ -23,8 +23,7 @@ public enum AppStorageKey: String {
   case linkPreviewsEnabled
   case linkPreviewsAutoResolveDM
   case linkPreviewsAutoResolveChannels
-  /// Retained for the backup wire format only; the `linkPreviewsEnabled` master
-  /// now gates inline images, so this value is round-tripped but never read.
+  /// Retained for backup wire-format round-tripping; `linkPreviewsEnabled` gates inline images.
   case showInlineImages
   case autoPlayGIFs
   case replyWithQuote

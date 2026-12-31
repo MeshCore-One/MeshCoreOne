@@ -483,7 +483,7 @@ struct MessageFragmentBuilderTests {
     #expect(item.footer.sendTimeWasCorrected == false)
   }
 
-  // MARK: - Hash propagation regression
+  // MARK: - Hash propagation
 
   @Test
   func `previewState change flips the item hash`() throws {

@@ -185,7 +185,7 @@ struct RepeaterStatusViewModelTests {
     )
   }
 
-  // MARK: - Bug reproduction
+  // MARK: - Throttled refresh enrichment
 
   @Test
   func `Enrichment lost when snapshot is throttled on refresh`() async throws {

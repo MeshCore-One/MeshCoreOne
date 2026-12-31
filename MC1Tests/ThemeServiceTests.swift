@@ -131,10 +131,7 @@ struct ThemeServicePureTests {
 
   @Test
   func `refreshFromUserDefaults does not revert a persisted theme while the store is unloaded`() {
-    // Regression guard: an owner restoring a backup before the entitlement walk has populated
-    // ownedThemeIDs (store still `.idle`/`.failed`) must keep their selection. `emptyStore()` is
-    // `.idle`, so the ownership revert is deferred to the post-load listener — refresh neither
-    // changes `current` nor overwrites the persisted value.
+    // Keeps the persisted selection while entitlements are unloaded; revert runs after load.
     let defaults = freshDefaults()
     defaults.set(Theme.ember.id, forKey: PersistenceKeys.selectedThemeID)
     let service = ThemeService(store: emptyStore(), defaults: defaults)

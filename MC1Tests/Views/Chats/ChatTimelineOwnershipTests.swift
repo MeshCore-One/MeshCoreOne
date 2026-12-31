@@ -8,9 +8,9 @@ import Testing
 /// must never bake items over the live view model's loaded items: `ChatCoordinator`
 /// drops stale owner writes directly, and the request-path self-heal repairs any
 /// row that still desyncs.
-@Suite("Chat timeline clobber regression")
+@Suite("Chat timeline ownership")
 @MainActor
-struct ChatTimelineClobberRegressionTests {
+struct ChatTimelineOwnershipTests {
   private func makeRegistry() throws -> ChatCoordinatorRegistry {
     let container = try PersistenceStore.createContainer(inMemory: true)
     let dataStore = PersistenceStore(modelContainer: container)
