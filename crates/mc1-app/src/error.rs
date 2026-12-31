@@ -179,15 +179,21 @@ impl crate::engine::AppEngine {
         f: impl FnOnce(&mut Self, &mut Cx<'_>) -> AppRes,
     ) -> AppRes {
         let mut lq = Lq::new();
-        f(
+        let first_err = f(
             self,
             &mut Cx {
                 clock,
                 sq: &mut lq,
                 fx,
             },
-        )?;
-        self.drain_link_queue(lq, clock, fx)
+        )
+        .err();
+        let drain_res = self.drain_link_queue(lq, clock, fx);
+        if let Some(err) = first_err {
+            Err(err)
+        } else {
+            drain_res
+        }
     }
 }
 

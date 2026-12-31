@@ -6,15 +6,18 @@ use crate::radio_cli::is_secret_cli_command;
 use crate::radio_link::{CommandHandle, CommandOutput, OutboundRoomPeer, RouteRepairPolicy};
 use crate::remote_ops::LookupFailure;
 use crate::remote_parsers::{
-    ClockSyncOutcome, FIRMWARE_REGION_NULL_TOKEN, MAX_REGION_NAME_BYTES, MAX_SENSOR_SETTINGS_PAGES,
-    ParsedDefaultScope, REGION_FETCH_CLI_TIMEOUT_MS, RegionMutationOutcome, RegionRemoveOutcome,
-    SensorSetting, UNSCOPED_REGION_NAME, classify_clock_sync_response, classify_no_reply_command,
+    ClockSyncOutcome, FIRMWARE_REGION_NULL_TOKEN, MAX_REGION_ENTRIES, MAX_REGION_NAME_BYTES,
+    MAX_SENSOR_SETTINGS_PAGES, ParsedDefaultScope, REGION_FETCH_CLI_TIMEOUT_MS,
+    RegionMutationOutcome, RegionRemoveOutcome, RepeaterRegionEntry, SensorSetting,
+    UNSCOPED_REGION_NAME, classify_clock_sync_response, classify_no_reply_command,
     classify_remote_advert_response, format_sensor_set_command, is_admin_password_change_command,
     is_default_scope_set_reply, is_password_change_successful, is_remote_region_load_command,
-    parse_default_scope_reply, parse_region_tree, parse_remote_clock_reading,
+    parse_default_scope_reply, parse_region_get_reply, parse_region_home_reply,
+    parse_region_name_list_reply, parse_region_tree_prefix, parse_remote_clock_reading,
     parse_room_allow_read_only_reply, parse_room_guest_password_reply, parse_sensor_get_value,
-    parse_sensor_settings_page, rewrite_remote_cli_command, strip_cli_error_prefix,
-    strip_leading_cli_spaces, validate_region_token, validate_remote_password_length,
+    parse_sensor_settings_page, reconstruct_region_tree, region_names_match,
+    rewrite_remote_cli_command, strip_cli_error_prefix, strip_leading_cli_spaces,
+    strip_region_hash, validate_region_token, validate_remote_password_length,
     validate_sensor_command, validate_sensor_setting_reply,
 };
 use crate::remote_timeout::{
@@ -144,6 +147,18 @@ pub(crate) enum RegionRemoveStage {
     Saving,
 }
 
+pub(crate) enum RegionFetchStage {
+    Dump,
+    ListAllowed,
+    ListDenied,
+    GetDetails {
+        current_name: String,
+        current_flood_allowed: bool,
+        pending: VecDeque<(String, bool)>,
+    },
+    GetHome,
+}
+
 pub(crate) enum TypedCliWorkflow {
     FetchSensorSettings {
         offset: u32,
@@ -159,13 +174,21 @@ pub(crate) enum TypedCliWorkflow {
         verify_readback: bool,
         stage: SensorSetStage,
     },
-    FetchRegions,
+    FetchRegions {
+        stage: RegionFetchStage,
+        entries: Vec<RepeaterRegionEntry>,
+        seen_names: BTreeSet<String>,
+        listed_names: Vec<(String, bool)>,
+        home_known: bool,
+    },
     FetchRegionDefaultScope,
     SetRegionFlood {
         save_to_flash: bool,
         saving: bool,
     },
-    SetRegionDefaultScope,
+    SetRegionDefaultScope {
+        expected_name: Option<String>,
+    },
     PutRegion {
         save_to_flash: bool,
         saving: bool,
@@ -206,7 +229,7 @@ enum TypedStepTransition {
     },
     Finish {
         result: Result<RemoteCliOutput, OpError>,
-        delete_remote_admin_secret: bool,
+        delete_target_secret: bool,
         disconnect_session: bool,
     },
 }
@@ -214,7 +237,7 @@ enum TypedStepTransition {
 fn finish_typed(result: Result<RemoteCliOutput, OpError>) -> TypedStepTransition {
     TypedStepTransition::Finish {
         result,
-        delete_remote_admin_secret: false,
+        delete_target_secret: false,
         disconnect_session: false,
     }
 }
@@ -463,6 +486,188 @@ fn step_sensor_setting_write(
     }
 }
 
+fn step_fetch_regions_next_detail_or_finish(
+    entries: Vec<RepeaterRegionEntry>,
+    seen_names: BTreeSet<String>,
+    listed_names: Vec<(String, bool)>,
+    home_known: bool,
+    mut pending: VecDeque<(String, bool)>,
+) -> TypedStepTransition {
+    if let Some((name, flood_allowed)) = pending.pop_front() {
+        let cmd = format!("region get {name}");
+        return TypedStepTransition::Continue {
+            next: NextCliStep {
+                command: SecretString::from(cmd),
+                timeout_ms: REGION_FETCH_CLI_TIMEOUT_MS,
+                accepts_any_response: true,
+                is_no_reply: false,
+            },
+            workflow: TypedCliWorkflow::FetchRegions {
+                stage: RegionFetchStage::GetDetails {
+                    current_name: name,
+                    current_flood_allowed: flood_allowed,
+                    pending,
+                },
+                entries,
+                seen_names,
+                listed_names,
+                home_known,
+            },
+        };
+    }
+    if !home_known {
+        return TypedStepTransition::Continue {
+            next: NextCliStep {
+                command: SecretString::from("region home"),
+                timeout_ms: REGION_FETCH_CLI_TIMEOUT_MS,
+                accepts_any_response: true,
+                is_no_reply: false,
+            },
+            workflow: TypedCliWorkflow::FetchRegions {
+                stage: RegionFetchStage::GetHome,
+                entries,
+                seen_names,
+                listed_names,
+                home_known,
+            },
+        };
+    }
+    finish_typed(Ok(RemoteCliOutput::Regions(reconstruct_region_tree(
+        entries, None,
+    ))))
+}
+
+fn step_fetch_regions(
+    reply: &str,
+    stage: RegionFetchStage,
+    mut entries: Vec<RepeaterRegionEntry>,
+    mut seen_names: BTreeSet<String>,
+    mut listed_names: Vec<(String, bool)>,
+    home_known: bool,
+) -> TypedStepTransition {
+    match stage {
+        RegionFetchStage::Dump => {
+            let Some(parsed) = parse_region_tree_prefix(reply) else {
+                return finish_typed(Err(OpError::InvalidResponse));
+            };
+            if !parsed.truncated {
+                return finish_typed(Ok(RemoteCliOutput::Regions(parsed.entries)));
+            }
+            let home_found = parsed.entries.iter().any(|e| e.is_home);
+            for entry in &parsed.entries {
+                seen_names.insert(strip_region_hash(&entry.name).to_owned());
+            }
+            entries = parsed.entries;
+            TypedStepTransition::Continue {
+                next: NextCliStep {
+                    command: SecretString::from("region list allowed"),
+                    timeout_ms: REGION_FETCH_CLI_TIMEOUT_MS,
+                    accepts_any_response: true,
+                    is_no_reply: false,
+                },
+                workflow: TypedCliWorkflow::FetchRegions {
+                    stage: RegionFetchStage::ListAllowed,
+                    entries,
+                    seen_names,
+                    listed_names,
+                    home_known: home_found,
+                },
+            }
+        }
+        RegionFetchStage::ListAllowed => {
+            let Ok(names) = parse_region_name_list_reply(reply) else {
+                return finish_typed(Ok(RemoteCliOutput::Regions(reconstruct_region_tree(
+                    entries, None,
+                ))));
+            };
+            for name in names {
+                listed_names.push((name, true));
+            }
+            TypedStepTransition::Continue {
+                next: NextCliStep {
+                    command: SecretString::from("region list denied"),
+                    timeout_ms: REGION_FETCH_CLI_TIMEOUT_MS,
+                    accepts_any_response: true,
+                    is_no_reply: false,
+                },
+                workflow: TypedCliWorkflow::FetchRegions {
+                    stage: RegionFetchStage::ListDenied,
+                    entries,
+                    seen_names,
+                    listed_names,
+                    home_known,
+                },
+            }
+        }
+        RegionFetchStage::ListDenied => {
+            if let Ok(names) = parse_region_name_list_reply(reply) {
+                for name in names {
+                    listed_names.push((name, false));
+                }
+            }
+            let mut queued = BTreeSet::new();
+            let mut pending = VecDeque::new();
+            for (name, flood_allowed) in &listed_names {
+                let norm = strip_region_hash(name).to_owned();
+                if !seen_names.contains(&norm)
+                    && queued.insert(norm.clone())
+                    && pending.len() < MAX_REGION_ENTRIES
+                {
+                    pending.push_back((norm, *flood_allowed));
+                }
+            }
+            step_fetch_regions_next_detail_or_finish(
+                entries,
+                seen_names,
+                listed_names,
+                home_known,
+                pending,
+            )
+        }
+        RegionFetchStage::GetDetails {
+            current_name,
+            current_flood_allowed,
+            pending,
+        } => {
+            if let Some(detail) = parse_region_get_reply(reply) {
+                let norm = strip_region_hash(&detail.name).to_owned();
+                if seen_names.insert(norm.clone()) {
+                    entries.push(RepeaterRegionEntry {
+                        name: norm,
+                        parent_name: detail.parent_name,
+                        depth: 1,
+                        flood_allowed: detail.flood_allowed,
+                        is_home: false,
+                    });
+                }
+            } else if seen_names.insert(current_name.clone()) {
+                entries.push(RepeaterRegionEntry {
+                    name: current_name.clone(),
+                    parent_name: (current_name != UNSCOPED_REGION_NAME)
+                        .then(|| UNSCOPED_REGION_NAME.to_owned()),
+                    depth: u32::from(current_name != UNSCOPED_REGION_NAME),
+                    flood_allowed: current_flood_allowed,
+                    is_home: false,
+                });
+            }
+            step_fetch_regions_next_detail_or_finish(
+                entries,
+                seen_names,
+                listed_names,
+                home_known,
+                pending,
+            )
+        }
+        RegionFetchStage::GetHome => {
+            let home_name = parse_region_home_reply(reply);
+            finish_typed(Ok(RemoteCliOutput::Regions(reconstruct_region_tree(
+                entries,
+                home_name.as_deref(),
+            ))))
+        }
+    }
+}
+
 fn advance_typed_workflow(
     workflow: TypedCliWorkflow,
     reply: Result<String, OpError>,
@@ -502,14 +707,13 @@ fn advance_typed_workflow(
             verify_readback,
             stage,
         } => step_sensor_setting_write(&reply, key, value, verify_readback, stage),
-        TypedCliWorkflow::FetchRegions => {
-            let entries = parse_region_tree(&reply);
-            if entries.is_empty() {
-                finish_typed(Err(OpError::InvalidResponse))
-            } else {
-                finish_typed(Ok(RemoteCliOutput::Regions(entries)))
-            }
-        }
+        TypedCliWorkflow::FetchRegions {
+            stage,
+            entries,
+            seen_names,
+            listed_names,
+            home_known,
+        } => step_fetch_regions(&reply, stage, entries, seen_names, listed_names, home_known),
         TypedCliWorkflow::FetchRegionDefaultScope => match parse_default_scope_reply(&reply) {
             Some(scope) => finish_typed(Ok(RemoteCliOutput::DefaultScope(scope))),
             None => finish_typed(Err(OpError::InvalidResponse)),
@@ -523,11 +727,22 @@ fn advance_typed_workflow(
                 saving: true,
             }
         }),
-        TypedCliWorkflow::SetRegionDefaultScope => {
+        TypedCliWorkflow::SetRegionDefaultScope { expected_name } => {
             if is_default_scope_set_reply(&reply)
                 && let Some(scope) = parse_default_scope_reply(&reply)
             {
-                finish_typed(Ok(RemoteCliOutput::DefaultScope(scope)))
+                let matches_request = match (&expected_name, &scope) {
+                    (None, ParsedDefaultScope::Cleared) => true,
+                    (Some(expected), ParsedDefaultScope::Named { name }) => {
+                        region_names_match(expected, name)
+                    }
+                    _ => false,
+                };
+                if matches_request {
+                    finish_typed(Ok(RemoteCliOutput::DefaultScope(scope)))
+                } else {
+                    finish_typed(Err(OpError::InvalidResponse))
+                }
             } else {
                 finish_typed(parse_ok_or_rejected(&reply).and(Err(OpError::InvalidResponse)))
             }
@@ -564,7 +779,7 @@ fn advance_typed_workflow(
             if is_password_change_successful(&reply) {
                 TypedStepTransition::Finish {
                     result: Ok(RemoteCliOutput::Unit),
-                    delete_remote_admin_secret: true,
+                    delete_target_secret: true,
                     disconnect_session: false,
                 }
             } else {
@@ -586,7 +801,7 @@ fn advance_typed_workflow(
             if reply.is_empty() {
                 TypedStepTransition::Finish {
                     result: Ok(RemoteCliOutput::Unit),
-                    delete_remote_admin_secret: false,
+                    delete_target_secret: false,
                     disconnect_session: true,
                 }
             } else {
@@ -598,7 +813,7 @@ fn advance_typed_workflow(
                     }
                     _ => TypedStepTransition::Finish {
                         result: Ok(RemoteCliOutput::Unit),
-                        delete_remote_admin_secret: false,
+                        delete_target_secret: false,
                         disconnect_session: true,
                     },
                 }
@@ -658,7 +873,13 @@ fn plan_typed_cli_operation(
                 true,
                 false,
             ),
-            TypedCliWorkflow::FetchRegions,
+            TypedCliWorkflow::FetchRegions {
+                stage: RegionFetchStage::Dump,
+                entries: Vec::new(),
+                seen_names: BTreeSet::new(),
+                listed_names: Vec::new(),
+                home_known: false,
+            },
         ),
         RemoteCliOperation::FetchRegionDefaultScope => (
             step(
@@ -674,7 +895,11 @@ fn plan_typed_cli_operation(
             allow_flood,
             save_to_flash,
         } => {
-            let valid = validate_region_token(&name, None)?;
+            let valid = if name == UNSCOPED_REGION_NAME {
+                UNSCOPED_REGION_NAME
+            } else {
+                validate_region_token(&name, None)?
+            };
             let verb = if allow_flood { "allowf" } else { "denyf" };
             (
                 step(
@@ -690,13 +915,14 @@ fn plan_typed_cli_operation(
             )
         }
         RemoteCliOperation::SetRegionDefaultScope { name } => {
-            let arg = match name.as_deref() {
-                None => FIRMWARE_REGION_NULL_TOKEN,
+            let (arg, expected_name) = match name.as_deref() {
+                None => (FIRMWARE_REGION_NULL_TOKEN, None),
                 Some(raw) => {
                     if raw == UNSCOPED_REGION_NAME {
                         return Err(OpError::InvalidInput);
                     }
-                    validate_region_token(raw, Some(MAX_REGION_NAME_BYTES))?
+                    let valid = validate_region_token(raw, Some(MAX_REGION_NAME_BYTES))?;
+                    (valid, Some(strip_region_hash(valid).to_owned()))
                 }
             };
             (
@@ -706,7 +932,7 @@ fn plan_typed_cli_operation(
                     true,
                     false,
                 ),
-                TypedCliWorkflow::SetRegionDefaultScope,
+                TypedCliWorkflow::SetRegionDefaultScope { expected_name },
             )
         }
         RemoteCliOperation::PutRegion {
@@ -1454,11 +1680,11 @@ impl AppEngine {
             return self.start_owned_cli_op(ex.op, attempted_flood_recovery, true, cx);
         }
         if matches!(ex.op.completion, CliCompletionMode::Raw)
-            && !ex.op.target_kind.is_chat_contact()
+            && let Some(scope) = ex.op.target_kind.secret_scope()
             && is_admin_password_change_command(ex.op.raw_command.as_str())
             && is_password_change_successful(&response_body)
         {
-            self.delete_secret(SecretScope::RemoteAdmin, ex.op.public_key);
+            self.delete_secret(scope, ex.op.public_key);
         }
         self.finish_cli_slot_and_advance(ex.op, Ok(response_body), cx)
     }
@@ -1584,7 +1810,12 @@ impl AppEngine {
                 self.reinsert_cli(ex);
                 Ok(())
             }
-            Ok(CommandOutput::Login(None)) => self.fail_cli(ex.op, OpError::PermissionDenied, cx),
+            Ok(CommandOutput::Login(None)) => {
+                if let Some(scope) = ex.op.target_kind.secret_scope() {
+                    self.delete_secret(scope, ex.op.public_key);
+                }
+                self.fail_cli(ex.op, OpError::PermissionDenied, cx)
+            }
             Ok(_) => self.fail_cli(ex.op, OpError::InvalidResponse, cx),
             Err(err) => self.fail_cli(ex.op, OpError::from_session_error(err), cx),
         }
@@ -1668,12 +1899,7 @@ impl AppEngine {
             CliCompletionMode::Raw => {
                 if result.as_ref().is_ok_and(String::is_empty)
                     && op.is_no_reply
-                    && matches!(
-                        op.target_kind,
-                        CliTargetKind::RemoteAdmin {
-                            role: REMOTE_NODE_ROLE_SENSOR
-                        }
-                    )
+                    && !op.target_kind.is_chat_contact()
                 {
                     self.disconnect_cli_target_session(
                         op.radio_id,
@@ -1698,11 +1924,11 @@ impl AppEngine {
                 }
                 TypedStepTransition::Finish {
                     result,
-                    delete_remote_admin_secret,
+                    delete_target_secret,
                     disconnect_session,
                 } => {
-                    if delete_remote_admin_secret {
-                        self.delete_secret(SecretScope::RemoteAdmin, op.public_key);
+                    if delete_target_secret && let Some(scope) = op.target_kind.secret_scope() {
+                        self.delete_secret(scope, op.public_key);
                     }
                     if disconnect_session {
                         self.disconnect_cli_target_session(
@@ -1984,6 +2210,286 @@ mod tests {
                 result: Ok(reply),
                 ..
             }) if *op_id == op && reply == "OK - loaded 0 regions"
+        )));
+    }
+
+    #[test]
+    fn fetch_regions_recovers_truncated_159_byte_dump_and_validates_default_scope_exact_match() {
+        let (_dir, store, mut e, g, rid) = ready_engine();
+        let peer_pk = pk(0x63);
+        let prefix6: [u8; 6] = peer_pk[..6].try_into().unwrap();
+        let target = store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: rid.0,
+                public_key: peer_pk.to_vec(),
+                name: "RepBig".to_owned(),
+                role: REMOTE_NODE_ROLE_REPEATER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_remote_admin_target_login(target.id, ROOM_PERMISSION_ADMIN, Some(1_000))
+            .unwrap();
+
+        let drive_reply = |e: &mut AppEngine,
+                           fx: Vec<EngineEffect>,
+                           reply: &str,
+                           t: u64|
+         -> (String, Vec<EngineEffect>) {
+            let frames = send_frames(&fx);
+            assert_eq!(frames.len(), 1);
+            let (_, wire_cmd) = send_text_payload(&frames[0].2);
+            let cmd = wire_cmd.to_owned();
+            let prefix_wire = wire_cmd
+                .split_once('|')
+                .map(|(p, _)| format!("{p}|"))
+                .unwrap_or_default();
+            ack_writes(e, &fx, t);
+            let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
+            sent.extend_from_slice(&500u32.to_le_bytes());
+            let _ = e
+                .step(
+                    EngineInput::InboundFrame {
+                        generation: g,
+                        bytes: sent,
+                    },
+                    clk(t + 5),
+                )
+                .unwrap();
+            let fx_next = e
+                .step(
+                    EngineInput::InboundFrame {
+                        generation: g,
+                        bytes: cli_reply_frame(&prefix6, &format!("{prefix_wire}{reply}")),
+                    },
+                    clk(t + 10),
+                )
+                .unwrap();
+            (cmd, fx_next)
+        };
+
+        let mut full_dump = String::from("* F\n");
+        for i in 0..18 {
+            full_dump.push_str(&format!(" reg-{i:02} F\n"));
+        }
+        let truncated_159 =
+            &full_dump[..crate::remote_parsers::FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES];
+
+        let op_fetch = RemoteOpId(610);
+        let fx0 = e
+            .step(
+                EngineInput::ExecuteRemoteCli {
+                    op_id: op_fetch,
+                    target_id: target.id,
+                    operation: RemoteCliOperation::FetchRegions,
+                },
+                clk(2_000),
+            )
+            .unwrap();
+        let (cmd0, fx1) = drive_reply(&mut e, fx0, truncated_159, 2_005);
+        assert!(cmd0.ends_with("region"));
+        let (cmd1, fx2) = drive_reply(&mut e, fx1, "*,reg-00,reg-17,bay", 2_020);
+        assert!(cmd1.ends_with("region list allowed"));
+        let (cmd2, fx3) = drive_reply(&mut e, fx2, "eu", 2_040);
+        assert!(cmd2.ends_with("region list denied"));
+        let (cmd3, fx4) = drive_reply(&mut e, fx3, " #reg-17 F", 2_060);
+        assert!(cmd3.ends_with("region get reg-17"));
+        let (cmd4, fx5) = drive_reply(&mut e, fx4, " #bay (#reg-17) F", 2_080);
+        assert!(cmd4.ends_with("region get bay"));
+        let (cmd5, fx6) = drive_reply(&mut e, fx5, " #eu ", 2_100);
+        assert!(cmd5.ends_with("region get eu"));
+        let (cmd6, fx_done) = drive_reply(&mut e, fx6, " home is #bay", 2_120);
+        assert!(cmd6.ends_with("region home"));
+
+        let regions = fx_done
+            .iter()
+            .find_map(|x| match x {
+                EngineEffect::Op(crate::types::OpCompletion::TypedRemoteCliCompleted {
+                    op_id,
+                    result: Ok(RemoteCliOutput::Regions(entries)),
+                    ..
+                }) if *op_id == op_fetch => Some(entries.clone()),
+                _ => None,
+            })
+            .expect("truncated FetchRegions must recover full tree");
+        let bay = regions
+            .iter()
+            .find(|r| r.name == "bay")
+            .expect("recovered child region");
+        assert_eq!(bay.parent_name.as_deref(), Some("reg-17"));
+        assert_eq!(bay.depth, 2);
+        assert!(bay.is_home);
+        assert!(bay.flood_allowed);
+        let eu = regions
+            .iter()
+            .find(|r| r.name == "eu")
+            .expect("recovered denied region");
+        assert!(!eu.flood_allowed);
+
+        let op_scope = RemoteOpId(611);
+        let fx_s0 = e
+            .step(
+                EngineInput::ExecuteRemoteCli {
+                    op_id: op_scope,
+                    target_id: target.id,
+                    operation: RemoteCliOperation::SetRegionDefaultScope {
+                        name: Some("us".to_owned()),
+                    },
+                },
+                clk(3_000),
+            )
+            .unwrap();
+        let (_, fx_s_done) = drive_reply(&mut e, fx_s0, " default scope is now #us-west", 3_005);
+        assert!(fx_s_done.iter().any(|x| matches!(
+            x,
+            EngineEffect::Op(crate::types::OpCompletion::TypedRemoteCliCompleted {
+                op_id,
+                result: Err(OpError::InvalidResponse),
+                ..
+            }) if *op_id == op_scope
+        )));
+    }
+
+    #[test]
+    fn room_password_change_deletes_room_member_scope_and_raw_reboot_disconnects_repeater() {
+        let (_dir, store, mut e, g, rid) = ready_engine();
+        let room_pk = pk(0x64);
+        let room_p6: [u8; 6] = room_pk[..6].try_into().unwrap();
+        let membership = store
+            .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
+                radio_id: rid.0,
+                public_key: room_pk.to_vec(),
+                name: "RoomA".to_owned(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_room_membership_login(membership.id, ROOM_PERMISSION_ADMIN, Some(1_000))
+            .unwrap();
+        e.save_secret(
+            SecretScope::RoomMember,
+            PublicKey(room_pk),
+            &SecretString::new("room-pw"),
+        );
+        e.save_secret(
+            SecretScope::RemoteAdmin,
+            PublicKey(room_pk),
+            &SecretString::new("unrelated-admin-pw"),
+        );
+
+        let op_pw = RemoteOpId(620);
+        let fx_pw = e
+            .step(
+                EngineInput::ExecuteRemoteCli {
+                    op_id: op_pw,
+                    target_id: membership.id,
+                    operation: RemoteCliOperation::ChangeAdminPassword {
+                        new_password: SecretString::new("new-room-pw"),
+                    },
+                },
+                clk(2_000),
+            )
+            .unwrap();
+        let frames = send_frames(&fx_pw);
+        let (_, wire_cmd) = send_text_payload(&frames[0].2);
+        let prefix = wire_cmd
+            .split_once('|')
+            .map(|(p, _)| format!("{p}|"))
+            .unwrap_or_default();
+        ack_writes(&mut e, &fx_pw, 2_005);
+        let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
+        sent.extend_from_slice(&500u32.to_le_bytes());
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: sent,
+                },
+                clk(2_010),
+            )
+            .unwrap();
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: cli_reply_frame(&room_p6, &format!("{prefix}password now: new-room-pw")),
+                },
+                clk(2_020),
+            )
+            .unwrap();
+        assert_eq!(
+            e.secret_store
+                .load_secret(SecretScope::RoomMember, PublicKey(room_pk))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            e.secret_store
+                .load_secret(SecretScope::RemoteAdmin, PublicKey(room_pk))
+                .unwrap()
+                .map(|s| s.as_str().to_owned()),
+            Some("unrelated-admin-pw".to_owned())
+        );
+
+        let rep_pk = pk(0x65);
+        let rep = store
+            .reuse_or_create_remote_admin_target(&RemoteAdminTargetPresentation {
+                radio_id: rid.0,
+                public_key: rep_pk.to_vec(),
+                name: "RepReboot".to_owned(),
+                role: REMOTE_NODE_ROLE_REPEATER,
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_remote_admin_target_login(rep.id, ROOM_PERMISSION_ADMIN, Some(1_000))
+            .unwrap();
+        e.mark_remote_admin_target_connected(rid, rep.id);
+        let fx_reb = e
+            .step(
+                EngineInput::SendRemoteCliCommand {
+                    op_id: RemoteOpId(621),
+                    target_id: rep.id,
+                    command: SecretString::new("reboot"),
+                    timeout_ms: None,
+                    accepts_any_response: false,
+                },
+                clk(3_000),
+            )
+            .unwrap();
+        ack_writes(&mut e, &fx_reb, 3_005);
+        let mut sent2 = vec![ResponseCode::MessageSent.as_byte(), 0, 5, 6, 7, 8];
+        sent2.extend_from_slice(&500u32.to_le_bytes());
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: sent2,
+                },
+                clk(3_010),
+            )
+            .unwrap();
+        let dl = e.next_deadline().expect("fire-and-forget deadline");
+        let fx_done = e
+            .step(
+                EngineInput::Tick,
+                EngineClock {
+                    monotonic: dl,
+                    unix: mc1_codecs::UnixSeconds(1_700_000_010),
+                },
+            )
+            .unwrap();
+        assert!(!e.is_remote_admin_target_connected(rid, rep.id));
+        assert!(fx_done.iter().any(|x| matches!(
+            x,
+            EngineEffect::Push(crate::types::PushEvent::RemoteAdminTargetUpdated {
+                target_id,
+                is_connected: false,
+                ..
+            }) if *target_id == rep.id
         )));
     }
 }

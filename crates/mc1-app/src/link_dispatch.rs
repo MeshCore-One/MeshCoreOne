@@ -11,9 +11,40 @@ use crate::secret_store::RemoteOpId;
 use crate::types::{EngineClock, EngineEffect, OpCompletion, PushEvent, TransportDirective};
 use mc1_codecs::{PublicKey, RadioId};
 use mc1_store::codec::uuid_v4::UuidBytes;
+use mc1_store::codec::uuid_v5::unix_secs_to_ms;
 use mc1_store::mc1_log;
+use mc1_store::store::PendingRouteRestoreRow;
 use meshcore::{Command, ContactType, FloodScopeKey, InboundPacket};
 use tracing::Level;
+
+fn record_first_err<V, E: Into<AppEngineError>>(
+    slot: &mut Option<AppEngineError>,
+    res: Result<V, E>,
+) {
+    if let Err(err) = res {
+        slot.get_or_insert_with(|| err.into());
+    }
+}
+
+fn inbound_packet_push_event(packet: InboundPacket) -> Option<PushEvent> {
+    match packet {
+        InboundPacket::Battery(info) => Some(PushEvent::MeshBattery(info)),
+        InboundPacket::TraceData(info) => Some(PushEvent::MeshTraceData(info)),
+        InboundPacket::DiscoverResponse(resp) => Some(PushEvent::MeshDiscoverResponse(resp)),
+        _ => None,
+    }
+}
+
+fn flood_retry_completion(owner: CommandTag) -> Option<OpCompletion> {
+    match owner {
+        CommandTag::RemoteAdminQuery(op_id)
+        | CommandTag::LoginStep {
+            owner: LoginOwner::Remote(op_id),
+            ..
+        } => Some(OpCompletion::RemoteOpRetryingViaFlood { op_id }),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginOwner {
@@ -42,6 +73,12 @@ pub(crate) enum DmCommandStep {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingRouteRestoreStep {
+    GetContact,
+    ApplyRestore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandTag {
     Handshake(HandshakeStep),
     Identity {
@@ -52,6 +89,9 @@ pub(crate) enum CommandTag {
     SyncClockSetTime,
     SyncGetAutoAddConfig,
     SyncExportPrivateKey,
+    SyncPendingRouteRestore {
+        step: PendingRouteRestoreStep,
+    },
     GetContacts {
         for_advert: bool,
     },
@@ -103,6 +143,7 @@ impl CommandTag {
                 | Self::SyncClockSetTime
                 | Self::SyncGetAutoAddConfig
                 | Self::SyncExportPrivateKey
+                | Self::SyncPendingRouteRestore { .. }
                 | Self::GetContacts { .. }
                 | Self::GetChannelSingle
                 | Self::SyncPollNextMessage
@@ -202,6 +243,7 @@ impl AppEngine {
         clock: EngineClock,
         out: &mut Fx,
     ) -> AppRes {
+        let mut first_err: Option<AppEngineError> = None;
         while let Some(effect) = lq.pop_front() {
             let Some(generation) = self.active_link_generation() else {
                 break;
@@ -214,71 +256,88 @@ impl AppEngine {
                         write_id,
                         bytes,
                     }));
+                    record_first_err(&mut first_err, self.mark_dispatched_pending_sends());
                 }
                 LinkEffect::CommandFinished { owner, outcome } => {
-                    self.handle_command_finished(
-                        owner,
-                        outcome,
-                        &mut Cx {
-                            clock,
-                            sq: &mut lq,
-                            fx: out,
-                        },
-                    )?;
+                    let mut cx = Cx {
+                        clock,
+                        sq: &mut lq,
+                        fx: out,
+                    };
+                    record_first_err(
+                        &mut first_err,
+                        self.handle_command_finished(owner, outcome, &mut cx),
+                    );
                 }
                 LinkEffect::InboundPacket(packet) => {
-                    self.handle_session_inbound_packet(
-                        &packet,
-                        &mut Cx {
-                            clock,
-                            sq: &mut lq,
-                            fx: out,
-                        },
-                    )?;
-                    match packet {
-                        InboundPacket::Battery(info) => {
-                            out.push(EngineEffect::Push(PushEvent::MeshBattery(info)));
-                        }
-                        InboundPacket::TraceData(info) => {
-                            out.push(EngineEffect::Push(PushEvent::MeshTraceData(info)));
-                        }
-                        InboundPacket::DiscoverResponse(resp) => {
-                            out.push(EngineEffect::Push(PushEvent::MeshDiscoverResponse(resp)));
-                        }
-                        _ => {}
+                    let mut cx = Cx {
+                        clock,
+                        sq: &mut lq,
+                        fx: out,
+                    };
+                    record_first_err(
+                        &mut first_err,
+                        self.handle_session_inbound_packet(&packet, &mut cx),
+                    );
+                    if let Some(ev) = inbound_packet_push_event(packet) {
+                        out.push(EngineEffect::Push(ev));
                     }
                 }
-                LinkEffect::MeshRetryingViaFlood { owner } => match owner {
-                    CommandTag::RemoteAdminQuery(op_id)
-                    | CommandTag::LoginStep {
-                        owner: LoginOwner::Remote(op_id),
-                        ..
-                    } => {
-                        out.push(EngineEffect::Op(OpCompletion::RemoteOpRetryingViaFlood {
-                            op_id,
-                        }));
+                LinkEffect::MeshRetryingViaFlood { owner } => {
+                    if let Some(op) = flood_retry_completion(owner) {
+                        out.push(EngineEffect::Op(op));
                     }
-                    _ => {}
-                },
+                }
                 LinkEffect::RouteChanged {
                     public_key,
                     out_path_length,
                     out_path,
                 } => {
                     if let Some(radio_id) = self.session().map(|s| s.radio_id) {
-                        self.persist_contact_route_and_notify(
-                            radio_id,
-                            PublicKey(public_key),
+                        record_first_err(
+                            &mut first_err,
+                            self.persist_contact_route_and_notify(
+                                radio_id,
+                                PublicKey(public_key),
+                                out_path_length,
+                                &out_path,
+                                out,
+                            ),
+                        );
+                    }
+                }
+                LinkEffect::SavePendingRouteRestore {
+                    public_key,
+                    out_path_length,
+                    out_path,
+                } => {
+                    if let Some(radio_id) = self.session().map(|s| s.radio_id) {
+                        let row = PendingRouteRestoreRow {
+                            radio_id: radio_id.0,
+                            public_key,
                             out_path_length,
-                            &out_path,
-                            out,
-                        )?;
+                            out_path,
+                            created_at_ms: unix_secs_to_ms(clock.unix.0),
+                        };
+                        record_first_err(
+                            &mut first_err,
+                            self.store.save_pending_route_restore(&row),
+                        );
+                    }
+                }
+                LinkEffect::ClearPendingRouteRestore { public_key } => {
+                    if let Some(radio_id) = self.session().map(|s| s.radio_id) {
+                        record_first_err(
+                            &mut first_err,
+                            self.store
+                                .delete_pending_route_restore(radio_id.0, &public_key),
+                        );
                     }
                 }
             }
         }
         self.flush_pending_cancels(out);
-        Ok(())
+        first_err.map_or(Ok(()), Err)
     }
 
     fn handle_command_finished(&mut self, tag: CommandTag, out: CmdOut, cx: &mut Cx) -> AppRes {
@@ -296,6 +355,9 @@ impl AppEngine {
             T::SyncClockSetTime => self.on_sync_clock_set_time_finished(out, cx),
             T::SyncGetAutoAddConfig => self.on_sync_get_auto_add_config_finished(out, cx),
             T::SyncExportPrivateKey => self.on_sync_export_private_key_finished(out, cx),
+            T::SyncPendingRouteRestore { step } => {
+                self.on_sync_pending_route_restore_finished(step, out, cx)
+            }
             T::GetContacts { for_advert: false } => self.on_sync_get_contacts_finished(out, cx),
             T::GetContacts { for_advert: true } => self.on_advert_get_contacts_finished(out, cx),
             T::LiveDiscoveryPathUpdate { public_key } => {
@@ -382,5 +444,108 @@ impl AppEngine {
             self.reprocess_dm_rx_log_entries(rid, fx)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link_types::WriteId;
+    use crate::remote_login::tests::{clk, pk, ready_engine, send_frames};
+    use crate::sync::{ActiveSyncRun, ActiveSyncWork, SyncRunStage};
+    use meshcore::{CommandCode, ContactMessage, TextType};
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn drain_link_queue_and_with_sq_never_drop_send_frames_or_cancels_on_error() {
+        let (_dir, store, mut e, _g, rid) = ready_engine();
+
+        let mut fx_sq = Vec::new();
+        let res_sq = e.with_sq(clk(1_000), &mut fx_sq, |this, cx| {
+            let _ = this.enqueue_command_into(
+                CommandTag::SyncClockGetTime,
+                Command::GetTime,
+                cx.clock,
+                cx.sq,
+            )?;
+            Err(AppEngineError::InvalidState("injected"))
+        });
+        assert!(matches!(
+            res_sq,
+            Err(AppEngineError::InvalidState("injected"))
+        ));
+        let sent_sq = send_frames(&fx_sq);
+        assert_eq!(sent_sq.len(), 1);
+        assert_eq!(sent_sq[0].2, vec![CommandCode::GetTime.as_byte()]);
+
+        let cancel_handle = e.active_link_mut().unwrap().1.handles_matching(|_| true)[0];
+        let _ = e
+            .active_link_mut()
+            .unwrap()
+            .1
+            .cancel(cancel_handle, clk(1_005));
+
+        e.session_mut().unwrap().sync.work = ActiveSyncWork::Ordinary(ActiveSyncRun {
+            is_auto_resync_retry: false,
+            stage: SyncRunStage::PollingMessages {
+                anchor: clk(1_010).unix,
+            },
+            contacts_status: crate::types::SyncPhaseStatus::Clean,
+            channels_status: crate::types::SyncPhaseStatus::Clean,
+            messages_status: crate::types::SyncPhaseStatus::Skipped,
+            failed_channel_indices: Vec::new(),
+        });
+
+        store.delete_device(rid.0).unwrap();
+
+        let msg = ContactMessage {
+            sender_public_key_prefix: [0x99; 6],
+            path_length: 1,
+            text_type: TextType::PlainText,
+            sender_timestamp_secs: 1_700_000_050,
+            signature: None,
+            text: "trigger-fk-error".into(),
+            snr_quarter_db: None,
+        };
+        let mut lq = Lq::new();
+        lq.push_back(LinkEffect::SavePendingRouteRestore {
+            public_key: pk(0x77),
+            out_path_length: 1,
+            out_path: vec![0xAA],
+        });
+        lq.push_back(LinkEffect::InboundPacket(
+            InboundPacket::ContactMessageReceived(msg.clone()),
+        ));
+        lq.push_back(LinkEffect::CommandFinished {
+            owner: CommandTag::SyncPollNextMessage,
+            outcome: Ok(CommandOutput::Packet(
+                InboundPacket::ContactMessageReceived(msg),
+            )),
+        });
+        lq.push_back(LinkEffect::SendFrame {
+            write_id: WriteId(999),
+            bytes: Zeroizing::new(vec![0xAA, 0xBB]),
+        });
+
+        let mut fx_drain = Vec::new();
+        let res_drain = e.drain_link_queue(lq, clk(1_010), &mut fx_drain);
+        assert!(matches!(res_drain, Err(AppEngineError::Storage(_))));
+        assert!(fx_drain.iter().any(|eff| matches!(
+            eff,
+            EngineEffect::Transport(TransportDirective::CancelWrite { .. })
+        )));
+        assert!(fx_drain.iter().any(|eff| matches!(
+            eff,
+            EngineEffect::Transport(TransportDirective::SendFrame { write_id, bytes, .. })
+                if *write_id == WriteId(999) && bytes.as_slice() == [0xAA, 0xBB]
+        )));
+        assert!(
+            e.active_link_mut()
+                .unwrap()
+                .1
+                .handles_matching(|t| matches!(t, CommandTag::SyncPollNextMessage))
+                .len()
+                == 1
+        );
     }
 }

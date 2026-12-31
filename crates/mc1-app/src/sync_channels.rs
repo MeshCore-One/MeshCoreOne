@@ -3,7 +3,7 @@ use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
-use crate::sync::{ActiveSyncWork, SyncRunStage};
+use crate::sync::{ActiveSyncRun, ActiveSyncWork, SyncRunStage, SyncState};
 use crate::types::{
     DirtyScopes, EngineEffect, RESYNC_MAX_RETRY_ATTEMPTS, RESYNC_RETRY_INTERVAL_MS, SyncPhaseStatus,
 };
@@ -13,6 +13,24 @@ use mc1_store::mc1_log;
 use meshcore::{ChannelInfo, Command, InboundPacket};
 use std::collections::{BTreeSet, VecDeque};
 use tracing::Level;
+
+impl SyncState {
+    pub(crate) fn is_channel_sync_in_flight(&self) -> bool {
+        matches!(
+            &self.work,
+            ActiveSyncWork::ChannelRetry(_)
+                | ActiveSyncWork::Ordinary(ActiveSyncRun {
+                    stage: SyncRunStage::SyncingClockGetTime
+                        | SyncRunStage::SyncingClockSetTime
+                        | SyncRunStage::GettingAutoAddConfig
+                        | SyncRunStage::ExportingPrivateKey
+                        | SyncRunStage::SyncingContacts
+                        | SyncRunStage::SyncingChannels(_),
+                    ..
+                })
+        )
+    }
+}
 
 pub fn is_channel_configured(info: &ChannelInfo) -> bool {
     info.name.as_bytes().first().copied().unwrap_or(0) != 0

@@ -4,7 +4,7 @@ use crate::radio_link::CommandHandle;
 use crate::remote_admin::{ActiveRemoteAdminOp, emit_admin_abort};
 use crate::remote_cli::{ActiveCliExchange, CliRequestId, PeerCliQueue, emit_cli_error};
 use crate::remote_login::{ActiveLoginOp, emit_login_done};
-use crate::secret_store::{RemoteOpId, SecretScope};
+use crate::secret_store::{RemoteOpId, SecretScope, SecretStoreError};
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, SecretString};
 use crate::watchlist::WatchlistFailureKind;
 use crate::watchlist::{WatchlistRunState, WatchlistStage, fail_locked_watchlist_repeaters};
@@ -14,8 +14,10 @@ use mc1_store::backup::dto::{ContactDto, RemoteAdminTargetDto, RoomMembershipDto
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
 use mc1_store::store::rooms::{REMOTE_NODE_ROLE_SENSOR, ROOM_PERMISSION_GUEST};
+use mc1_store::store::sync_meta::PendingSecretOpKind;
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::Level;
+use zeroize::Zeroize;
 
 pub(crate) enum LookupFailure {
     Op(OpError),
@@ -72,20 +74,134 @@ impl RemoteOpsState {
 }
 
 impl AppEngine {
+    fn secret_op_timestamp_ms(&self) -> i64 {
+        i64::from(self.last_clock_unix_secs).saturating_mul(1_000)
+    }
+
+    fn flush_pending_secret_ops_inner(&self) -> bool {
+        let rows = match self.store.fetch_pending_secret_ops() {
+            Ok(rows) => rows,
+            Err(err) => {
+                mc1_log!(Level::WARN, "failed to fetch pending secret ops", pub error = %err);
+                return false;
+            }
+        };
+        for row in rows {
+            let pk = PublicKey(row.public_key);
+            let res = match row.op_kind {
+                PendingSecretOpKind::Save => {
+                    let Some(bytes) = row.secret_utf8 else {
+                        let _ = self.store.delete_pending_secret_op(row.id);
+                        continue;
+                    };
+                    match String::from_utf8(bytes) {
+                        Ok(s) => {
+                            let secret = SecretString::new(s);
+                            self.secret_store.save_secret(row.scope, pk, &secret)
+                        }
+                        Err(err) => {
+                            let mut raw = err.into_bytes();
+                            raw.zeroize();
+                            let _ = self.store.delete_pending_secret_op(row.id);
+                            continue;
+                        }
+                    }
+                }
+                PendingSecretOpKind::Delete => self.secret_store.delete_secret(row.scope, pk),
+            };
+            match res {
+                Ok(()) => {
+                    if let Err(err) = self.store.delete_pending_secret_op(row.id) {
+                        mc1_log!(
+                            Level::WARN,
+                            "failed to delete drained pending secret op",
+                            pub error = %err
+                        );
+                        return false;
+                    }
+                }
+                Err(SecretStoreError::DeviceLocked) => return false,
+                Err(err) => {
+                    mc1_log!(Level::WARN, "failed to replay pending secret op", pub error = ?err);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn flush_pending_secret_ops(&mut self) {
+        let _ = self.flush_pending_secret_ops_inner();
+    }
+
     pub(crate) fn save_secret(
         &self,
         scope: SecretScope,
         public_key: PublicKey,
         secret: &SecretString,
     ) {
-        if let Err(err) = self.secret_store.save_secret(scope, public_key, secret) {
-            mc1_log!(Level::WARN, "failed to persist remote secret", pub error = ?err);
+        let drained = self.flush_pending_secret_ops_inner();
+        if !drained {
+            if let Err(err) = self.store.enqueue_pending_secret_op(
+                PendingSecretOpKind::Save,
+                scope,
+                &public_key.0,
+                Some(secret.as_str().as_bytes()),
+                self.secret_op_timestamp_ms(),
+            ) {
+                mc1_log!(Level::WARN, "failed to enqueue pending secret save", pub error = %err);
+            }
+            return;
+        }
+        match self.secret_store.save_secret(scope, public_key, secret) {
+            Ok(()) => {}
+            Err(SecretStoreError::DeviceLocked) => {
+                if let Err(err) = self.store.enqueue_pending_secret_op(
+                    PendingSecretOpKind::Save,
+                    scope,
+                    &public_key.0,
+                    Some(secret.as_str().as_bytes()),
+                    self.secret_op_timestamp_ms(),
+                ) {
+                    mc1_log!(Level::WARN, "failed to enqueue locked secret save", pub error = %err);
+                }
+            }
+            Err(err) => {
+                mc1_log!(Level::WARN, "failed to persist remote secret", pub error = ?err);
+            }
         }
     }
 
     pub(crate) fn delete_secret(&self, scope: SecretScope, public_key: PublicKey) {
-        if let Err(err) = self.secret_store.delete_secret(scope, public_key) {
-            mc1_log!(Level::WARN, "failed to delete remote secret", pub error = ?err);
+        let drained = self.flush_pending_secret_ops_inner();
+        if !drained {
+            if let Err(err) = self.store.enqueue_pending_secret_op(
+                PendingSecretOpKind::Delete,
+                scope,
+                &public_key.0,
+                None,
+                self.secret_op_timestamp_ms(),
+            ) {
+                mc1_log!(Level::WARN, "failed to enqueue pending secret delete", pub error = %err);
+            }
+            return;
+        }
+        match self.secret_store.delete_secret(scope, public_key) {
+            Ok(()) => {}
+            Err(SecretStoreError::DeviceLocked) => {
+                if let Err(err) = self.store.enqueue_pending_secret_op(
+                    PendingSecretOpKind::Delete,
+                    scope,
+                    &public_key.0,
+                    None,
+                    self.secret_op_timestamp_ms(),
+                ) {
+                    mc1_log!(Level::WARN, "failed to enqueue locked secret delete", pub error = %err);
+                }
+            }
+            Err(err) => {
+                mc1_log!(Level::WARN, "failed to delete remote secret", pub error = ?err);
+            }
         }
     }
 
@@ -480,5 +596,125 @@ impl AppEngine {
 
     pub(crate) fn fire_due_remote_ops_timers(&mut self, clock: EngineClock, fx: &mut Fx) -> AppRes {
         self.with_sq(clock, fx, |this, cx| this.fire_due_cli_timers(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secret_store::SecretStore;
+    use crate::types::EngineInput;
+    use mc1_codecs::UnixSeconds;
+    use mc1_store::db::{SqliteStore, StoragePaths};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct LockableSecretStore {
+        locked: AtomicBool,
+        secrets: Mutex<BTreeMap<(SecretScope, PublicKey), String>>,
+        log: Mutex<Vec<(String, SecretScope, PublicKey)>>,
+    }
+
+    impl SecretStore for LockableSecretStore {
+        fn load_secret(
+            &self,
+            scope: SecretScope,
+            public_key: PublicKey,
+        ) -> Result<Option<SecretString>, SecretStoreError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(SecretStoreError::DeviceLocked);
+            }
+            Ok(self
+                .secrets
+                .lock()
+                .unwrap()
+                .get(&(scope, public_key))
+                .cloned()
+                .map(SecretString::new))
+        }
+
+        fn save_secret(
+            &self,
+            scope: SecretScope,
+            public_key: PublicKey,
+            secret: &SecretString,
+        ) -> Result<(), SecretStoreError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(SecretStoreError::DeviceLocked);
+            }
+            self.secrets
+                .lock()
+                .unwrap()
+                .insert((scope, public_key), secret.as_str().to_owned());
+            self.log
+                .lock()
+                .unwrap()
+                .push((format!("save:{}", secret.as_str()), scope, public_key));
+            Ok(())
+        }
+
+        fn delete_secret(
+            &self,
+            scope: SecretScope,
+            public_key: PublicKey,
+        ) -> Result<(), SecretStoreError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(SecretStoreError::DeviceLocked);
+            }
+            self.secrets.lock().unwrap().remove(&(scope, public_key));
+            self.log
+                .lock()
+                .unwrap()
+                .push(("delete".into(), scope, public_key));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pending_secret_ops_preserve_fifo_across_lock_and_flush_on_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
+        let secrets = Arc::new(LockableSecretStore::default());
+        let mut engine = AppEngine::with_secret_store(Arc::clone(&store), secrets.clone());
+        let pk = PublicKey([0x44; 32]);
+        engine.last_clock_unix_secs = 1_700_000_000;
+
+        engine.save_secret(SecretScope::RoomMember, pk, &SecretString::new("old-pw"));
+        secrets.locked.store(true, Ordering::SeqCst);
+
+        engine.delete_secret(SecretScope::RoomMember, pk);
+        engine.save_secret(SecretScope::RoomMember, pk, &SecretString::new("new-pw"));
+        let queued = store.fetch_pending_secret_ops().unwrap();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].op_kind, PendingSecretOpKind::Delete);
+        assert_eq!(queued[1].op_kind, PendingSecretOpKind::Save);
+
+        secrets.locked.store(false, Ordering::SeqCst);
+        let _ = engine
+            .step(
+                EngineInput::ProtectedDataDidBecomeAvailable,
+                EngineClock {
+                    monotonic: MonotonicMillis(100),
+                    unix: UnixSeconds(1_700_000_010),
+                },
+            )
+            .unwrap();
+        assert!(store.fetch_pending_secret_ops().unwrap().is_empty());
+        assert_eq!(
+            secrets
+                .load_secret(SecretScope::RoomMember, pk)
+                .unwrap()
+                .map(|s| s.as_str().to_owned()),
+            Some("new-pw".to_owned())
+        );
+        let ops: Vec<String> = secrets
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(op, _, _)| op.clone())
+            .collect();
+        assert_eq!(ops, vec!["save:old-pw", "delete", "save:new-pw"]);
     }
 }

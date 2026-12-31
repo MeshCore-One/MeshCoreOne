@@ -20,6 +20,8 @@ struct TestHarness {
     finished: Vec<(u64, Result<CommandOutput, SessionError>)>,
     retrying_via_flood: Vec<u64>,
     route_changes: Vec<([u8; 32], u8, Vec<u8>)>,
+    saved_route_restores: Vec<([u8; 32], u8, Vec<u8>)>,
+    cleared_route_restores: Vec<[u8; 32]>,
 }
 
 impl TestHarness {
@@ -34,6 +36,8 @@ impl TestHarness {
             finished: Vec::new(),
             retrying_via_flood: Vec::new(),
             route_changes: Vec::new(),
+            saved_route_restores: Vec::new(),
+            cleared_route_restores: Vec::new(),
         }
     }
 
@@ -73,6 +77,16 @@ impl TestHarness {
                 } => self
                     .route_changes
                     .push((public_key, out_path_length, out_path)),
+                LinkEffect::SavePendingRouteRestore {
+                    public_key,
+                    out_path_length,
+                    out_path,
+                } => self
+                    .saved_route_restores
+                    .push((public_key, out_path_length, out_path)),
+                LinkEffect::ClearPendingRouteRestore { public_key } => {
+                    self.cleared_route_restores.push(public_key);
+                }
             }
         }
     }
@@ -994,7 +1008,7 @@ fn login_and_request_timeout_floors_headrooms_and_send_budgets() {
             login(),
             1,
             50_000,
-            62_500,
+            40_000,
             CommandCode::SendLogin.as_byte(),
         ),
     ] {
@@ -1287,6 +1301,11 @@ fn route_repair_rollback_on_timeout_cancel_and_ephemeral_flood_override() {
         None,
         RouteRepairPolicy::FloodOverride,
     );
+    assert!(
+        h.take_sent().is_empty(),
+        "new SendLogin to same 4-byte prefix must wait for cancelled login's wire hold"
+    );
+    h.advance(15_000);
     let _ = h.ack_sent();
     h.deliver(contact_frame_with_path(pk, "Hilltop", 2, &saved_path));
     let _ = h.ack_sent();
@@ -1925,4 +1944,309 @@ fn repeater_and_sensor_cli_and_login_do_not_advance_room_wire_clocks() {
     let (ts_retry_2, attempt_retry_2) = wire_send_text_ts_and_attempt(&frame_retry_after_room_cli);
     assert!(ts_retry_2 > room_clock_after_room_cli);
     assert_eq!(attempt_retry_2, 0);
+}
+
+#[test]
+fn untagged_wire_hold_absorbs_stale_replies_and_tracks_40s_unconsumed_login() {
+    let mut h = TestHarness::new();
+    let pk_a = [0xAA; 32];
+    let pk_b = [0xBB; 32];
+    let pk_c = [0xCC; 32];
+    let pk_d = [0xDD; 32];
+
+    let h1 = h.enqueue_mesh(
+        1,
+        Command::SendLogin {
+            destination: pk_a,
+            password: meshcore::Secret::new("pw-good".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(0, [1; 4], 1_000));
+    h.now_ms += 100;
+    let c_eff = h.link.cancel(h1, h.clock());
+    h.record(c_eff);
+
+    assert_eq!(h.link.next_deadline(), Some(MonotonicMillis(5_000)));
+    assert!(
+        h.link
+            .has_ambiguous_unconsumed_login(pk_a, "pw-bad", MonotonicMillis(h.now_ms))
+    );
+    assert!(
+        !h.link
+            .has_ambiguous_unconsumed_login(pk_a, "pw-good", MonotonicMillis(h.now_ms))
+    );
+
+    let _ = h.enqueue_mesh(
+        2,
+        Command::SendLogin {
+            destination: pk_a,
+            password: meshcore::Secret::new("pw-bad".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    assert!(h.take_sent().is_empty());
+
+    let _ = h.enqueue_mesh(
+        3,
+        Command::RequestOwnerInfo { public_key: pk_b },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    assert_eq!(h.ack_sent()[0], CommandCode::BinaryRequest.as_byte());
+    h.deliver(sent_frame_route(0, [3; 4], 1_000));
+    h.deliver(binary_resp([3; 4], b"1.9\nPeerB\nOps"));
+    assert!(matches!(
+        &h.take_finished()[..],
+        [(3, Ok(CommandOutput::OwnerInfo(_)))]
+    ));
+    assert!(h.take_sent().is_empty());
+
+    h.deliver(login_ok_frame([0xAA; 6], true));
+    assert!(h.take_finished().is_empty());
+    assert_eq!(h.ack_sent()[0], CommandCode::SendLogin.as_byte());
+    h.deliver(sent_frame_route(0, [2; 4], 1_000));
+    h.deliver(login_ok_frame([0xAA; 6], false));
+    assert!(matches!(
+        &h.take_finished()[..],
+        [(2, Ok(CommandOutput::Login(Some(info))))] if !info.is_admin()
+    ));
+
+    let h4 = h.enqueue_mesh(
+        4,
+        Command::RequestStatus { public_key: pk_c },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(0, [4; 4], 1_000));
+    let c4 = h.link.cancel(h4, h.clock());
+    h.record(c4);
+
+    let _ = h.enqueue_mesh(
+        5,
+        Command::RequestStatus { public_key: pk_c },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    assert!(h.take_sent().is_empty());
+    h.advance(2_999);
+    assert!(h.take_sent().is_empty());
+    h.advance(1);
+    assert_eq!(h.ack_sent()[0], CommandCode::SendStatusRequest.as_byte());
+    h.deliver(sent_frame_route(0, [5; 4], 1_000));
+    h.deliver(status_frame([0xCC; 6], &[0u8; 48]));
+    assert!(matches!(
+        &h.take_finished()[..],
+        [(5, Ok(CommandOutput::Status(_)))]
+    ));
+
+    let _ = h.enqueue_mesh(
+        6,
+        Command::SendLogin {
+            destination: pk_d,
+            password: meshcore::Secret::new("valid-pw".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+    );
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(0, [6; 4], 1_000));
+    h.advance(5_000);
+    let _ = h.ack_sent();
+    let last_tx_ms = h.now_ms;
+    h.deliver(sent_frame_route(0, [7; 4], 1_000));
+    h.advance(5_000);
+    assert_eq!(h.take_finished(), vec![(6, Err(SessionError::Timeout))]);
+    assert!(h.link.has_ambiguous_unconsumed_login(
+        pk_d,
+        "wrong-pw",
+        MonotonicMillis(last_tx_ms + 39_999)
+    ));
+    assert!(!h.link.has_ambiguous_unconsumed_login(
+        pk_d,
+        "valid-pw",
+        MonotonicMillis(last_tx_ms + 39_999)
+    ));
+    assert!(!h.link.has_ambiguous_unconsumed_login(
+        pk_d,
+        "wrong-pw",
+        MonotonicMillis(last_tx_ms + 40_000)
+    ));
+}
+
+#[test]
+fn pending_route_restore_effects_track_clobber_rollback_path_update_and_flood_success() {
+    let pk_a = [0x61; 32];
+    let pk_b = [0x62; 32];
+    let pk_c = [0x63; 32];
+    let saved_path = [0x11, 0x22];
+
+    let mut h = TestHarness::new();
+    let _ = h.enqueue_mesh_with_repair(
+        1,
+        Command::SendLogin {
+            destination: pk_a,
+            password: meshcore::Secret::new("pw".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+        RouteRepairPolicy::FloodOverride,
+    );
+    assert_eq!(h.ack_sent()[0], CommandCode::GetContactByKey.as_byte());
+    let contact_bytes = contact_frame_with_path(pk_a, "RepA", 2, &saved_path);
+    let raw_effects = h.link.handle_inbound_frame(&contact_bytes, h.clock());
+    let save_idx = raw_effects
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                LinkEffect::SavePendingRouteRestore {
+                    public_key,
+                    out_path_length: 2,
+                    out_path,
+                } if *public_key == pk_a && out_path.as_slice() == saved_path
+            )
+        })
+        .expect("SavePendingRouteRestore must be emitted");
+    let reset_idx = raw_effects
+        .iter()
+        .position(|e| matches!(e, LinkEffect::SendFrame { bytes, .. } if bytes[0] == CommandCode::ResetPath.as_byte()))
+        .expect("ResetPath SendFrame must be emitted");
+    assert!(save_idx < reset_idx);
+    h.record(raw_effects);
+
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(1, [1; 4], 980));
+    h.advance(15_000);
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(1, [2; 4], 980));
+    h.advance(15_000);
+    assert_eq!(h.take_finished(), vec![(1, Err(SessionError::Timeout))]);
+    assert!(h.cleared_route_restores.is_empty());
+    assert_eq!(h.ack_sent()[0], CommandCode::UpdateContact.as_byte());
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    assert_eq!(h.cleared_route_restores, vec![pk_a]);
+
+    h.saved_route_restores.clear();
+    h.cleared_route_restores.clear();
+    let _ = h.enqueue_mesh_with_repair(
+        2,
+        Command::SendLogin {
+            destination: pk_b,
+            password: meshcore::Secret::new("pw".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+        RouteRepairPolicy::FloodOverride,
+    );
+    let _ = h.ack_sent();
+    h.deliver(contact_frame_with_path(pk_b, "RepB", 2, &saved_path));
+    assert_eq!(h.saved_route_restores, vec![(pk_b, 2, saved_path.to_vec())]);
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(1, [3; 4], 980));
+    let path_update = [&[ResponseCode::PathUpdate.as_byte()][..], &pk_b[..]].concat();
+    h.deliver(path_update);
+    assert_eq!(h.cleared_route_restores, vec![pk_b]);
+    h.deliver(login_ok_frame([0x62; 6], true));
+    assert_eq!(h.cleared_route_restores, vec![pk_b]);
+    let _ = h.take_finished();
+
+    h.saved_route_restores.clear();
+    h.cleared_route_restores.clear();
+    let _ = h.enqueue_mesh_with_repair(
+        3,
+        Command::SendLogin {
+            destination: pk_c,
+            password: meshcore::Secret::new("pw".into()),
+        },
+        MeshRequestPriority::Interactive,
+        Some(ContactType::Repeater),
+        RouteRepairPolicy::FloodOverride,
+    );
+    let _ = h.ack_sent();
+    h.deliver(contact_frame_with_path(pk_c, "RepC", 2, &saved_path));
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.ack_sent();
+    h.deliver(sent_frame_route(1, [4; 4], 980));
+    h.deliver(login_ok_frame([0x63; 6], true));
+    assert_eq!(h.cleared_route_restores, vec![pk_c]);
+    assert_eq!(
+        h.route_changes,
+        vec![(pk_c, FLOOD_PATH_LEN_SENTINEL, Vec::new())]
+    );
+}
+
+#[test]
+fn is_handle_dispatched_and_auto_fetch_disable_and_clkreboot() {
+    let mut h = TestHarness::new();
+    let scope = FloodScopeKey::Key([0xEE; 16]);
+    let _ = h.enqueue(1, ch_cmd(0, "prime"), Some(scope));
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.ack_sent();
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    let _ = h.take_finished();
+
+    let dm_handle = h.enqueue(2, dm_cmd("after-scope"), None);
+    assert!(!h.link.is_handle_dispatched(dm_handle));
+    assert_eq!(h.ack_sent(), vec![CommandCode::SetFloodScope.as_byte(), 0]);
+    h.deliver(vec![ResponseCode::Ok.as_byte()]);
+    assert!(h.link.is_handle_dispatched(dm_handle));
+    assert_eq!(h.ack_sent()[0], CommandCode::SendMessage.as_byte());
+    h.deliver(sent_frame([1; 4], 500));
+    let _ = h.take_finished();
+
+    let _ = h.link.set_auto_fetch(true, MonotonicMillis(h.now_ms));
+    let _ = h.enqueue(3, Command::GetTime, None);
+    assert_eq!(h.ack_sent()[0], CommandCode::GetTime.as_byte());
+    h.deliver(vec![ResponseCode::MessagesWaiting.as_byte()]);
+    assert!(h.take_sent().is_empty());
+    let _ = h.link.set_auto_fetch(false, MonotonicMillis(h.now_ms));
+    let mut time_pkt = vec![ResponseCode::CurrentTime.as_byte()];
+    time_pkt.extend_from_slice(&BASE_UNIX.to_le_bytes());
+    h.deliver(time_pkt);
+    assert!(h.take_sent().is_empty());
+    let _ = h.take_finished();
+
+    let _ = h.link.set_auto_fetch(true, MonotonicMillis(h.now_ms));
+    h.deliver(vec![ResponseCode::MessagesWaiting.as_byte()]);
+    assert_eq!(h.ack_sent(), vec![CommandCode::GetMessage.as_byte()]);
+    let _ = h.link.set_auto_fetch(false, MonotonicMillis(h.now_ms));
+    let mut msg = vec![ResponseCode::ContactMessageReceived.as_byte()];
+    msg.extend_from_slice(&[0x33; 6]);
+    msg.push(1);
+    msg.push(TextType::PlainText.as_byte());
+    msg.extend_from_slice(&BASE_UNIX.to_le_bytes());
+    msg.extend_from_slice(b"in-flight");
+    let raw_eff = h.link.handle_inbound_frame(&msg, h.clock());
+    assert!(raw_eff.iter().any(|e| matches!(
+        e,
+        LinkEffect::InboundPacket(InboundPacket::ContactMessageReceived(m)) if m.text == "in-flight"
+    )));
+    h.record(raw_eff);
+    assert!(h.take_sent().is_empty());
+
+    assert!(super::is_reboot_cli_verb("clkreboot"));
+    assert!(super::is_reboot_cli_verb("0A|clkreboot"));
+    let _ = h.enqueue(
+        4,
+        Command::RunCli {
+            command: meshcore::Secret::new("clkreboot".into()),
+        },
+        None,
+    );
+    let sent_cli = h.ack_sent();
+    assert_eq!(sent_cli[0], CommandCode::RunCliCommand.as_byte());
+    assert_eq!(&sent_cli[1..], b"clkreboot");
+    h.advance(RADIO_ERASE_REBOOT_GRACE_MS);
+    assert_eq!(h.take_finished(), vec![(4, Ok(CommandOutput::Unit))]);
 }

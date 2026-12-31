@@ -118,11 +118,19 @@ pub(crate) fn room_can_post(m: &RoomMembershipDto, rid: RadioId) -> Result<(), O
 }
 
 pub fn prepare_room_post_text(text: &str) -> Result<String, OpError> {
-    let prepared = if parse_channel_mesh_seq(text).is_some() {
+    let cleaned = if parse_channel_mesh_seq(text).is_some() {
         clean_mesh_seq_text(text)
     } else {
         text.to_owned()
     };
+    let filtered: String = cleaned
+        .chars()
+        .filter(|&c| u32::from(c) >= 0x20 || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let prepared = filtered.trim().to_owned();
+    if prepared.is_empty() {
+        return Err(OpError::InvalidInput);
+    }
     if prepared.len() > ROOM_MAX_POST_TEXT_LEN {
         return Err(OpError::MessageTooLong);
     }
@@ -212,13 +220,18 @@ impl AppEngine {
             manual,
         };
         let cmd = flood_safe_room_keep_alive(pk);
+        let repair_policy = if manual.is_some() {
+            RouteRepairPolicy::FallbackOnTimeout
+        } else {
+            RouteRepairPolicy::None
+        };
         let h = self
             .enqueue_mesh_command_into(
                 tag,
                 cmd,
                 prio,
                 Some(ContactType::Room),
-                RouteRepairPolicy::None,
+                repair_policy,
                 cx.clock,
                 cx.sq,
             )
@@ -859,5 +872,132 @@ impl AppEngine {
             self.pump_unacked_sends(cx)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_login::tests::{ack_writes, clk, pk, ready_engine, send_frames};
+    use crate::types::EngineInput;
+    use meshcore::{CommandCode, ContactFlags, ContactType, MeshContact, MeshPath, ResponseCode};
+
+    #[test]
+    fn prepare_room_post_text_strips_disallowed_control_bytes_and_keeps_tab_newline_cr() {
+        assert_eq!(
+            prepare_room_post_text("hi\x00\x07\x1b\tthere\r\nline2"),
+            Ok("hi\tthere\r\nline2".to_owned())
+        );
+        assert_eq!(
+            prepare_room_post_text(" \x00\x01\x1f "),
+            Err(OpError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn manual_room_refresh_uses_flood_fallback_on_direct_timeout() {
+        let (_dir, store, mut e, g, rid) = ready_engine();
+        let room_pk = pk(0x71);
+        let contact = MeshContact {
+            public_key: room_pk,
+            contact_type: ContactType::Room,
+            flags: ContactFlags(0),
+            out_path: MeshPath::direct(1, vec![0xAA]).unwrap(),
+            advertised_name: "RoomRefresh".into(),
+            last_advertisement_secs: 1_700_000_000,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            last_modified_secs: 1_700_000_000,
+        };
+        store.save_contact_from_frame(rid.0, &contact).unwrap();
+        let membership = store
+            .reuse_or_create_room_membership(&mc1_store::store::rooms::RoomMembershipPresentation {
+                radio_id: rid.0,
+                public_key: room_pk.to_vec(),
+                name: "RoomRefresh".to_owned(),
+                latitude: 0.0,
+                longitude: 0.0,
+            })
+            .unwrap();
+        store
+            .update_room_membership_login(membership.id, ROOM_PERMISSION_READ_WRITE, Some(1_000))
+            .unwrap();
+
+        let fx = e
+            .step(
+                EngineInput::RefreshRoomMessages {
+                    op_id: RemoteOpId(701),
+                    room_membership_id: membership.id,
+                },
+                clk(2_000),
+            )
+            .unwrap();
+        let sent_frames = send_frames(&fx);
+        assert_eq!(
+            sent_frames[0].2[0],
+            CommandCode::SendStatusRequest.as_byte()
+        );
+        ack_writes(&mut e, &fx, 2_005);
+
+        let mut sent = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
+        sent.extend_from_slice(&12_000u32.to_le_bytes());
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: sent,
+                },
+                clk(2_010),
+            )
+            .unwrap();
+
+        let mut saw_get_contact = false;
+        let mut t = 2_010u64;
+        for _ in 0..16 {
+            let Some(dl) = e.next_deadline() else {
+                break;
+            };
+            t = dl.0.max(t + 1);
+            let fx_tick = e
+                .step(
+                    EngineInput::Tick,
+                    EngineClock {
+                        monotonic: MonotonicMillis(t),
+                        unix: mc1_codecs::UnixSeconds(1_700_000_030),
+                    },
+                )
+                .unwrap();
+            let frames = send_frames(&fx_tick);
+            if frames
+                .iter()
+                .any(|(_, _, b)| b[0] == CommandCode::GetContactByKey.as_byte())
+            {
+                saw_get_contact = true;
+                break;
+            }
+            if frames
+                .iter()
+                .any(|(_, _, b)| b[0] == CommandCode::SendStatusRequest.as_byte())
+            {
+                t += 1;
+                ack_writes(&mut e, &fx_tick, t);
+                let mut retry_sent = vec![ResponseCode::MessageSent.as_byte(), 0, 5, 6, 7, 8];
+                retry_sent.extend_from_slice(&12_000u32.to_le_bytes());
+                t += 1;
+                let _ = e
+                    .step(
+                        EngineInput::InboundFrame {
+                            generation: g,
+                            bytes: retry_sent,
+                        },
+                        clk(t),
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(
+            saw_get_contact,
+            "manual room refresh should trigger FallbackOnTimeout route repair"
+        );
     }
 }

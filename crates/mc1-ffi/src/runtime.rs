@@ -174,6 +174,7 @@ fn is_lock_gated_input(input: &EngineInput) -> bool {
         | I::ResumePendingRadioErases { .. }
         | I::BackupImportCommitted
         | I::ProtectedDataWillBecomeUnavailable
+        | I::ProtectedDataDidBecomeAvailable
         | I::SetRemoteFloodFallbackEnabled(_)
         | I::SetDmSendBudget { .. }
         | I::LogoutRemoteNode { .. }
@@ -237,6 +238,7 @@ fn is_secret_result_input(input: &EngineInput) -> bool {
         | I::ResumePendingRadioErases { .. }
         | I::BackupImportCommitted
         | I::ProtectedDataWillBecomeUnavailable
+        | I::ProtectedDataDidBecomeAvailable
         | I::SetRemoteFloodFallbackEnabled(_)
         | I::SetDmSendBudget { .. }
         | I::LoginRemoteNode { .. }
@@ -1421,9 +1423,13 @@ impl Mc1Runtime {
     }
     pub fn notify_protected_data_available(&self) {
         let _ = self.call_worker(WorkerFlags::PRIORITY, None, |_, state| {
-            let mut g = lock_unpoisoned(&state.control.state);
-            g.device_locked = false;
-            state.control.lock_epoch.advance();
+            let clock = {
+                let mut g = lock_unpoisoned(&state.control.state);
+                g.device_locked = false;
+                state.control.lock_epoch.advance();
+                g.last_clock
+            };
+            let _ = state.run_step(EngineInput::ProtectedDataDidBecomeAvailable, clock);
             Ok(())
         });
     }
@@ -1501,16 +1507,12 @@ mod tests {
             op_id: RemoteOpId(3),
             result: Ok(mc1_app::NodeConfig {
                 name: Some("Node".into()),
-                public_key: None,
                 private_key: Some(SecretString::new("deadbeef")),
-                radio_settings: None,
-                position_settings: None,
-                other_settings: None,
                 channels: Some(vec![mc1_app::NodeConfigChannel {
                     name: "Priv".into(),
                     secret: "00112233".into(),
                 }]),
-                contacts: None,
+                ..mc1_app::NodeConfig::default()
             }),
         };
         zeroize_secret_completion(&mut cfg_op);

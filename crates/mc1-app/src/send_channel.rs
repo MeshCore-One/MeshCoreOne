@@ -43,6 +43,7 @@ pub(crate) struct ActiveChannelSend {
     pub(crate) pool_backoff_retries: u8,
     pub(crate) pool_backoff_deadline: Option<MonotonicMillis>,
     pub(crate) handle: Option<CommandHandle>,
+    pub(crate) transmitted: bool,
 }
 
 fn resolve_outgoing_channel_transport(
@@ -239,6 +240,33 @@ fn prepare_outgoing_channel_payload(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelSlotReadiness {
+    SendNow,
+    Defer,
+    FailUnverified,
+}
+
+fn classify_channel_slot_readiness(
+    slot_index: u8,
+    max_channels: u8,
+    slot_verified: bool,
+    channel_verification_pending: bool,
+    active_busy: bool,
+) -> ChannelSlotReadiness {
+    if slot_index < max_channels && !slot_verified {
+        if channel_verification_pending {
+            ChannelSlotReadiness::Defer
+        } else {
+            ChannelSlotReadiness::FailUnverified
+        }
+    } else if active_busy {
+        ChannelSlotReadiness::Defer
+    } else {
+        ChannelSlotReadiness::SendNow
+    }
+}
+
 impl AppEngine {
     pub(crate) fn try_start_next_channel_send(&mut self, cx: &mut Cx) -> AppRes {
         if !self.is_connection_ready() {
@@ -246,21 +274,28 @@ impl AppEngine {
         }
         let mut scan_idx = 0usize;
         loop {
-            let Some((radio_id, fw, max_channels, self_name, item, verified)) =
-                self.session().and_then(|s| {
-                    if s.send_queue.active_channel.is_some() {
-                        return None;
-                    }
-                    let item = s.send_queue.channel_queue.get(scan_idx)?.clone();
-                    Some((
-                        s.radio_id,
-                        s.firmware_version,
-                        s.max_channels,
-                        s.node_name().to_owned(),
-                        item,
-                        s.verified_slots.clone(),
-                    ))
-                })
+            let Some((
+                radio_id,
+                fw,
+                max_channels,
+                self_name,
+                item,
+                verified,
+                channel_verification_pending,
+                active_busy,
+            )) = self.session().and_then(|s| {
+                let item = s.send_queue.channel_queue.get(scan_idx)?.clone();
+                Some((
+                    s.radio_id,
+                    s.firmware_version,
+                    s.max_channels,
+                    s.node_name().to_owned(),
+                    item,
+                    s.verified_slots.clone(),
+                    s.sync.is_channel_sync_in_flight() || s.sync.channel_sync_retry.is_some(),
+                    s.send_queue.active_channel.is_some(),
+                ))
+            })
             else {
                 return Ok(());
             };
@@ -292,9 +327,25 @@ impl AppEngine {
                 self.fail_queued_channel_item(&item, item.pending_send_id, false, cx.fx)?;
                 continue;
             };
-            if slot_index < max_channels && !verified.contains(&slot_index) {
-                scan_idx += 1;
-                continue;
+            match classify_channel_slot_readiness(
+                slot_index,
+                max_channels,
+                verified.contains(&slot_index),
+                channel_verification_pending,
+                active_busy,
+            ) {
+                ChannelSlotReadiness::Defer => {
+                    scan_idx += 1;
+                    continue;
+                }
+                ChannelSlotReadiness::FailUnverified => {
+                    if let Some(s) = self.session_for_mut(radio_id) {
+                        let _ = s.send_queue.channel_queue.remove(scan_idx);
+                    }
+                    self.fail_queued_channel_item(&item, item.pending_send_id, false, cx.fx)?;
+                    continue;
+                }
+                ChannelSlotReadiness::SendNow => {}
             }
             let Some(mut item) = self
                 .session_for_mut(radio_id)
@@ -397,6 +448,7 @@ impl AppEngine {
                         pool_backoff_retries: 0,
                         pool_backoff_deadline: None,
                         handle: None,
+                        transmitted: false,
                     };
                     return self.submit_channel_send(ch, cx);
                 }
@@ -444,6 +496,7 @@ impl AppEngine {
                         pool_backoff_retries: 0,
                         pool_backoff_deadline: None,
                         handle: None,
+                        transmitted: false,
                     };
                     return self.submit_channel_send(ch, cx);
                 }
@@ -483,6 +536,7 @@ impl AppEngine {
 
     pub(crate) fn submit_channel_send(&mut self, mut ch: ActiveChannelSend, cx: &mut Cx) -> AppRes {
         ch.pool_backoff_deadline = None;
+        ch.transmitted = false;
         let cmd = match ch.payload.clone() {
             ChannelPayload::Datagram { data_type, payload } => Command::SendChannelData {
                 channel_index: ch.slot_index,
@@ -503,9 +557,12 @@ impl AppEngine {
             Ok(handle) => {
                 ch.handle = Some(handle);
                 if let Some(s) = self.session_mut() {
+                    if s.is_ready() {
+                        s.send_queue.timers_armed = true;
+                    }
                     s.send_queue.active_channel = Some(Box::new(ch));
                 }
-                Ok(())
+                self.mark_dispatched_pending_sends()
             }
             Err(err) => {
                 mc1_log!(Level::WARN, "failed to enqueue channel send command", pub error = %err);
@@ -530,6 +587,7 @@ impl AppEngine {
             return Ok(());
         };
         ch.handle = None;
+        self.mark_dispatched_pending_sends()?;
         if let Err(err) = out {
             return self.handle_channel_submit_error(ch, err, cx);
         }
@@ -647,6 +705,10 @@ impl AppEngine {
                     self.next_pool_backoff(&mut ch.pool_backoff_retries, cx.clock.monotonic)
                 {
                     ch.pool_backoff_deadline = Some(dl);
+                    ch.transmitted = false;
+                    let _ = self
+                        .store
+                        .reset_pending_send_transmitted(ch.item.pending_send_id)?;
                     if let Some(s) = self.session_mut() {
                         s.send_queue.active_channel = Some(Box::new(ch));
                     }

@@ -545,6 +545,7 @@ pub enum EngineInput {
     },
     BackupImportCommitted,
     ProtectedDataWillBecomeUnavailable,
+    ProtectedDataDidBecomeAvailable,
     SetRemoteFloodFallbackEnabled(bool),
     SetDmSendBudget {
         direct_attempts: u8,

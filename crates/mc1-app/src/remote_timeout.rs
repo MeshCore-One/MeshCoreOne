@@ -55,7 +55,12 @@ pub const fn login_timeout_ms(route: u8, suggested_timeout_ms: u32) -> u64 {
         LOGIN_DIRECT_FLOOR_MS
     };
     let budgeted = ExchangeTimeoutKind::Login.apply_headroom_ms(suggested_timeout_ms);
-    if floor > budgeted { floor } else { budgeted }
+    let raw = if floor > budgeted { floor } else { budgeted };
+    if raw > BINARY_REQUEST_OVERALL_TIMEOUT_MS {
+        BINARY_REQUEST_OVERALL_TIMEOUT_MS
+    } else {
+        raw
+    }
 }
 
 pub const fn cli_timeout_ms(
@@ -63,15 +68,21 @@ pub const fn cli_timeout_ms(
     requested_timeout_ms: u64,
     allow_firmware_expansion: bool,
 ) -> u64 {
-    if !allow_firmware_expansion {
-        return requested_timeout_ms;
-    }
-    let firmware_budget =
-        suggested_ack_timeout_ms(suggested_timeout_ms).saturating_add(CLI_REPLY_DELAY_MILLIS);
-    if requested_timeout_ms > firmware_budget {
+    let raw = if !allow_firmware_expansion {
         requested_timeout_ms
     } else {
-        firmware_budget
+        let firmware_budget =
+            suggested_ack_timeout_ms(suggested_timeout_ms).saturating_add(CLI_REPLY_DELAY_MILLIS);
+        if requested_timeout_ms > firmware_budget {
+            requested_timeout_ms
+        } else {
+            firmware_budget
+        }
+    };
+    if raw > BINARY_REQUEST_OVERALL_TIMEOUT_MS {
+        BINARY_REQUEST_OVERALL_TIMEOUT_MS
+    } else {
+        raw
     }
 }
 
@@ -87,12 +98,26 @@ mod tests {
 
         assert_eq!(login_timeout_ms(1, 4_000), 15_000);
         assert_eq!(login_timeout_ms(1, 25_000), 31_250);
-        assert_eq!(login_timeout_ms(1, 50_000), 62_500);
+        assert_eq!(
+            login_timeout_ms(1, 50_000),
+            BINARY_REQUEST_OVERALL_TIMEOUT_MS
+        );
         assert_eq!(login_timeout_ms(0, 1_000), 5_000);
         assert_eq!(login_timeout_ms(0, 5_000), 6_250);
+        assert_eq!(
+            login_timeout_ms(0, 40_000),
+            BINARY_REQUEST_OVERALL_TIMEOUT_MS
+        );
 
         assert_eq!(cli_timeout_ms(8_000, 10_000, true), 10_200);
-        assert_eq!(cli_timeout_ms(50_000, 10_000, true), 60_600);
+        assert_eq!(
+            cli_timeout_ms(50_000, 10_000, true),
+            BINARY_REQUEST_OVERALL_TIMEOUT_MS
+        );
+        assert_eq!(
+            cli_timeout_ms(1_000, 90_000, false),
+            BINARY_REQUEST_OVERALL_TIMEOUT_MS
+        );
         assert_eq!(cli_timeout_ms(50_000, FIRE_AND_FORGET_CLI_MS, false), 2_000);
     }
 }

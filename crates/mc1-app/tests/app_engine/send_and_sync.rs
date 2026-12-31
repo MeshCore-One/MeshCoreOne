@@ -132,6 +132,7 @@ fn favorite_completes_without_readback_preview_uses_sqlite_and_cli_command_dm_dr
                         secret: "11111111111111111111111111111111".into(),
                     }]),
                     contacts: None,
+                    ..NodeConfig::default()
                 }),
                 sections: ConfigSections {
                     channels: true,
@@ -1328,20 +1329,16 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
         "3rd concurrent DM must stay queued behind MAX_CONCURRENT_UNACKED_SENDS == 2"
     );
 
-    assert_eq!(
-        store
-            .fetch_pending_sends_for_message(interrupted_mid1)
-            .unwrap()[0]
-            .attempt_count,
-        Some(1)
-    );
-    assert_eq!(
-        store
-            .fetch_pending_sends_for_message(interrupted_mid2)
-            .unwrap()[0]
-            .attempt_count,
-        Some(1)
-    );
+    let ps1 = &store
+        .fetch_pending_sends_for_message(interrupted_mid1)
+        .unwrap()[0];
+    assert_eq!(ps1.attempt_count, Some(1));
+    assert!(ps1.is_transmitted);
+    let ps2 = &store
+        .fetch_pending_sends_for_message(interrupted_mid2)
+        .unwrap()[0];
+    assert_eq!(ps2.attempt_count, Some(1));
+    assert!(!ps2.is_transmitted);
     assert_eq!(
         store.fetch_pending_sends_for_message(queued_mid).unwrap()[0].attempt_count,
         Some(0)
@@ -1392,13 +1389,21 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
             .unwrap()
             .unwrap()
             .status,
-        MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
+        MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+        "un-transmitted row sitting in local_queue must re-queue cleanly on reconnect"
     );
     assert!(
         store
             .fetch_pending_sends_for_message(interrupted_mid1)
             .unwrap()
             .is_empty()
+    );
+    assert_eq!(
+        store
+            .fetch_pending_sends_for_message(interrupted_mid2)
+            .unwrap()[0]
+            .attempt_count,
+        Some(0)
     );
     assert_eq!(
         store.fetch_message(queued_mid).unwrap().unwrap().status,
@@ -1427,7 +1432,35 @@ fn startup_hydration_fails_interrupted_in_flight_attempt_and_queues_unsubmitted_
     assert_eq!(
         dm_frames.len(),
         1,
-        "only the unsubmitted attempt_count == 0 row must auto-send on reconnect"
+        "interrupted_mid2 (is_transmitted == false) must transmit first on reconnect"
+    );
+    assert!(
+        dm_frames[0]
+            .2
+            .windows(b"in-flight-2".len())
+            .any(|w| w == b"in-flight-2")
+    );
+    let _ = ack_all_writes(&mut engine, &fx_ready, clk(3_066, 10));
+    let fx_next = rx(
+        &mut engine,
+        g2,
+        sent_frame(0, [0x42, 0x42, 0x42, 0x42], 5_000),
+        clk(3_070, 10),
+    );
+    let next_dm_frames: Vec<_> = send_frames(&fx_next)
+        .into_iter()
+        .filter(|(_, _, b)| b.first() == Some(&CommandCode::SendMessage.as_byte()))
+        .collect();
+    assert_eq!(
+        next_dm_frames.len(),
+        1,
+        "queued_mid must auto-send right behind interrupted_mid2"
+    );
+    assert!(
+        next_dm_frames[0]
+            .2
+            .windows(b"never-dispatched".len())
+            .any(|w| w == b"never-dispatched")
     );
 }
 

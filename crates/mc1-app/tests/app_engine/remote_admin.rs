@@ -1435,17 +1435,17 @@ fn room_membership_admin_cli_and_flood_recovery_respect_secret_scope() {
     )));
     assert_eq!(
         secrets.take_deleted(),
-        vec![(SecretScope::RemoteAdmin, PublicKey(admin_pk))]
+        vec![(SecretScope::RoomMember, PublicKey(admin_pk))]
     );
     assert_eq!(
-        secrets.get(SecretScope::RemoteAdmin, &PublicKey(admin_pk)),
+        secrets.get(SecretScope::RoomMember, &PublicKey(admin_pk)),
         None
     );
     assert_eq!(
         secrets
-            .get(SecretScope::RoomMember, &PublicKey(admin_pk))
+            .get(SecretScope::RemoteAdmin, &PublicKey(admin_pk))
             .as_deref(),
-        Some("room-admin-pw")
+        Some("stale-admin-pw")
     );
 }
 
@@ -2051,6 +2051,11 @@ fn typed_secret_cli_ops_abort_on_lock_zeroize_guest_password_and_rotate_admin_se
         "rejected admin password rotation must not delete stored secret"
     );
 
+    secrets.insert(
+        SecretScope::RemoteAdmin,
+        PublicKey(room_pk),
+        "sentinel-remote-admin-pw",
+    );
     let fx_rot_ok = e
         .step(
             EngineInput::ExecuteRemoteCli {
@@ -2083,13 +2088,17 @@ fn typed_secret_cli_ops_abort_on_lock_zeroize_guest_password_and_rotate_admin_se
     )));
     assert_eq!(
         secrets.take_deleted(),
-        vec![(SecretScope::RemoteAdmin, PublicKey(room_pk))]
+        vec![(SecretScope::RoomMember, PublicKey(room_pk))]
+    );
+    assert_eq!(
+        secrets.get(SecretScope::RoomMember, &PublicKey(room_pk)),
+        None
     );
     assert_eq!(
         secrets
-            .get(SecretScope::RoomMember, &PublicKey(room_pk))
+            .get(SecretScope::RemoteAdmin, &PublicKey(room_pk))
             .as_deref(),
-        Some("room-member-pw")
+        Some("sentinel-remote-admin-pw")
     );
 }
 

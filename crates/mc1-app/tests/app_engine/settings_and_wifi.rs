@@ -23,7 +23,7 @@ fn apply_settings_ok(
     t: u64,
     u: u32,
 ) -> Vec<u8> {
-    let fx = engine
+    let mut fx = engine
         .step(
             EngineInput::Settings {
                 op_id: RemoteOpId(op_id),
@@ -32,9 +32,30 @@ fn apply_settings_ok(
             clk(t, u),
         )
         .unwrap();
-    let frame = send_frames(&fx).into_iter().next().expect("1 frame").2;
+    let mut frame = send_frames(&fx).into_iter().next().expect("1 frame").2;
     let _ = ack_all_writes(engine, &fx, clk(t + 10, u));
-    let _ = rx(engine, g, ok_frame(), clk(t + 20, u));
+    if frame.first() == Some(&CommandCode::GetAllowedRepeatFreq.as_byte()) {
+        let mut resp = vec![ResponseCode::AllowedRepeatFreq.as_byte()];
+        for freq in [433_000u32, 869_495, 918_000] {
+            resp.extend_from_slice(&freq.to_le_bytes());
+            resp.extend_from_slice(&freq.to_le_bytes());
+        }
+        fx = rx(engine, g, resp, clk(t + 15, u));
+        frame = send_frames(&fx).into_iter().next().expect("1 frame").2;
+        let _ = ack_all_writes(engine, &fx, clk(t + 18, u));
+    }
+    let rx_followup = rx(engine, g, ok_frame(), clk(t + 20, u));
+    if let Some((_, _, next_bytes)) = send_frames(&rx_followup).into_iter().next()
+        && next_bytes.first() == Some(&CommandCode::GetAllowedRepeatFreq.as_byte())
+    {
+        let _ = ack_all_writes(engine, &rx_followup, clk(t + 25, u));
+        let mut resp = vec![ResponseCode::AllowedRepeatFreq.as_byte()];
+        for freq in [433_000u32, 869_495, 918_000] {
+            resp.extend_from_slice(&freq.to_le_bytes());
+            resp.extend_from_slice(&freq.to_le_bytes());
+        }
+        let _ = rx(engine, g, resp, clk(t + 30, u));
+    }
     frame
 }
 
@@ -112,6 +133,7 @@ fn radio_params_pass_explicit_client_repeat_on_v9_and_keep_sqlite_consistent() {
                     other_settings: None,
                     channels: None,
                     contacts: None,
+                    ..NodeConfig::default()
                 }),
                 sections: ConfigSections {
                     radio_settings: true,

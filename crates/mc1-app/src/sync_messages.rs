@@ -146,7 +146,39 @@ impl AppEngine {
         packet: &InboundPacket,
         cx: &mut Cx,
     ) -> AppRes {
-        if self.session().is_some_and(|s| s.is_retiring()) {
+        let retiring = self.session().is_some_and(|s| s.is_retiring());
+        let flushing_pre_import = self
+            .session()
+            .is_some_and(|s| s.is_flushing_pre_import_queue());
+        if retiring && !flushing_pre_import {
+            return Ok(());
+        }
+        if retiring {
+            if self.is_active_erase_in_progress() {
+                return Ok(());
+            }
+            match packet {
+                InboundPacket::ContactMessageReceived(msg) => {
+                    self.handle_inbound_contact_message(msg.clone(), DeliveryContext::Live, cx)?;
+                }
+                InboundPacket::ChannelMessageReceived(msg) => {
+                    self.handle_inbound_channel_message(
+                        msg.clone(),
+                        DeliveryContext::Live,
+                        cx.clock,
+                        cx.fx,
+                    )?;
+                }
+                InboundPacket::ChannelDataReceived(d) => {
+                    self.handle_inbound_channel_datagram(
+                        d.clone(),
+                        DeliveryContext::Live,
+                        cx.clock,
+                        cx.fx,
+                    )?;
+                }
+                _ => {}
+            }
             return Ok(());
         }
         match packet {

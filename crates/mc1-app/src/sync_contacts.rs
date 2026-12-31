@@ -187,7 +187,7 @@ impl AppEngine {
                 return self.complete_active_sync(cx);
             }
         };
-        self.apply_fetched_contacts(radio_id, self_pk, None, fetch_result, cx)?;
+        self.apply_fetched_contacts(radio_id, self_pk, None, fetch_result, false, cx)?;
         if let Some(s) = self.session_for_mut(radio_id)
             && let Some(run) = s.sync.active_run_mut()
         {
@@ -197,7 +197,7 @@ impl AppEngine {
     }
 
     pub(crate) fn on_advert_get_contacts_finished(&mut self, out: CmdOut, cx: &mut Cx) -> AppRes {
-        let Some((radio_id, self_pk, run)) = self.session_mut().and_then(|s| {
+        let Some((radio_id, self_pk, mut run)) = self.session_mut().and_then(|s| {
             let run = match std::mem::take(&mut s.sync.work) {
                 ActiveSyncWork::Advert(run) => run,
                 other => {
@@ -213,7 +213,23 @@ impl AppEngine {
         let synced = match out {
             Ok(CommandOutput::Contacts(fetch_result)) => {
                 fetched_for_advert = fetch_result.contacts.clone();
-                self.apply_fetched_contacts(radio_id, self_pk, run.since_secs, fetch_result, cx)?;
+                let matched = self
+                    .session_for_mut(radio_id)
+                    .map(|s| {
+                        s.live_discovery
+                            .take_matching_unknown_adverts(&fetch_result.contacts)
+                    })
+                    .unwrap_or_default();
+                let matched_unknown = !matched.is_empty();
+                run.auto_unknown.extend(matched);
+                self.apply_fetched_contacts(
+                    radio_id,
+                    self_pk,
+                    run.since_secs,
+                    fetch_result,
+                    matched_unknown,
+                    cx,
+                )?;
                 true
             }
             Err(_) | Ok(_) => false,
@@ -235,6 +251,7 @@ impl AppEngine {
         self_pk: PublicKey,
         since_secs: Option<u32>,
         mut fetch_result: ContactFetchResult,
+        matched_unknown: bool,
         cx: &mut Cx,
     ) -> AppRes {
         let blocked_pks: BTreeSet<Vec<u8>> = self
@@ -253,6 +270,13 @@ impl AppEngine {
             &fetch_result.contacts,
             f64::from(cx.clock.unix.0),
         )?;
+        if let Some(s) = self.session_for_mut(radio_id) {
+            s.live_discovery.reconcile_fetched_contacts(
+                &fetch_result.contacts,
+                since_secs.is_none() && fetch_result.is_complete_snapshot,
+                matched_unknown,
+            );
+        }
         if !fetch_result.contacts.is_empty() {
             let pairs: Vec<_> = self
                 .store

@@ -126,6 +126,37 @@ pub enum SendPurgeFilter {
     },
 }
 
+const RECENT_TIMED_OUT_ACKS_CAP: usize = 32;
+
+#[derive(Debug, Clone)]
+pub(crate) enum RecentAckTarget {
+    Dm {
+        message_id: UuidBytes,
+        contact_id: UuidBytes,
+        is_resend: bool,
+        timestamp_updated: bool,
+    },
+    Room {
+        message_id: UuidBytes,
+        room_membership_id: UuidBytes,
+        submitted_mono: MonotonicMillis,
+    },
+}
+
+impl RecentAckTarget {
+    const fn message_id(&self) -> UuidBytes {
+        match self {
+            Self::Dm { message_id, .. } | Self::Room { message_id, .. } => *message_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecentTimedOutAck {
+    pub(crate) ack_codes: Vec<[u8; 4]>,
+    pub(crate) target: RecentAckTarget,
+}
+
 #[derive(Default)]
 pub(crate) struct SendQueueState {
     pub(crate) dm_queue: VecDeque<QueuedDmItem>,
@@ -133,16 +164,21 @@ pub(crate) struct SendQueueState {
     pub(crate) channel_queue: VecDeque<QueuedChannelItem>,
     pub(crate) active_channel: Option<Box<ActiveChannelSend>>,
     pub(crate) room_queue: VecDeque<QueuedRoomSend>,
+    pub(crate) recent_timed_out_acks: VecDeque<RecentTimedOutAck>,
+    pub(crate) timers_armed: bool,
 }
 
 impl SendQueueState {
     pub(crate) fn next_deadline(&self) -> Option<MonotonicMillis> {
+        if !self.timers_armed {
+            return None;
+        }
         let dm_dl = self
             .active_dms
             .values()
             .filter_map(|dm| match dm.stage {
                 DmSendStage::PoolBackoffWait(dl) | DmSendStage::WaitingForAck(dl) => Some(dl),
-                DmSendStage::InFlight => None,
+                DmSendStage::Submitting { .. } | DmSendStage::Preparing => None,
             })
             .min();
         let ch_dl = self
@@ -162,7 +198,9 @@ impl SendQueueState {
     pub(crate) fn tracked_acks(&self) -> Vec<PendingAck> {
         self.active_dms
             .iter()
-            .filter(|(_, dm)| !dm.ack_codes.is_empty())
+            .filter(|(_, dm)| {
+                !dm.ack_codes.is_empty() || matches!(dm.stage, DmSendStage::WaitingForAck(_))
+            })
             .filter_map(|(&message_id, dm)| {
                 let crate::send_dm::SendTarget::Dm { item, .. } = &dm.target else {
                     return None;
@@ -173,6 +211,56 @@ impl SendQueueState {
                 })
             })
             .collect()
+    }
+
+    pub(crate) fn record_recent_timed_out_ack(&mut self, entry: RecentTimedOutAck) {
+        if entry.ack_codes.is_empty() {
+            return;
+        }
+        let mid = entry.target.message_id();
+        self.recent_timed_out_acks
+            .retain(|existing| existing.target.message_id() != mid);
+        self.recent_timed_out_acks.push_back(entry);
+        while self.recent_timed_out_acks.len() > RECENT_TIMED_OUT_ACKS_CAP {
+            let _ = self.recent_timed_out_acks.pop_front();
+        }
+    }
+
+    pub(crate) fn take_recent_timed_out_ack(&mut self, code: [u8; 4]) -> Option<RecentTimedOutAck> {
+        let pos = self
+            .recent_timed_out_acks
+            .iter()
+            .rposition(|entry| entry.ack_codes.contains(&code))?;
+        self.recent_timed_out_acks.remove(pos)
+    }
+
+    pub(crate) fn remove_recent_timed_out_ack_by_message(&mut self, message_id: UuidBytes) {
+        self.recent_timed_out_acks
+            .retain(|entry| entry.target.message_id() != message_id);
+    }
+
+    pub(crate) fn remove_recent_timed_out_ack_by_contact(&mut self, contact_id: UuidBytes) {
+        self.recent_timed_out_acks.retain(|entry| {
+            !matches!(
+                entry.target,
+                RecentAckTarget::Dm {
+                    contact_id: cid,
+                    ..
+                } if cid == contact_id
+            )
+        });
+    }
+
+    pub(crate) fn remove_recent_timed_out_ack_by_room(&mut self, room_membership_id: UuidBytes) {
+        self.recent_timed_out_acks.retain(|entry| {
+            !matches!(
+                entry.target,
+                RecentAckTarget::Room {
+                    room_membership_id: rmid,
+                    ..
+                } if rmid == room_membership_id
+            )
+        });
     }
 
     pub(crate) fn in_flight_reactions(&self) -> Vec<InFlightReaction> {
@@ -532,7 +620,41 @@ impl AppEngine {
         })
     }
 
+    pub(crate) fn mark_dispatched_pending_sends(&mut self) -> AppRes {
+        let mut to_mark = Vec::new();
+        if let Some(s) = self.session_mut() {
+            for dm in s.send_queue.active_dms.values_mut() {
+                if let DmSendStage::Submitting { transmitted } = &mut dm.stage
+                    && !*transmitted
+                    && let Some(handle) = dm.handle
+                    && s.link.is_handle_dispatched(handle)
+                {
+                    *transmitted = true;
+                    if let Some(ps_id) = dm.pending_send_id() {
+                        to_mark.push(ps_id);
+                    }
+                }
+            }
+            if let Some(ch) = s.send_queue.active_channel.as_deref_mut()
+                && !ch.transmitted
+                && let Some(handle) = ch.handle
+                && s.link.is_handle_dispatched(handle)
+            {
+                ch.transmitted = true;
+                to_mark.push(ch.item.pending_send_id);
+            }
+        }
+        for ps_id in to_mark {
+            let _ = self.store.mark_pending_send_transmitted(ps_id)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn on_connection_ready_wake_send_queue(&mut self, cx: &mut Cx) -> AppRes {
+        if let Some(s) = self.session_mut() {
+            s.send_queue.timers_armed = true;
+        }
+        self.fire_due_dm_timers(cx)?;
         self.pump_unacked_sends(cx)?;
         self.try_start_next_channel_send(cx)
     }
@@ -652,6 +774,8 @@ impl AppEngine {
                     .active_dms
                     .remove(&req.message_id)
                     .and_then(|dm| dm.handle);
+                s.send_queue
+                    .remove_recent_timed_out_ack_by_message(req.message_id);
             }
             s.send_queue.dm_queue.push_back(QueuedDmItem {
                 pending_send_id: pending_id,
@@ -1232,6 +1356,10 @@ impl AppEngine {
 
     pub(crate) fn purge_sends_into(&mut self, filter: SendPurgeFilter, cx: &mut Cx) -> AppRes {
         if let SendPurgeFilter::RoomConversation { room_membership_id } = filter {
+            if let Some(s) = self.session_mut() {
+                s.send_queue
+                    .remove_recent_timed_out_ack_by_room(room_membership_id);
+            }
             let had_active = self.session().is_some_and(|s| {
                 s.send_queue
                     .active_dms
@@ -1255,6 +1383,8 @@ impl AppEngine {
         if let Some(s) = self.session_mut() {
             match filter {
                 SendPurgeFilter::Message { message_id } => {
+                    s.send_queue
+                        .remove_recent_timed_out_ack_by_message(message_id);
                     s.send_queue
                         .dm_queue
                         .retain(|i| i.kind != DmItemKind::Message { message_id });
@@ -1311,6 +1441,8 @@ impl AppEngine {
                     }
                 }
                 SendPurgeFilter::DirectConversation { contact_id } => {
+                    s.send_queue
+                        .remove_recent_timed_out_ack_by_contact(contact_id);
                     s.send_queue.dm_queue.retain(|i| i.contact_id != contact_id);
                     let active_ids: Vec<UuidBytes> = s
                         .send_queue

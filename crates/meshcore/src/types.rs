@@ -90,11 +90,11 @@ wire_u8_enum! {
         GetTime = 0x05, SetTime = 0x06, SendAdvertisement = 0x07, SetName = 0x08,
         UpdateContact = 0x09, GetMessage = 0x0A, SetRadio = 0x0B, SetTxPower = 0x0C,
         ResetPath = 0x0D, SetCoordinates = 0x0E, RemoveContact = 0x0F, ShareContact = 0x10,
-        Reboot = 0x13, GetBattery = 0x14, DeviceQuery = 0x16, ExportPrivateKey = 0x17,
+        Reboot = 0x13, GetBattery = 0x14, SetTuningParams = 0x15, DeviceQuery = 0x16, ExportPrivateKey = 0x17,
         ImportPrivateKey = 0x18, SendLogin = 0x1A, SendStatusRequest = 0x1B, SendLogout = 0x1D,
         GetContactByKey = 0x1E, GetChannel = 0x1F, SetChannel = 0x20, SendTrace = 0x24,
         SetDevicePin = 0x25, SetOtherParams = 0x26, SendTelemetryReq = 0x27, GetCustomVars = 0x28,
-        SetCustomVar = 0x29, BinaryRequest = 0x32, FactoryReset = 0x33, PathDiscovery = 0x34,
+        SetCustomVar = 0x29, GetTuningParams = 0x2B, BinaryRequest = 0x32, FactoryReset = 0x33, PathDiscovery = 0x34,
         SetFloodScope = 0x36, SendControlData = 0x37, GetStats = 0x38, SendAnonReq = 0x39,
         SetAutoAddConfig = 0x3A, GetAutoAddConfig = 0x3B, GetAllowedRepeatFreq = 0x3C,
         SetPathHashMode = 0x3D, SendChannelData = 0x3E, SetDefaultFloodScope = 0x3F,
@@ -141,7 +141,8 @@ wire_response_code_enum! {
         ChannelMessageReceived = 0x08, CurrentTime = 0x09, NoMoreMessages = 0x0A,
         Battery = 0x0C, DeviceInfo = 0x0D, PrivateKey = 0x0E, Disabled = 0x0F,
         ContactMessageReceivedV3 = 0x10, ChannelMessageReceivedV3 = 0x11, ChannelInfo = 0x12,
-        CustomVars = 0x15, Stats = 0x18, AutoAddConfig = 0x19, AllowedRepeatFreq = 0x1A,
+        CustomVars = 0x15, TuningParams = 0x17, Stats = 0x18, AutoAddConfig = 0x19,
+        AllowedRepeatFreq = 0x1A,
         ChannelDataReceived = 0x1B, DefaultFloodScope = 0x1C, CliReply = 0x1D,
         Advertisement = 0x80, PathUpdate = 0x81, Ack = 0x82, MessagesWaiting = 0x83,
         RawData = 0x84, LoginSuccess = 0x85, LoginFailed = 0x86, StatusResponse = 0x87,
@@ -818,6 +819,9 @@ wire_structs! {
     BatteryInfo { level_mv: u16, storage: Option<BatteryStorage> }
 
     #[derive(Copy, Default)]
+    TuningParams { rx_delay_base_milli: u32, airtime_factor_milli: u32 }
+
+    #[derive(Copy, Default)]
     AutoAddConfig { bitmask: u8, max_hops: u8 }
 
     #[derive(Copy)]
@@ -1252,6 +1256,7 @@ wire_enum! {
         Ok, Error(Option<ErrorCode>), Battery(BatteryInfo), CurrentTime(u32), Disabled,
         SelfInfo(SelfInfo), DeviceInfo(DeviceCapabilities), PrivateKey(Secret<[u8; 64]>),
         AutoAddConfig(AutoAddConfig), AllowedRepeatFreq(Vec<AllowedRepeatFreqRange>),
+        TuningParams(TuningParams),
         DefaultFloodScope(Option<DefaultFloodScope>),
         CliReply(String), ContactsStart { count: u32 }, Contact(MeshContact),
         ContactsEnd { last_modified_secs: Option<u32> }, MessageSent(MessageSentInfo),

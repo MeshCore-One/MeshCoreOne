@@ -7,7 +7,9 @@ use crate::remote_timeout::suggested_ack_timeout_ms;
 use crate::room_server::{
     ROOM_FALLBACK_SEND_ATTEMPTS, ROOM_INITIAL_SEND_ATTEMPTS, emit_room_status, room_can_post,
 };
-use crate::send_queue::{DmItemKind, QueuedDmItem, enqueue_err_to_session};
+use crate::send_queue::{
+    DmItemKind, QueuedDmItem, RecentAckTarget, RecentTimedOutAck, enqueue_err_to_session,
+};
 use crate::types::{DirtyScopes, DmSendBudget, EngineEffect};
 use mc1_codecs::{MonotonicMillis, PublicKey};
 use mc1_store::backup::dto::{
@@ -38,7 +40,8 @@ const MAX_WIRE_ATTEMPTS: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DmSendStage {
-    InFlight,
+    Submitting { transmitted: bool },
+    Preparing,
     PoolBackoffWait(MonotonicMillis),
     WaitingForAck(MonotonicMillis),
 }
@@ -105,11 +108,58 @@ impl ActiveDmSend {
 impl AppEngine {
     fn put_active_dm(&mut self, dm: ActiveDmSend) {
         if let Some(s) = self.session_mut() {
+            if s.is_ready() {
+                s.send_queue.timers_armed = true;
+            }
             s.send_queue.active_dms.insert(dm.message_id, dm);
         }
     }
 
+    fn clear_pending_ack_deadline_for_retry(&mut self, dm: &ActiveDmSend) -> AppRes {
+        let Some(ps_id) = dm.pending_send_id() else {
+            return Ok(());
+        };
+        let ack_vecs: Vec<Vec<u8>> = dm.ack_codes.iter().map(|c| c.to_vec()).collect();
+        let ack_slice = (!ack_vecs.is_empty()).then_some(ack_vecs.as_slice());
+        let _ = self
+            .store
+            .clear_pending_send_ack_deadline_for_retry(ps_id, dm.attempt, ack_slice)?;
+        Ok(())
+    }
+
     fn fail_active_dm(&mut self, dm: ActiveDmSend, cx: &mut Cx) -> AppRes {
+        if !dm.ack_codes.is_empty() {
+            let recent_target = match &dm.target {
+                SendTarget::Dm {
+                    item,
+                    timestamp_updated,
+                    ..
+                } => match item.kind {
+                    DmItemKind::Message { message_id } => Some(RecentAckTarget::Dm {
+                        message_id,
+                        contact_id: item.contact_id,
+                        is_resend: item.is_resend,
+                        timestamp_updated: *timestamp_updated,
+                    }),
+                    DmItemKind::Reaction { .. } => None,
+                },
+                SendTarget::Room {
+                    room_membership_id,
+                    submitted_mono,
+                    ..
+                } => Some(RecentAckTarget::Room {
+                    message_id: dm.message_id,
+                    room_membership_id: *room_membership_id,
+                    submitted_mono: *submitted_mono,
+                }),
+            };
+            if let (Some(target), Some(s)) = (recent_target, self.session_mut()) {
+                s.send_queue.record_recent_timed_out_ack(RecentTimedOutAck {
+                    ack_codes: dm.ack_codes.clone(),
+                    target,
+                });
+            }
+        }
         match dm.target {
             SendTarget::Dm {
                 item,
@@ -291,7 +341,7 @@ impl AppEngine {
                         did_repush_contact: false,
                         pool_backoff_retries: 0,
                         ack_codes: Vec::with_capacity(4),
-                        stage: DmSendStage::InFlight,
+                        stage: DmSendStage::Submitting { transmitted: false },
                         handle: None,
                         target: SendTarget::Dm {
                             item,
@@ -347,7 +397,7 @@ impl AppEngine {
                         did_repush_contact: false,
                         pool_backoff_retries: 0,
                         ack_codes: Vec::with_capacity(4),
-                        stage: DmSendStage::InFlight,
+                        stage: DmSendStage::Submitting { transmitted: false },
                         handle: None,
                         target: SendTarget::Dm {
                             item,
@@ -435,7 +485,7 @@ impl AppEngine {
                 did_repush_contact: false,
                 pool_backoff_retries: 0,
                 ack_codes: Vec::with_capacity(4),
-                stage: DmSendStage::InFlight,
+                stage: DmSendStage::Submitting { transmitted: false },
                 handle: None,
                 target: SendTarget::Room {
                     pending_send_id,
@@ -451,7 +501,7 @@ impl AppEngine {
     }
 
     fn submit_dm_attempt(&mut self, mut dm: ActiveDmSend, cx: &mut Cx) -> AppRes {
-        dm.stage = DmSendStage::InFlight;
+        dm.stage = DmSendStage::Submitting { transmitted: false };
         let (wire_attempt, room_peer) = match dm.target {
             SendTarget::Room {
                 wire_attempt_offset,
@@ -488,7 +538,7 @@ impl AppEngine {
             Ok(h) => {
                 dm.handle = Some(h);
                 self.put_active_dm(dm);
-                Ok(())
+                self.mark_dispatched_pending_sends()
             }
             Err(err) => {
                 mc1_log!(Level::WARN, "failed to enqueue SendMessage", pub error = %err);
@@ -504,7 +554,7 @@ impl AppEngine {
         {
             *did_route_repair = true;
         }
-        dm.stage = DmSendStage::InFlight;
+        dm.stage = DmSendStage::Preparing;
         let tag = CommandTag::SendDm {
             message_id: dm.message_id,
             pending_send_id: dm.pending_send_id(),
@@ -543,6 +593,7 @@ impl AppEngine {
             return Ok(());
         };
         dm.handle = None;
+        self.mark_dispatched_pending_sends()?;
         match step {
             DmCommandStep::Submit => self.on_send_dm_submit_finished(dm, out, cx),
             DmCommandStep::ResetPath => match out {
@@ -731,11 +782,23 @@ impl AppEngine {
         if info.expected_ack != [0; 4] && !dm.ack_codes.contains(&info.expected_ack) {
             dm.ack_codes.push(info.expected_ack);
         }
-        let dl = cx
-            .clock
-            .monotonic
-            .0
-            .saturating_add(dm_ack_timeout_ms(info.suggested_timeout_ms));
+        let timeout_ms = dm_ack_timeout_ms(info.suggested_timeout_ms);
+        let dl = cx.clock.monotonic.0.saturating_add(timeout_ms);
+        if let Some(ps_id) = dm.pending_send_id() {
+            let ack_vecs: Vec<Vec<u8>> = dm.ack_codes.iter().map(|c| c.to_vec()).collect();
+            let ack_slice = (!ack_vecs.is_empty()).then_some(ack_vecs.as_slice());
+            let sent_at_ms = unix_secs_to_ms(cx.clock.unix.0);
+            let deadline_ms =
+                sent_at_ms.saturating_add(i64::try_from(timeout_ms).unwrap_or(i64::MAX));
+            let next_wire_attempt = dm.attempt.saturating_add(1);
+            let _ = self.store.update_pending_send_ack_state(
+                ps_id,
+                next_wire_attempt,
+                ack_slice,
+                Some(sent_at_ms),
+                Some(deadline_ms),
+            )?;
+        }
         dm.stage = DmSendStage::WaitingForAck(MonotonicMillis(dl));
         self.put_active_dm(dm);
         Ok(())
@@ -756,13 +819,16 @@ impl AppEngine {
             && dm.budget.flood_attempts > 0
             && dm.attempt < total
             && dm.attempt < MAX_WIRE_ATTEMPTS;
-        if needs_room_flood_repair {
-            return self.start_room_route_repair(dm, cx);
-        }
         let flood_exhausted =
             dm.last_send_was_flood && dm.flood_attempts_used >= dm.budget.flood_attempts;
-        if flood_exhausted || dm.attempt >= total || dm.attempt >= MAX_WIRE_ATTEMPTS {
+        if !needs_room_flood_repair
+            && (flood_exhausted || dm.attempt >= total || dm.attempt >= MAX_WIRE_ATTEMPTS)
+        {
             return self.fail_active_dm(dm, cx);
+        }
+        self.clear_pending_ack_deadline_for_retry(&dm)?;
+        if needs_room_flood_repair {
+            return self.start_room_route_repair(dm, cx);
         }
         if !dm.is_room() {
             let max_attempts = total.saturating_sub(1);
@@ -784,7 +850,7 @@ impl AppEngine {
             && dm.attempt == dm.budget.direct_attempts
             && dm.flood_attempts_used == 0
         {
-            dm.stage = DmSendStage::InFlight;
+            dm.stage = DmSendStage::Preparing;
             let cmd = Command::ResetPath {
                 public_key: dm.contact_public_key,
             };
@@ -840,7 +906,8 @@ impl AppEngine {
                     dto.rf_last_modified_secs,
                 ) {
                     dm.did_repush_contact = true;
-                    dm.stage = DmSendStage::InFlight;
+                    dm.stage = DmSendStage::Preparing;
+                    self.clear_pending_ack_deadline_for_retry(&dm)?;
                     if let Ok(h) = self.enqueue_dm_cmd(
                         &dm,
                         DmCommandStep::RepushContact,
@@ -860,6 +927,7 @@ impl AppEngine {
                 self.next_pool_backoff(&mut dm.pool_backoff_retries, cx.clock.monotonic)
             {
                 dm.stage = DmSendStage::PoolBackoffWait(dl);
+                self.clear_pending_ack_deadline_for_retry(&dm)?;
                 self.put_active_dm(dm);
                 return Ok(());
             }
@@ -906,6 +974,107 @@ impl AppEngine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn complete_dm_delivery_ack(
+        &mut self,
+        radio_id: mc1_codecs::RadioId,
+        mid: UuidBytes,
+        contact_id: UuidBytes,
+        is_resend: bool,
+        timestamp_updated: bool,
+        code: [u8; 4],
+        trip_time_ms: Option<u32>,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let already_delivered = self
+            .store
+            .fetch_message(mid)?
+            .is_none_or(|m| m.status.is_delivered());
+        if already_delivered {
+            return Ok(());
+        }
+        let reaction = self.store.update_message_ack(
+            mid,
+            u32::from_le_bytes(code),
+            DmDeliveryStatus::Delivered,
+            trip_time_ms,
+        )?;
+        if is_resend {
+            let _ = self.store.increment_message_send_count(mid)?;
+        }
+        if let Err(err) = self
+            .store
+            .update_contact_last_message(contact_id, Some(unix_secs_to_ms(cx.clock.unix.0)))
+        {
+            mc1_log!(Level::WARN, "failed updating contact last_message_date", pub error = %err);
+        }
+        cx.fx.push(EngineEffect::Push(
+            crate::types::PushEvent::MessageStatusResolved {
+                message_id: mid,
+                status: MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
+                round_trip_time: trip_time_ms,
+                timestamp_updated,
+            },
+        ));
+        if let Some(admission) = reaction {
+            crate::sync_inbound_extras::emit_reaction_committed(
+                cx.fx,
+                radio_id,
+                admission,
+                Some(contact_id),
+                None,
+            );
+        }
+        if is_resend {
+            cx.fx
+                .push(EngineEffect::Push(crate::types::PushEvent::MessageResent {
+                    message_id: mid,
+                }));
+        }
+        Ok(())
+    }
+
+    fn complete_room_delivery_ack(
+        &mut self,
+        mid: UuidBytes,
+        room_membership_id: UuidBytes,
+        submitted_mono: MonotonicMillis,
+        code: [u8; 4],
+        trip_time_ms: Option<u32>,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let already_acked = self
+            .store
+            .fetch_room_message(mid)?
+            .is_none_or(|rm| rm.status.is_sent() && rm.ack_code.is_some());
+        if already_acked {
+            return Ok(());
+        }
+        let rtt = trip_time_ms.unwrap_or_else(|| {
+            u32::try_from(cx.clock.monotonic.0.saturating_sub(submitted_mono.0)).unwrap_or(u32::MAX)
+        });
+        if let Err(err) = self.store.update_room_message_status(
+            mid,
+            BroadcastDeliveryStatus::Sent,
+            Some(u32::from_le_bytes(code)),
+            Some(rtt),
+        ) {
+            mc1_log!(Level::ERROR, "failed updating room message status", pub error = %err);
+        }
+        let _ = self.store.update_room_activity(
+            room_membership_id,
+            None,
+            unix_secs_to_ms(cx.clock.unix.0),
+        );
+        emit_room_status(
+            cx.fx,
+            room_membership_id,
+            mid,
+            RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
+        );
+        Ok(())
+    }
+
     pub(crate) fn handle_inbound_acknowledgement(
         &mut self,
         code: [u8; 4],
@@ -915,7 +1084,7 @@ impl AppEngine {
         if code == [0; 4] {
             return Ok(());
         }
-        let Some((radio_id, mid, dm)) = self.session_mut().and_then(|s| {
+        let active_match = self.session_mut().and_then(|s| {
             let mid = *s
                 .send_queue
                 .active_dms
@@ -923,98 +1092,96 @@ impl AppEngine {
                 .find(|(_, dm)| dm.ack_codes.contains(&code))?
                 .0;
             Some((s.radio_id, mid, s.send_queue.active_dms.remove(&mid)?))
-        }) else {
+        });
+        if let Some((radio_id, mid, dm)) = active_match {
+            if let Some(h) = dm.handle {
+                self.cancel_session_handle_into(h, cx.clock, cx.sq);
+            }
+            match dm.target {
+                SendTarget::Room {
+                    pending_send_id,
+                    room_membership_id,
+                    submitted_mono,
+                    ..
+                } => {
+                    if let Some(ps_id) = pending_send_id {
+                        let _ = self.store.delete_pending_send(ps_id);
+                    }
+                    self.complete_room_delivery_ack(
+                        mid,
+                        room_membership_id,
+                        submitted_mono,
+                        code,
+                        trip_time_ms,
+                        cx,
+                    )?;
+                }
+                SendTarget::Dm {
+                    item,
+                    timestamp_updated,
+                    ..
+                } => {
+                    self.store.delete_pending_send(item.pending_send_id)?;
+                    self.complete_dm_delivery_ack(
+                        radio_id,
+                        mid,
+                        item.contact_id,
+                        item.is_resend,
+                        timestamp_updated,
+                        code,
+                        trip_time_ms,
+                        cx,
+                    )?;
+                }
+            }
+            return self.pump_unacked_sends(cx);
+        }
+        let recent_match = self
+            .session_mut()
+            .and_then(|s| Some((s.radio_id, s.send_queue.take_recent_timed_out_ack(code)?)));
+        let Some((radio_id, recent)) = recent_match else {
             return Ok(());
         };
-        if let Some(h) = dm.handle {
-            self.cancel_session_handle_into(h, cx.clock, cx.sq);
-        }
-        match dm.target {
-            SendTarget::Room {
-                pending_send_id,
+        match recent.target {
+            RecentAckTarget::Dm {
+                message_id,
+                contact_id,
+                is_resend,
+                timestamp_updated,
+            } => {
+                for ps in self.store.fetch_pending_sends_for_message(message_id)? {
+                    self.store.delete_pending_send(ps.id)?;
+                }
+                self.complete_dm_delivery_ack(
+                    radio_id,
+                    message_id,
+                    contact_id,
+                    is_resend,
+                    timestamp_updated,
+                    code,
+                    trip_time_ms,
+                    cx,
+                )
+            }
+            RecentAckTarget::Room {
+                message_id,
                 room_membership_id,
                 submitted_mono,
-                ..
             } => {
-                if let Some(ps_id) = pending_send_id {
-                    let _ = self.store.delete_pending_send(ps_id);
-                }
-                let rtt = trip_time_ms.unwrap_or_else(|| {
-                    u32::try_from(cx.clock.monotonic.0.saturating_sub(submitted_mono.0))
-                        .unwrap_or(u32::MAX)
-                });
-                if let Err(err) = self.store.update_room_message_status(
-                    mid,
-                    BroadcastDeliveryStatus::Sent,
-                    Some(u32::from_le_bytes(code)),
-                    Some(rtt),
-                ) {
-                    mc1_log!(Level::ERROR, "failed updating room message status", pub error = %err);
-                }
-                let _ = self.store.update_room_activity(
-                    room_membership_id,
-                    None,
-                    unix_secs_to_ms(cx.clock.unix.0),
-                );
-                emit_room_status(
-                    cx.fx,
-                    room_membership_id,
-                    mid,
-                    RoomMessageStatus::Outgoing(BroadcastDeliveryStatus::Sent),
-                );
-                self.pump_unacked_sends(cx)
-            }
-            SendTarget::Dm {
-                item,
-                timestamp_updated,
-                ..
-            } => {
-                let was_terminal = self
+                for ps in self
                     .store
-                    .fetch_message(mid)?
-                    .is_none_or(|m| m.status.is_delivered() || m.status.is_failed());
-                self.store.delete_pending_send(item.pending_send_id)?;
-                if !was_terminal {
-                    let reaction = self.store.update_message_ack(
-                        mid,
-                        u32::from_le_bytes(code),
-                        DmDeliveryStatus::Delivered,
-                        trip_time_ms,
-                    )?;
-                    if item.is_resend {
-                        let _ = self.store.increment_message_send_count(mid)?;
-                    }
-                    if let Err(err) = self.store.update_contact_last_message(
-                        item.contact_id,
-                        Some(unix_secs_to_ms(cx.clock.unix.0)),
-                    ) {
-                        mc1_log!(Level::WARN, "failed updating contact last_message_date", pub error = %err);
-                    }
-                    cx.fx.push(EngineEffect::Push(
-                        crate::types::PushEvent::MessageStatusResolved {
-                            message_id: mid,
-                            status: MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered),
-                            round_trip_time: trip_time_ms,
-                            timestamp_updated,
-                        },
-                    ));
-                    if let Some(admission) = reaction {
-                        crate::sync_inbound_extras::emit_reaction_committed(
-                            cx.fx,
-                            radio_id,
-                            admission,
-                            Some(item.contact_id),
-                            None,
-                        );
-                    }
-                    if item.is_resend {
-                        cx.fx
-                            .push(EngineEffect::Push(crate::types::PushEvent::MessageResent {
-                                message_id: mid,
-                            }));
-                    }
+                    .fetch_pending_sends_for_room_message(message_id)?
+                {
+                    let _ = self.store.delete_pending_send(ps.id);
                 }
-                self.pump_unacked_sends(cx)
+                self.complete_room_delivery_ack(
+                    message_id,
+                    room_membership_id,
+                    submitted_mono,
+                    code,
+                    trip_time_ms,
+                    cx,
+                )
             }
         }
     }

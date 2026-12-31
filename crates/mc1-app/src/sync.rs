@@ -1,6 +1,6 @@
 use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx};
-use crate::link_dispatch::CommandTag;
+use crate::link_dispatch::{CommandTag, PendingRouteRestoreStep};
 use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
 use crate::sync_channels::ChannelSyncProgress;
@@ -13,8 +13,9 @@ use crate::types::{
 use mc1_codecs::{MonotonicMillis, RadioId, UnixSeconds};
 use mc1_store::codec::uuid_v4::UuidBytes;
 use mc1_store::mc1_log;
+use mc1_store::store::PendingRouteRestoreRow;
 use meshcore::{Command, ErrorCode, InboundPacket};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use tracing::Level;
 
 const AUTO_ADD_MAX_HOPS_LIMIT: u8 = 64;
@@ -25,11 +26,17 @@ pub(crate) struct AutoResyncState {
     pub(crate) next_retry_at: Option<MonotonicMillis>,
 }
 
+pub(crate) struct PendingRouteRestoreProgress {
+    pub(crate) remaining: VecDeque<PendingRouteRestoreRow>,
+    pub(crate) current: Option<PendingRouteRestoreRow>,
+}
+
 pub(crate) enum SyncRunStage {
     SyncingClockGetTime,
     SyncingClockSetTime,
     GettingAutoAddConfig,
     ExportingPrivateKey,
+    RestoringPendingRoutes(Box<PendingRouteRestoreProgress>),
     SyncingContacts,
     SyncingChannels(Box<ChannelSyncProgress>),
     PollingMessages { anchor: UnixSeconds },
@@ -399,7 +406,7 @@ impl AppEngine {
             .session()
             .is_some_and(|s| s.radio_private_key.is_none() && !s.private_key_export_unsupported);
         if !needs_key {
-            return self.start_contact_sync_stage(cx);
+            return self.start_pending_route_restores_stage(cx);
         }
         if let Some(s) = self.session_mut()
             && let Some(run) = s.sync.active_run_mut()
@@ -413,7 +420,7 @@ impl AppEngine {
             cx.sq,
         ) {
             mc1_log!(Level::WARN, "failed to enqueue ExportPrivateKey", pub error = %err);
-            return self.start_contact_sync_stage(cx);
+            return self.start_pending_route_restores_stage(cx);
         }
         Ok(())
     }
@@ -423,8 +430,157 @@ impl AppEngine {
         out: CmdOut,
         cx: &mut Cx,
     ) -> AppRes {
-        self.on_export_private_key_finished(out, cx.fx)?;
-        self.start_contact_sync_stage(cx)
+        let first_err = self.on_export_private_key_finished(out, cx.fx).err();
+        let next_res = self.start_pending_route_restores_stage(cx);
+        if let Some(err) = first_err {
+            Err(err)
+        } else {
+            next_res
+        }
+    }
+
+    fn start_pending_route_restores_stage(&mut self, cx: &mut Cx) -> AppRes {
+        let Some((radio_id, erase_in_progress)) = self
+            .session()
+            .filter(|s| s.sync.active_run().is_some())
+            .map(|s| (s.radio_id, s.erase_in_progress))
+        else {
+            return Ok(());
+        };
+        if erase_in_progress {
+            return self.start_contact_sync_stage(cx);
+        }
+        let rows = match self.store.fetch_pending_route_restores(radio_id.0) {
+            Ok(rows) => rows,
+            Err(err) => {
+                let _ = self.start_contact_sync_stage(cx);
+                return Err(AppEngineError::Storage(err));
+            }
+        };
+        if rows.is_empty() {
+            return self.start_contact_sync_stage(cx);
+        }
+        if let Some(s) = self.session_for_mut(radio_id)
+            && let Some(run) = s.sync.active_run_mut()
+        {
+            run.stage =
+                SyncRunStage::RestoringPendingRoutes(Box::new(PendingRouteRestoreProgress {
+                    remaining: VecDeque::from(rows),
+                    current: None,
+                }));
+        }
+        self.advance_pending_route_restore(cx)
+    }
+
+    fn advance_pending_route_restore(&mut self, cx: &mut Cx) -> AppRes {
+        let next_pk = self.session_mut().and_then(|s| {
+            let SyncRunStage::RestoringPendingRoutes(progress) =
+                &mut s.sync.active_run_mut()?.stage
+            else {
+                return None;
+            };
+            let next = progress.remaining.pop_front();
+            let pk = next.as_ref().map(|r| r.public_key);
+            progress.current = next;
+            pk
+        });
+        let Some(public_key) = next_pk else {
+            return self.start_contact_sync_stage(cx);
+        };
+        if let Err(err) = self.enqueue_command_into(
+            CommandTag::SyncPendingRouteRestore {
+                step: PendingRouteRestoreStep::GetContact,
+            },
+            Command::GetContactByKey { public_key },
+            cx.clock,
+            cx.sq,
+        ) {
+            mc1_log!(
+                Level::WARN,
+                "failed to enqueue pending route restore lookup",
+                pub error = %err
+            );
+            return self.start_contact_sync_stage(cx);
+        }
+        Ok(())
+    }
+
+    fn delete_pending_route_restore_and_advance(
+        &mut self,
+        radio_id: RadioId,
+        public_key: &[u8; 32],
+        cx: &mut Cx,
+    ) -> AppRes {
+        let first_err = self
+            .store
+            .delete_pending_route_restore(radio_id.0, public_key)
+            .err()
+            .map(AppEngineError::Storage);
+        let next_res = self.advance_pending_route_restore(cx);
+        if let Some(err) = first_err {
+            Err(err)
+        } else {
+            next_res
+        }
+    }
+
+    pub(crate) fn on_sync_pending_route_restore_finished(
+        &mut self,
+        step: PendingRouteRestoreStep,
+        out: CmdOut,
+        cx: &mut Cx,
+    ) -> AppRes {
+        let Some((radio_id, row)) = self.session().and_then(|s| {
+            let SyncRunStage::RestoringPendingRoutes(progress) = &s.sync.active_run()?.stage else {
+                return None;
+            };
+            Some((s.radio_id, progress.current.clone()?))
+        }) else {
+            return Ok(());
+        };
+        match (step, out) {
+            (PendingRouteRestoreStep::GetContact, Ok(CommandOutput::Contact(Some(mut live)))) => {
+                live.out_path =
+                    meshcore::MeshPath::from_wire_lossy(row.out_path_length, &row.out_path);
+                if let Err(err) = self.enqueue_command_into(
+                    CommandTag::SyncPendingRouteRestore {
+                        step: PendingRouteRestoreStep::ApplyRestore,
+                    },
+                    Command::UpdateContact(live),
+                    cx.clock,
+                    cx.sq,
+                ) {
+                    mc1_log!(
+                        Level::WARN,
+                        "failed to enqueue pending route restore write",
+                        pub error = %err
+                    );
+                    return self.start_contact_sync_stage(cx);
+                }
+                Ok(())
+            }
+            (PendingRouteRestoreStep::GetContact, Ok(CommandOutput::Contact(None)))
+            | (PendingRouteRestoreStep::ApplyRestore, Ok(_)) => {
+                self.delete_pending_route_restore_and_advance(radio_id, &row.public_key, cx)
+            }
+            (_, Err(SessionError::DeviceError { code }))
+                if code == ErrorCode::NotFound.as_byte() =>
+            {
+                self.delete_pending_route_restore_and_advance(radio_id, &row.public_key, cx)
+            }
+            (PendingRouteRestoreStep::GetContact, Ok(_) | Err(_)) => {
+                mc1_log!(Level::WARN, "pending route restore lookup failed");
+                self.advance_pending_route_restore(cx)
+            }
+            (PendingRouteRestoreStep::ApplyRestore, Err(err)) => {
+                mc1_log!(
+                    Level::WARN,
+                    "pending route restore write failed",
+                    pub error = %err
+                );
+                self.advance_pending_route_restore(cx)
+            }
+        }
     }
 
     pub(crate) fn load_and_sweep_blocked_names(&mut self, radio_id: RadioId) -> AppRes {
@@ -660,5 +816,183 @@ impl AppEngine {
             this.on_app_foregrounded_live_discovery(cx)?;
             this.maybe_start_auto_timezone_sync(cx)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_login::tests::{ack_writes, clk, pk, ready_engine, send_frames};
+    use crate::types::{EngineInput, LinkDropReason};
+    use meshcore::{CommandCode, ContactType, FLOOD_PATH_LEN_SENTINEL, ResponseCode};
+
+    fn contact_frame(public_key: [u8; 32], name: &str, out_path_len: u8, path: &[u8]) -> Vec<u8> {
+        let mut f = vec![ResponseCode::Contact.as_byte()];
+        f.extend_from_slice(&public_key);
+        f.push(ContactType::Repeater.as_byte());
+        f.push(0);
+        f.push(out_path_len);
+        let mut path_buf = [0u8; 64];
+        path_buf[..path.len()].copy_from_slice(path);
+        f.extend_from_slice(&path_buf);
+        let mut name_buf = [0u8; 32];
+        name_buf[..name.len()].copy_from_slice(name.as_bytes());
+        f.extend_from_slice(&name_buf);
+        f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        f.extend_from_slice(&0i32.to_le_bytes());
+        f.extend_from_slice(&0i32.to_le_bytes());
+        f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn reconnect_replays_pending_route_restores_before_get_contacts() {
+        let (_dir, store, mut e, g1, rid) = ready_engine();
+        let pk_a = pk(0x51);
+        let pk_b = pk(0x52);
+        store
+            .save_pending_route_restore(&PendingRouteRestoreRow {
+                radio_id: rid.0,
+                public_key: pk_a,
+                out_path_length: 2,
+                out_path: vec![0xAA, 0xBB],
+                created_at_ms: 1_700_000_001_000,
+            })
+            .unwrap();
+        store
+            .save_pending_route_restore(&PendingRouteRestoreRow {
+                radio_id: rid.0,
+                public_key: pk_b,
+                out_path_length: 1,
+                out_path: vec![0xCC],
+                created_at_ms: 1_700_000_002_000,
+            })
+            .unwrap();
+
+        e.step(
+            EngineInput::TransportDisconnected {
+                generation: g1,
+                reason: LinkDropReason::ConnectionLost,
+            },
+            clk(2_000),
+        )
+        .unwrap();
+
+        let fx0 = e
+            .step(
+                EngineInput::TransportConnected {
+                    endpoint: None,
+                    utc_offset_secs: None,
+                },
+                clk(3_000),
+            )
+            .unwrap();
+        let g2 = send_frames(&fx0)[0].0;
+        let rx = |e: &mut AppEngine, data: Vec<u8>, ms: u64| {
+            e.step(
+                EngineInput::InboundFrame {
+                    generation: g2,
+                    bytes: data,
+                },
+                clk(ms),
+            )
+            .unwrap()
+        };
+
+        let mut dev = vec![ResponseCode::DeviceInfo.as_byte(), 8, 50, 0, 0, 0, 0, 0];
+        dev.extend_from_slice(b"2026        ");
+        dev.extend_from_slice(b"Test                                    ");
+        dev.extend_from_slice(b"v1.8.0              ");
+        let fx_dev = rx(&mut e, dev, 3_010);
+        ack_writes(&mut e, &fx_dev, 3_015);
+
+        let mut self_info = vec![ResponseCode::SelfInfo.as_byte(), 1, 20, 22];
+        self_info.extend_from_slice(&pk(0x11));
+        self_info.extend_from_slice(&[0u8; 8]);
+        self_info.extend_from_slice(&[0u8; 4]);
+        self_info.extend_from_slice(&910_525u32.to_le_bytes());
+        self_info.extend_from_slice(&62_500u32.to_le_bytes());
+        self_info.extend_from_slice(&[11, 5]);
+        self_info.extend_from_slice(b"Radio");
+        let mut pending: VecDeque<_> = send_frames(&rx(&mut e, self_info, 3_020)).into();
+
+        let mut saw_ops = Vec::new();
+        let mut restored_update_frame = None;
+        let mut ms = 3_030;
+        while e
+            .active()
+            .is_some_and(|a| a.phase() != crate::ConnectionPhase::Ready)
+        {
+            let (_, _, bytes) = pending.pop_front().expect("stalled during reconnect sync");
+            let op = CommandCode::from_byte(bytes[0]).unwrap();
+            saw_ops.push(op);
+            let replies = match op {
+                CommandCode::GetTime => {
+                    let mut f = vec![ResponseCode::CurrentTime.as_byte()];
+                    f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+                    vec![f]
+                }
+                CommandCode::ExportPrivateKey => vec![vec![ResponseCode::Disabled.as_byte()]],
+                CommandCode::GetContactByKey => {
+                    let req_pk = &bytes[1..33];
+                    if req_pk == pk_a {
+                        vec![contact_frame(pk_a, "RepA", FLOOD_PATH_LEN_SENTINEL, &[])]
+                    } else {
+                        assert_eq!(req_pk, pk_b);
+                        vec![vec![
+                            ResponseCode::Error.as_byte(),
+                            ErrorCode::NotFound.as_byte(),
+                        ]]
+                    }
+                }
+                CommandCode::UpdateContact => {
+                    restored_update_frame = Some(bytes.clone());
+                    vec![vec![ResponseCode::Ok.as_byte()]]
+                }
+                CommandCode::GetContacts => vec![
+                    vec![ResponseCode::ContactStart.as_byte(), 1, 0, 0, 0],
+                    contact_frame(pk_a, "RepA", 2, &[0xAA, 0xBB]),
+                    {
+                        let mut f = vec![ResponseCode::ContactEnd.as_byte()];
+                        f.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+                        f
+                    },
+                ],
+                CommandCode::GetMessage => vec![vec![ResponseCode::NoMoreMessages.as_byte()]],
+                _ => vec![vec![ResponseCode::Ok.as_byte()]],
+            };
+            for r in replies {
+                ms += 10;
+                pending.extend(send_frames(&rx(&mut e, r, ms)));
+            }
+        }
+
+        let update = restored_update_frame.expect("UpdateContact must replay saved route");
+        assert_eq!(&update[1..33], &pk_a);
+        assert_eq!(update[35], 2);
+        assert_eq!(&update[36..38], &[0xAA, 0xBB]);
+
+        let update_pos = saw_ops
+            .iter()
+            .position(|&op| op == CommandCode::UpdateContact)
+            .unwrap();
+        let contacts_pos = saw_ops
+            .iter()
+            .position(|&op| op == CommandCode::GetContacts)
+            .unwrap();
+        assert!(update_pos < contacts_pos);
+        assert!(
+            store
+                .fetch_pending_route_restores(rid.0)
+                .unwrap()
+                .is_empty()
+        );
+
+        let synced_a = store
+            .fetch_contact_without_avatar_by_public_key(rid.0, &pk_a)
+            .unwrap()
+            .unwrap();
+        assert_eq!(synced_a.out_path_length, 2);
+        assert_eq!(synced_a.out_path, vec![0xAA, 0xBB]);
     }
 }

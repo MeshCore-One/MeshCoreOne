@@ -2,7 +2,7 @@ use crate::engine::AppEngine;
 use crate::error::{AppRes, CmdOut, Cx, Fx};
 use crate::link_dispatch::CommandTag;
 use crate::radio_link::CommandOutput;
-use crate::sync::ActiveSyncWork;
+use crate::sync::{ActiveSyncWork, SyncRunStage};
 use crate::sync_contacts::{
     AdvertSyncRun, classify_contact_watermark, plan_advert_contact_sync_since,
 };
@@ -15,6 +15,8 @@ use mc1_store::store::watchlist::zc_vcontact_public_key;
 use meshcore::{Command, MeshContact};
 use std::collections::BTreeSet;
 use tracing::Level;
+
+const MAX_CONCURRENT_PATH_UPDATES: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct LiveDiscoveryState {
@@ -36,6 +38,35 @@ impl LiveDiscoveryState {
         (fg && can_delta && self.needs_delta_sync)
             .then_some(self.debounce_deadline)
             .flatten()
+    }
+
+    pub(crate) fn take_matching_unknown_adverts(
+        &mut self,
+        fetched: &[MeshContact],
+    ) -> Vec<[u8; 32]> {
+        let mut matched = Vec::new();
+        for c in fetched {
+            if self.pending_unknown_adverts.remove(&c.public_key) {
+                matched.push(c.public_key);
+            }
+        }
+        matched
+    }
+
+    pub(crate) fn reconcile_fetched_contacts(
+        &mut self,
+        fetched: &[MeshContact],
+        is_complete_full_snapshot: bool,
+        matched_unknown: bool,
+    ) {
+        let had_unknown = matched_unknown || !self.pending_unknown_adverts.is_empty();
+        for c in fetched {
+            self.pending_unknown_adverts.remove(&c.public_key);
+        }
+        if self.pending_unknown_adverts.is_empty() && (is_complete_full_snapshot || had_unknown) {
+            self.needs_delta_sync = false;
+            self.debounce_deadline = None;
+        }
     }
 }
 
@@ -161,12 +192,34 @@ impl AppEngine {
         let Some((rid, _)) = self.discovery_scope() else {
             return Ok(());
         };
-        let inserted = self
-            .session_for_mut(rid)
-            .is_some_and(|s| s.live_discovery.pending_path_updates.insert(pk));
-        if !inserted {
+        let is_in_foreground = self.is_in_foreground;
+        let Some(s) = self.session_for_mut(rid) else {
+            return Ok(());
+        };
+        if s.live_discovery.pending_path_updates.contains(&pk) {
             return Ok(());
         }
+        let contact_sync_in_flight = s.sync.is_contact_sync_in_flight();
+        let full_contacts_pending = matches!(
+            &s.sync.work,
+            ActiveSyncWork::Ordinary(run)
+                if !matches!(
+                    run.stage,
+                    SyncRunStage::SyncingChannels(_) | SyncRunStage::PollingMessages { .. }
+                )
+        );
+        let over_cap = s.live_discovery.pending_path_updates.len() >= MAX_CONCURRENT_PATH_UPDATES;
+        if !s.is_ready() || contact_sync_in_flight || over_cap {
+            if (!contact_sync_in_flight && !full_contacts_pending) || over_cap {
+                let ld = &mut s.live_discovery;
+                ld.needs_delta_sync = true;
+                if is_in_foreground {
+                    ld.arm(cx.clock.monotonic);
+                }
+            }
+            return Ok(());
+        }
+        s.live_discovery.pending_path_updates.insert(pk);
         if let Err(err) = self.enqueue_command_into(
             CommandTag::LiveDiscoveryPathUpdate { public_key: pk },
             Command::GetContactByKey { public_key: pk },
@@ -174,7 +227,6 @@ impl AppEngine {
             cx.sq,
         ) {
             mc1_log!(Level::WARN, "failed to enqueue GetContactByKey for PathUpdate", pub error = %err);
-            let is_in_foreground = self.is_in_foreground;
             if let Some(s) = self.session_for_mut(rid) {
                 let ld = &mut s.live_discovery;
                 ld.pending_path_updates.remove(&pk);

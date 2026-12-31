@@ -668,16 +668,25 @@ impl AppEngine {
                 self.mark_remote_admin_target_connected(radio_id, meta.record_id);
             }
         }
-        match meta.persistence {
-            LoginPasswordPersistence::StoreOrDelete { remember: true } => {
-                if let Some(secret) = password.take() {
-                    self.save_secret(meta.scope, public_key, &secret);
+        let ambiguous_unconsumed = self.session().is_some_and(|s| {
+            s.link.has_ambiguous_unconsumed_login(
+                public_key.0,
+                password.as_ref().map_or("", SecretString::as_str),
+                cx.clock.monotonic,
+            )
+        });
+        if !ambiguous_unconsumed {
+            match meta.persistence {
+                LoginPasswordPersistence::StoreOrDelete { remember: true } => {
+                    if let Some(secret) = password.take() {
+                        self.save_secret(meta.scope, public_key, &secret);
+                    }
                 }
+                LoginPasswordPersistence::StoreOrDelete { remember: false } => {
+                    self.delete_secret(meta.scope, public_key);
+                }
+                _ => {}
             }
-            LoginPasswordPersistence::StoreOrDelete { remember: false } => {
-                self.delete_secret(meta.scope, public_key);
-            }
-            _ => {}
         }
         let record_id = meta.record_id;
         let push = match meta.scope {
@@ -899,9 +908,10 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn ready_engine_with_fw(
+    pub(crate) fn ready_engine_with_fw_and_secrets(
         fw: u8,
         fw_str: &str,
+        secrets: Arc<MemSecretStore>,
     ) -> (
         tempfile::TempDir,
         Arc<SqliteStore>,
@@ -911,8 +921,7 @@ pub(crate) mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap());
-        let mut e =
-            AppEngine::with_secret_store(Arc::clone(&store), Arc::new(MemSecretStore::default()));
+        let mut e = AppEngine::with_secret_store(Arc::clone(&store), secrets);
         let fx0 = e
             .step(
                 EngineInput::TransportConnected {
@@ -985,6 +994,19 @@ pub(crate) mod tests {
         }
         let rid = e.active().unwrap().radio_id().unwrap();
         (dir, store, e, g, rid)
+    }
+
+    pub(crate) fn ready_engine_with_fw(
+        fw: u8,
+        fw_str: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<SqliteStore>,
+        AppEngine,
+        mc1_codecs::LinkGeneration,
+        RadioId,
+    ) {
+        ready_engine_with_fw_and_secrets(fw, fw_str, Arc::new(MemSecretStore::default()))
     }
 
     pub(crate) fn ready_engine() -> (
@@ -1376,5 +1398,222 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(stored.out_path_length, direct_path.encoded_len());
         assert_eq!(stored.out_path, vec![0xAA, 0xBB]);
+    }
+
+    #[test]
+    fn unconsumed_login_guard_freezes_secret_writes_and_deletes_within_lora_ttl() {
+        use crate::SecretStore;
+
+        let secrets = Arc::new(MemSecretStore::default());
+        let (_dir, _store, mut e, g, _rid) =
+            ready_engine_with_fw_and_secrets(8, "v1.8.0", Arc::clone(&secrets));
+        let peer_pk = pk(0x88);
+        secrets
+            .save_secret(
+                SecretScope::RemoteAdmin,
+                PublicKey(peer_pk),
+                &SecretString::new("good-pw"),
+            )
+            .unwrap();
+
+        let op1 = RemoteOpId(901);
+        let mut fx1 = Vec::new();
+        e.handle_remote_login(
+            RemoteLoginRequest {
+                op_id: op1,
+                target: RemoteLoginTarget::AdminPublicKey {
+                    public_key: PublicKey(peer_pk),
+                    role: REMOTE_NODE_ROLE_REPEATER,
+                    name: "Hilltop".into(),
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                },
+                password: LoginPasswordSource::Explicit(SecretString::new("good-pw")),
+                persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                use_flood_override: false,
+            },
+            clk(1_000),
+            &mut fx1,
+        )
+        .unwrap();
+        assert_eq!(send_frames(&fx1)[0].2[0], CommandCode::SendLogin.as_byte());
+        ack_writes(&mut e, &fx1, 1_005);
+        let mut sent1 = vec![ResponseCode::MessageSent.as_byte(), 0, 1, 2, 3, 4];
+        sent1.extend_from_slice(&1_000u32.to_le_bytes());
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: sent1,
+            },
+            clk(1_010),
+        )
+        .unwrap();
+
+        let op2 = RemoteOpId(902);
+        let mut fx2 = Vec::new();
+        e.handle_remote_login(
+            RemoteLoginRequest {
+                op_id: op2,
+                target: RemoteLoginTarget::AdminPublicKey {
+                    public_key: PublicKey(peer_pk),
+                    role: REMOTE_NODE_ROLE_REPEATER,
+                    name: "Hilltop".into(),
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                },
+                password: LoginPasswordSource::Explicit(SecretString::new("wrong-pw")),
+                persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                use_flood_override: false,
+            },
+            clk(1_500),
+            &mut fx2,
+        )
+        .unwrap();
+        assert!(send_frames(&fx2).is_empty());
+
+        let fx_tick = e.step(EngineInput::Tick, clk(6_010)).unwrap();
+        assert_eq!(
+            send_frames(&fx_tick)[0].2[0],
+            CommandCode::SendLogin.as_byte()
+        );
+        ack_writes(&mut e, &fx_tick, 6_015);
+        let mut sent2 = vec![ResponseCode::MessageSent.as_byte(), 0, 5, 6, 7, 8];
+        sent2.extend_from_slice(&1_000u32.to_le_bytes());
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: sent2,
+            },
+            clk(6_020),
+        )
+        .unwrap();
+
+        let mut login_ok = vec![ResponseCode::LoginSuccess.as_byte(), 1];
+        login_ok.extend_from_slice(&peer_pk[..6]);
+        login_ok.extend_from_slice(&0u32.to_le_bytes());
+        login_ok.extend_from_slice(&[ROOM_PERMISSION_ADMIN, 1]);
+        let done2 = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: login_ok.clone(),
+                },
+                clk(6_500),
+            )
+            .unwrap();
+        assert!(done2.iter().any(|x| matches!(
+            x,
+            EngineEffect::Op(crate::types::OpCompletion::RemoteLoginCompleted {
+                op_id: id,
+                result: Ok(_),
+                ..
+            }) if *id == op2
+        )));
+        assert_eq!(
+            secrets
+                .load_secret(SecretScope::RemoteAdmin, PublicKey(peer_pk))
+                .unwrap()
+                .map(|s| s.as_str().to_owned()),
+            Some("good-pw".to_owned()),
+            "ambiguous unconsumed login must not overwrite valid stored secret"
+        );
+
+        let op3 = RemoteOpId(903);
+        let mut fx3 = Vec::new();
+        e.handle_remote_login(
+            RemoteLoginRequest {
+                op_id: op3,
+                target: RemoteLoginTarget::AdminPublicKey {
+                    public_key: PublicKey(peer_pk),
+                    role: REMOTE_NODE_ROLE_REPEATER,
+                    name: "Hilltop".into(),
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                },
+                password: LoginPasswordSource::Explicit(SecretString::new("other-pw")),
+                persistence: LoginPasswordPersistence::StoreOrDelete { remember: false },
+                use_flood_override: false,
+            },
+            clk(7_000),
+            &mut fx3,
+        )
+        .unwrap();
+        ack_writes(&mut e, &fx3, 7_005);
+        let mut sent3 = vec![ResponseCode::MessageSent.as_byte(), 0, 9, 10, 11, 12];
+        sent3.extend_from_slice(&1_000u32.to_le_bytes());
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: sent3,
+            },
+            clk(7_010),
+        )
+        .unwrap();
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: login_ok.clone(),
+                },
+                clk(7_020),
+            )
+            .unwrap();
+        assert_eq!(
+            secrets
+                .load_secret(SecretScope::RemoteAdmin, PublicKey(peer_pk))
+                .unwrap()
+                .map(|s| s.as_str().to_owned()),
+            Some("good-pw".to_owned()),
+            "ambiguous unconsumed login must not delete valid stored secret"
+        );
+
+        let op4 = RemoteOpId(904);
+        let mut fx4 = Vec::new();
+        e.handle_remote_login(
+            RemoteLoginRequest {
+                op_id: op4,
+                target: RemoteLoginTarget::AdminPublicKey {
+                    public_key: PublicKey(peer_pk),
+                    role: REMOTE_NODE_ROLE_REPEATER,
+                    name: "Hilltop".into(),
+                    require_admin: false,
+                    priority: MeshRequestPriority::Interactive,
+                },
+                password: LoginPasswordSource::Explicit(SecretString::new("new-pw")),
+                persistence: LoginPasswordPersistence::StoreOrDelete { remember: true },
+                use_flood_override: false,
+            },
+            clk(42_000),
+            &mut fx4,
+        )
+        .unwrap();
+        ack_writes(&mut e, &fx4, 42_005);
+        let mut sent4 = vec![ResponseCode::MessageSent.as_byte(), 0, 13, 14, 15, 16];
+        sent4.extend_from_slice(&1_000u32.to_le_bytes());
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: sent4,
+            },
+            clk(42_010),
+        )
+        .unwrap();
+        let _ = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: login_ok,
+                },
+                clk(42_020),
+            )
+            .unwrap();
+        assert_eq!(
+            secrets
+                .load_secret(SecretScope::RemoteAdmin, PublicKey(peer_pk))
+                .unwrap()
+                .map(|s| s.as_str().to_owned()),
+            Some("new-pw".to_owned()),
+            "once 40s LoRa TTL expires, login secret persistence must resume normally"
+        );
     }
 }

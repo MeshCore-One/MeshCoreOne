@@ -1,14 +1,18 @@
 use crate::error::OpError;
 use crate::settings::{
-    LATITUDE_MAX_DEG, LATITUDE_MIN_DEG, LONGITUDE_MAX_DEG, LONGITUDE_MIN_DEG, scaled_latitude_e6,
-    scaled_longitude_e6, truncate_node_name,
+    AUTO_ADD_MAX_HOPS_LIMIT, LATITUDE_MAX_DEG, LATITUDE_MIN_DEG, LONGITUDE_MAX_DEG,
+    LONGITUDE_MIN_DEG, PATH_HASH_MODE_MIN_FW, scaled_latitude_e6, scaled_longitude_e6,
+    truncate_default_flood_scope_name, truncate_node_name,
 };
-use crate::types::{OtherParamsIntent, PrivateKeyBytes, SecretString};
+use crate::types::{
+    AUTO_ADD_MIN_FIRMWARE_VERSION, OtherParamsIntent, PrivateKeyBytes, SecretString,
+};
 use mc1_store::store::watchlist::zc_vcontact_public_key;
 pub(crate) use meshcore::encode_hex_lower;
 use meshcore::{
-    ChannelInfo, Command, ContactFlags, ContactType, MAX_PATH_HASH_MODE, MeshContact,
-    OtherParamsConfig, SelfInfo, decode_hex, protocol_limits, utf8_prefix,
+    AutoAddConfig, ChannelInfo, Command, ContactFlags, ContactType, MAX_PATH_HASH_MODE,
+    MeshContact, OtherParamsConfig, RoutingHashWidth, Secret, SelfInfo, TuningParams, decode_hex,
+    protocol_limits, utf8_prefix,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, VecDeque};
@@ -34,6 +38,18 @@ mod secret_string_opt {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConfigAutoAddSettings {
+    pub auto_add_config: u8,
+    pub auto_add_max_hops: u8,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConfigTuningParams {
+    pub rx_delay_base_milli: u32,
+    pub airtime_factor_milli: u32,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +68,16 @@ pub struct NodeConfig {
     pub position_settings: Option<NodeConfigPositionSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_settings: Option<NodeConfigOtherSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_hash_mode: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_repeat: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_add: Option<NodeConfigAutoAddSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_flood_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning_params: Option<NodeConfigTuningParams>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channels: Option<Vec<NodeConfigChannel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +238,13 @@ pub enum ImportAction {
         intent: OtherParamsIntent,
         config: OtherParamsConfig,
     },
+    PathHashMode(RoutingHashWidth),
+    AutoAdd(AutoAddConfig),
+    DefaultFloodScope {
+        name: String,
+        scope_key: Option<Secret<[u8; 16]>>,
+    },
+    TuningParams(NodeConfigTuningParams),
     Radio {
         settings: NodeConfigRadioSettings,
         client_repeat: Option<bool>,
@@ -233,6 +266,16 @@ impl ImportAction {
                 longitude_e6: *longitude_e6,
             }),
             Self::OtherParams { config, .. } => Some(Command::SetOtherParams { config: *config }),
+            Self::PathHashMode(width) => Some(Command::SetPathHashMode { width: *width }),
+            Self::AutoAdd(cfg) => Some(Command::SetAutoAddConfig(*cfg)),
+            Self::DefaultFloodScope { name, scope_key } => Some(Command::SetDefaultFloodScope {
+                name: name.clone(),
+                scope_key: scope_key.clone(),
+            }),
+            Self::TuningParams(tp) => Some(Command::SetTuningParams(TuningParams {
+                rx_delay_base_milli: tp.rx_delay_base_milli,
+                airtime_factor_milli: tp.airtime_factor_milli,
+            })),
             Self::Radio {
                 settings,
                 client_repeat,
@@ -255,6 +298,29 @@ impl ImportAction {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigImportPlanOptions<'a> {
+    pub firmware_version: Option<u8>,
+    pub current_path_hash_mode: Option<u8>,
+    pub allowed_repeat_freq_ranges: Option<&'a [(u32, u32)]>,
+    pub existing_contact_custom_names: Option<&'a BTreeMap<[u8; 32], String>>,
+    pub force_write_channels_and_contacts: bool,
+    pub include_identity_switchover: bool,
+}
+
+impl Default for ConfigImportPlanOptions<'_> {
+    fn default() -> Self {
+        Self {
+            firmware_version: None,
+            current_path_hash_mode: None,
+            allowed_repeat_freq_ranges: None,
+            existing_contact_custom_names: None,
+            force_write_channels_and_contacts: false,
+            include_identity_switchover: true,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn plan_config_import(
     config: &NodeConfig,
@@ -269,68 +335,55 @@ pub fn plan_config_import(
     base_other_params: Option<OtherParamsConfig>,
     live_client_repeat: Option<bool>,
 ) -> Result<VecDeque<ImportAction>, OpError> {
+    plan_config_import_with_options(
+        config,
+        sections,
+        max_channels,
+        max_contacts,
+        max_tx_power,
+        existing_channels,
+        existing_contacts,
+        live_self_public_key,
+        current_self_info,
+        base_other_params,
+        live_client_repeat,
+        ConfigImportPlanOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plan_config_import_with_options(
+    config: &NodeConfig,
+    sections: ConfigSections,
+    max_channels: u8,
+    max_contacts: usize,
+    max_tx_power: i8,
+    existing_channels: &[ChannelInfo],
+    existing_contacts: &BTreeMap<[u8; 32], MeshContact>,
+    live_self_public_key: Option<[u8; 32]>,
+    current_self_info: Option<&SelfInfo>,
+    base_other_params: Option<OtherParamsConfig>,
+    live_client_repeat: Option<bool>,
+    options: ConfigImportPlanOptions<'_>,
+) -> Result<VecDeque<ImportAction>, OpError> {
     let mut actions = VecDeque::new();
 
     if sections.node_identity {
-        if let Some(key) = plan_private_key(config)? {
-            actions.push_back(ImportAction::IdentitySwitchover(key));
-        }
-        if let Some(name) = &config.name {
-            let truncated = utf8_prefix(name, protocol_limits::MAX_USABLE_NAME_BYTES);
-            if current_self_info.is_none_or(|c| truncated != c.name) {
-                actions.push_back(ImportAction::NodeName(truncated.to_owned()));
-            }
-        }
+        actions.extend(plan_identity_actions(
+            config,
+            options.include_identity_switchover,
+            current_self_info,
+        )?);
     }
-
-    if sections.position_settings
-        && let Some(pos) = &config.position_settings
-    {
-        let lat = validated_coordinate(
-            &pos.latitude,
-            CoordinateField::PositionLatitude,
-            LATITUDE_MIN_DEG..=LATITUDE_MAX_DEG,
-        )?;
-        let lon = validated_coordinate(
-            &pos.longitude,
-            CoordinateField::PositionLongitude,
-            LONGITUDE_MIN_DEG..=LONGITUDE_MAX_DEG,
-        )?;
-        if let (Some(latitude_e6), Some(longitude_e6)) =
-            (scaled_latitude_e6(lat), scaled_longitude_e6(lon))
-            && current_self_info
-                .is_none_or(|c| latitude_e6 != c.latitude_e6 || longitude_e6 != c.longitude_e6)
-        {
-            actions.push_back(ImportAction::Coordinates {
-                latitude_e6,
-                longitude_e6,
-            });
-        }
+    if sections.position_settings {
+        actions.extend(plan_position_actions(config, current_self_info)?);
     }
-
-    if sections.other_settings
-        && let Some(o) = config.other_settings
-    {
-        let intent = OtherParamsIntent {
-            manual_add_contacts: o.manual_add_contacts.map(|v| v != 0),
-            telemetry_mode_base: o.telemetry_mode_base,
-            telemetry_mode_location: o.telemetry_mode_location,
-            telemetry_mode_environment: o.telemetry_mode_environment,
-            advertisement_location_policy: o.advert_location_policy,
-            multi_acks: o.multi_acks,
-        };
-        if !intent.is_empty() {
-            let next = match base_other_params {
-                Some(cur) => {
-                    let cfg = intent.apply_to(cur);
-                    (cfg != cur).then_some(cfg)
-                }
-                None => Some(intent.apply_to(OtherParamsConfig::default())),
-            };
-            if let Some(config) = next {
-                actions.push_back(ImportAction::OtherParams { intent, config });
-            }
-        }
+    if sections.other_settings {
+        actions.extend(plan_other_settings_actions(
+            config,
+            base_other_params,
+            &options,
+        )?);
     }
 
     let validated_radio = if sections.radio_settings
@@ -344,7 +397,12 @@ pub fn plan_config_import(
     if sections.channels
         && let Some(channels) = &config.channels
     {
-        let (writes, _) = plan_channel_writes(channels, max_channels, existing_channels)?;
+        let (writes, _) = plan_channel_writes_inner(
+            channels,
+            max_channels,
+            existing_channels,
+            options.force_write_channels_and_contacts,
+        )?;
         actions.extend(writes.into_iter().map(ImportAction::Channel));
     }
 
@@ -352,39 +410,189 @@ pub fn plan_config_import(
         && let Some(contacts) = &config.contacts
     {
         let mut self_keys = Vec::new();
-        if let Some(live_pk) = live_self_public_key {
-            self_keys.push(live_pk);
-        }
-        if let Some(file_pk) = config
-            .public_key
-            .as_deref()
-            .and_then(decode_hex_array::<32>)
-        {
-            self_keys.push(file_pk);
-        }
-        let records = plan_contact_records(contacts, max_contacts, existing_contacts, &self_keys)?;
+        self_keys.extend(live_self_public_key);
+        self_keys.extend(
+            config
+                .public_key
+                .as_deref()
+                .and_then(decode_hex_array::<32>),
+        );
+        let records = plan_contact_records(
+            contacts,
+            max_contacts,
+            existing_contacts,
+            options.existing_contact_custom_names,
+            &self_keys,
+            options.force_write_channels_and_contacts,
+        )?;
         actions.extend(records.into_iter().map(ImportAction::Contact));
     }
 
     if let Some(r) = validated_radio {
-        if current_self_info.is_none_or(|c| {
-            let mut expected = build_radio_settings(c);
-            expected.tx_power = r.tx_power;
-            r != expected
-        }) {
-            actions.push_back(ImportAction::Radio {
-                settings: r,
-                client_repeat: live_client_repeat.map(|live| {
-                    live && crate::radio_presets::is_valid_repeat_frequency(r.frequency)
-                }),
-            });
-        }
-        if current_self_info.is_none_or(|c| r.tx_power != c.tx_power) {
-            actions.push_back(ImportAction::TxPower(r.tx_power));
-        }
+        actions.extend(plan_radio_actions(
+            config.client_repeat,
+            r,
+            current_self_info,
+            live_client_repeat,
+            options.allowed_repeat_freq_ranges,
+        ));
     }
 
     Ok(actions)
+}
+
+fn plan_identity_actions(
+    config: &NodeConfig,
+    include_identity_switchover: bool,
+    current_self_info: Option<&SelfInfo>,
+) -> Result<Vec<ImportAction>, OpError> {
+    let mut actions = Vec::new();
+    if include_identity_switchover && let Some(key) = plan_private_key(config)? {
+        actions.push(ImportAction::IdentitySwitchover(key));
+    }
+    if let Some(name) = &config.name {
+        let truncated = utf8_prefix(name, protocol_limits::MAX_USABLE_NAME_BYTES);
+        if current_self_info.is_none_or(|c| truncated != c.name) {
+            actions.push(ImportAction::NodeName(truncated.to_owned()));
+        }
+    }
+    Ok(actions)
+}
+
+fn plan_position_actions(
+    config: &NodeConfig,
+    current_self_info: Option<&SelfInfo>,
+) -> Result<Vec<ImportAction>, OpError> {
+    let Some(pos) = &config.position_settings else {
+        return Ok(Vec::new());
+    };
+    let lat = validated_coordinate(
+        &pos.latitude,
+        CoordinateField::PositionLatitude,
+        LATITUDE_MIN_DEG..=LATITUDE_MAX_DEG,
+    )?;
+    let lon = validated_coordinate(
+        &pos.longitude,
+        CoordinateField::PositionLongitude,
+        LONGITUDE_MIN_DEG..=LONGITUDE_MAX_DEG,
+    )?;
+    let (Some(latitude_e6), Some(longitude_e6)) =
+        (scaled_latitude_e6(lat), scaled_longitude_e6(lon))
+    else {
+        return Ok(Vec::new());
+    };
+    let changed = current_self_info
+        .is_none_or(|c| latitude_e6 != c.latitude_e6 || longitude_e6 != c.longitude_e6);
+    Ok(changed
+        .then_some(ImportAction::Coordinates {
+            latitude_e6,
+            longitude_e6,
+        })
+        .into_iter()
+        .collect())
+}
+
+fn plan_other_params_action(
+    o: NodeConfigOtherSettings,
+    base_other_params: Option<OtherParamsConfig>,
+) -> Option<ImportAction> {
+    let intent = OtherParamsIntent {
+        manual_add_contacts: o.manual_add_contacts.map(|v| v != 0),
+        telemetry_mode_base: o.telemetry_mode_base,
+        telemetry_mode_location: o.telemetry_mode_location,
+        telemetry_mode_environment: o.telemetry_mode_environment,
+        advertisement_location_policy: o.advert_location_policy,
+        multi_acks: o.multi_acks,
+    };
+    if intent.is_empty() {
+        return None;
+    }
+    let config = match base_other_params {
+        Some(cur) => {
+            let cfg = intent.apply_to(cur);
+            (cfg != cur).then_some(cfg)?
+        }
+        None => intent.apply_to(OtherParamsConfig::default()),
+    };
+    Some(ImportAction::OtherParams { intent, config })
+}
+
+fn plan_other_settings_actions(
+    config: &NodeConfig,
+    base_other_params: Option<OtherParamsConfig>,
+    options: &ConfigImportPlanOptions<'_>,
+) -> Result<Vec<ImportAction>, OpError> {
+    let mut actions = Vec::new();
+    let fw_at_least = |min| options.firmware_version.is_none_or(|fw| fw >= min);
+    if let Some(o) = config.other_settings
+        && let Some(action) = plan_other_params_action(o, base_other_params)
+    {
+        actions.push(action);
+    }
+    if let Some(mode) = config.path_hash_mode
+        && fw_at_least(PATH_HASH_MODE_MIN_FW)
+    {
+        let width = RoutingHashWidth::from_wire_mode(mode).ok_or(OpError::InvalidInput)?;
+        if options.current_path_hash_mode.is_none_or(|cur| cur != mode) {
+            actions.push(ImportAction::PathHashMode(width));
+        }
+    }
+    if let Some(aa) = config.auto_add
+        && fw_at_least(AUTO_ADD_MIN_FIRMWARE_VERSION)
+    {
+        actions.push(ImportAction::AutoAdd(AutoAddConfig {
+            bitmask: aa.auto_add_config,
+            max_hops: aa.auto_add_max_hops.min(AUTO_ADD_MAX_HOPS_LIMIT),
+        }));
+    }
+    if let Some(raw_scope) = config.default_flood_scope.as_deref()
+        && fw_at_least(PATH_HASH_MODE_MIN_FW)
+    {
+        let (name, scope_key) = match truncate_default_flood_scope_name(Some(raw_scope)) {
+            Some(name) => {
+                let key = meshcore::derive_scope_key(&name).ok_or(OpError::InvalidInput)?;
+                (name, Some(Secret::new(key)))
+            }
+            None => (String::new(), None),
+        };
+        actions.push(ImportAction::DefaultFloodScope { name, scope_key });
+    }
+    if let Some(tp) = config.tuning_params {
+        actions.push(ImportAction::TuningParams(tp));
+    }
+    Ok(actions)
+}
+
+fn plan_radio_actions(
+    requested_repeat: Option<bool>,
+    r: NodeConfigRadioSettings,
+    current_self_info: Option<&SelfInfo>,
+    live_client_repeat: Option<bool>,
+    allowed_repeat_freq_ranges: Option<&[(u32, u32)]>,
+) -> Vec<ImportAction> {
+    let mut actions = Vec::new();
+    let resolved_repeat = requested_repeat.or(live_client_repeat).map(|rep| {
+        rep && crate::radio_presets::is_valid_repeat_frequency_with_ranges(
+            r.frequency,
+            allowed_repeat_freq_ranges,
+        )
+    });
+    let repeat_changed = requested_repeat.is_some() && resolved_repeat != live_client_repeat;
+    let params_changed = current_self_info.is_none_or(|c| {
+        let mut expected = build_radio_settings(c);
+        expected.tx_power = r.tx_power;
+        r != expected
+    });
+    if repeat_changed || params_changed {
+        actions.push(ImportAction::Radio {
+            settings: r,
+            client_repeat: resolved_repeat,
+        });
+    }
+    if current_self_info.is_none_or(|c| r.tx_power != c.tx_power) {
+        actions.push(ImportAction::TxPower(r.tx_power));
+    }
+    actions
 }
 
 fn plan_private_key(config: &NodeConfig) -> Result<Option<PrivateKeyBytes>, OpError> {
@@ -432,6 +640,15 @@ pub fn plan_channel_writes(
     channels: &[NodeConfigChannel],
     max_channels: u8,
     existing_channels: &[ChannelInfo],
+) -> Result<(Vec<ChannelInfo>, bool), OpError> {
+    plan_channel_writes_inner(channels, max_channels, existing_channels, false)
+}
+
+fn plan_channel_writes_inner(
+    channels: &[NodeConfigChannel],
+    max_channels: u8,
+    existing_channels: &[ChannelInfo],
+    force_write_matched: bool,
 ) -> Result<(Vec<ChannelInfo>, bool), OpError> {
     let mut hashtag_name_to_index: BTreeMap<String, u8> = BTreeMap::new();
     let mut secret_to_index: BTreeMap<[u8; 16], u8> = BTreeMap::new();
@@ -486,7 +703,8 @@ pub fn plan_channel_writes(
             }
             secret_to_index.insert(secret, idx);
         };
-        if let Some((planned_name, planned_secret)) = planned_by_index.get(&target_index)
+        if !force_write_matched
+            && let Some((planned_name, planned_secret)) = planned_by_index.get(&target_index)
             && planned_name == lookup_name
             && *planned_secret == secret
         {
@@ -511,11 +729,43 @@ pub fn plan_channel_writes(
     Ok((writes, overwrite))
 }
 
+fn normalized_custom_name(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub(crate) fn extract_contact_custom_names(
+    contacts: &[NodeConfigContact],
+) -> BTreeMap<[u8; 32], String> {
+    let mut latest: BTreeMap<[u8; 32], (u32, Option<String>)> = BTreeMap::new();
+    for contact in contacts {
+        let Some(pk) = decode_hex_array::<32>(&contact.public_key) else {
+            continue;
+        };
+        let nick = normalized_custom_name(contact.custom_name.as_deref()).map(ToOwned::to_owned);
+        match latest.get_mut(&pk) {
+            Some((prev_mod, prev_nick)) if contact.last_modified >= *prev_mod => {
+                *prev_mod = contact.last_modified;
+                *prev_nick = nick;
+            }
+            Some(_) => {}
+            None => {
+                latest.insert(pk, (contact.last_modified, nick));
+            }
+        }
+    }
+    latest
+        .into_iter()
+        .filter_map(|(pk, (_, nick))| Some((pk, nick?)))
+        .collect()
+}
+
 fn plan_contact_records(
     contacts: &[NodeConfigContact],
     max_contacts: usize,
     existing_contacts: &BTreeMap<[u8; 32], MeshContact>,
+    existing_custom_names: Option<&BTreeMap<[u8; 32], String>>,
     self_keys: &[[u8; 32]],
+    force_write_matched: bool,
 ) -> Result<Vec<MeshContact>, OpError> {
     let v_keys: Vec<[u8; 32]> = self_keys
         .iter()
@@ -567,7 +817,16 @@ fn plan_contact_records(
     for pk in order {
         let cfg = by_key[&pk];
         let record = build_contact_record(cfg, pk)?;
-        if let Some(existing) = filtered_existing.get(&pk)
+        let custom_name_changed =
+            normalized_custom_name(cfg.custom_name.as_deref()).is_some_and(|want| {
+                existing_custom_names
+                    .and_then(|m| m.get(&pk))
+                    .map(String::as_str)
+                    != Some(want)
+            });
+        if !force_write_matched
+            && !custom_name_changed
+            && let Some(existing) = filtered_existing.get(&pk)
             && persisted_contact_fields_match(existing, &record)
         {
             continue;
@@ -681,6 +940,13 @@ pub fn build_other_settings(info: &SelfInfo) -> NodeConfigOtherSettings {
 }
 
 pub fn build_contact_config(contact: &MeshContact) -> NodeConfigContact {
+    build_contact_config_with_nickname(contact, None)
+}
+
+pub fn build_contact_config_with_nickname(
+    contact: &MeshContact,
+    nickname: Option<&str>,
+) -> NodeConfigContact {
     let is_flood = contact.out_path.is_flood();
     let out_path = (!is_flood).then(|| encode_hex_lower(contact.out_path.bytes()));
     let path_hash_mode = contact.out_path.hash_size().map(|hs| hs - 1);
@@ -688,7 +954,7 @@ pub fn build_contact_config(contact: &MeshContact) -> NodeConfigContact {
     NodeConfigContact {
         contact_type: contact.contact_type.as_byte(),
         name: contact.advertised_name.clone(),
-        custom_name: None,
+        custom_name: normalized_custom_name(nickname).map(ToOwned::to_owned),
         public_key: encode_hex_lower(&contact.public_key),
         flags: contact.flags.0,
         latitude: format!("{}", contact.latitude()),
@@ -704,11 +970,22 @@ pub fn build_contacts_for_export(
     contacts: &[MeshContact],
     self_public_key: &[u8; 32],
 ) -> Vec<NodeConfigContact> {
+    build_contacts_for_export_with_nicknames(contacts, self_public_key, &BTreeMap::new())
+}
+
+pub fn build_contacts_for_export_with_nicknames(
+    contacts: &[MeshContact],
+    self_public_key: &[u8; 32],
+    nicknames: &BTreeMap<[u8; 32], String>,
+) -> Vec<NodeConfigContact> {
     let v_key = zc_vcontact_public_key(self_public_key.as_slice());
     contacts
         .iter()
         .filter(|c| v_key.is_none_or(|vk| c.public_key != vk))
-        .map(build_contact_config)
+        .map(|c| {
+            let nick = nicknames.get(&c.public_key).map(String::as_str);
+            build_contact_config_with_nickname(c, nick)
+        })
         .collect()
 }
 
@@ -924,6 +1201,7 @@ mod tests {
                 longitude_e6: 0,
                 last_modified_secs: 200,
             })]),
+            ..NodeConfig::default()
         };
 
         let encoded = serde_json::to_string(&built).unwrap();

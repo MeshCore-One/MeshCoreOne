@@ -12,7 +12,7 @@ use meshcore::{
     OutboundRoute, PERM_ACL_ADMIN, PacketPath, PacketStats, ParsedRxLogData, PathInfo, PayloadType,
     RadioStats, RawDataPacket, ResponseCode, RouteType, RoutingHashWidth, RxLogPacketSummary,
     RxLogPath, Secret, SelfInfo, StatsType, StatusTail, StreamFramer, TelemetryResponse, TextType,
-    TraceHashWidth, TraceHopEntry, TraceInfo, WireError, decode_hex, decode_path_len,
+    TraceHashWidth, TraceHopEntry, TraceInfo, TuningParams, WireError, decode_hex, decode_path_len,
     encode_command, encode_hex_lower, encode_outbound_frame, match_local_reply, parse_avg_min_max,
     parse_neighbours, parse_owner_info, parse_packet, parse_regions, parse_rx_log,
     parse_rx_log_packet_summary, parse_rx_log_packet_summary_for_entry, parse_status_body,
@@ -1753,6 +1753,43 @@ fn allowed_repeat_freq_unknown_push_and_sensor_avg_min_max_parity() {
         parse_avg_min_max(&[1, 2, 3, 4, 0x01, LppSensorType::Voltage as u8, 0x01, 0x60]),
         Err(WireError::Truncated)
     );
+}
+
+#[test]
+fn tuning_params_wire_roundtrip_and_truncation() {
+    let (get_bytes, get_expect) = encode_command(&Command::GetTuningParams).unwrap();
+    assert_eq!(get_bytes, vec![CommandCode::GetTuningParams.as_byte()]);
+    assert_eq!(get_bytes, vec![0x2B]);
+    assert_eq!(
+        get_expect,
+        ExpectedReply::Response(ResponseCode::TuningParams)
+    );
+
+    let tp = TuningParams {
+        rx_delay_base_milli: 500,
+        airtime_factor_milli: 1_250,
+    };
+    let (set_bytes, set_expect) = encode_command(&Command::SetTuningParams(tp)).unwrap();
+    let mut expected_set = vec![0x15];
+    expected_set.extend_from_slice(&500u32.to_le_bytes());
+    expected_set.extend_from_slice(&1_250u32.to_le_bytes());
+    assert_eq!(set_bytes, expected_set);
+    assert_eq!(set_expect, ExpectedReply::Ok);
+
+    let mut resp = vec![0x17];
+    resp.extend_from_slice(&500u32.to_le_bytes());
+    resp.extend_from_slice(&1_250u32.to_le_bytes());
+    let parsed = parse_packet(&resp).unwrap();
+    assert_eq!(response_code(&parsed), Some(ResponseCode::TuningParams));
+    assert_eq!(
+        match_local_reply(&get_expect, None, &parsed),
+        Some(LocalReplyMatch::Packet(InboundPacket::TuningParams(tp)))
+    );
+
+    assert!(matches!(
+        parse_packet(&[0x17, 1, 2, 3]),
+        Err(WireError::Truncated)
+    ));
 }
 
 proptest! {

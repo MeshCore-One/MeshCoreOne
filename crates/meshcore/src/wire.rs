@@ -156,6 +156,7 @@ pub fn response_code(pkt: &InboundPacket) -> Option<ResponseCode> {
         P::CurrentTime(_) => C::CurrentTime,
         P::AutoAddConfig(_) => C::AutoAddConfig,
         P::AllowedRepeatFreq(_) => C::AllowedRepeatFreq,
+        P::TuningParams(_) => C::TuningParams,
         P::CustomVars(_) => C::CustomVars,
         P::DefaultFloodScope(_) => C::DefaultFloodScope,
         P::MessageSent(_) => C::MessageSent,
@@ -307,6 +308,10 @@ pub fn parse_packet(bytes: &[u8]) -> Result<InboundPacket, WireError> {
         C::AutoAddConfig => P::AutoAddConfig(AutoAddConfig {
             bitmask: r.u8()?,
             max_hops: if r.0.is_empty() { 0 } else { r.u8()? },
+        }),
+        C::TuningParams => P::TuningParams(TuningParams {
+            rx_delay_base_milli: r.u32()?,
+            airtime_factor_milli: r.u32()?,
         }),
         C::AllowedRepeatFreq => {
             if !payload.len().is_multiple_of(8) {

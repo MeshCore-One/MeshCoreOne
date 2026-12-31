@@ -1010,6 +1010,18 @@ pub fn is_valid_repeat_frequency(frequency_khz: u32) -> bool {
         .any(|preset| preset.frequency_khz == frequency_khz)
 }
 
+pub fn is_valid_repeat_frequency_with_ranges(
+    frequency_khz: u32,
+    allowed_ranges: Option<&[(u32, u32)]>,
+) -> bool {
+    match allowed_ranges {
+        Some(ranges) => ranges
+            .iter()
+            .any(|&(lower, upper)| frequency_khz >= lower && frequency_khz <= upper),
+        None => is_valid_repeat_frequency(frequency_khz),
+    }
+}
+
 pub fn nearest_repeat_preset_id(frequency_khz: u32) -> Option<String> {
     REPEAT_RADIO_PRESETS
         .iter()
@@ -1442,5 +1454,20 @@ mod tests {
             match_county("US", "US-CA", "SAN LUIS OBISPO").as_deref(),
             Some("san luis obispo")
         );
+    }
+
+    #[test]
+    fn repeat_frequency_check_uses_dynamic_ranges_and_falls_back_to_presets() {
+        assert!(is_valid_repeat_frequency_with_ranges(918_000, None));
+        assert!(!is_valid_repeat_frequency_with_ranges(869_525, None));
+        let custom = [(869_500, 869_550)];
+        assert!(is_valid_repeat_frequency_with_ranges(
+            869_525,
+            Some(&custom)
+        ));
+        assert!(!is_valid_repeat_frequency_with_ranges(
+            918_000,
+            Some(&custom)
+        ));
     }
 }

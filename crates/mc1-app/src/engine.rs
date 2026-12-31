@@ -217,6 +217,8 @@ impl EstablishedRadioSession {
         };
         let settings = SettingsOpsState {
             node_config: preserved_node_config,
+            allowed_repeat_freq_ranges: self.settings.allowed_repeat_freq_ranges,
+            allowed_repeat_freq_queried: self.settings.allowed_repeat_freq_queried,
             ..Default::default()
         };
         let rebuilt = Self::build(
@@ -462,6 +464,7 @@ pub struct AppEngine {
     pub(crate) region_rate_limits: crate::region_discovery::RegionRateLimits,
     pub(crate) next_generation: u64,
     pub(crate) is_in_foreground: bool,
+    pub(crate) last_clock_unix_secs: u32,
     pub(crate) text_rules_preference: Option<mc1_store::store::TextRulesPreference>,
     pub(crate) active: Option<ActiveConnection>,
 }
@@ -486,6 +489,7 @@ impl AppEngine {
             region_rate_limits: crate::region_discovery::RegionRateLimits::default(),
             next_generation: 1,
             is_in_foreground: true,
+            last_clock_unix_secs: 0,
             text_rules_preference: None,
             active: None,
         }
@@ -736,9 +740,9 @@ impl AppEngine {
             {
                 s.active_trace_tags.retain(|&x| x != t.tag);
             }
-            return self.cancel_handle_and_drain(Some(handle), clock, fx, |_, cx| {
+            return self.cancel_handle_and_drain(Some(handle), clock, fx, |this, cx| {
                 op.emit_error(op_id, OpError::Cancelled, cx.fx);
-                Ok(())
+                this.promote_queued_contact_mutations(cx)
             });
         }
         if let Some(t) = s.settings.pending_traces.remove(&op_id) {
@@ -890,6 +894,7 @@ impl AppEngine {
     }
 
     pub fn step(&mut self, input: EngineInput, clock: EngineClock) -> Result<Fx, StepError> {
+        self.last_clock_unix_secs = clock.unix.0;
         let mut effects = Vec::new();
         match self.dispatch_step(input, clock, &mut effects) {
             Ok(()) => Ok(effects),
@@ -917,7 +922,10 @@ impl AppEngine {
             I::TransportConnected {
                 endpoint,
                 utc_offset_secs,
-            } => self.handle_transport_connected(endpoint, utc_offset_secs, clock, fx)?,
+            } => {
+                self.flush_pending_secret_ops();
+                self.handle_transport_connected(endpoint, utc_offset_secs, clock, fx)?;
+            }
             I::TransportDisconnected { generation, reason } => {
                 self.handle_transport_disconnected(generation, reason, fx)?
             }
@@ -929,6 +937,7 @@ impl AppEngine {
                 {
                     self.drain_link_effects(eff, clock, fx)?;
                 }
+                self.maybe_query_allowed_repeat_freq(clock, fx)?;
             }
             I::WriteCompleted {
                 generation,
@@ -958,6 +967,7 @@ impl AppEngine {
             }
             I::AppWillEnterForeground { utc_offset_secs } => {
                 self.is_in_foreground = true;
+                self.flush_pending_secret_ops();
                 self.handle_foreground_sync_resume(utc_offset_secs, clock, fx)?;
                 if let Some(mid) = self.session().and_then(|s| {
                     (s.is_ready() && s.rooms.keep_alive.is_none())
@@ -1119,6 +1129,7 @@ impl AppEngine {
                 self.clear_all_runtime_caches();
             }
             I::ProtectedDataWillBecomeUnavailable => self.handle_device_locked(clock, fx)?,
+            I::ProtectedDataDidBecomeAvailable => self.flush_pending_secret_ops(),
             I::SetRemoteFloodFallbackEnabled(enabled) => {
                 self.remote_flood_fallback_enabled = enabled
             }

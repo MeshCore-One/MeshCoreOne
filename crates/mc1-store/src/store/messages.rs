@@ -1133,7 +1133,12 @@ impl SqliteStore {
                 ));
             }
             let next_status = MessageStatus::DmOutgoing(status);
-            if (prev_status.is_delivered() || prev_status.is_failed()) && next_status != prev_status
+            if prev_status.is_delivered() && next_status != prev_status {
+                return Ok(None);
+            }
+            if prev_status.is_failed()
+                && status != DmDeliveryStatus::Delivered
+                && next_status != prev_status
             {
                 return Ok(None);
             }
@@ -1950,6 +1955,46 @@ impl SqliteStore {
         Ok(self.exec_write(
             "UPDATE local_pending_sends SET is_transmitted = 1 WHERE id = ?1;",
             [&id[..]],
+        )? > 0)
+    }
+
+    pub fn reset_pending_send_transmitted(&self, id: UuidBytes) -> Result<bool, StorageError> {
+        Ok(self.exec_write(
+            "UPDATE local_pending_sends
+             SET is_transmitted = 0
+             WHERE id = ?1 AND ack_deadline_ms IS NULL;",
+            [&id[..]],
+        )? > 0)
+    }
+
+    pub fn reset_untransmitted_pending_send_attempt(
+        &self,
+        id: UuidBytes,
+    ) -> Result<bool, StorageError> {
+        Ok(self.exec_write(
+            "UPDATE local_pending_sends
+             SET attempt_count = ?2, is_transmitted = 0
+             WHERE id = ?1 AND is_transmitted = 0 AND ack_deadline_ms IS NULL;",
+            params![&id[..], INITIAL_ATTEMPT_COUNT],
+        )? > 0)
+    }
+
+    pub fn clear_pending_send_ack_deadline_for_retry(
+        &self,
+        id: UuidBytes,
+        next_wire_attempt: u8,
+        ack_codes: Option<&[Vec<u8>]>,
+    ) -> Result<bool, StorageError> {
+        let ack_blob = ack_codes.map(pack_ack_codes).transpose()?;
+        Ok(self.exec_write(
+            "UPDATE local_pending_sends
+             SET is_transmitted = 0,
+                 next_wire_attempt = ?2,
+                 ack_codes = ?3,
+                 ack_sent_at_ms = NULL,
+                 ack_deadline_ms = NULL
+             WHERE id = ?1;",
+            params![&id[..], next_wire_attempt, ack_blob.as_deref()],
         )? > 0)
     }
 
@@ -2811,5 +2856,210 @@ impl SqliteStore {
             mark_failed_reactions_seen_for_channel_tx(tx, radio_id, channel_id)?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::StoragePaths;
+    use crate::store::{PendingSendDestination, PendingSendDto, PendingSendTarget};
+    use meshcore::{ContactFlags, ContactType, MeshContact, MeshPath};
+    use tempfile::TempDir;
+
+    fn test_store() -> (TempDir, SqliteStore, UuidBytes, UuidBytes) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(StoragePaths::with_single_dir(dir.path())).unwrap();
+        let radio_id = [0x11; 16];
+        store
+            .with_write_tx(|tx| {
+                tx.execute(
+                    "INSERT INTO radios (radio_id, public_key, node_name, firmware_version, firmware_version_string, manufacturer_name, build_date, max_contacts, max_channels, frequency, bandwidth, spreading_factor, coding_rate, tx_power, max_tx_power, latitude, longitude, manual_add_contacts, multi_acks, telemetry_mode_base, telemetry_mode_loc, telemetry_mode_env, advert_location_policy) VALUES (?1,?2,'Radio',14,'v1.19.0','Test','2026',100,8,910525,62500,11,5,20,20,0.0,0.0,0,0,0,0,0,0);",
+                    params![&radio_id[..], &[0xAAu8; 32][..]],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let contact = MeshContact {
+            public_key: [0xBB; 32],
+            contact_type: ContactType::Chat,
+            flags: ContactFlags(0),
+            out_path: MeshPath::flood(),
+            advertised_name: "Alice".into(),
+            last_advertisement_secs: 100,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            last_modified_secs: 100,
+        };
+        let (contact_id, _) = store.save_contact_from_frame(radio_id, &contact).unwrap();
+        (dir, store, radio_id, contact_id)
+    }
+
+    fn make_dm(id: UuidBytes, radio_id: UuidBytes, contact_id: UuidBytes) -> MessageDto {
+        MessageDto {
+            ack_code: None,
+            admitted_seq: 0,
+            channel_id: None,
+            contact_id: Some(contact_id),
+            contains_self_mention: false,
+            created_at_ms: 1_700_000_000_000,
+            deduplication_key: None,
+            direction: MESSAGE_DIRECTION_OUTGOING,
+            failure_seen: false,
+            has_inline_media: false,
+            has_wire_send_time: true,
+            heard_repeats: 0,
+            id,
+            link_preview_fetched: false,
+            link_preview_icon_data: None,
+            link_preview_image_data: None,
+            link_preview_title: None,
+            link_preview_url: None,
+            max_retry_attempts: 0,
+            media_blob: None,
+            media_sha256: None,
+            mention_seen: false,
+            path_length: 0,
+            path_nodes: None,
+            payload_kind: MessagePayloadKind::Text,
+            radio_id,
+            reaction_summary: None,
+            region_scope: None,
+            region_scope_matches: Vec::new(),
+            reply_to_id: None,
+            retry_attempt: 0,
+            round_trip_time: None,
+            route_type: None,
+            rssi: None,
+            send_count: 1,
+            sender_key_prefix: None,
+            sender_node_name: None,
+            sender_timestamp: None,
+            snr: None,
+            sort_date_ms: 1_700_000_000_000,
+            status: MessageStatus::DmOutgoing(DmDeliveryStatus::Pending),
+            text: "hello".into(),
+            text_type: 0,
+            timestamp: 1_700_000_000,
+            timestamp_corrected: false,
+            transport_raw_value: Some(0),
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn pending_send_transmitted_ack_state_and_late_failed_to_delivered_roundtrip() {
+        let (_dir, store, radio_id, contact_id) = test_store();
+        let mid = [0x31; 16];
+        let ps_id = [0x41; 16];
+        store
+            .save_message(&make_dm(mid, radio_id, contact_id))
+            .unwrap();
+        let row = PendingSendDto {
+            id: ps_id,
+            radio_id,
+            target: PendingSendTarget::TextSend {
+                message_id: mid,
+                destination: PendingSendDestination::Direct(contact_id),
+            },
+            is_resend: false,
+            is_single_attempt: false,
+            is_transmitted: false,
+            message_text: String::new(),
+            message_timestamp: 0,
+            local_node_name: None,
+            sequence: 0,
+            enqueued_at_ms: 1_700_000_000_000,
+            attempt_count: Some(INITIAL_ATTEMPT_COUNT),
+            next_wire_attempt: 0,
+            ack_codes: None,
+            ack_sent_at_ms: None,
+            ack_deadline_ms: None,
+        };
+        store.insert_pending_send_assigning_sequence(&row).unwrap();
+
+        let (prepared_id, bumps) = store.prepare_pending_send_attempt(mid).unwrap().unwrap();
+        assert_eq!((prepared_id, bumps), (ps_id, 1));
+        let before_tx = &store.fetch_pending_sends_for_message(mid).unwrap()[0];
+        assert!(!before_tx.is_transmitted);
+        assert_eq!(before_tx.attempt_count, Some(1));
+
+        assert!(
+            store
+                .reset_untransmitted_pending_send_attempt(ps_id)
+                .unwrap()
+        );
+        let after_reset = &store.fetch_pending_sends_for_message(mid).unwrap()[0];
+        assert!(!after_reset.is_transmitted);
+        assert_eq!(after_reset.attempt_count, Some(0));
+
+        let (_, bumps2) = store.prepare_pending_send_attempt(mid).unwrap().unwrap();
+        assert_eq!(bumps2, 1);
+        assert!(store.mark_pending_send_transmitted(ps_id).unwrap());
+        assert!(
+            !store
+                .reset_untransmitted_pending_send_attempt(ps_id)
+                .unwrap()
+        );
+
+        let codes = vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]];
+        assert!(
+            store
+                .update_pending_send_ack_state(
+                    ps_id,
+                    2,
+                    Some(&codes),
+                    Some(1_700_000_001_000),
+                    Some(1_700_000_009_000),
+                )
+                .unwrap()
+        );
+        let ack_row = &store.fetch_pending_sends_for_message(mid).unwrap()[0];
+        assert!(ack_row.is_transmitted);
+        assert_eq!(ack_row.next_wire_attempt, 2);
+        assert_eq!(ack_row.ack_codes.as_deref(), Some(codes.as_slice()));
+        assert_eq!(ack_row.ack_sent_at_ms, Some(1_700_000_001_000));
+        assert_eq!(ack_row.ack_deadline_ms, Some(1_700_000_009_000));
+        assert!(store.prepare_pending_send_attempt(mid).unwrap().is_none());
+
+        assert!(
+            store
+                .clear_pending_send_ack_deadline_for_retry(ps_id, 2, Some(&codes))
+                .unwrap()
+        );
+        let retry_row = &store.fetch_pending_sends_for_message(mid).unwrap()[0];
+        assert!(!retry_row.is_transmitted);
+        assert_eq!(retry_row.next_wire_attempt, 2);
+        assert_eq!(retry_row.ack_codes.as_deref(), Some(codes.as_slice()));
+        assert_eq!(retry_row.ack_sent_at_ms, None);
+        assert_eq!(retry_row.ack_deadline_ms, None);
+
+        store.delete_pending_send(ps_id).unwrap();
+        let failed = store
+            .update_message_status_unless_delivered_with_reaction(
+                mid,
+                MessageStatus::DmOutgoing(DmDeliveryStatus::Failed),
+            )
+            .unwrap();
+        assert!(failed.updated);
+
+        let _ = store
+            .update_message_ack(mid, 0x0403_0201, DmDeliveryStatus::Sent, None)
+            .unwrap();
+        assert_eq!(
+            store.fetch_message(mid).unwrap().unwrap().status,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Failed)
+        );
+
+        let _ = store
+            .update_message_ack(mid, 0x0403_0201, DmDeliveryStatus::Delivered, Some(145))
+            .unwrap();
+        let delivered = store.fetch_message(mid).unwrap().unwrap();
+        assert_eq!(
+            delivered.status,
+            MessageStatus::DmOutgoing(DmDeliveryStatus::Delivered)
+        );
+        assert_eq!(delivered.ack_code, Some(0x0403_0201));
+        assert_eq!(delivered.round_trip_time, Some(145));
     }
 }

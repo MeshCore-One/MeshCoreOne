@@ -1343,6 +1343,8 @@ fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secr
     let target_id = login_h.join().unwrap().unwrap().id;
     env.secrets
         .insert(SecretScope::RemoteAdmin, room_pk, "old-admin-pw");
+    env.secrets
+        .insert(SecretScope::RoomMember, room_pk, "old-room-pw");
     env.clear();
 
     // 1. All three secret typed CLI ops reject immediately when device is locked.
@@ -1463,7 +1465,13 @@ fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secr
         UNIX + 25,
     );
     rotate_h.join().unwrap().unwrap();
-    assert_eq!(env.secrets.get(SecretScope::RemoteAdmin, room_pk), None);
+    assert_eq!(env.secrets.get(SecretScope::RoomMember, room_pk), None);
+    assert_eq!(
+        env.secrets
+            .get(SecretScope::RemoteAdmin, room_pk)
+            .as_deref(),
+        Some("old-admin-pw")
+    );
     env.rt.shutdown();
 }
 

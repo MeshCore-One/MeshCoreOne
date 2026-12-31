@@ -2,7 +2,7 @@ use crate::engine::AppEngine;
 use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
-use crate::radio_link::CommandOutput;
+use crate::radio_link::{CommandHandle, CommandOutput};
 use crate::secret_store::RemoteOpId;
 use crate::settings::{LocalRadioOp, scaled_latitude_e6, scaled_longitude_e6};
 use crate::types::{DirtyScopes, EngineClock, EngineEffect, FieldPatch};
@@ -113,9 +113,12 @@ pub(crate) struct ContactMutationOp {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContactMutationStage {
+    Queued { seq: u64 },
     PreReading,
     Writing,
 }
+
+const QUEUED_MUTATION_HANDLE: CommandHandle = CommandHandle(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -251,48 +254,95 @@ impl AppEngine {
         {
             return emit_cm_done(fx, op_id, contact_id, Err(E::Busy));
         }
-        if matches!(action, A::SetFavorite { is_favorite: false }) && contact.is_my_node {
-            return emit_cm_done(
-                fx,
-                op_id,
-                contact_id,
-                Err(E::RemoveFromWatchlistBeforeUnfavorite),
-            );
-        }
         let Ok(pk_bytes) = <[u8; 32]>::try_from(contact.public_key.as_slice()) else {
             return emit_cm_done(fx, op_id, contact_id, Err(E::ContactNotFound));
         };
         let public_key = PublicKey(pk_bytes);
         let is_vcontact = self.is_virtual_local_cli_contact(&contact, &pk_bytes);
-        if let A::SetWatchlistWrite { is_member } = action {
-            if !is_member {
-                self.store
-                    .update_watchlist_membership(contact_id, radio_id.0, false)?;
-                return self.with_sq(clock, fx, |this, cx| {
-                    this.cancel_watchlist_for_contacts_into(radio_id, &[contact_id], cx)?;
-                    emit_cm_done(cx.fx, op_id, contact_id, Ok(()))
-                });
-            }
-            if is_vcontact {
-                return emit_cm_done(fx, op_id, contact_id, Err(E::VirtualLocalCliNotAllowed));
-            }
-            let self_pk = self.session_for(radio_id).map(|s| s.public_key);
-            if !is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice())) {
-                return emit_cm_done(fx, op_id, contact_id, Err(E::InvalidResponse));
-            }
-        }
         if matches!(
             action,
-            A::RemoveContact | A::SetBlocked { is_blocked: true }
+            A::SetWatchlistWrite { is_member: true }
+                | A::RemoveContact
+                | A::SetBlocked { is_blocked: true }
         ) && is_vcontact
         {
             return emit_cm_done(fx, op_id, contact_id, Err(E::VirtualLocalCliNotAllowed));
         }
+        if let Some(s) = self.session_for_mut(radio_id) {
+            let mut has_same_contact_op = false;
+            let mut max_seq = 0u64;
+            for (_, op) in s.settings.local_ops.values() {
+                if let LocalRadioOp::ContactMutation(m) = op {
+                    if m.contact_id == contact_id || m.public_key == public_key {
+                        has_same_contact_op = true;
+                    }
+                    if let ContactMutationStage::Queued { seq } = m.stage {
+                        max_seq = max_seq.max(seq);
+                    }
+                }
+            }
+            if has_same_contact_op {
+                s.settings.local_ops.insert(
+                    op_id,
+                    (
+                        QUEUED_MUTATION_HANDLE,
+                        LocalRadioOp::ContactMutation(Box::new(ContactMutationOp {
+                            radio_id,
+                            public_key,
+                            contact_id,
+                            stage: ContactMutationStage::Queued {
+                                seq: max_seq.saturating_add(1),
+                            },
+                            action,
+                        })),
+                    ),
+                );
+                return Ok(());
+            }
+        }
+        self.with_sq(clock, fx, |this, cx| {
+            this.dispatch_contact_mutation_now(op_id, radio_id, contact, public_key, action, cx)
+        })
+    }
+
+    fn dispatch_contact_mutation_now(
+        &mut self,
+        op_id: RemoteOpId,
+        radio_id: RadioId,
+        contact: ContactDto,
+        public_key: PublicKey,
+        action: ContactMutationAction,
+        cx: &mut Cx,
+    ) -> AppRes {
+        use {ContactMutationAction as A, OpError as E};
+        let contact_id = contact.id;
+        let pk_bytes = public_key.0;
+        if matches!(action, A::SetFavorite { is_favorite: false }) && contact.is_my_node {
+            return emit_cm_done(
+                cx.fx,
+                op_id,
+                contact_id,
+                Err(E::RemoveFromWatchlistBeforeUnfavorite),
+            );
+        }
+        if let A::SetWatchlistWrite { is_member } = action {
+            if !is_member {
+                self.store
+                    .update_watchlist_membership(contact_id, radio_id.0, false)?;
+                self.cancel_watchlist_for_contacts_into(radio_id, &[contact_id], cx)?;
+                return emit_cm_done(cx.fx, op_id, contact_id, Ok(()));
+            }
+            let self_pk = self.session_for(radio_id).map(|s| s.public_key);
+            if !is_watchlist_eligible(&contact, self_pk.as_ref().map(|pk| pk.0.as_slice())) {
+                return emit_cm_done(cx.fx, op_id, contact_id, Err(E::InvalidResponse));
+            }
+        }
         if let A::SetBlocked { is_blocked } = action
             && (!is_blocked || (contact.flags & ContactFlags::REMOTE_CLI_ALLOWED.0) == 0)
         {
-            let res = self.commit_contact_blocked_locally(radio_id, contact_id, is_blocked, fx)?;
-            return emit_cm_done(fx, op_id, contact_id, res);
+            let res =
+                self.commit_contact_blocked_locally(radio_id, contact_id, is_blocked, cx.fx)?;
+            return emit_cm_done(cx.fx, op_id, contact_id, res);
         }
         let (stage, cmd) = match action {
             A::ResetPath => (
@@ -314,21 +364,84 @@ impl AppEngine {
                 },
             ),
         };
-        self.with_sq(clock, fx, |this, cx| {
-            this.enqueue_contact_mutation_step(
+        self.enqueue_contact_mutation_step(
+            op_id,
+            ContactMutationOp {
+                radio_id,
+                public_key,
+                contact_id,
+                stage,
+                action,
+            },
+            cmd,
+            cx,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn promote_queued_contact_mutations(&mut self, cx: &mut Cx) -> AppRes {
+        loop {
+            let next_op_id = self.session().and_then(|s| {
+                let mut active_ids = BTreeSet::new();
+                let mut active_pks = BTreeSet::new();
+                for (_, op) in s.settings.local_ops.values() {
+                    if let LocalRadioOp::ContactMutation(m) = op
+                        && !matches!(m.stage, ContactMutationStage::Queued { .. })
+                    {
+                        active_ids.insert(m.contact_id);
+                        active_pks.insert(m.public_key);
+                    }
+                }
+                s.settings
+                    .local_ops
+                    .iter()
+                    .filter_map(|(&op_id, (_, op))| match op {
+                        LocalRadioOp::ContactMutation(m) => match m.stage {
+                            ContactMutationStage::Queued { seq }
+                                if !active_ids.contains(&m.contact_id)
+                                    && !active_pks.contains(&m.public_key) =>
+                            {
+                                Some((seq, op_id))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .min_by_key(|&(seq, _)| seq)
+                    .map(|(_, op_id)| op_id)
+            });
+            let Some(op_id) = next_op_id else {
+                return Ok(());
+            };
+            let Some(op) =
+                self.session_mut()
+                    .and_then(|s| match s.settings.local_ops.remove(&op_id)? {
+                        (_, LocalRadioOp::ContactMutation(m)) => Some(*m),
+                        (handle, other) => {
+                            s.settings.local_ops.insert(op_id, (handle, other));
+                            None
+                        }
+                    })
+            else {
+                return Ok(());
+            };
+            let Some(contact) = self
+                .store
+                .fetch_contact_without_avatar_by_id(op.contact_id)?
+                .filter(|c| c.radio_id == op.radio_id.0)
+            else {
+                emit_cm_done(cx.fx, op_id, op.contact_id, Err(OpError::ContactNotFound))?;
+                continue;
+            };
+            self.dispatch_contact_mutation_now(
                 op_id,
-                ContactMutationOp {
-                    radio_id,
-                    public_key,
-                    contact_id,
-                    stage,
-                    action,
-                },
-                cmd,
+                op.radio_id,
+                contact,
+                op.public_key,
+                op.action,
                 cx,
-            );
-            Ok(())
-        })
+            )?;
+        }
     }
 
     pub(crate) fn on_contact_mutation_finished(
@@ -418,6 +531,7 @@ impl AppEngine {
             {
                 self.finish_remove_contact_locally(radio_id, public_key, cid, cx)?
             }
+            (S::Queued { .. }, _) => Err(E::Cancelled),
             (_, Err(SessionError::DeviceError { code }))
                 if code == meshcore::ErrorCode::TableFull.as_byte() =>
             {
@@ -426,6 +540,7 @@ impl AppEngine {
             (_, Err(err)) => Err(E::from_session_error(err)),
         };
         emit_cm_done(cx.fx, op_id, cid, result)?;
+        self.promote_queued_contact_mutations(cx)?;
         self.resume_live_delta_sync_after_contact_mutation(cx)
     }
 

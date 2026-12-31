@@ -13,7 +13,7 @@ use meshcore::{
     PERM_ACL_ROLE_MASK,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const CLI_IGNORED_SPACE: u8 = 0x20;
 const CLOCK_SYNC_COMMAND: &str = "clock sync";
@@ -44,6 +44,7 @@ pub const TELEMETRY_AUDIENCE_CONTACTS: u8 = 1;
 
 pub const FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES: usize = CLI_REPLY_MAX_BYTES - NUL_BYTE_LEN;
 const _: () = assert!(FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES == 159);
+pub const MAX_REGION_ENTRIES: usize = 32;
 pub const MAX_REGION_NAME_BYTES: usize = MAX_DEFAULT_FLOOD_SCOPE_NAME_BYTES;
 pub const FIRMWARE_REGION_NULL_TOKEN: &str = "<null>";
 pub const UNSCOPED_REGION_NAME: &str = "*";
@@ -212,10 +213,28 @@ pub fn validate_remote_identity_fields(
     }
 }
 
-pub fn parse_region_tree(response: &str) -> Vec<RepeaterRegionEntry> {
-    if response.len() >= FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES || !response.ends_with('\n') {
-        return Vec::new();
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedRegionTree {
+    pub entries: Vec<RepeaterRegionEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedRegionGetEntry {
+    pub name: String,
+    pub parent_name: Option<String>,
+    pub flood_allowed: bool,
+}
+
+pub(crate) fn strip_region_hash(name: &str) -> &str {
+    name.strip_prefix('#').unwrap_or(name)
+}
+
+pub(crate) fn region_names_match(a: &str, b: &str) -> bool {
+    strip_region_hash(a) == strip_region_hash(b)
+}
+
+fn parse_region_tree_lines(response: &str) -> Vec<RepeaterRegionEntry> {
     let mut entries = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     for raw_line in response.split('\n') {
@@ -251,6 +270,226 @@ pub fn parse_region_tree(response: &str) -> Vec<RepeaterRegionEntry> {
         });
     }
     entries
+}
+
+pub fn parse_region_tree(response: &str) -> Vec<RepeaterRegionEntry> {
+    if response.len() >= FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES || !response.ends_with('\n') {
+        return Vec::new();
+    }
+    parse_region_tree_lines(response)
+}
+
+pub(crate) fn parse_region_tree_prefix(response: &str) -> Option<ParsedRegionTree> {
+    let truncated =
+        response.len() >= FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES || !response.ends_with('\n');
+    if !truncated {
+        let entries = parse_region_tree_lines(response);
+        return (!entries.is_empty()).then_some(ParsedRegionTree {
+            entries,
+            truncated: false,
+        });
+    }
+    let safe_prefix = response.rfind('\n').map(|idx| &response[..=idx])?;
+    let entries = parse_region_tree_lines(safe_prefix);
+    (!entries.is_empty()).then_some(ParsedRegionTree {
+        entries,
+        truncated: true,
+    })
+}
+
+pub(crate) fn parse_region_name_list_reply(response: &str) -> Result<Vec<String>, OpError> {
+    let trimmed = strip_cli_prompt(response).trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("-none-") {
+        return Ok(Vec::new());
+    }
+    match CliResponse::parse(trimmed, None) {
+        CliResponse::Error(msg) | CliResponse::UnknownCommand(msg) => {
+            return Err(OpError::RadioCliRejected(
+                strip_cli_error_prefix(&msg).to_owned(),
+            ));
+        }
+        _ => {}
+    }
+    if trimmed
+        .get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case("err"))
+    {
+        return Err(OpError::RadioCliRejected(
+            strip_cli_error_prefix(trimmed).to_owned(),
+        ));
+    }
+    let mut names = Vec::new();
+    for raw in trimmed.split(',') {
+        let name = raw.trim();
+        if !name.is_empty() {
+            names.push(strip_region_hash(name).to_owned());
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) fn parse_region_get_reply(response: &str) -> Option<ParsedRegionGetEntry> {
+    let trimmed = strip_cli_prompt(response).trim();
+    if trimmed.is_empty()
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("err"))
+    {
+        return None;
+    }
+    let mut tokens: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let flood_allowed = if tokens.last().copied() == Some("F") {
+        tokens.pop();
+        true
+    } else {
+        false
+    };
+    match tokens.as_slice() {
+        [raw_name] => {
+            let name = strip_region_hash(raw_name);
+            if name.is_empty() {
+                return None;
+            }
+            let parent_name =
+                (name != UNSCOPED_REGION_NAME).then(|| UNSCOPED_REGION_NAME.to_owned());
+            Some(ParsedRegionGetEntry {
+                name: name.to_owned(),
+                parent_name,
+                flood_allowed,
+            })
+        }
+        [raw_name, raw_parent]
+            if raw_parent.starts_with('(') && raw_parent.ends_with(')') && raw_parent.len() > 2 =>
+        {
+            let name = strip_region_hash(raw_name);
+            let parent = strip_region_hash(&raw_parent[1..raw_parent.len() - 1]);
+            if name.is_empty() || parent.is_empty() {
+                return None;
+            }
+            Some(ParsedRegionGetEntry {
+                name: name.to_owned(),
+                parent_name: Some(parent.to_owned()),
+                flood_allowed,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_region_home_reply(response: &str) -> Option<String> {
+    let trimmed = strip_cli_prompt(response).trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let idx = lower.find("home is ")?;
+    let name = strip_region_hash(trimmed[idx + "home is ".len()..].trim());
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+pub(crate) fn reconstruct_region_tree(
+    entries: Vec<RepeaterRegionEntry>,
+    home_name: Option<&str>,
+) -> Vec<RepeaterRegionEntry> {
+    let mut by_name: BTreeMap<String, RepeaterRegionEntry> = BTreeMap::new();
+    let mut insertion_order: Vec<String> = Vec::new();
+    for mut entry in entries {
+        let key = strip_region_hash(&entry.name).to_owned();
+        entry.name = key.clone();
+        if let Some(parent) = entry.parent_name.as_mut() {
+            *parent = strip_region_hash(parent).to_owned();
+        }
+        if let Some(home) = home_name
+            && region_names_match(&key, home)
+        {
+            entry.is_home = true;
+        }
+        match by_name.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                insertion_order.push(slot.key().clone());
+                slot.insert(entry);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if entry.is_home {
+                    slot.get_mut().is_home = true;
+                }
+            }
+        }
+    }
+
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for key in &insertion_order {
+        if key == UNSCOPED_REGION_NAME {
+            continue;
+        }
+        let parent_key = by_name
+            .get(key)
+            .and_then(|e| e.parent_name.as_deref())
+            .filter(|p| *p != key && by_name.contains_key(*p))
+            .unwrap_or(UNSCOPED_REGION_NAME)
+            .to_owned();
+        children.entry(parent_key).or_default().push(key.clone());
+    }
+
+    fn dfs(
+        key: &str,
+        parent: Option<&str>,
+        depth: u32,
+        by_name: &BTreeMap<String, RepeaterRegionEntry>,
+        children: &BTreeMap<String, Vec<String>>,
+        visited: &mut BTreeSet<String>,
+        out: &mut Vec<RepeaterRegionEntry>,
+    ) {
+        if !visited.insert(key.to_owned()) {
+            return;
+        }
+        if let Some(entry) = by_name.get(key) {
+            out.push(RepeaterRegionEntry {
+                name: entry.name.clone(),
+                parent_name: parent.map(ToOwned::to_owned),
+                depth,
+                flood_allowed: entry.flood_allowed,
+                is_home: entry.is_home,
+            });
+        }
+        if let Some(kids) = children.get(key) {
+            for kid in kids {
+                dfs(kid, Some(key), depth + 1, by_name, children, visited, out);
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut out = Vec::with_capacity(by_name.len());
+    if by_name.contains_key(UNSCOPED_REGION_NAME) {
+        dfs(
+            UNSCOPED_REGION_NAME,
+            None,
+            0,
+            &by_name,
+            &children,
+            &mut visited,
+            &mut out,
+        );
+    }
+    for key in &insertion_order {
+        if !visited.contains(key) {
+            let fallback_parent = by_name
+                .contains_key(UNSCOPED_REGION_NAME)
+                .then_some(UNSCOPED_REGION_NAME);
+            let depth = u32::from(fallback_parent.is_some());
+            dfs(
+                key,
+                fallback_parent,
+                depth,
+                &by_name,
+                &children,
+                &mut visited,
+                &mut out,
+            );
+        }
+    }
+    out
 }
 
 pub fn parse_default_scope_reply(response: &str) -> Option<ParsedDefaultScope> {
@@ -724,8 +963,13 @@ pub fn format_sensor_set_command(key: &str, value: &str) -> Result<String, OpErr
     Ok(command)
 }
 
+fn is_region_name_byte(b: u8) -> bool {
+    matches!(b, b'-' | b'$' | b'#' | b'0'..=b'9') || b >= b'A'
+}
+
 pub fn validate_region_token(name: &str, max_bytes: Option<usize>) -> Result<&str, OpError> {
     if name.is_empty()
+        || !name.bytes().all(is_region_name_byte)
         || name.chars().any(|c| c.is_whitespace() || c.is_control())
         || max_bytes.is_some_and(|max| name.len() > max)
     {
@@ -1207,5 +1451,104 @@ mod tests {
             ContactFlags::TELEMETRY_LOCATION.0,
             &params
         ));
+    }
+
+    #[test]
+    fn region_truncation_parsers_and_validate_region_token_match_firmware() {
+        let mut dump = String::from("* F\n");
+        for i in 0..16 {
+            dump.push_str(&format!(" region-{i:02} F\n"));
+        }
+        let truncated = &dump[..FIRMWARE_REGION_DUMP_MAX_PAYLOAD_BYTES];
+        assert!(parse_region_tree(truncated).is_empty());
+        let prefix = parse_region_tree_prefix(truncated).expect("truncated prefix parses");
+        assert!(prefix.truncated);
+        assert!(prefix.entries.len() >= 10);
+        assert_eq!(prefix.entries[0].name, "*");
+        assert!(parse_region_tree_prefix("Err - ??").is_none());
+
+        assert_eq!(
+            parse_region_name_list_reply("*,#us-west,ca"),
+            Ok(vec!["*".into(), "us-west".into(), "ca".into()])
+        );
+        assert_eq!(parse_region_name_list_reply("-none-"), Ok(Vec::new()));
+        assert!(parse_region_name_list_reply("Err - ??").is_err());
+
+        assert_eq!(
+            parse_region_get_reply(" #bay (#us-west) F"),
+            Some(ParsedRegionGetEntry {
+                name: "bay".into(),
+                parent_name: Some("us-west".into()),
+                flood_allowed: true,
+            })
+        );
+        assert_eq!(
+            parse_region_get_reply(" #eu "),
+            Some(ParsedRegionGetEntry {
+                name: "eu".into(),
+                parent_name: Some("*".into()),
+                flood_allowed: false,
+            })
+        );
+        assert_eq!(parse_region_get_reply("Err - unknown region"), None);
+        assert_eq!(parse_region_home_reply(" home is #bay"), Some("bay".into()));
+
+        let tree = reconstruct_region_tree(
+            vec![
+                RepeaterRegionEntry {
+                    name: "*".into(),
+                    parent_name: None,
+                    depth: 0,
+                    flood_allowed: true,
+                    is_home: false,
+                },
+                RepeaterRegionEntry {
+                    name: "bay".into(),
+                    parent_name: Some("us-west".into()),
+                    depth: 1,
+                    flood_allowed: true,
+                    is_home: false,
+                },
+                RepeaterRegionEntry {
+                    name: "us-west".into(),
+                    parent_name: Some("*".into()),
+                    depth: 1,
+                    flood_allowed: false,
+                    is_home: false,
+                },
+            ],
+            Some("bay"),
+        );
+        assert_eq!(tree.len(), 3);
+        assert_eq!(
+            (tree[0].name.as_str(), tree[0].depth, tree[0].is_home),
+            ("*", 0, false)
+        );
+        assert_eq!(
+            (
+                tree[1].name.as_str(),
+                tree[1].depth,
+                tree[1].parent_name.as_deref()
+            ),
+            ("us-west", 1, Some("*"))
+        );
+        assert_eq!(
+            (
+                tree[2].name.as_str(),
+                tree[2].depth,
+                tree[2].parent_name.as_deref(),
+                tree[2].is_home
+            ),
+            ("bay", 2, Some("us-west"), true)
+        );
+
+        for ok in ["us-west", "#bay99", "$priv", "café"] {
+            assert_eq!(validate_region_token(ok, None), Ok(ok));
+        }
+        for bad in [
+            "", "*", "a.b", "a/b", "a:b", "a+b", "a@b", "a!b", "a b", "a\x07b",
+        ] {
+            assert_eq!(validate_region_token(bad, None), Err(OpError::InvalidInput));
+        }
     }
 }

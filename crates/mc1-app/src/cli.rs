@@ -198,7 +198,6 @@ pub const RADIO_CLI_GET_SET_KEYS: &[&str] = &[
     "int.thresh",
     "cad",
     "radio.rxgain",
-    "radio.rxps",
     "rxdelay",
     "agc.reset.interval",
     "txdelay",
@@ -304,7 +303,7 @@ const CLOCK_SUBCOMMANDS: &[&str] = &["sync"];
 const START_SUBCOMMANDS: &[&str] = &["ota"];
 
 const REGION_SUBCOMMANDS: &[&str] = &[
-    "load", "get", "put", "remove", "allowf", "denyf", "home", "default", "save", "list", "def",
+    "get", "put", "remove", "allowf", "denyf", "home", "default", "save", "list", "def",
 ];
 
 const COMMON_GPS_SUBCOMMANDS: &[&str] = &[
@@ -432,11 +431,11 @@ pub fn parse_cli_local_command(line: &str) -> CliLocalParseResult {
         "board" => CliLocalParseResult::Command {
             command: CliLocalCommand::Board,
         },
-        "advert" | "advert.zerohop" => CliLocalParseResult::Command {
-            command: CliLocalCommand::Advert { flood: false },
-        },
-        "floodadv" => CliLocalParseResult::Command {
+        "advert" | "floodadv" => CliLocalParseResult::Command {
             command: CliLocalCommand::Advert { flood: true },
+        },
+        "advert.zerohop" => CliLocalParseResult::Command {
+            command: CliLocalCommand::Advert { flood: false },
         },
         "reboot" => CliLocalParseResult::Command {
             command: CliLocalCommand::Reboot,
@@ -1230,7 +1229,7 @@ mod tests {
             ("clock SYNC", CliLocalCommand::ClockSync),
             ("ver", CliLocalCommand::Ver),
             ("board", CliLocalCommand::Board),
-            ("advert", CliLocalCommand::Advert { flood: false }),
+            ("advert", CliLocalCommand::Advert { flood: true }),
             ("advert.zerohop", CliLocalCommand::Advert { flood: false }),
             ("floodadv", CliLocalCommand::Advert { flood: true }),
             ("reboot", CliLocalCommand::Reboot),
@@ -1645,9 +1644,20 @@ mod tests {
     #[test]
     fn radio_cli_passthrough_handles_get_set_splits_escapes_and_unmapped_policy() {
         for allow_unmapped in [false, true] {
-            assert!(cli_should_send_radio_cli("GET RADIO.RXPS", allow_unmapped));
-            assert!(cli_should_send_radio_cli("get  radio.rxps", allow_unmapped));
             assert!(cli_should_send_radio_cli(
+                "GET RADIO.RXGAIN",
+                allow_unmapped
+            ));
+            assert!(cli_should_send_radio_cli(
+                "get  radio.rxgain",
+                allow_unmapped
+            ));
+            assert!(cli_should_send_radio_cli(
+                "set radio.rxgain on",
+                allow_unmapped
+            ));
+            assert!(!cli_should_send_radio_cli("get radio.rxps", allow_unmapped));
+            assert!(!cli_should_send_radio_cli(
                 "set radio.rxps balanced",
                 allow_unmapped
             ));
@@ -2187,6 +2197,10 @@ mod tests {
                     "get completions for {target:?} must retain readable key {key}"
                 );
             }
+
+            let region_subs = complete("region ", target, true, false);
+            assert!(!region_subs.contains(&"load".to_owned()));
+            assert!(region_subs.contains(&"list".to_owned()));
         }
     }
 }

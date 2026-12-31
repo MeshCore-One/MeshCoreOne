@@ -3,7 +3,6 @@ use crate::error::{AppEngineError, AppRes, CmdOut, Cx, Fx, OpError};
 use crate::link_dispatch::CommandTag;
 use crate::link_types::SessionError;
 use crate::radio_link::CommandOutput;
-use crate::sync_inbound::DeliveryContext;
 use crate::types::{EngineClock, EngineEffect, IdentityReceiptFailure, PrivateKeyBytes};
 use curve25519_dalek::edwards::EdwardsPoint;
 use mc1_codecs::{PublicKey, RadioId};
@@ -189,33 +188,11 @@ impl AppEngine {
             Ok(CommandOutput::Packet(InboundPacket::NoMoreMessages)) => {
                 self.begin_importing_after_pre_import_flush(cx)
             }
-            Ok(CommandOutput::Packet(pkt @ InboundPacket::ContactMessageReceived(_)))
-            | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelMessageReceived(_)))
-            | Ok(CommandOutput::Packet(pkt @ InboundPacket::ChannelDataReceived(_))) => {
-                if !self.session().is_some_and(|s| s.erase_in_progress) {
-                    match pkt {
-                        InboundPacket::ContactMessageReceived(msg) => {
-                            self.handle_inbound_contact_message(msg, DeliveryContext::Live, cx)?;
-                        }
-                        InboundPacket::ChannelMessageReceived(msg) => {
-                            self.handle_inbound_channel_message(
-                                msg,
-                                DeliveryContext::Live,
-                                cx.clock,
-                                cx.fx,
-                            )?;
-                        }
-                        InboundPacket::ChannelDataReceived(d) => {
-                            self.handle_inbound_channel_datagram(
-                                d,
-                                DeliveryContext::Live,
-                                cx.clock,
-                                cx.fx,
-                            )?;
-                        }
-                        _ => {}
-                    }
-                }
+            Ok(CommandOutput::Packet(
+                InboundPacket::ContactMessageReceived(_)
+                | InboundPacket::ChannelMessageReceived(_)
+                | InboundPacket::ChannelDataReceived(_),
+            )) => {
                 let next_flushed = flushed.saturating_add(1);
                 if next_flushed >= PRE_IMPORT_QUEUE_FLUSH_CAP {
                     mc1_log!(
@@ -248,6 +225,10 @@ impl AppEngine {
         preserve_node_config_import: bool,
         cx: &mut Cx,
     ) -> AppRes {
+        if let Some(session) = self.session_mut() {
+            let eff = session.link.set_auto_fetch(false, cx.clock.monotonic);
+            cx.sq.extend(eff);
+        }
         self.abort_all_remote_ops_for_switchover_or_erase(OpError::Cancelled, cx)?;
         self.abort_settings_for_switchover_or_erase(preserve_node_config_import, false, cx)?;
         self.end_sync_activity_once(cx.fx);
@@ -256,7 +237,6 @@ impl AppEngine {
                 .link
                 .cancel_matching(CommandTag::is_sync_command, cx.clock);
             cx.sq.extend(sync_cancels);
-            let _ = session.link.set_auto_fetch(false, cx.clock.monotonic);
             session.send_queue.clear_for_hydration();
             session.sync = crate::sync::SyncState::default();
             session.live_discovery = crate::live_discovery::LiveDiscoveryState::default();
@@ -472,5 +452,143 @@ impl AppEngine {
             crate::types::PushEvent::IdentityImportFailed(failure),
         ));
         self.teardown_active_connection(true, false, None, fx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_login::tests::{ack_writes, clk, pk, ready_engine, send_frames};
+    use crate::types::EngineInput;
+    use meshcore::{CommandCode, ContactType, MeshContact, MeshPath, ResponseCode, TextType};
+
+    fn dm_frame(sender_prefix: [u8; 6], ts: u32, text: &str) -> Vec<u8> {
+        let mut f = vec![ResponseCode::ContactMessageReceived.as_byte()];
+        f.extend_from_slice(&sender_prefix);
+        f.push(1);
+        f.push(TextType::PlainText.as_byte());
+        f.extend_from_slice(&ts.to_le_bytes());
+        f.extend_from_slice(text.as_bytes());
+        f
+    }
+
+    #[test]
+    fn identity_import_admits_in_flight_auto_fetch_and_flush_messages_once() {
+        let (_dir, store, mut e, g, source_rid) = ready_engine();
+        let mut dev = store
+            .fetch_device_by_radio_id(source_rid.0)
+            .unwrap()
+            .unwrap();
+        dev.endpoints
+            .push(mc1_store::backup::dto::RadioEndpoint::Wifi(
+                mc1_store::backup::dto::WifiEndpoint {
+                    host: "127.0.0.1".into(),
+                    port: 5000,
+                    display_name: None,
+                },
+            ));
+        store.save_device(&dev).unwrap();
+        let peer_pk = pk(0x44);
+        let peer_p6: [u8; 6] = peer_pk[..6].try_into().unwrap();
+        let contact = MeshContact {
+            public_key: peer_pk,
+            contact_type: ContactType::Chat,
+            flags: meshcore::ContactFlags(0),
+            out_path: MeshPath::flood(),
+            advertised_name: "Alice".into(),
+            last_advertisement_secs: 1_700_000_000,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            last_modified_secs: 1_700_000_000,
+        };
+        store
+            .batch_save_contacts_from_frames(source_rid.0, &[contact], 1_700_000_000.0)
+            .unwrap();
+        let contact_row = store
+            .fetch_contact_without_avatar_by_public_key(source_rid.0, &peer_pk)
+            .unwrap()
+            .unwrap();
+
+        let fx_wait = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: vec![ResponseCode::MessagesWaiting.as_byte()],
+                },
+                clk(1_000),
+            )
+            .unwrap();
+        assert_eq!(
+            send_frames(&fx_wait)[0].2,
+            vec![CommandCode::GetMessage.as_byte()]
+        );
+        ack_writes(&mut e, &fx_wait, 1_005);
+
+        let mut raw_key = [0x22u8; 64];
+        raw_key[0] &= 248;
+        raw_key[31] &= 127;
+        raw_key[31] |= 64;
+        let fx_imp = e
+            .step(
+                EngineInput::ImportIdentityKey {
+                    private_key: PrivateKeyBytes(raw_key),
+                },
+                clk(1_010),
+            )
+            .unwrap();
+        assert!(send_frames(&fx_imp).is_empty());
+
+        let fx_m1 = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: dm_frame(peer_p6, 1_700_000_010, "msg-from-auto-fetch"),
+                },
+                clk(1_020),
+            )
+            .unwrap();
+        assert_eq!(
+            send_frames(&fx_m1)[0].2,
+            vec![CommandCode::GetMessage.as_byte()]
+        );
+        ack_writes(&mut e, &fx_m1, 1_025);
+
+        let fx_m2 = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: dm_frame(peer_p6, 1_700_000_011, "msg-from-flush"),
+                },
+                clk(1_030),
+            )
+            .unwrap();
+        assert_eq!(
+            send_frames(&fx_m2)[0].2,
+            vec![CommandCode::GetMessage.as_byte()]
+        );
+        ack_writes(&mut e, &fx_m2, 1_035);
+
+        let fx_done = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: vec![ResponseCode::NoMoreMessages.as_byte()],
+                },
+                clk(1_040),
+            )
+            .unwrap();
+        assert_eq!(
+            send_frames(&fx_done)[0].2[0],
+            CommandCode::ImportPrivateKey.as_byte()
+        );
+
+        let msgs = store
+            .fetch_last_messages(source_rid.0, &[contact_row.id], 10)
+            .unwrap()
+            .remove(&contact_row.id)
+            .unwrap_or_default();
+        let mut texts: Vec<_> = msgs.into_iter().map(|m| m.text).collect();
+        texts.sort();
+        assert_eq!(texts, vec!["msg-from-auto-fetch", "msg-from-flush"]);
     }
 }

@@ -7,7 +7,7 @@ use crate::node_config::NodeConfigOpsState;
 use crate::radio_cli::{RadioCliKey, is_secret_cli_command};
 use crate::radio_link::{CommandHandle, CommandOutput};
 use crate::radio_presets::{
-    RADIO_PRESETS, REPEAT_RADIO_PRESETS, is_valid_repeat_frequency,
+    RADIO_PRESETS, REPEAT_RADIO_PRESETS, is_valid_repeat_frequency_with_ranges,
     reconcile_catalog_preset_id_with_path_hash_mode,
 };
 use crate::radio_timezone::tz_cmd;
@@ -33,6 +33,59 @@ use meshcore::{
 };
 use std::collections::{BTreeMap, VecDeque};
 use tracing::Level;
+
+enum RunCliReplyDecision {
+    RefreshSelfInfo(String),
+    Done(SettingsOutput),
+}
+
+fn decode_gps_state_reply(out: CmdOut) -> Result<DeviceGpsState, OpError> {
+    match out {
+        Err(SessionError::DeviceError { code })
+            if code == ErrorCode::UnsupportedCommand.as_byte() =>
+        {
+            Ok(DeviceGpsState {
+                is_supported: false,
+                is_enabled: false,
+            })
+        }
+        other => expect_packet(other, |p| match p {
+            InboundPacket::CustomVars(v) => Some(v),
+            _ => None,
+        })
+        .map(|v| DeviceGpsState::from_custom_vars(&v)),
+    }
+}
+
+fn classify_run_cli_reply(
+    out: CmdOut,
+    refresh_self_info: bool,
+) -> Result<RunCliReplyDecision, OpError> {
+    let reply = match out {
+        Ok(CommandOutput::CliReply(r)) => r,
+        Ok(CommandOutput::Unit) => String::new(),
+        Ok(_) => return Err(OpError::InvalidResponse),
+        Err(e) => return Err(OpError::from_session_error(e)),
+    };
+    let rejected = matches!(
+        meshcore::CliResponse::parse(&reply, None),
+        meshcore::CliResponse::Error(_) | meshcore::CliResponse::UnknownCommand(_)
+    );
+    if refresh_self_info && !rejected {
+        Ok(RunCliReplyDecision::RefreshSelfInfo(reply))
+    } else {
+        Ok(RunCliReplyDecision::Done(SettingsOutput::CliReply(reply)))
+    }
+}
+
+fn classify_power_off_reply(out: CmdOut) -> Result<SettingsOutput, OpError> {
+    match out {
+        Ok(CommandOutput::Unit) => Ok(SettingsOutput::Unit),
+        Ok(CommandOutput::CliReply(_)) => Err(OpError::PowerOffUnsupported),
+        Ok(_) => Err(OpError::InvalidResponse),
+        Err(e) => Err(OpError::from_session_error(e)),
+    }
+}
 
 pub const LATITUDE_MIN_DEG: f64 = -90.0;
 pub const LATITUDE_MAX_DEG: f64 = 90.0;
@@ -78,9 +131,9 @@ pub fn scaled_longitude_e6(longitude: f64) -> Option<i32> {
     scaled_coordinate_e6(longitude, LONGITUDE_MIN_DEG, LONGITUDE_MAX_DEG)
 }
 
-const PATH_HASH_MODE_MIN_FW: u8 = 10;
+pub(crate) const PATH_HASH_MODE_MIN_FW: u8 = 10;
 pub(crate) const CLIENT_REPEAT_MIN_FIRMWARE_VERSION: u8 = 9;
-const AUTO_ADD_MAX_HOPS_LIMIT: u8 = 64;
+pub(crate) const AUTO_ADD_MAX_HOPS_LIMIT: u8 = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsCommand {
@@ -349,6 +402,7 @@ pub(crate) enum LaneTask {
         offset_secs: i32,
         quarter_hours: i32,
     },
+    FetchAllowedRepeatFreq,
 }
 
 impl LaneTask {
@@ -370,11 +424,13 @@ pub(crate) enum LaneState {
         latitude_e6: i32,
         longitude_e6: i32,
     },
+    RadioReadingRepeatFreq(RadioWritePlan),
     RadioWriting(RadioWritePlan),
     RadioWritingPathHash {
         plan: RadioWritePlan,
         width: RoutingHashWidth,
     },
+    FetchingAllowedRepeatFreq,
     OtherParams(OtherParamsIntent),
     ReadingGpsState,
     RepairingTelemetryBaseGrants {
@@ -394,6 +450,11 @@ pub(crate) enum LaneState {
     RunCli {
         is_secret: bool,
         is_reboot: bool,
+        refresh_self_info: bool,
+    },
+    RunCliRefreshingSelfInfo {
+        reply: String,
+        is_secret: bool,
     },
     PowerOff,
 }
@@ -404,6 +465,9 @@ impl LaneState {
             || matches!(
                 self,
                 Self::RunCli {
+                    is_secret: true,
+                    ..
+                } | Self::RunCliRefreshingSelfInfo {
                     is_secret: true,
                     ..
                 }
@@ -420,6 +484,8 @@ pub(crate) struct ActiveLaneOp {
 #[derive(Default)]
 pub(crate) struct SettingsOpsState {
     pub(crate) auto_synced_offset_secs: Option<i32>,
+    pub(crate) allowed_repeat_freq_ranges: Option<Vec<(u32, u32)>>,
+    pub(crate) allowed_repeat_freq_queried: bool,
     pub(crate) node_config: NodeConfigOpsState,
     pub(crate) region_discovery: RegionDiscoveryState,
     pub(crate) active: Option<ActiveLaneOp>,
@@ -635,14 +701,70 @@ impl AppEngine {
         Ok(())
     }
 
+    pub(crate) fn allowed_repeat_freq_ranges(&self) -> Option<&[(u32, u32)]> {
+        self.session()
+            .and_then(|s| s.settings.allowed_repeat_freq_ranges.as_deref())
+    }
+
     pub(crate) fn resolved_live_client_repeat(&self) -> Option<bool> {
         let s = self.session()?;
         (s.firmware_version >= CLIENT_REPEAT_MIN_FIRMWARE_VERSION).then_some(s.client_repeat)
     }
 
     pub(crate) fn resolved_live_client_repeat_for_freq(&self, frequency_khz: u32) -> Option<bool> {
+        let ranges = self.allowed_repeat_freq_ranges();
         self.resolved_live_client_repeat()
-            .map(|live| live && is_valid_repeat_frequency(frequency_khz))
+            .map(|live| live && is_valid_repeat_frequency_with_ranges(frequency_khz, ranges))
+    }
+
+    pub(crate) fn maybe_query_allowed_repeat_freq(
+        &mut self,
+        clock: EngineClock,
+        fx: &mut Fx,
+    ) -> AppRes {
+        let should_query = self.session().is_some_and(|s| {
+            s.is_ready()
+                && s.firmware_version >= CLIENT_REPEAT_MIN_FIRMWARE_VERSION
+                && s.client_repeat
+                && !s.settings.allowed_repeat_freq_queried
+                && !matches!(
+                    s.settings.active.as_ref().map(|o| &o.state),
+                    Some(
+                        LaneState::FetchingAllowedRepeatFreq | LaneState::RadioReadingRepeatFreq(_)
+                    )
+                )
+                && !s
+                    .settings
+                    .queue
+                    .iter()
+                    .any(|(_, t)| matches!(t, LaneTask::FetchAllowedRepeatFreq))
+        });
+        if !should_query {
+            return Ok(());
+        }
+        if let Some(s) = self.session_mut() {
+            s.settings
+                .queue
+                .push_back((None, LaneTask::FetchAllowedRepeatFreq));
+        }
+        self.with_sq(clock, fx, |this, cx| this.pump_radio_lane(cx))
+    }
+
+    pub(crate) fn cache_allowed_repeat_freq_reply(&mut self, out: CmdOut) {
+        let ranges = match out {
+            Ok(CommandOutput::Packet(InboundPacket::AllowedRepeatFreq(list))) => Some(
+                list.into_iter()
+                    .map(|r| (r.lower_freq_khz, r.upper_freq_khz))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        if let Some(s) = self.session_mut() {
+            s.settings.allowed_repeat_freq_queried = true;
+            if let Some(ranges) = ranges {
+                s.settings.allowed_repeat_freq_ranges = Some(ranges);
+            }
+        }
     }
 
     pub(crate) fn commit_node_name(&mut self, name: String, fx: &mut Fx) -> AppRes {
@@ -1687,6 +1809,14 @@ impl AppEngine {
                     cx,
                 ));
             }
+            LaneTask::FetchAllowedRepeatFreq => {
+                return Ok(self.enqueue_lane_step(
+                    None,
+                    LaneState::FetchingAllowedRepeatFreq,
+                    Command::GetAllowedRepeatFreq,
+                    cx,
+                ));
+            }
             LaneTask::Settings(cmd) => cmd,
         };
         let planned: Result<Option<(LaneState, Command)>, OpError> = match cmd {
@@ -1752,11 +1882,38 @@ impl AppEngine {
                         .ok_or(OpError::NotConnected),
                 };
                 resolved_radio.map(|(bandwidth_hz, spreading_factor, coding_rate)| {
+                    let needs_repeat_query = !preserve_live_repeat
+                        && client_repeat == Some(true)
+                        && self.session().is_some_and(|s| {
+                            s.firmware_version >= CLIENT_REPEAT_MIN_FIRMWARE_VERSION
+                                && !s.settings.allowed_repeat_freq_queried
+                        });
+                    if needs_repeat_query {
+                        let plan = RadioWritePlan {
+                            frequency_khz,
+                            bandwidth_hz,
+                            spreading_factor,
+                            coding_rate,
+                            client_repeat: Some(true),
+                            applied_preset_id: applied_radio_preset_id,
+                            preset_path_hash_width: None,
+                        };
+                        return Some((
+                            LaneState::RadioReadingRepeatFreq(plan),
+                            Command::GetAllowedRepeatFreq,
+                        ));
+                    }
                     let resolved_repeat = if preserve_live_repeat {
                         self.resolved_live_client_repeat_for_freq(frequency_khz)
                     } else {
-                        client_repeat
-                            .or_else(|| self.resolved_live_client_repeat_for_freq(frequency_khz))
+                        match client_repeat {
+                            Some(true) => Some(is_valid_repeat_frequency_with_ranges(
+                                frequency_khz,
+                                self.allowed_repeat_freq_ranges(),
+                            )),
+                            Some(false) => Some(false),
+                            None => self.resolved_live_client_repeat_for_freq(frequency_khz),
+                        }
                     };
                     let plan = RadioWritePlan {
                         frequency_khz,
@@ -1822,11 +1979,14 @@ impl AppEngine {
                 let is_secret = is_secret_cli_command(command.as_str());
                 let is_reboot =
                     crate::radio_link::is_reboot_cli_verb(command.as_str().trim_start_matches(' '));
+                let refresh_self_info =
+                    !is_reboot && !meshcore::is_read_only_query(command.as_str());
                 mc1_log!(Level::DEBUG, "enqueue radio CLI command", pub cmd = %log_redaction::cli_command(command.as_str()));
                 Ok(Some((
                     LaneState::RunCli {
                         is_secret,
                         is_reboot,
+                        refresh_self_info,
                     },
                     Command::RunCli {
                         command: Secret::new(command.as_str().to_owned()),
@@ -2012,43 +2172,26 @@ impl AppEngine {
                 }
                 Ok(None)
             }
-            LaneState::CoordReadingGps { lat, lon } => {
-                let gps = match out {
-                    Err(SessionError::DeviceError { code })
-                        if code == ErrorCode::UnsupportedCommand.as_byte() =>
-                    {
-                        Ok(DeviceGpsState {
-                            is_supported: false,
-                            is_enabled: false,
-                        })
+            LaneState::CoordReadingGps { lat, lon } => match decode_gps_state_reply(out) {
+                Ok(g) if g.is_supported && g.is_enabled => {
+                    if self.enqueue_lane_step(
+                        op_id,
+                        LaneState::CoordDisablingGps { lat, lon },
+                        set_gps_cmd(false),
+                        cx,
+                    ) {
+                        return Ok(());
                     }
-                    other => expect_packet(other, |p| match p {
-                        InboundPacket::CustomVars(v) => Some(v),
-                        _ => None,
-                    })
-                    .map(|v| DeviceGpsState::from_custom_vars(&v)),
-                };
-                match gps {
-                    Ok(g) if g.is_supported && g.is_enabled => {
-                        if self.enqueue_lane_step(
-                            op_id,
-                            LaneState::CoordDisablingGps { lat, lon },
-                            set_gps_cmd(false),
-                            cx,
-                        ) {
-                            return Ok(());
-                        }
-                        Ok(None)
-                    }
-                    Ok(_) => {
-                        if self.enqueue_coord_write(op_id, lat, lon, cx) {
-                            return Ok(());
-                        }
-                        Ok(None)
-                    }
-                    Err(err) => Err(err),
+                    Ok(None)
                 }
-            }
+                Ok(_) => {
+                    if self.enqueue_coord_write(op_id, lat, lon, cx) {
+                        return Ok(());
+                    }
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            },
             LaneState::CoordDisablingGps { lat, lon } => match expect_unit(out) {
                 Ok(()) => {
                     if self.enqueue_coord_write(op_id, lat, lon, cx) {
@@ -2068,6 +2211,22 @@ impl AppEngine {
                 }
                 Err(err) => Err(err),
             },
+            LaneState::FetchingAllowedRepeatFreq => {
+                self.cache_allowed_repeat_freq_reply(out);
+                Ok(None)
+            }
+            LaneState::RadioReadingRepeatFreq(mut plan) => {
+                self.cache_allowed_repeat_freq_reply(out);
+                plan.client_repeat = Some(is_valid_repeat_frequency_with_ranges(
+                    plan.frequency_khz,
+                    self.allowed_repeat_freq_ranges(),
+                ));
+                let cmd = set_radio_cmd(&plan);
+                if self.enqueue_lane_step(op_id, LaneState::RadioWriting(plan), cmd, cx) {
+                    return Ok(());
+                }
+                Ok(None)
+            }
             LaneState::RadioWriting(mut plan) => match expect_unit(out) {
                 Ok(()) => {
                     if let Some(width) = plan.preset_path_hash_width {
@@ -2149,18 +2308,32 @@ impl AppEngine {
             LaneState::Single(cmd) => self
                 .finish_single_settings_command(*cmd, out, cx.fx)?
                 .map(Some),
-            LaneState::RunCli { .. } => match out {
-                Ok(CommandOutput::CliReply(r)) => Ok(Some(SettingsOutput::CliReply(r))),
-                Ok(CommandOutput::Unit) => Ok(Some(SettingsOutput::CliReply(String::new()))),
-                Ok(_) => Err(OpError::InvalidResponse),
-                Err(e) => Err(OpError::from_session_error(e)),
+            LaneState::RunCli {
+                is_secret,
+                refresh_self_info,
+                ..
+            } => match classify_run_cli_reply(out, refresh_self_info) {
+                Ok(RunCliReplyDecision::RefreshSelfInfo(reply)) => {
+                    if self.enqueue_lane_step(
+                        op_id,
+                        LaneState::RunCliRefreshingSelfInfo { reply, is_secret },
+                        Command::Start { client_id: None },
+                        cx,
+                    ) {
+                        return Ok(());
+                    }
+                    Ok(None)
+                }
+                Ok(RunCliReplyDecision::Done(output)) => Ok(Some(output)),
+                Err(err) => Err(err),
             },
-            LaneState::PowerOff => match out {
-                Ok(CommandOutput::Unit) => Ok(Some(SettingsOutput::Unit)),
-                Ok(CommandOutput::CliReply(_)) => Err(OpError::PowerOffUnsupported),
-                Ok(_) => Err(OpError::InvalidResponse),
-                Err(e) => Err(OpError::from_session_error(e)),
-            },
+            LaneState::RunCliRefreshingSelfInfo { reply, .. } => {
+                if let Ok(CommandOutput::Packet(InboundPacket::SelfInfo(info))) = out {
+                    self.commit_self_info(&info, cx.fx)?;
+                }
+                Ok(Some(SettingsOutput::CliReply(reply)))
+            }
+            LaneState::PowerOff => classify_power_off_reply(out).map(Some),
         };
         if let Some(id) = op_id {
             match done {
@@ -2561,5 +2734,106 @@ mod tests {
                 .unwrap();
             assert!(send_frames(&fx_noop).is_empty());
         }
+    }
+
+    #[test]
+    fn set_radio_params_queries_allowed_repeat_freq_dynamically_and_allows_custom_range() {
+        let (_dir, store, mut engine, g, rid) =
+            ready_engine_with_other_params([0x43; 32], [0; 4], false);
+
+        let fx0 = engine
+            .step(
+                EngineInput::Settings {
+                    op_id: RemoteOpId(301),
+                    command: SettingsCommand::SetRadioParams {
+                        frequency_khz: 869_525,
+                        bandwidth_hz: Some(62_500),
+                        spreading_factor: Some(7),
+                        coding_rate: Some(8),
+                        client_repeat: Some(true),
+                        applied_radio_preset_id: None,
+                        preserve_live_repeat: false,
+                    },
+                },
+                clk(500),
+            )
+            .unwrap();
+        let sent0 = send_frames(&fx0);
+        assert_eq!(sent0.len(), 1);
+        assert_eq!(sent0[0].2[0], CommandCode::GetAllowedRepeatFreq.as_byte());
+        ack_writes(&mut engine, &fx0, 505);
+
+        let mut freq_reply = vec![ResponseCode::AllowedRepeatFreq.as_byte()];
+        freq_reply.extend_from_slice(&869_500u32.to_le_bytes());
+        freq_reply.extend_from_slice(&869_550u32.to_le_bytes());
+        let fx1 = rx(&mut engine, g, freq_reply, 510);
+        let sent1 = send_frames(&fx1);
+        assert_eq!(sent1.len(), 1);
+        assert_eq!(sent1[0].2[0], CommandCode::SetRadio.as_byte());
+        assert_eq!(sent1[0].2.get(11).copied(), Some(1));
+        ack_writes(&mut engine, &fx1, 515);
+        let _ = rx(&mut engine, g, vec![ResponseCode::Ok.as_byte()], 520);
+
+        let dev = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+        assert!(dev.client_repeat);
+        assert_eq!(dev.frequency, 869_525);
+    }
+
+    #[test]
+    fn run_radio_cli_mutating_command_chains_self_info_refresh_and_returns_cli_reply() {
+        let (_dir, store, mut engine, g, rid) =
+            ready_engine_with_other_params([0x44; 32], [0; 4], false);
+
+        let fx0 = engine
+            .step(
+                EngineInput::Settings {
+                    op_id: RemoteOpId(302),
+                    command: SettingsCommand::RunRadioCli {
+                        command: SecretString::new("set name UpdatedRadio"),
+                    },
+                },
+                clk(600),
+            )
+            .unwrap();
+        let sent0 = send_frames(&fx0);
+        assert_eq!(sent0.len(), 1);
+        assert_eq!(sent0[0].2[0], CommandCode::RunCliCommand.as_byte());
+        ack_writes(&mut engine, &fx0, 605);
+
+        let mut cli_reply = vec![ResponseCode::CliReply.as_byte()];
+        if sent0[0].2.len() >= 4 && sent0[0].2[3] == b'|' {
+            cli_reply.extend_from_slice(&sent0[0].2[1..4]);
+        }
+        cli_reply.extend_from_slice(b"OK");
+        let fx1 = rx(&mut engine, g, cli_reply, 610);
+        let sent1 = send_frames(&fx1);
+        assert_eq!(sent1.len(), 1);
+        assert_eq!(sent1[0].2[0], CommandCode::AppStart.as_byte());
+        ack_writes(&mut engine, &fx1, 615);
+
+        let mut si = vec![ResponseCode::SelfInfo.as_byte(), 1, 18, 22];
+        si.extend_from_slice(&[0x44; 32]);
+        si.extend_from_slice(&[0u8; 8]);
+        si.extend_from_slice(&[0u8; 4]);
+        si.extend_from_slice(&910_525u32.to_le_bytes());
+        si.extend_from_slice(&62_500u32.to_le_bytes());
+        si.extend_from_slice(&[11, 5]);
+        si.extend_from_slice(b"UpdatedRadio");
+        let fx_done = rx(&mut engine, g, si, 620);
+
+        assert!(fx_done.iter().any(|x| matches!(
+            x,
+            EngineEffect::Op(crate::types::OpCompletion::SettingsOpCompleted {
+                op_id: RemoteOpId(302),
+                result: Ok(SettingsOutput::CliReply(r)),
+            }) if r == "OK"
+        )));
+        assert_eq!(
+            engine.session().unwrap().self_info().unwrap().name,
+            "UpdatedRadio"
+        );
+        let dev = store.fetch_device_by_radio_id(rid.0).unwrap().unwrap();
+        assert_eq!(dev.node_name, "UpdatedRadio");
+        assert_eq!(dev.tx_power, 18);
     }
 }

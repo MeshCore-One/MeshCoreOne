@@ -188,11 +188,13 @@ pub use mc1_codecs::{
 pub use mc1_store::{log_redaction, mc1_log};
 pub use meshcore::{OutboundRoute, PacketPath, RoutingHashWidth, TraceHashWidth, TraceHopEntry};
 pub use node_config_planner::{
-    ConfigImportPreview, ConfigImportStep, ConfigSections, CoordinateField, ImportAction,
-    NodeConfig, NodeConfigChannel, NodeConfigContact, NodeConfigOtherSettings,
-    NodeConfigPositionSettings, NodeConfigRadioSettings, RadioField, build_contact_config,
-    build_contacts_for_export, build_other_settings, build_radio_settings, plan_channel_writes,
-    plan_config_import,
+    ConfigImportPlanOptions, ConfigImportPreview, ConfigImportStep, ConfigSections,
+    CoordinateField, ImportAction, NodeConfig, NodeConfigAutoAddSettings, NodeConfigChannel,
+    NodeConfigContact, NodeConfigOtherSettings, NodeConfigPositionSettings,
+    NodeConfigRadioSettings, NodeConfigTuningParams, RadioField, build_contact_config,
+    build_contact_config_with_nickname, build_contacts_for_export,
+    build_contacts_for_export_with_nicknames, build_other_settings, build_radio_settings,
+    plan_channel_writes, plan_config_import, plan_config_import_with_options,
 };
 pub use radio_cli::{
     RadioCliKey, is_secret_cli_command, parse_radio_cli_get_reply, strip_trailing_line_endings,
@@ -210,8 +212,8 @@ pub use radio_presets::{
     RADIO_SPREADING_FACTOR_MAX, RADIO_SPREADING_FACTOR_MIN, RADIO_TX_POWER_FLOOR,
     REPEAT_RADIO_PRESETS, RadioParamLimits, RadioPresetCatalog, RadioPresetEntry, RadioPresetSpec,
     RadioRegion, STANDARD_BANDWIDTHS_HZ, SubdivisionSpec, US_COUNTIES, US_SUBDIVISIONS,
-    is_valid_repeat_frequency, match_county, match_subdivision, radio_preset_catalog,
-    reconcile_catalog_preset_id, validate_radio_params,
+    is_valid_repeat_frequency, is_valid_repeat_frequency_with_ranges, match_county,
+    match_subdivision, radio_preset_catalog, reconcile_catalog_preset_id, validate_radio_params,
 };
 pub use radio_timezone::{
     RADIO_TIMEZONE_MAX_HOURS, RADIO_TIMEZONE_MAX_QUARTER_HOURS, RADIO_TIMEZONE_MIN_HOURS,
