@@ -90,17 +90,15 @@ struct BatteryCurveSection: View {
   }
 
   private func validateVoltageValues() -> String? {
-    for (index, value) in voltageValues.enumerated() {
-      if !OCVPreset.validMillivoltRange.contains(value) {
-        return L10n.Settings.BatteryCurve.Validation.outOfRange((10 - index) * 10)
-      }
+    guard let error = BatteryCodec.validateCurve(voltageValues) else {
+      return nil
     }
-
-    for (current, next) in zip(voltageValues, voltageValues.dropFirst()) where current <= next {
+    switch error {
+    case let .outOfRange(percent):
+      return L10n.Settings.BatteryCurve.Validation.outOfRange(percent)
+    case .notDescending:
       return L10n.Settings.BatteryCurve.Validation.notDescending
     }
-
-    return nil
   }
 }
 
@@ -119,22 +117,14 @@ struct VoltageFieldsGrid: View {
     LazyVGrid(columns: columns, spacing: 12) {
       ForEach(0..<11, id: \.self) { index in
         VoltageField(
-          percent: (10 - index) * 10,
+          percent: BatteryCodec.percent(atIndex: index) ?? 0,
           value: $voltageValues[index],
-          hasError: fieldHasError(at: index),
+          hasError: BatteryCodec.fieldHasError(at: index, values: voltageValues),
           onCommit: onCommit
         )
       }
     }
     .padding(.vertical, 8)
-  }
-
-  private func fieldHasError(at index: Int) -> Bool {
-    let value = voltageValues[index]
-    if !OCVPreset.validMillivoltRange.contains(value) { return true }
-    if index > 0, voltageValues[index - 1] <= value { return true }
-    if index < 10, value <= voltageValues[index + 1] { return true }
-    return false
   }
 }
 

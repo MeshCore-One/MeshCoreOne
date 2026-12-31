@@ -140,9 +140,10 @@ import Testing
       if hasWiFi {
         methods.append(.wifi(host: "radio.test", port: 5678, displayName: "Radio"))
       }
-      let device = DeviceDTO.testFixture(
-        radioID: UUID(),
-        publicKey: Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize),
+      let publicKey = Data(repeating: 0xA1, count: ProtocolLimits.publicKeySize)
+      let device = try DeviceDTO.testFixture(
+        radioID: TestRustSeed.canonicalRadioID(publicKey: publicKey),
+        publicKey: publicKey,
         nodeName: "Radio",
         pairingState: .paired,
         connectionMethods: methods

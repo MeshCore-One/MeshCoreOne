@@ -20,6 +20,8 @@ extension ChatTimeline {
   private struct ConversationReadState {
     let unreadCount: Int
     let lastReadWatermark: Int64?
+    let lastReadSortDate: Date?
+    let lastReadMessageID: UUID?
     let hasUnreadReminder: Bool
   }
 
@@ -179,7 +181,13 @@ extension ChatTimeline {
         hasMoreNewer = centered.hasMoreNewer
         oldestCursor = centered.oldestCursor
         newestCursor = centered.newestCursor
-        readState = ConversationReadState(unreadCount: 0, lastReadWatermark: nil, hasUnreadReminder: false)
+        readState = ConversationReadState(
+          unreadCount: 0,
+          lastReadWatermark: nil,
+          lastReadSortDate: nil,
+          lastReadMessageID: nil,
+          hasUnreadReminder: false
+        )
 
       case let .live(anchorSortDate):
         readState = await currentReadState(for: conversation, dataStore: dataStore)
@@ -223,6 +231,8 @@ extension ChatTimeline {
         bake.computeDividerPosition(
           from: fetchedMessages,
           lastReadWatermark: readState.lastReadWatermark,
+          lastReadSortDate: readState.lastReadSortDate,
+          lastReadMessageID: readState.lastReadMessageID,
           hasUnreadReminder: readState.hasUnreadReminder,
           unreadCount: readState.unreadCount
         )
@@ -294,12 +304,16 @@ extension ChatTimeline {
         return ConversationReadState(
           unreadCount: fresh.unreadCount,
           lastReadWatermark: fresh.lastReadWatermark,
+          lastReadSortDate: fresh.lastReadSortDate,
+          lastReadMessageID: fresh.lastReadMessageID,
           hasUnreadReminder: fresh.hasUnreadReminder
         )
       }
       return ConversationReadState(
         unreadCount: contact.unreadCount,
         lastReadWatermark: contact.lastReadWatermark,
+        lastReadSortDate: contact.lastReadSortDate,
+        lastReadMessageID: contact.lastReadMessageID,
         hasUnreadReminder: contact.hasUnreadReminder
       )
     case let .channel(channel):
@@ -307,12 +321,16 @@ extension ChatTimeline {
         return ConversationReadState(
           unreadCount: fresh.unreadCount,
           lastReadWatermark: fresh.lastReadWatermark,
+          lastReadSortDate: fresh.lastReadSortDate,
+          lastReadMessageID: fresh.lastReadMessageID,
           hasUnreadReminder: fresh.hasUnreadReminder
         )
       }
       return ConversationReadState(
         unreadCount: channel.unreadCount,
         lastReadWatermark: channel.lastReadWatermark,
+        lastReadSortDate: channel.lastReadSortDate,
+        lastReadMessageID: channel.lastReadMessageID,
         hasUnreadReminder: channel.hasUnreadReminder
       )
     }

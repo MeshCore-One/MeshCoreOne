@@ -1,16 +1,22 @@
 import Foundation
+internal import MC1FFIBindings
 
 public extension RxLogEntryDTO {
-  /// Sender node name the firmware prepends to decrypted channel text.
   var channelSenderName: String? {
     guard payloadType == .groupText, let decodedText else { return nil }
-    guard let name = ChannelMessageFormat.parse(decodedText)?.senderName, !name.isEmpty else { return nil }
+    guard let name = MC1FFIBindings.parseChannelMessage(text: decodedText)?.senderName,
+          !name.isEmpty else { return nil }
     return name
   }
 
-  /// Decoded text without the channel sender prefix.
   var messageBody: String? {
     guard payloadType == .groupText, let decodedText else { return decodedText }
-    return ChannelMessageFormat.parse(decodedText)?.messageText ?? decodedText
+    return MC1FFIBindings.parseChannelMessage(text: decodedText)?.messageText ?? decodedText
+  }
+
+  var channelOriginalFields: (sender: String?, body: String)? {
+    guard payloadType == .groupText, let decodedText else { return nil }
+    let fields = MC1FFIBindings.extractChannelMessageOriginalFields(text: decodedText)
+    return (fields.sender, fields.body)
   }
 }

@@ -15,6 +15,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
   public let unreadCount: Int
   public let unreadMentionCount: Int
   public let lastReadWatermark: Int64?
+  public let lastReadSortDate: Date?
+  public let lastReadMessageID: UUID?
   public let hasUnreadReminder: Bool
   public private(set) var notificationLevel: NotificationLevel
   public private(set) var isPinned: Bool
@@ -36,6 +38,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     unreadCount: Int,
     unreadMentionCount: Int = 0,
     lastReadWatermark: Int64? = nil,
+    lastReadSortDate: Date? = nil,
+    lastReadMessageID: UUID? = nil,
     hasUnreadReminder: Bool = false,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false,
@@ -52,6 +56,8 @@ public struct ChannelDTO: Sendable, Equatable, Identifiable, Hashable {
     self.unreadCount = unreadCount
     self.unreadMentionCount = unreadMentionCount
     self.lastReadWatermark = lastReadWatermark
+    self.lastReadSortDate = lastReadSortDate
+    self.lastReadMessageID = lastReadMessageID
     self.hasUnreadReminder = hasUnreadReminder
     self.notificationLevel = notificationLevel
     self.isPinned = isPinned

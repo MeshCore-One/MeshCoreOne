@@ -32,22 +32,58 @@ private func makeRemoteTarget(
 }
 
 public actor RemoteNodeService {
+  final class KeepAliveBox: Sendable {
+    private let state = Mutex<(id: UUID, generation: UInt64?)?>(nil)
+
+    var currentSessionID: UUID? {
+      state.withLock { $0?.id }
+    }
+
+    func set(id: UUID, generation: UInt64?) {
+      state.withLock { $0 = (id: id, generation: generation) }
+    }
+
+    func clearIfMatching(_ sessionID: UUID) -> Bool {
+      state.withLock { current in
+        guard current?.id == sessionID else { return false }
+        current = nil
+        return true
+      }
+    }
+
+    func clearAll() {
+      state.withLock { $0 = nil }
+    }
+
+    func clearOnDisconnect(generation: UInt64?, currentHostGeneration: UInt64?) {
+      state.withLock { current in
+        guard let active = current else { return }
+        if let generation, let activeGeneration = active.generation, generation != activeGeneration {
+          return
+        }
+        if generation == nil,
+           let activeGeneration = active.generation,
+           currentHostGeneration == activeGeneration {
+          return
+        }
+        current = nil
+      }
+    }
+  }
+
   private static let prefixByteCount = 6
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let auditLogger = CommandAuditLogger()
-  private let backing: RemoteNodeService?
+  private let ownsEventHub: Bool
   private let cancellationToken: CancellationToken?
-  private let eventHub: StreamBroadcastHub<RemoteNodeEvent>
-  private var activeKeepAliveSession: (id: UUID, generation: UInt64?)?
+  let eventHub: StreamBroadcastHub<RemoteNodeEvent>
+  let keepAliveBox: KeepAliveBox
 
   var currentActiveKeepAliveSessionID: UUID? {
     get async {
-      if let backing {
-        return await backing.currentActiveKeepAliveSessionID
-      }
-      return activeKeepAliveSession?.id
+      keepAliveBox.currentSessionID
     }
   }
 
@@ -57,28 +93,31 @@ public actor RemoteNodeService {
   ) {
     self.host = host
     self.dataStore = dataStore ?? host.dataStore
-    backing = nil
+    ownsEventHub = true
     cancellationToken = nil
     eventHub = StreamBroadcastHub<RemoteNodeEvent>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.stateStreamBufferCapacity)
     )
+    keepAliveBox = KeepAliveBox()
   }
 
   init(
     host: RustRuntimeHost,
     dataStore: RustDataStore,
-    backing: RemoteNodeService,
+    sharedEventHub: StreamBroadcastHub<RemoteNodeEvent>,
+    sharedKeepAliveBox: KeepAliveBox,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     self.dataStore = dataStore
-    self.backing = backing
+    ownsEventHub = false
     self.cancellationToken = cancellationToken
-    eventHub = backing.eventHub
+    eventHub = sharedEventHub
+    keepAliveBox = sharedKeepAliveBox
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -93,7 +132,7 @@ public actor RemoteNodeService {
   }
 
   public func stopEventMonitoring() async {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -353,8 +392,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> [RemoteRegionEntry] {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let entries = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.fetchRemoteRegions(
         targetId: sessionID.ffiBytes,
@@ -369,8 +407,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteDefaultScope {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let scope = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.fetchRemoteRegionDefaultScope(
         targetId: sessionID.ffiBytes,
@@ -388,8 +425,7 @@ public actor RemoteNodeService {
     saveToFlash: Bool = false,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteRegionMutationOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.setRemoteRegionFlood(
         targetId: sessionID.ffiBytes,
@@ -408,8 +444,7 @@ public actor RemoteNodeService {
     name: String?,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteDefaultScope {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let scope = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.setRemoteRegionDefaultScope(
         targetId: sessionID.ffiBytes,
@@ -428,8 +463,7 @@ public actor RemoteNodeService {
     saveToFlash: Bool = false,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteRegionMutationOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.putRemoteRegion(
         targetId: sessionID.ffiBytes,
@@ -450,8 +484,7 @@ public actor RemoteNodeService {
     saveToFlash: Bool = false,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteRegionRemoveOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.removeRemoteRegion(
         targetId: sessionID.ffiBytes,
@@ -469,8 +502,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteRegionMutationOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.saveRemoteRegions(
         targetId: sessionID.ffiBytes,
@@ -485,8 +517,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> String {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let secret = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.getRoomGuestPassword(
         targetId: sessionID.ffiBytes,
@@ -502,8 +533,7 @@ public actor RemoteNodeService {
     password: String,
     expectedRadioID: UUID? = nil
   ) async throws {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let secret = Data(password.utf8)
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.setRoomGuestPassword(
@@ -519,8 +549,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> Bool {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     return try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.getRoomAllowReadOnly(
         targetId: sessionID.ffiBytes,
@@ -535,8 +564,7 @@ public actor RemoteNodeService {
     allow: Bool,
     expectedRadioID: UUID? = nil
   ) async throws {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.setRoomAllowReadOnly(
         targetId: sessionID.ffiBytes,
@@ -552,8 +580,7 @@ public actor RemoteNodeService {
     newPassword: String,
     expectedRadioID: UUID? = nil
   ) async throws {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let secret = Data(newPassword.utf8)
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.changeRemoteAdminPassword(
@@ -569,8 +596,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteClockReading {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let reading = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.fetchRemoteClock(
         targetId: sessionID.ffiBytes,
@@ -585,8 +611,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteClockSyncOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.syncRemoteClock(
         targetId: sessionID.ffiBytes,
@@ -601,8 +626,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> RemoteAdvertOutcome {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let outcome = try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.forceRemoteAdvert(
         targetId: sessionID.ffiBytes,
@@ -617,8 +641,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.rebootRemoteNode(
         targetId: sessionID.ffiBytes,
@@ -632,8 +655,7 @@ public actor RemoteNodeService {
     sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
-    try requireActiveRadio(session.radioID)
+    try requireConnectedRadio(expectedRadioID: expectedRadioID)
     try await host.runRemoteAsyncOp { runtime, clock, cancel in
       try await runtime.powerOffRemoteNode(
         targetId: sessionID.ffiBytes,
@@ -649,9 +671,9 @@ public actor RemoteNodeService {
     timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout,
     expectedRadioID: UUID? = nil
   ) async throws -> String {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    let activeRadioID = try requireConnectedRadio(expectedRadioID: expectedRadioID)
     return try await performRemoteCLI(
-      radioID: session.radioID,
+      radioID: activeRadioID,
       target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: false),
       command: command,
       timeout: timeout
@@ -664,9 +686,9 @@ public actor RemoteNodeService {
     timeout: Duration = RemoteOperationTimeoutPolicy.defaultCLITimeout,
     expectedRadioID: UUID? = nil
   ) async throws -> String {
-    let session = try await requireActiveSession(sessionID, expectedRadioID: expectedRadioID)
+    let activeRadioID = try requireConnectedRadio(expectedRadioID: expectedRadioID)
     return try await performRemoteCLI(
-      radioID: session.radioID,
+      radioID: activeRadioID,
       target: .remoteAdminTarget(targetId: sessionID.ffiBytes, acceptsAnyResponse: true),
       command: command,
       timeout: timeout
@@ -760,18 +782,12 @@ public actor RemoteNodeService {
   }
 
   public func logout(sessionID: UUID) async throws {
-    if let backing {
-      try await backing.logout(sessionID: sessionID)
-      return
-    }
     do {
       try await host.dispatch(.logoutRemoteNode(targetId: sessionID.ffiBytes))
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
     }
-    if activeKeepAliveSession?.id == sessionID {
-      activeKeepAliveSession = nil
-    }
+    _ = keepAliveBox.clearIfMatching(sessionID)
     eventHub.publish(.sessionStateChanged(sessionID: sessionID, isConnected: false))
   }
 
@@ -788,54 +804,34 @@ public actor RemoteNodeService {
   }
 
   public func startSessionKeepAlive(sessionID: UUID) async {
-    if let backing {
-      await backing.startSessionKeepAlive(sessionID: sessionID)
-      return
-    }
     guard let session = try? await dataStore.fetchRoomMembership(id: sessionID),
           host.connectionState.radioIDOrNil == session.radioID else {
       return
     }
-    activeKeepAliveSession = (id: sessionID, generation: host.connectionState.generationOrNil)
+    keepAliveBox.set(id: sessionID, generation: host.connectionState.generationOrNil)
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: sessionID.ffiBytes))
   }
 
   public func stopSessionKeepAlive(sessionID: UUID) async {
-    if let backing {
-      await backing.stopSessionKeepAlive(sessionID: sessionID)
-      return
-    }
-    guard activeKeepAliveSession?.id == sessionID else { return }
-    activeKeepAliveSession = nil
+    guard keepAliveBox.clearIfMatching(sessionID) else { return }
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
   }
 
   public func stopAllKeepAlives() async {
-    if let backing {
-      await backing.stopAllKeepAlives()
-      return
-    }
-    activeKeepAliveSession = nil
+    keepAliveBox.clearAll()
     try? await host.dispatch(.setActiveRoomMembership(roomMembershipId: nil))
   }
 
   func clearActiveKeepAliveOnDisconnect(generation: UInt64?) {
-    guard let active = activeKeepAliveSession else { return }
-    if let generation, let activeGeneration = active.generation, generation != activeGeneration {
-      return
-    }
-    if generation == nil,
-       let activeGeneration = active.generation,
-       host.connectionState.generationOrNil == activeGeneration {
-      return
-    }
-    activeKeepAliveSession = nil
+    keepAliveBox.clearOnDisconnect(
+      generation: generation,
+      currentHostGeneration: host.connectionState.generationOrNil
+    )
   }
 
   func clearActiveKeepAlive(matchingRawID rawID: Data) {
-    guard let sessionID = UUID(ffiBytes: rawID),
-          activeKeepAliveSession?.id == sessionID else { return }
-    activeKeepAliveSession = nil
+    guard let sessionID = UUID(ffiBytes: rawID) else { return }
+    _ = keepAliveBox.clearIfMatching(sessionID)
   }
 
   fileprivate struct ActiveRemoteSession: Sendable {
@@ -848,24 +844,24 @@ public actor RemoteNodeService {
     _ sessionID: UUID,
     expectedRadioID: UUID? = nil
   ) async throws -> ActiveRemoteSession {
+    let activeRadioID = try requireConnectedRadio(expectedRadioID: expectedRadioID)
     let session: ActiveRemoteSession
-    if let membership = try await dataStore.fetchRoomMembership(id: sessionID) {
-      session = ActiveRemoteSession(
-        radioID: membership.radioID,
-        publicKey: membership.publicKey,
-        role: .roomServer
-      )
-    } else if let target = try await dataStore.fetchRemoteAdminTarget(id: sessionID) {
+    if let target = try await dataStore.fetchRemoteAdminTarget(id: sessionID) {
       session = ActiveRemoteSession(
         radioID: target.radioID,
         publicKey: target.publicKey,
         role: target.role
       )
+    } else if let membership = try await dataStore.fetchRoomMembership(id: sessionID) {
+      session = ActiveRemoteSession(
+        radioID: membership.radioID,
+        publicKey: membership.publicKey,
+        role: .roomServer
+      )
     } else {
       throw RemoteNodeError.sessionNotFound
     }
-    guard host.connectionState.radioIDOrNil == session.radioID,
-          expectedRadioID == nil || expectedRadioID == session.radioID else {
+    guard activeRadioID == session.radioID else {
       throw RemoteNodeError.notConnected
     }
     return session
@@ -982,6 +978,15 @@ public actor RemoteNodeService {
     return requireStoredWhenNil ? .storedRequired : .storedOrEmpty
   }
 
+  @discardableResult
+  private func requireConnectedRadio(expectedRadioID: UUID? = nil) throws -> UUID {
+    guard let activeRadioID = host.connectionState.radioIDOrNil,
+          expectedRadioID == nil || expectedRadioID == activeRadioID else {
+      throw RemoteNodeError.notConnected
+    }
+    return activeRadioID
+  }
+
   private func requireActiveRadio(_ radioID: UUID) throws {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw RemoteNodeError.notConnected
@@ -1016,7 +1021,7 @@ public actor RemoteNodeService {
   }
 }
 
-public actor RemoteAdminService {
+public final class RemoteAdminService: Sendable {
   public static let defaultPubkeyPrefixLength: UInt8 = 6
 
   public let host: RustRuntimeHost
@@ -1079,7 +1084,7 @@ public actor RemoteAdminService {
     count: UInt8 = 20,
     offset: UInt16 = 0,
     orderBy: NeighborSortOrder = .newestFirst,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
+    pubkeyPrefixLength: UInt8 = RemoteAdminService.defaultPubkeyPrefixLength,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.NeighboursResponse {
     try await fetchNeighbors(
@@ -1094,7 +1099,7 @@ public actor RemoteAdminService {
   public func fetchAllNeighbors(
     sessionID: UUID,
     orderBy: NeighborSortOrder = .newestFirst,
-    pubkeyPrefixLength: UInt8 = defaultPubkeyPrefixLength,
+    pubkeyPrefixLength: UInt8 = RemoteAdminService.defaultPubkeyPrefixLength,
     priority: MeshRequestPriority = .interactive
   ) async throws -> MC1Services.NeighboursResponse {
     try await fetchNeighbors(
@@ -1290,9 +1295,9 @@ public actor RoomServerService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let radioID: UUID?
-  private let backing: RoomServerService?
+  private let ownsEventHub: Bool
   private let cancellationToken: CancellationToken?
-  private let eventHub: StreamBroadcastHub<RoomServerEvent>
+  let eventHub: StreamBroadcastHub<RoomServerEvent>
 
   public init(
     host: RustRuntimeHost,
@@ -1302,7 +1307,7 @@ public actor RoomServerService {
     self.host = host
     self.dataStore = dataStore ?? host.dataStore
     self.radioID = radioID
-    backing = nil
+    ownsEventHub = true
     cancellationToken = nil
     eventHub = StreamBroadcastHub<RoomServerEvent>(
       bufferingPolicy: .bufferingNewest(RoomServerService.eventBufferCapacity)
@@ -1313,19 +1318,19 @@ public actor RoomServerService {
     host: RustRuntimeHost,
     dataStore: RustDataStore,
     radioID: UUID,
-    backing: RoomServerService,
+    sharedEventHub: StreamBroadcastHub<RoomServerEvent>,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     self.dataStore = dataStore
     self.radioID = radioID
-    self.backing = backing
+    ownsEventHub = false
     self.cancellationToken = cancellationToken
-    eventHub = backing.eventHub
+    eventHub = sharedEventHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -1347,7 +1352,7 @@ public actor RoomServerService {
   }
 
   nonisolated func closeEvents() {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -1433,26 +1438,38 @@ public actor RoomServerService {
   }
 
   public func postMessage(sessionID: UUID, text: String) async throws -> RoomMessageDTO {
-    _ = try await requireActiveSession(sessionID)
+    guard let activeRadioID = host.connectionState.radioIDOrNil,
+          radioID == nil || radioID == activeRadioID else {
+      throw RemoteNodeError.notConnected
+    }
     let messageID = UUID()
     let rawRoomMembershipID = sessionID.ffiBytes
     let rawMessageID = messageID.ffiBytes
     do {
-      try await host.runAsyncOp { runtime, clock in
-        try await runtime.sendRoomMessage(
+      let record = try await host.runAsyncOp { runtime, clock in
+        try await runtime.postRoomMessageReturning(
           roomMembershipId: rawRoomMembershipID,
           messageId: rawMessageID,
           text: text,
           clock: clock
         )
       }
+      return try RoomMessageDTO(ffi: record)
     } catch {
       throw RustErrorBridge.mapRemoteNodeError(error)
     }
-    guard let saved = try await dataStore.fetchRoomMessage(id: messageID) else {
-      throw RemoteNodeError.invalidResponse
+  }
+
+  public func clearConversation(radioID: UUID, sessionID: UUID) async throws {
+    try await dataStore.clearRoomConversation(radioID: radioID, sessionID: sessionID)
+  }
+
+  public func clearConversation(sessionID: UUID) async throws {
+    if let targetRadioID = radioID ?? host.connectionState.radioIDOrNil {
+      try await dataStore.clearRoomConversation(radioID: targetRadioID, sessionID: sessionID)
+    } else {
+      try await dataStore.clearRoomConversation(sessionID: sessionID)
     }
-    return saved
   }
 
   public func retryMessage(id: UUID) async throws -> RoomMessageDTO {
@@ -1490,6 +1507,24 @@ public actor RoomServerService {
       sessionID: sessionID,
       limit: limit,
       offset: offset
+    )
+  }
+
+  public func fetchMessagePage(
+    radioID targetRadioID: UUID,
+    sessionID: UUID,
+    direction: MessagePageDirection = .before,
+    cursor: RoomMessagePageCursor? = nil,
+    offset: Int = 0,
+    limit: Int
+  ) async throws -> RoomMessageWindowPage {
+    try await dataStore.fetchRoomMessageWindowPage(
+      radioID: targetRadioID,
+      roomMembershipID: sessionID,
+      direction: direction,
+      cursor: cursor,
+      offset: offset,
+      limit: limit
     )
   }
 

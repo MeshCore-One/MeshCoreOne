@@ -87,27 +87,30 @@ struct BLEStateMachineTests {
   @Test
   func `disconnect callback at tolerance boundary is accepted`() {
     let generationStart: CFAbsoluteTime = 200
-    let timestamp = generationStart - 1.0
+    let timestamp = generationStart - BLEStateMachine.disconnectTimestampTolerance
 
     let isStale = BLEStateMachine.isDisconnectCallbackFromPreviousGeneration(
       timestamp: timestamp,
       generationStart: generationStart
     )
 
-    #expect(!isStale) // 199 + 1.0 = 200, not < 200 → accepted
+    #expect(!isStale)
   }
 
   @Test
-  func `disconnect callback beyond tolerance is rejected`() {
+  @MainActor
+  func `disconnect callback beyond tolerance including 0.3s retry backoff is rejected`() {
     let generationStart: CFAbsoluteTime = 200
-    let timestamp = generationStart - 1.5
+    let retryTimestamp = generationStart - 0.25
 
     let isStale = BLEStateMachine.isDisconnectCallbackFromPreviousGeneration(
-      timestamp: timestamp,
+      timestamp: retryTimestamp,
       generationStart: generationStart
     )
+    let retryDelay = ConnectionManager.connectRetryBaseDelay
 
-    #expect(isStale) // 198.5 + 1.0 = 199.5 < 200 → stale
+    #expect(isStale)
+    #expect(BLEStateMachine.disconnectTimestampTolerance < retryDelay)
   }
 
   // MARK: - Discovery Timeout Extension Tests

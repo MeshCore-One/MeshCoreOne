@@ -136,11 +136,13 @@ private final class AppBootstrapController {
   }
 
   func sceneBecameActive() {
+    BackgroundTaskRunner.setAppActive(true)
     let isProtected = UIApplication.shared.isProtectedDataAvailable
     execute(machine.sceneBecameActive(isProtectedDataAvailable: isProtected))
   }
 
   func sceneLeftActive() {
+    BackgroundTaskRunner.setAppActive(false)
     machine.sceneLeftActive()
   }
 
@@ -149,6 +151,7 @@ private final class AppBootstrapController {
   }
 
   func enterBackground(host: RustRuntimeHost?) {
+    BackgroundTaskRunner.setAppActive(false)
     appState.handleEnterBackground()
     // Flush the shared buffer, not services?.debugLogBuffer: while disconnected
     // services is nil, and unflushed entries die if iOS terminates the suspended app.
@@ -545,6 +548,7 @@ struct MC1App: App {
     if isUnitTestHost {
       controller.configureForUnitTestHost()
     } else {
+      BackgroundTaskRunner.installRuntimeBackgroundAssertionHook()
       MacSuspendLockMarker.markIfNeeded()
       UNUserNotificationCenter.current().delegate = notificationRouter
       NotificationService.registerCategories(stringProvider: NotificationStringProviderImpl())

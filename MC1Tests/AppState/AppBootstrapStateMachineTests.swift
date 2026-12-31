@@ -256,7 +256,7 @@ struct AppBootstrapStateMachineTests {
 
   @Test
   @MainActor
-  func `BackgroundTaskRunner ends task synchronously on expiration, thrown errors, and forwards host cancellation`() async throws {
+  func `BackgroundTaskRunner cancels host work synchronously and ends task after suspension drain`() async throws {
     let taskID = UIBackgroundTaskIdentifier(rawValue: 42)
     var events: [String] = []
     var capturedExpiration: (@MainActor () -> Void)?
@@ -289,7 +289,8 @@ struct AppBootstrapStateMachineTests {
         capturedExpiration?()
         #expect(cancelHandle.isCancelled)
         #expect(workToken.isCancelled)
-        #expect(events == ["begin:LegacySwiftDataMigration", "cancel:true", "end:42:tokenCancelled=true"])
+        // endBackgroundTask waits for RustRuntimeHost queue drain before firing.
+        #expect(events == ["begin:LegacySwiftDataMigration", "cancel:true"])
         throw LegacyMigrationError.cancelled
       }
       Issue.record("Expected LegacyMigrationError.cancelled")
@@ -347,7 +348,7 @@ struct AppBootstrapStateMachineTests {
     }
     #expect(syncResult == 7)
     #expect(syncToken.isCancelled)
-    #expect(syncEvents == ["begin:SyncExpire", "cancel:true", "end:44:tokenCancelled=true", "body"])
+    #expect(syncEvents == ["begin:SyncExpire", "cancel:true", "body", "end:44:tokenCancelled=true"])
   }
 
   @Test

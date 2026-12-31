@@ -388,7 +388,7 @@ final class ConversationListViewModel {
       throw ConversationActionError.notConnected
     }
 
-    try await dataStore.deleteMessagesForContact(contactID: contact.id)
+    try await dataStore.clearDirectConversation(radioID: contact.radioID, contactID: contact.id)
     await notificationService?.updateBadgeCount()
   }
 
@@ -424,37 +424,41 @@ final class ConversationListViewModel {
     isLoading = true
     defer { isLoading = false }
 
+    async let contactIDsTask = fetchRetainingDirectContactIDs(radioID: radioID)
+
+    let snapshot: ConversationListSnapshot?
     var banner: String?
-    let fetchedConversations: [ContactDTO]?
     do {
-      fetchedConversations = try await dataStore.fetchConversations(radioID: radioID)
+      snapshot = try await dataStore.fetchConversationListSnapshot(radioID: radioID)
+    } catch is CancellationError {
+      return
     } catch {
-      fetchedConversations = nil
+      snapshot = nil
       banner = L10n.Chats.Chats.Error.loadConversationsFailed
-      logger.error("performConversationReload fetchConversations failed: \(error.localizedDescription)")
+      logger.error("performConversationReload fetchConversationListSnapshot failed: \(error.localizedDescription)")
     }
     if Task.isCancelled { return }
 
-    let fetchedChannels = try? await dataStore.fetchChannels(radioID: radioID)
-    if Task.isCancelled { return }
-    let fetchedRooms = await (try? dataStore.fetchRoomMemberships(radioID: radioID))
-    if Task.isCancelled { return }
-    let fetchedContactIDs = await fetchRetainingDirectContactIDs(radioID: radioID)
+    let fetchedContactIDs = await contactIDsTask
     if Task.isCancelled { return }
 
-    if let fetchedConversations { conversations = fetchedConversations }
-    if let fetchedChannels { channels = fetchedChannels }
-    if let fetchedRooms { roomSessions = fetchedRooms }
+    if let snapshot {
+      conversations = snapshot.contacts
+      channels = snapshot.channels
+      roomSessions = snapshot.rooms
+      var updatedLastMessages: [UUID: MessageDTO] = [:]
+      updatedLastMessages.reserveCapacity(snapshot.lastMessagesByConversationID.count)
+      for (conversationID, message) in snapshot.lastMessagesByConversationID {
+        updatedLastMessages[conversationID] = message
+      }
+      lastMessageCache = updatedLastMessages
+      applyFailedSendKeys(snapshot.failedSendKeys)
+    }
     retainingDirectContactIDs = fetchedContactIDs
     errorBannerMessage = banner
     reconcilePendingRemovals()
     recomputeSnapshot()
     hasLoadedOnce = true
-
-    if Task.isCancelled { return }
-    await loadLastMessagePreviews()
-    if Task.isCancelled { return }
-    await refreshFailedSendIndicators()
   }
 
   func lastMessagePreview(id: UUID) -> String? {

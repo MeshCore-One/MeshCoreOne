@@ -174,11 +174,9 @@ extension ContactDetailState {
     errorMessage = nil
     do {
       if let service {
-        try await service.clearContactMessages(contactID: contactID)
+        try await service.clearContactMessages(radioID: currentContact.radioID, contactID: contactID)
       } else if let store {
-        try await store.deleteMessagesForContact(contactID: contactID)
-        try await store.clearUnreadCount(contactID: contactID)
-        try await store.clearUnreadMentionCount(contactID: contactID)
+        try await store.clearDirectConversation(radioID: currentContact.radioID, contactID: contactID)
         appState?.refreshConversations()
       }
       await notifications?.removeDeliveredNotifications(forContactID: contactID)

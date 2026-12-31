@@ -19,16 +19,19 @@ struct RadioEraseDiskTests {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
 
-    let radioID = UUID()
+    let publicKey = Data(repeating: 1, count: ProtocolLimits.publicKeySize)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: publicKey)
     let peripheralID = UUID()
     let radio = DeviceDTO.testFixture(
       radioID: radioID,
-      publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize),
+      publicKey: publicKey,
       nodeName: "Target",
       connectionMethods: [.bluetooth(peripheralUUID: peripheralID, displayName: "Target")]
     )
-    let other = DeviceDTO.testFixture(
-      publicKey: Data(repeating: 2, count: ProtocolLimits.publicKeySize),
+    let otherKey = Data(repeating: 2, count: ProtocolLimits.publicKeySize)
+    let other = try DeviceDTO.testFixture(
+      radioID: TestRustSeed.canonicalRadioID(publicKey: otherKey),
+      publicKey: otherKey,
       nodeName: "Other",
       pairingState: .paired
     )

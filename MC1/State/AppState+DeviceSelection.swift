@@ -25,6 +25,7 @@ extension AppState {
     if let queued = connectionUI.queuedSavedDeviceConnection {
       // Consume before scheduling so repeated dismissal callbacks cannot dial twice.
       connectionUI.queuedSavedDeviceConnection = nil
+      reconcilePairingFlowActive()
       Task {
         logger.info("Connecting to saved device: \(queued.device.id.uuidString.prefix(8)), name: \(queued.device.nodeName)")
         do {
@@ -41,15 +42,21 @@ extension AppState {
       connectionUI.queuedSystemPairingSetup = nil
       connectionManager.isPairingFlowActive = true
       Task {
+        defer { reconcilePairingFlowActive() }
         await connectionManager.stopBLEScanning()
+        guard !Task.isCancelled else { return }
         startDeviceScan()
       }
       return
     }
-    guard let queued = connectionUI.queuedSystemPairingSetup else { return }
+    guard let queued = connectionUI.queuedSystemPairingSetup else {
+      reconcilePairingFlowActive()
+      return
+    }
     connectionUI.queuedSystemPairingSetup = nil
-    guard connectionUI.pendingSystemPairingSetup == nil else { return }
-    connectionManager.isPairingFlowActive = true
-    connectionUI.pendingSystemPairingSetup = queued
+    if connectionUI.pendingSystemPairingSetup == nil {
+      connectionUI.pendingSystemPairingSetup = queued
+    }
+    reconcilePairingFlowActive()
   }
 }

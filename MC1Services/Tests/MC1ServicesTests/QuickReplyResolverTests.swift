@@ -386,6 +386,40 @@ struct QuickReplyResolverTests {
       locale: Locale(identifier: "en_US")
     )
     #expect(QuickReplyResolver.resolve(imperialTemplate, context: imperialLow, format: .default) == "138 ft")
+
+    let ukMetric = QuickReplyContext.standalone(
+      altitudeMeters: 1609.0,
+      now: fixedDate,
+      timeZone: timeZone,
+      locale: Locale(identifier: "en_GB")
+    )
+    #expect(QuickReplyResolver.resolve(imperialTemplate, context: ukMetric, format: .default) == "1609 m")
+  }
+
+  @Test
+  func `snr token resolves finite values and reports unavailable for NaN or infinity`() {
+    let snrTemplate = QuickReplyTemplate(segments: [.token(.snr)])
+    let finiteContext = QuickReplyContext(
+      senderName: "Alex",
+      isFloodRouted: true,
+      pathHops: ["2A"],
+      isZeroHop: false,
+      isPathUnavailable: false,
+      snr: 5.25
+    )
+    #expect(QuickReplyResolver.resolveDetailed(snrTemplate, context: finiteContext, format: .default) == .resolved("+5.3 dB"))
+
+    for nonFinite in [Double.nan, .infinity, -.infinity] {
+      let badContext = QuickReplyContext(
+        senderName: "Alex",
+        isFloodRouted: true,
+        pathHops: ["2A"],
+        isZeroHop: false,
+        isPathUnavailable: false,
+        snr: nonFinite
+      )
+      #expect(QuickReplyResolver.resolveDetailed(snrTemplate, context: badContext, format: .default) == .unavailable(.snr))
+    }
   }
 
   @Test

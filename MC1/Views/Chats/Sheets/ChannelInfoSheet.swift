@@ -287,9 +287,7 @@ struct ChannelInfoSheet: View {
           channelID: channel.id
         )
       } else if !channel.isSlotted, let dataStore = appState.offlineDataStore {
-        try await dataStore.deleteMessagesForChannel(radioID: channel.radioID, channelID: channel.id)
-        try await dataStore.clearChannelUnreadCount(channelID: channel.id)
-        _ = try await dataStore.markMentionsSeen(radioID: channel.radioID, channelID: channel.id)
+        try await dataStore.clearChannelConversation(radioID: channel.radioID, channelID: channel.id)
       } else {
         errorMessage = appState.connectedDevice?.radioID == nil
           ? L10n.Chats.Chats.Error.noDeviceConnected

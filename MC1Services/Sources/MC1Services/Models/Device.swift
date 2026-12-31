@@ -331,22 +331,7 @@ public struct DeviceDTO: Sendable, Equatable, Identifiable {
 
   /// The active OCV array for this device (preset or custom)
   public var activeOCVArray: [Int] {
-    // If custom preset with valid custom string, parse it
-    if ocvPreset == OCVPreset.custom.rawValue, let customString = customOCVArrayString {
-      let parsed = customString.split(separator: ",")
-        .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-      if parsed.count == 11 {
-        return parsed
-      }
-    }
-
-    // Use preset if set
-    if let presetName = ocvPreset, let preset = OCVPreset(rawValue: presetName) {
-      return preset.ocvArray
-    }
-
-    // Default to Li-Ion
-    return OCVPreset.liIon.ocvArray
+    BatteryCodec.activeOCVArray(presetRaw: ocvPreset, customArray: customOCVArrayString)
   }
 
   /// Copies one refresh onto this device. Device ID, Radio ID, and local metadata stay.

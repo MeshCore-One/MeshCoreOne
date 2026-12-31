@@ -37,13 +37,21 @@ public struct ChatSearchQuery: Sendable, Equatable, Hashable {
       }
       return normalizeInlineTokens(in: summary)
     }
-    return normalizeNonMeshSeqSearchableText(raw)
+    return normalizeNonMeshSeqDisplayText(raw)
+  }
+
+  private static func normalizeNonMeshSeqDisplayText(_ raw: String) -> String {
+    if raw.utf8.count <= maxMECPDecodeBytes,
+       let mecpLines = MECPCatalog.renderedLines(raw) {
+      return mecpLines.joined(separator: " ")
+    }
+    return normalizeInlineTokens(in: raw)
   }
 
   private static func normalizeNonMeshSeqSearchableText(_ raw: String) -> String {
     if raw.utf8.count <= maxMECPDecodeBytes,
-       let mecpLines = MECPCatalog.renderedLines(raw) {
-      return mecpLines.joined(separator: " ")
+       let mecpSearchable = MECPCatalog.searchableTextLocalized(raw) {
+      return mecpSearchable
     }
     return normalizeInlineTokens(in: raw)
   }

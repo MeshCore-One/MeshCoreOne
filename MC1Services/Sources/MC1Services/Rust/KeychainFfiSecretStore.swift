@@ -30,26 +30,22 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
   func saveSecret(scope: SecretScope, publicKey: PublicKey, secretUtf8: Data) -> FfiSecretWriteResult {
     mutationLock.withLock { _ in
       let scopedAccount = Self.scopedAccount(scope: scope, for: publicKey.data)
-      let writeResult = writeAccount(scopedAccount, secretUtf8: secretUtf8)
-      guard case .ok = writeResult else { return writeResult }
-      return migrateLegacyToSiblingAndDelete(
-        sibling: Self.siblingScope(of: scope),
-        publicKey: publicKey.data
-      )
+      return writeAccount(scopedAccount, secretUtf8: secretUtf8)
     }
   }
 
   func deleteSecret(scope: SecretScope, publicKey: PublicKey) -> FfiSecretWriteResult {
     mutationLock.withLock { _ in
-      let migrationResult = migrateLegacyToSiblingAndDelete(
-        sibling: Self.siblingScope(of: scope),
-        publicKey: publicKey.data
-      )
-      guard case .ok = migrationResult else { return migrationResult }
-
       let scopedAccount = Self.scopedAccount(scope: scope, for: publicKey.data)
-      let status = client.delete(service, scopedAccount)
-      return status == errSecItemNotFound ? .ok : mapWriteStatus(status, operation: "delete")
+      let scopedStatus = client.delete(service, scopedAccount)
+      if scopedStatus != errSecSuccess, scopedStatus != errSecItemNotFound {
+        return mapWriteStatus(scopedStatus, operation: "delete")
+      }
+      let legacyStatus = client.delete(service, Self.legacyAccount(for: publicKey.data))
+      if legacyStatus == errSecItemNotFound {
+        return .ok
+      }
+      return mapWriteStatus(legacyStatus, operation: "delete legacy")
     }
   }
 
@@ -92,13 +88,6 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
     return "\(prefix):\(publicKey.base64EncodedString())"
   }
 
-  private static func siblingScope(of scope: SecretScope) -> SecretScope {
-    switch scope {
-    case .roomMember: .remoteAdmin
-    case .remoteAdmin: .roomMember
-    }
-  }
-
   private func loadAccount(_ account: String) -> FfiSecretLoadResult {
     let (status, data) = client.copyMatching(service, account, true)
     switch status {
@@ -127,45 +116,6 @@ final class KeychainFfiSecretStore: FfiSecretStore, Sendable {
       return mapWriteStatus(client.update(service, account, secretUtf8), operation: "retry update")
     }
     return mapWriteStatus(addStatus, operation: "add")
-  }
-
-  private func migrateLegacyToSiblingAndDelete(
-    sibling: SecretScope,
-    publicKey: Data
-  ) -> FfiSecretWriteResult {
-    let legacyAccount = Self.legacyAccount(for: publicKey)
-    let (legacyStatus, legacyData) = client.copyMatching(service, legacyAccount, true)
-    switch legacyStatus {
-    case errSecItemNotFound:
-      return .ok
-    case errSecInteractionNotAllowed, errSecNotAvailable:
-      return .deviceLocked
-    case errSecSuccess:
-      guard let legacyData else {
-        return .ioError(message: "Keychain legacy item returned empty data")
-      }
-      let siblingAccount = Self.scopedAccount(scope: sibling, for: publicKey)
-      let siblingStatus = client.copyMatching(service, siblingAccount, false).status
-      switch siblingStatus {
-      case errSecSuccess:
-        break
-      case errSecItemNotFound:
-        let addStatus = client.add(service, siblingAccount, legacyData)
-        if addStatus != errSecSuccess, addStatus != errSecDuplicateItem {
-          return mapWriteStatus(addStatus, operation: "migrate legacy secret")
-        }
-      case errSecInteractionNotAllowed, errSecNotAvailable:
-        return .deviceLocked
-      default:
-        return .ioError(message: "Keychain sibling check failed (OSStatus \(siblingStatus))")
-      }
-      let deleteStatus = client.delete(service, legacyAccount)
-      return deleteStatus == errSecItemNotFound
-        ? .ok
-        : mapWriteStatus(deleteStatus, operation: "delete legacy secret")
-    default:
-      return .ioError(message: "Keychain legacy copyMatching failed (OSStatus \(legacyStatus))")
-    }
   }
 
   private func mapWriteStatus(_ status: OSStatus, operation: String) -> FfiSecretWriteResult {

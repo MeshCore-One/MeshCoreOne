@@ -273,7 +273,7 @@ struct WatchlistRefreshCoordinatorTests {
       (stateStream, stateContinuation) = AsyncStream.makeStream(of: DeviceConnectionState.self)
       let selfKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
       selfPublicKey = selfKey
-      let id = UUID()
+      let id = try TestRustSeed.canonicalRadioID(publicKey: selfKey)
       let devID = UUID()
       radioID = id
       deviceID = devID

@@ -97,4 +97,44 @@ struct LastConnectionStoreTests {
       #expect(String(stored[stored.index(after: separatorIndex)...]) == summary)
     }
   }
+
+  @Test
+  func `persist with nil deviceID clears lastConnectedDeviceID while preserving radioID and name`() {
+    withIsolatedDefaults { defaults in
+      let store = LastConnectionStore(defaults: defaults)
+      let bleID = UUID()
+      let radioID = UUID()
+
+      store.persist(deviceID: bleID, radioID: radioID, deviceName: "BLE Radio")
+      #expect(store.deviceID == bleID)
+
+      store.persist(deviceID: nil, radioID: radioID, deviceName: "WiFi Radio")
+
+      #expect(store.deviceID == nil)
+      #expect(defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == nil)
+      #expect(store.radioID == radioID)
+      #expect(store.deviceName == "WiFi Radio")
+    }
+  }
+
+  @Test
+  func `poisoned deviceID matching radioID reads as nil and self-heals while preserving simulator`() {
+    withIsolatedDefaults { defaults in
+      let radioID = UUID()
+      defaults.set(radioID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+      defaults.set(radioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
+      let store = LastConnectionStore(defaults: defaults)
+
+      #expect(store.deviceID == nil)
+      #expect(store.radioID == radioID)
+
+      store.healPoisonedDeviceIDIfNeeded()
+      #expect(defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) == nil)
+
+      let simID = MockDataProvider.simulatorDeviceID
+      store.persist(deviceID: simID, radioID: simID, deviceName: "Sim")
+      store.healPoisonedDeviceIDIfNeeded()
+      #expect(store.deviceID == simID)
+    }
+  }
 }

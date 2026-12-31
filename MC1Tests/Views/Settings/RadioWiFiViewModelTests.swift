@@ -331,7 +331,8 @@ struct RadioWiFiViewModelTests {
     #expect(harness.viewModel.errorMessage == nil)
     #expect(harness.viewModel.rebootPending)
 
-    await serviceA.host.applyRadioWiFiChanged(radioID: radioA, rebootPending: false)
+    let resolvedRadioA = serviceA.radioID ?? radioA
+    await serviceA.host.applyRadioWiFiChanged(radioID: resolvedRadioA, rebootPending: false)
     try await waitUntil("push event should clear reboot pending") {
       !harness.viewModel.rebootPending
     }

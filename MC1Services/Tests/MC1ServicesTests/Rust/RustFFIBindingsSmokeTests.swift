@@ -92,6 +92,11 @@ struct RustFFIBindingsSmokeTests {
 
     #expect(ReactionParser.isReactionText("👍\nABCDEFGH", isDM: true))
     #expect(ReactionParser.parse("👍@[Alice]\nABCDEFGH")?.targetSender == "Alice")
+    let parsedSummary = ReactionParser.parseSummary("👍:2,:3,❤️:0,🔥:-1,😂:1")
+    #expect(parsedSummary.count == 2)
+    #expect(parsedSummary[0].emoji == "👍" && parsedSummary[0].count == 2)
+    #expect(parsedSummary[1].emoji == "😂" && parsedSummary[1].count == 1)
+    #expect(ReactionParser.parseSummary("❤️:0,🔥:-1").isEmpty)
 
     let vContactKey = try #require(VContactIdentity.publicKey(forSelfPublicKey: key))
     #expect(VContactIdentity.isVContact(publicKey: vContactKey, selfPublicKey: key))
@@ -102,6 +107,15 @@ struct RustFFIBindingsSmokeTests {
     let generated = try await KeyGenerationService.generateIdentity(hexPrefix: "AA")
     #expect(generated.publicKey.first == 0xAA)
     try KeyGenerationService.validateExpandedKey(generated.expandedPrivateKey)
+
+    await #expect(throws: KeyGenerationError.invalidPrefix) {
+      _ = try await KeyGenerationService.generateIdentity(hexPrefix: "ZZZZ")
+    }
+    for reserved in ["00", "FF"] {
+      await #expect(throws: KeyGenerationError.reservedPrefix) {
+        _ = try await KeyGenerationService.generateIdentity(hexPrefix: reserved)
+      }
+    }
 
     #expect(RegionalAreas.showsSubdivisionPicker(for: "US"))
     #expect(!RegionalAreas.subdivisions(for: "US").isEmpty)

@@ -1,16 +1,20 @@
 import Foundation
+internal import MC1FFIBindings
 
-/// Thresholds already announced for each radio, so a reconnect does not repeat them.
 public struct LowBatteryAlertTracker: Sendable, Equatable {
   private var notified: [UUID: Set<Int>] = [:]
 
   public init() {}
 
   public mutating func rearmRecovered(percentage: Int, for radioID: UUID) {
-    guard var armed = notified[radioID] else { return }
-    let hysteresis = LowBatteryAlertPolicy.rearmHysteresis
-    armed = armed.filter { percentage < $0 + hysteresis }
-    notified[radioID] = armed.isEmpty ? nil : armed
+    guard let armed = notified[radioID] else { return }
+    let result = MC1FFIBindings.evaluateLowBatteryAlerts(
+      percentage: UInt8(clamping: max(0, min(100, percentage))),
+      alreadyNotified: Data(armed.sorted().map { UInt8(clamping: $0) }),
+      policy: MC1FFIBindings.LowBatteryAlertPolicy(threshold: UInt8(LowBatteryAlertPolicy.defaultThreshold))
+    )
+    let remaining = Set(result.remainingNotified.map(Int.init))
+    notified[radioID] = remaining.isEmpty ? nil : remaining
   }
 
   public func unnotifiedCrossedThresholds(
@@ -19,7 +23,12 @@ public struct LowBatteryAlertTracker: Sendable, Equatable {
     policy: LowBatteryAlertPolicy
   ) -> [Int] {
     let already = notified[radioID] ?? []
-    return policy.thresholds.filter { percentage <= $0 && !already.contains($0) }
+    let result = MC1FFIBindings.evaluateLowBatteryAlerts(
+      percentage: UInt8(clamping: max(0, min(100, percentage))),
+      alreadyNotified: Data(already.sorted().map { UInt8(clamping: $0) }),
+      policy: policy.ffiValue
+    )
+    return result.newlyCrossed.map(Int.init)
   }
 
   public mutating func markNotified(_ thresholds: [Int], for radioID: UUID) {

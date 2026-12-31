@@ -139,7 +139,8 @@ struct MaidenheadGridBuilderTests {
     #expect(first.lines.count == 15)
     expectLabelsMatchEncode(first)
 
-    let step = MaidenheadLocator.Precision.subsquare.longitudeDegrees
+    let bounds = try #require(MaidenheadLocator.decode("CN87uq"))
+    let step = bounds.east - bounds.west
     let shifted = try grid(47.5, 47.75, -122.5 + step, -122.25 + step, width: 100, height: 200)
     #expect(shifted.labelStride?.column == 2)
     let firstNames = Set(first.labels.map(\.text))

@@ -503,7 +503,7 @@ struct RustRuntimeHostTests {
   }
 
   @Test
-  func `KeychainFfiSecretStore falls back to 1.x legacy entry and migrates sibling before delete or overwrite`() throws {
+  func `KeychainFfiSecretStore falls back to 1.x legacy entry without fabricating sibling credentials`() throws {
     let store = TestKeychainStore()
     let ffiSecrets = KeychainFfiSecretStore(client: store.makeClient())
     let service = KeychainFfiSecretStore.defaultService
@@ -521,16 +521,16 @@ struct RustRuntimeHostTests {
     #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .roomMember) == true)
     #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .remoteAdmin) == true)
 
-    // Deleting roomMember migrates legacy value to remoteAdmin and removes legacy so roomMember cannot resurrect.
+    // Deleting roomMember removes legacy so roomMember cannot resurrect, without fabricating remoteAdmin.
     #expect(ffiSecrets.deleteSecret(scope: .roomMember, publicKey: sharedKey) == .ok)
     #expect(store.rawData(service: service, account: legacyAccount) == nil)
-    #expect(store.rawData(service: service, account: adminAccount) == legacyPassword)
+    #expect(store.rawData(service: service, account: adminAccount) == nil)
     #expect(store.rawData(service: service, account: roomAccount) == nil)
     #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: sharedKey) == .notFound)
     #expect(try ffiSecrets.hasPassword(forNodeKey: sharedKeyData, scope: .roomMember) == false)
-    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: sharedKey) == .found(secretUtf8: legacyPassword))
+    #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: sharedKey) == .notFound)
 
-    // Existing sibling scoped entry is never overwritten when legacy is migrated on delete.
+    // Existing sibling scoped entry is preserved when legacy is deleted alongside another scope.
     let overwriteKeyData = Data((140..<172).map(UInt8.init))
     let overwriteKey = try PublicKey(data: overwriteKeyData)
     let overwriteLegacy = KeychainFfiSecretStore.legacyAccount(for: overwriteKeyData)
@@ -544,15 +544,64 @@ struct RustRuntimeHostTests {
     #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: overwriteKey) == .notFound)
     #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: overwriteKey) == .found(secretUtf8: scopedAdminPassword))
 
-    // Scoped save on roomMember preserves legacy value in remoteAdmin before deleting legacy.
+    // Scoped save writes only the requested scope without copying legacy into the sibling scope.
     let splitKeyData = Data((180..<212).map(UInt8.init))
     let splitKey = try PublicKey(data: splitKeyData)
     let splitLegacy = KeychainFfiSecretStore.legacyAccount(for: splitKeyData)
+    let splitAdmin = KeychainFfiSecretStore.scopedAccount(scope: .remoteAdmin, for: splitKeyData)
     store.setRawData(legacyPassword, service: service, account: splitLegacy)
     #expect(ffiSecrets.saveSecret(scope: .roomMember, publicKey: splitKey, secretUtf8: Data("room-only".utf8)) == .ok)
-    #expect(store.rawData(service: service, account: splitLegacy) == nil)
+    #expect(store.rawData(service: service, account: splitAdmin) == nil)
     #expect(ffiSecrets.loadSecret(scope: .roomMember, publicKey: splitKey) == .found(secretUtf8: Data("room-only".utf8)))
     #expect(ffiSecrets.loadSecret(scope: .remoteAdmin, publicKey: splitKey) == .found(secretUtf8: legacyPassword))
+  }
+
+  @Test
+  func `KeychainFfiSecretStore deleteSecret propagates legacy locked and IO errors after scoped success`() throws {
+    let keyData = Data((212..<244).map(UInt8.init))
+    let key = try PublicKey(data: keyData)
+    let scopedAccount = KeychainFfiSecretStore.scopedAccount(scope: .remoteAdmin, for: keyData)
+    let legacyAccount = KeychainFfiSecretStore.legacyAccount(for: keyData)
+
+    func makeStore(legacyDeleteStatus: OSStatus) -> KeychainFfiSecretStore {
+      let client = KeychainService.Client(
+        copyMatching: { _, _, _ in (errSecItemNotFound, nil) },
+        add: { _, _, _ in errSecSuccess },
+        update: { _, _, _ in errSecSuccess },
+        delete: { _, account in
+          if account == scopedAccount {
+            return errSecSuccess
+          }
+          if account == legacyAccount {
+            return legacyDeleteStatus
+          }
+          return errSecItemNotFound
+        }
+      )
+      return KeychainFfiSecretStore(client: client)
+    }
+
+    for lockedStatus in [errSecInteractionNotAllowed, errSecNotAvailable] {
+      let store = makeStore(legacyDeleteStatus: lockedStatus)
+      #expect(store.deleteSecret(scope: .remoteAdmin, publicKey: key) == .deviceLocked)
+    }
+
+    let ioErrorStore = makeStore(legacyDeleteStatus: errSecIO)
+    if case .ioError = ioErrorStore.deleteSecret(scope: .remoteAdmin, publicKey: key) {
+    } else {
+      Issue.record("Expected ioError when legacy unscoped delete returns errSecIO after scoped success")
+    }
+  }
+
+  @Test
+  func `QuickReplyTextCodec parse ignores duplicate allowedTokens when filtering`() {
+    let duplicateAllowed = Array(
+      repeating: MC1Services.QuickReplyToken.sender,
+      count: MC1Services.QuickReplyToken.allCases.count
+    )
+    let segments = QuickReplyTextCodec.parse("{sender} {hops}", allowedTokens: duplicateAllowed)
+    #expect(segments.contains(.token(.sender)))
+    #expect(!segments.contains(.token(.hops)))
   }
 
   @Test

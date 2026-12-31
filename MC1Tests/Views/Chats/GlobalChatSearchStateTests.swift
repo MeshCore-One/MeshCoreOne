@@ -352,6 +352,63 @@ struct GlobalChatSearchStateTests {
     #expect(!state.isSearching)
     #expect(state.hits.isEmpty)
   }
+
+  @Test
+  func `loadMoreHits paginates remaining global search hits across cursors without duplicates`() async throws {
+    let store = try makeStore()
+    let radioID = UUID()
+    let contact = ContactDTO(
+      id: UUID(),
+      radioID: radioID,
+      publicKey: Data(repeating: 0x55, count: 32),
+      name: "PagerFriend",
+      nodeType: .chat,
+      flags: 0,
+      outPathLength: 0,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+    try await store.saveContact(contact)
+
+    let totalCount = 55
+    var seededIDsOldestFirst: [UUID] = []
+    for index in 0..<totalCount {
+      let id = UUID()
+      seededIDsOldestFirst.append(id)
+      try await store.saveMessage(makeDirectMessage(
+        id: id,
+        radioID: radioID,
+        contactID: contact.id,
+        text: "telemetry beacon \(index)",
+        timestamp: UInt32(2000 + index)
+      ))
+    }
+
+    let state = GlobalChatSearchState(debounceDuration: .zero, singleCharacterDebounceDuration: .zero)
+    state.configure(dataStore: { store }, currentRadioID: { radioID })
+
+    state.updateSearch(queryText: "telemetry", filter: .directMessages)
+    await waitUntil { !state.isSearching && state.hits.count == 50 }
+    #expect(state.hasMoreHits)
+    #expect(state.nextCursor != nil)
+
+    await state.loadMoreHits()
+    #expect(state.hits.count == totalCount)
+    #expect(Set(state.hits.map(\.id)).count == totalCount)
+    #expect(state.hits.map(\.id) == seededIDsOldestFirst.reversed())
+    #expect(!state.hasMoreHits)
+    #expect(!state.isLoadingMore)
+  }
 }
 
 @MainActor

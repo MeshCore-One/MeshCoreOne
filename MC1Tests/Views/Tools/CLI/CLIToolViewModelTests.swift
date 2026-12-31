@@ -544,8 +544,8 @@ struct CLIToolViewModelTests {
       lastModified: Date(timeIntervalSince1970: 0)
     ))
     let deviceID = UUID()
-    let seededRadioID = UUID()
     let snapshot = await radio.selfInfoSnapshot()
+    let seededRadioID = try TestRustSeed.canonicalRadioID(publicKey: snapshot.publicKey)
     let seededDevice = DeviceDTO.testFixture(
       radioID: seededRadioID,
       publicKey: snapshot.publicKey,

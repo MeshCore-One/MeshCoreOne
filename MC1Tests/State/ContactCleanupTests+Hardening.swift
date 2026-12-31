@@ -79,7 +79,7 @@ extension ContactCleanupTests {
   }
 
   @Test
-  func `backgrounding mid-cleanup pauses cooperatively after in-flight contact without stamping cooldown`() async throws {
+  func `backgrounding before batch execution defers cleanup without deleting or stamping cooldown`() async throws {
     configureAutomaticCleanup()
     let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
@@ -91,31 +91,25 @@ extension ContactCleanupTests {
       injectedConnectionManager: env.manager
     )
     defer { appState.shutdown() }
-    appState.updateScenePhase(.active)
-
-    #expect(appState.performStaleNodeCleanup())
-    let running = try #require(appState.staleNodeCleanupTask)
-    try await waitForRemoveCommands(1, radio: env.radio)
-
     appState.updateScenePhase(.background)
-    await replyOK(on: env.radio)
-    await running.value
 
-    #expect(await env.radio.sentCount(for: .removeContact) == 1)
-    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 2)
+    let deferred = try await env.services.contactService.removeStaleNodes(
+      radioID: env.radioID,
+      selfPublicKey: env.manager.connectedDevice?.publicKey,
+      olderThanDays: 7,
+      shouldContinue: { false }
+    )
+    #expect(deferred.removed == 0)
+    #expect(deferred.total == 0)
+    #expect(deferred.deferredCount == 3)
+    #expect(await env.radio.sentCount(for: .removeContact) == 0)
+    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 3)
     #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
-    #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
 
     appState.updateScenePhase(.active)
-    let responder = Task {
-      for count in 2...3 {
-        try await waitForRemoveCommands(count, radio: env.radio)
-        await replyOK(on: env.radio)
-      }
-    }
+    await env.radio.releaseReplies(for: .removeContact)
     await appState.handleReturnToForeground()
     let resumed = try #require(appState.staleNodeCleanupTask)
-    try await responder.value
     await resumed.value
 
     #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).isEmpty)
@@ -138,22 +132,24 @@ extension ContactCleanupTests {
     defer { appState.shutdown() }
     appState.updateScenePhase(.active)
 
+    let closedContainer = try PersistenceStore.createContainer(inMemory: true)
+    closedContainer.shutdown()
+    env.services.dataStore.bindHost(closedContainer.host)
+
     #expect(appState.performStaleNodeCleanup())
     let firstRun = try #require(appState.staleNodeCleanupTask)
-    try await waitForRemoveCommands(1, radio: env.radio)
-    await replyOK(on: env.radio)
-    try await waitForRemoveCommands(2, radio: env.radio)
-    await replyError(code: ErrorCode.illegalArgument.rawValue, on: env.radio)
     await firstRun.value
 
+    env.services.dataStore.bindHost(env.container.host)
     #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     let backoffDeadline = try #require(appState.staleNodeCleanupBackoffUntil[env.radioID])
     #expect(backoffDeadline > Date())
+    #expect(try await env.services.dataStore.fetchContacts(radioID: env.radioID).count == 3)
     #expect(!appState.performStaleNodeCleanup())
 
     #expect(appState.performStaleNodeCleanup(force: true))
     let forcedRun = try #require(appState.staleNodeCleanupTask)
-    for count in 3...4 {
+    for count in 1...3 {
       try await waitForRemoveCommands(count, radio: env.radio)
       await replyOK(on: env.radio)
     }
@@ -186,33 +182,20 @@ extension ContactCleanupTests {
 
     #expect(appState.performStaleNodeCleanup())
     let running = try #require(appState.staleNodeCleanupTask)
-    try await waitForRemoveCommands(1, radio: env.radio)
 
     if userDisconnected {
-      let disconnectTask = Task {
-        _ = await env.manager.disconnect(reason: .userInitiated)
-      }
-      try await waitUntil("disconnect should detach services") {
-        env.manager.services == nil
-      }
-      await replyOK(on: env.radio)
-      await disconnectTask.value
+      _ = await env.manager.disconnect(reason: .userInitiated)
     } else {
       let peripheralID = try #require(device.bluetoothPeripheralID)
       let origin = BLELifecycleOrigin(deviceID: peripheralID, generation: 1, eventTime: request.admittedAt)
-      let lossTask = Task {
-        await env.manager.handleBLELifecycleEvent(.disconnected(origin, error: nil))
-      }
-      try await waitUntil("beginOwnedRetirement should detach services") {
-        env.manager.services == nil
-      }
-      await replyOK(on: env.radio)
-      await lossTask.value
+      await env.manager.handleBLELifecycleEvent(.disconnected(origin, error: nil))
     }
+    await env.radio.releaseReplies(for: .removeContact)
     await running.value
 
     if userDisconnected {
       #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] == nil)
+      #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
     } else {
       #expect(appState.staleNodeCleanupBackoffUntil[env.radioID] != nil)
       #expect(defaults.double(forKey: AppState.lastStaleCleanupDateKey(for: env.radioID)) == 0)
@@ -220,7 +203,7 @@ extension ContactCleanupTests {
   }
 
   @Test
-  func `onAutoReconnectStarted mid-cleanup cancels task and arms backoff`() async throws {
+  func `onAutoReconnectStarted cancels active cleanup and arms backoff`() async throws {
     configureAutomaticCleanup()
     let env = try await makeHardeningEnvironment(staleCount: 3)
     defer { env.stop() }
@@ -236,7 +219,6 @@ extension ContactCleanupTests {
 
     #expect(appState.performStaleNodeCleanup())
     let running = try #require(appState.staleNodeCleanupTask)
-    try await waitForRemoveCommands(1, radio: env.radio)
 
     let request = try #require(env.manager.desiredRequest)
     let barrier = env.manager.beginOwnedRetirement(

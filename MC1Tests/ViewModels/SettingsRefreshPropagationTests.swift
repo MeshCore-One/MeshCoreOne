@@ -66,22 +66,16 @@ struct SettingsRefreshPropagationTests {
       ($0["radioID"] as? String).flatMap(UUID.init(uuidString:)) == original.radioID
     })
     let backedUpKey = try #require((backedUp["publicKey"] as? String).flatMap { Data(base64Encoded: $0) })
-    let backedUpEndpoints = try #require(backedUp["endpoints"] as? [[String: Any]])
-    let backedUpBluetoothUUIDs = backedUpEndpoints.compactMap { entry -> UUID? in
-      guard let bluetooth = entry["bluetooth"] as? [String: Any],
-            let address = bluetooth["address"] as? [String: Any],
-            let raw = address["coreBluetoothUuid"] as? String else { return nil }
-      return UUID(uuidString: raw)
-    }
-    let backedUpWiFi = backedUpEndpoints.compactMap { entry -> (String, Int)? in
-      guard let wifi = entry["wifi"] as? [String: Any],
-            let host = wifi["host"] as? String,
-            let port = wifi["port"] as? Int else { return nil }
+    let backedUpWiFiRows = try #require(root["radioWifiEndpoints"] as? [[String: Any]])
+    let backedUpWiFi = backedUpWiFiRows.compactMap { entry -> (String, Int)? in
+      guard (entry["radioID"] as? String).flatMap(UUID.init(uuidString:)) == original.radioID,
+            let host = entry["host"] as? String,
+            let port = entry["port"] as? Int else { return nil }
       return (host, port)
     }
     #expect(backedUp["id"] == nil)
+    #expect(backedUp["endpoints"] == nil)
     #expect(backedUpKey == original.publicKey)
-    #expect(backedUpBluetoothUUIDs.isEmpty)
     #expect(backedUpWiFi.count == 1)
     #expect(backedUpWiFi.first?.0 == "10.0.0.8")
     #expect(backedUpWiFi.first?.1 == 5000)
@@ -132,8 +126,8 @@ struct SettingsRefreshPropagationTests {
   @Test
   func `a replaced producer cannot apply a refresh to the successor device`() async throws {
     let original = try savedDevice(catalogID: nil)
-    let successorRadioID = UUID()
     let successorKey = Data(repeating: 0x33, count: ProtocolLimits.publicKeySize)
+    let successorRadioID = try TestRustSeed.canonicalRadioID(publicKey: successorKey)
     var successor = DeviceDTO.testFixture(
       radioID: successorRadioID,
       publicKey: successorKey,
@@ -552,7 +546,10 @@ private struct RefreshFixture {
     device: DeviceDTO, extraDevices: [DeviceDTO] = [], clock: TestRustClock? = nil
   ) async throws -> RefreshFixture {
     let preferences = IsolatedUserDefaults()
-    let container = try TestRustContainer(clock: clock ?? SystemRustBridgeClock())
+    let container = try TestRustSeed.openContainer(
+      devices: [device] + extraDevices,
+      clock: clock ?? SystemRustBridgeClock()
+    )
     let radio = TestRadioTransport(
       publicKey: device.publicKey,
       maxChannels: device.maxChannels,
@@ -587,10 +584,6 @@ private struct RefreshFixture {
       pairing: pairing
     )
     let store = manager.persistenceStore
-    try await store.saveDevice(device)
-    for extra in extraDevices {
-      try await store.saveDevice(extra)
-    }
     let appState = AppState(
       modelContainer: container,
       isPlaceholder: true,
@@ -635,9 +628,10 @@ private struct RefreshFixture {
 
 private func savedDevice(catalogID: String?) throws -> DeviceDTO {
   let peripheralID = UUID()
-  var device = DeviceDTO.testFixture(
-    radioID: UUID(),
-    publicKey: Data(repeating: 0x11, count: ProtocolLimits.publicKeySize),
+  let publicKey = Data(repeating: 0x11, count: ProtocolLimits.publicKeySize)
+  var device = try DeviceDTO.testFixture(
+    radioID: TestRustSeed.canonicalRadioID(publicKey: publicKey),
+    publicKey: publicKey,
     nodeName: "Old",
     pairingState: .paired,
     connectionMethods: [

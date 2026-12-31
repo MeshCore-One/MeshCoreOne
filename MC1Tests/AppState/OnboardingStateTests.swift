@@ -186,6 +186,7 @@ struct OnboardingStateTests {
       )
       #expect(connectionManager.pairedAccessoriesCount == 0)
       #expect(connectionManager.lastConnectedDeviceID == nil)
+      #expect(connectionManager.lastConnectedRadioID == nil)
 
       let path = await onboarding.suggestedStartingPath(
         connectionManager: connectionManager,
@@ -219,6 +220,30 @@ struct OnboardingStateTests {
         regionAlreadySet: false
       )
       // Passed the resume guard; halts at the permissions step (location is .notDetermined).
+      #expect(path == [.permissions])
+    }
+
+    @Test
+    func `Resumes for WiFi-only radio with lastConnectedRadioID and nil lastConnectedDeviceID`() async throws {
+      let testDefaults = try #require(UserDefaults(suiteName: "test.\(UUID().uuidString)"))
+      let onboarding = OnboardingState(defaults: testDefaults)
+
+      let container = try PersistenceStore.createContainer(inMemory: true)
+      let connectionManager = ConnectionManager(
+        modelContainer: container,
+        defaults: testDefaults,
+        pairing: StubDevicePairingService()
+      )
+      connectionManager.persistConnection(deviceID: nil, radioID: UUID(), deviceName: "WiFiRadio")
+      #expect(connectionManager.pairedAccessoriesCount == 0)
+      #expect(connectionManager.lastConnectedDeviceID == nil)
+      #expect(connectionManager.lastConnectedRadioID != nil)
+
+      let path = await onboarding.suggestedStartingPath(
+        connectionManager: connectionManager,
+        locationAuthorizationStatus: .notDetermined,
+        regionAlreadySet: false
+      )
       #expect(path == [.permissions])
     }
   }

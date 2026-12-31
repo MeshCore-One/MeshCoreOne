@@ -247,8 +247,11 @@ struct PairingRecoveryOwnershipTests {
       let deviceID = UUID()
       var methods: [ConnectionMethod] = [.bluetooth(peripheralUUID: deviceID, displayName: "Radio")]
       if hasWiFi { methods.append(.wifi(host: "radio.local", port: 4242, displayName: nil)) }
-      device = DeviceDTO.testFixture(
-        radioID: UUID(), publicKey: ble.publicKey, nodeName: "Radio", connectionMethods: methods
+      device = try DeviceDTO.testFixture(
+        radioID: TestRustSeed.canonicalRadioID(publicKey: ble.publicKey),
+        publicKey: ble.publicKey,
+        nodeName: "Radio",
+        connectionMethods: methods
       )
       let container = if connected {
         try TestRustSeed.openContainer(devices: [device])

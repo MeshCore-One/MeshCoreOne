@@ -13,6 +13,8 @@ public struct RoomMembershipDTO: Sendable, Equatable, Identifiable, Hashable {
   public let lastConnectedDate: Date?
   public let unreadCount: Int
   public let lastReadWatermark: Int64?
+  public let lastReadSortDate: Date?
+  public let lastReadMessageID: UUID?
   public let hasUnreadReminder: Bool
   public private(set) var notificationLevel: NotificationLevel
   public private(set) var isPinned: Bool
@@ -31,6 +33,8 @@ public struct RoomMembershipDTO: Sendable, Equatable, Identifiable, Hashable {
     lastConnectedDate: Date? = nil,
     unreadCount: Int = 0,
     lastReadWatermark: Int64? = nil,
+    lastReadSortDate: Date? = nil,
+    lastReadMessageID: UUID? = nil,
     hasUnreadReminder: Bool = false,
     notificationLevel: NotificationLevel = .all,
     isPinned: Bool = false,
@@ -48,6 +52,8 @@ public struct RoomMembershipDTO: Sendable, Equatable, Identifiable, Hashable {
     self.lastConnectedDate = lastConnectedDate
     self.unreadCount = unreadCount
     self.lastReadWatermark = lastReadWatermark
+    self.lastReadSortDate = lastReadSortDate
+    self.lastReadMessageID = lastReadMessageID
     self.hasUnreadReminder = hasUnreadReminder
     self.notificationLevel = notificationLevel
     self.isPinned = isPinned

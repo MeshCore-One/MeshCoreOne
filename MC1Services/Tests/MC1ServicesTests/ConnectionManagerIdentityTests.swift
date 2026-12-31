@@ -166,7 +166,7 @@ struct ConnectionManagerIdentityTests {
       #expect(rotatedDevice.radioID == initialDevice.radioID)
       #expect(rotatedDevice.bluetoothPeripheralID == initialDevice.bluetoothPeripheralID)
       #expect(rotatedDevice.publicKey == targetPublicKey)
-      #expect(manager.lastConnectedDeviceID == (initialDevice.bluetoothPeripheralID ?? initialDevice.radioID))
+      #expect(manager.lastConnectedDeviceID == initialDevice.bluetoothPeripheralID)
       #expect(manager.lastConnectedRadioID == initialDevice.radioID)
     }
   }

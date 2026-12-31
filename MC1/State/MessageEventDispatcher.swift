@@ -60,10 +60,7 @@ final class MessageEventDispatcher {
         guard let appState, !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
         switch event {
         case let .directMessageReceived(message, contact, scope):
-          let store = appState.connectionManager.persistenceStore
-          guard await (try? store.currentDirectMessageContact(contact, scope: scope)) != nil,
-                scope.isCurrent else { continue }
-          guard !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
+          guard contact.radioID == scope.radioID, scope.isCurrent else { continue }
           stream.send(.directMessageReceived(message: message, contact: contact, scope: scope))
           // Keep a closed conversation's warm coordinator current so a reopen
           // renders the new tail on the first frame (no-op when open or cold).
@@ -82,10 +79,7 @@ final class MessageEventDispatcher {
           stream.send(.roomMessageReceived(message: message, sessionID: message.roomMembershipID, roomID: roomID, scope: scope))
         case let .reactionReceived(messageID, summary, scope, contact):
           if let scope, let contact {
-            let store = appState.connectionManager.persistenceStore
-            guard await (try? store.currentDirectMessageContact(contact, scope: scope)) != nil,
-                  scope.isCurrent else { continue }
-            guard !Task.isCancelled, context.isCurrent(appState.connectionManager) else { return }
+            guard contact.radioID == scope.radioID, scope.isCurrent else { continue }
           }
           stream.send(.reactionReceived(messageID: messageID, summary: summary))
           await appState.handleReactionNotification(messageID: messageID)

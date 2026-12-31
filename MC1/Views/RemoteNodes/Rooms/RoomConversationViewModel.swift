@@ -50,6 +50,11 @@ final class RoomConversationViewModel {
   /// Whether the most recent message fetch failed (separate from post-fetch bookkeeping errors).
   private(set) var lastLoadFailed = false
 
+  static let pageSize = 200
+  private(set) var hasMoreOlder = false
+  private(set) var isLoadingOlder = false
+  @ObservationIgnored private var oldestCursor: RoomMessagePageCursor?
+
   /// In-flight message load task so concurrent callers coalesce instead of overlapping fetches.
   @ObservationIgnored private var activeLoadTask: Task<Void, Never>?
   @ObservationIgnored private var activeLoadSessionID: UUID?
@@ -190,12 +195,26 @@ final class RoomConversationViewModel {
     self.session = session
     errorMessage = nil
 
-    let fetched: [RoomMessageDTO]
+    let page: RoomMessageWindowPage
     do {
       if let roomServerService {
-        fetched = try await roomServerService.fetchMessages(sessionID: session.id)
+        page = try await roomServerService.fetchMessagePage(
+          radioID: session.radioID,
+          sessionID: session.id,
+          direction: .before,
+          cursor: nil,
+          offset: 0,
+          limit: Self.pageSize
+        )
       } else if let dataStore {
-        fetched = try await dataStore.fetchRoomMessages(radioID: session.radioID, roomMembershipID: session.id, limit: nil, offset: nil)
+        page = try await dataStore.fetchRoomMessageWindowPage(
+          radioID: session.radioID,
+          roomMembershipID: session.id,
+          direction: .before,
+          cursor: nil,
+          offset: 0,
+          limit: Self.pageSize
+        )
       } else {
         guard activeLoadGeneration == generation else { return }
         hasLoadedOnce = true
@@ -210,10 +229,13 @@ final class RoomConversationViewModel {
       return
     }
 
+    let fetched = page.messages
     guard activeLoadGeneration == generation else { return }
     await prebakeInlineMediaIfNeeded(for: fetched)
     guard activeLoadGeneration == generation else { return }
     messages = fetched
+    hasMoreOlder = page.hasMore
+    oldestCursor = page.oldestCursor
     lastLoadFailed = false
     hasLoadedOnce = true
     refreshTiledRows()
@@ -225,6 +247,60 @@ final class RoomConversationViewModel {
         await notificationService?.removeDeliveredNotifications(forRoomSessionID: session.id)
         notificationService?.scheduleBadgeUpdate()
         syncCoordinator?.notifyConversationsChanged()
+      }
+    } catch {
+      guard activeLoadGeneration == generation else { return }
+      errorMessage = error.userFacingMessage
+    }
+  }
+
+  func loadOlderMessages() async {
+    guard hasMoreOlder, !isLoadingOlder,
+          let session, let cursor = oldestCursor else {
+      return
+    }
+    let generation = activeLoadGeneration
+    isLoadingOlder = true
+    defer {
+      if activeLoadGeneration == generation {
+        isLoadingOlder = false
+      }
+    }
+    do {
+      let page: RoomMessageWindowPage
+      if let roomServerService {
+        page = try await roomServerService.fetchMessagePage(
+          radioID: session.radioID,
+          sessionID: session.id,
+          direction: .before,
+          cursor: cursor,
+          offset: 0,
+          limit: Self.pageSize
+        )
+      } else if let dataStore {
+        page = try await dataStore.fetchRoomMessageWindowPage(
+          radioID: session.radioID,
+          roomMembershipID: session.id,
+          direction: .before,
+          cursor: cursor,
+          offset: 0,
+          limit: Self.pageSize
+        )
+      } else {
+        return
+      }
+      guard activeLoadGeneration == generation else { return }
+      let existingIDs = Set(messages.map(\.id))
+      let prepended = page.messages.filter { !existingIDs.contains($0.id) }
+      if !prepended.isEmpty {
+        await prebakeInlineMediaIfNeeded(for: prepended)
+        guard activeLoadGeneration == generation else { return }
+        messages.insert(contentsOf: prepended, at: 0)
+        refreshTiledRows()
+      }
+      hasMoreOlder = page.hasMore
+      if let nextOldest = page.oldestCursor {
+        oldestCursor = nextOldest
       }
     } catch {
       guard activeLoadGeneration == generation else { return }

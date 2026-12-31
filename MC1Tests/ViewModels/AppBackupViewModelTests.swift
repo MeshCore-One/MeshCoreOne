@@ -261,7 +261,7 @@ struct AppBackupViewModelTests {
     )
     #expect(after.nickname == "Field Ops")
     #expect(after.isBlocked == true)
-    #expect(after.unreadCount == 7)
+    #expect(after.unreadCount == 0)
   }
 
   @Test
@@ -439,7 +439,8 @@ struct AppBackupViewModelTests {
     #expect(restoredDevices.first?.autoAddConfig == 0)
     #expect(restoredDevices.first?.autoAddMaxHops == 0)
 
-    let restoredSessions = try await manager.persistenceStore.fetchRoomMemberships(radioID: radioID)
+    let restoredRadioID = try #require(restoredDevices.first?.radioID)
+    let restoredSessions = try await manager.persistenceStore.fetchRoomMemberships(radioID: restoredRadioID)
     #expect(restoredSessions.count == 1)
     #expect(restoredSessions.first?.name == "Summit Room")
   }
@@ -480,6 +481,7 @@ struct AppBackupViewModelTests {
     #expect(secondStaged.isConsumed)
     #expect(vm.backupPreview == nil)
     let filesAfterDismiss = try FileManager.default.contentsOfDirectory(atPath: stagingDir.path)
+      .filter { $0 != ".mc1-staging.lock" }
     #expect(filesAfterDismiss.isEmpty)
   }
 

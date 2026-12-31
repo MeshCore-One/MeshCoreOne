@@ -445,6 +445,47 @@ struct ChatSearchStateTests {
     await waitUntil { !cancelState.isJumping && scrolledIDs == [id2] }
     #expect(cancelState.currentHitIndex == 0)
   }
+
+  @Test
+  func `loadMoreHits paginates remaining hits across search cursors without duplicates`() async throws {
+    let store = try createTestStore()
+    let radioID = UUID()
+    let contactID = UUID()
+    let totalCount = 205
+    var seededIDsOldestFirst: [UUID] = []
+    for index in 0..<totalCount {
+      let id = UUID()
+      seededIDsOldestFirst.append(id)
+      try await store.saveMessage(makeDirectMessage(
+        id: id,
+        radioID: radioID,
+        contactID: contactID,
+        text: "beacon match \(index)",
+        timestamp: UInt32(1000 + index)
+      ))
+    }
+
+    let state = ChatSearchState(debounceDuration: .zero)
+    state.configure(
+      dataStore: { store },
+      scope: .dm(radioID: radioID, contactID: contactID, title: "Alice"),
+      onLoadHit: { _ in .loaded },
+      onScrollToHit: { _ in }
+    )
+
+    state.activate()
+    state.updateQuery("beacon")
+    await waitUntil { !state.isSearching && state.hits.count == 200 && !state.isJumping }
+    #expect(state.hasMoreHits)
+    #expect(state.nextCursor != nil)
+
+    await state.loadMoreHits()
+    #expect(state.hits.count == totalCount)
+    #expect(Set(state.hits.map(\.id)).count == totalCount)
+    #expect(state.hits.map(\.id) == seededIDsOldestFirst.reversed())
+    #expect(!state.hasMoreHits)
+    #expect(!state.isLoadingMore)
+  }
 }
 
 private actor AsyncGate {

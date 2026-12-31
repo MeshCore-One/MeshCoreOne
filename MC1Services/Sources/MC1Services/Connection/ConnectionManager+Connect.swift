@@ -34,9 +34,16 @@ public extension ConnectionManager {
   }
 
   internal func reconnectLastUsedTransport(device: DeviceDTO?, lastDeviceID: UUID?) async {
+    let sanitizedLastDeviceID: UUID? = if let lastDeviceID,
+                                          lastDeviceID == lastConnectedRadioID,
+                                          lastDeviceID != MockDataProvider.simulatorDeviceID {
+      nil
+    } else {
+      lastDeviceID
+    }
     let bluetooth = device?.bluetoothPeripheralID.map { ConnectionRequest.Target.bluetooth($0) }
     let wifi: ConnectionRequest.Target? = if case let .wifi(host, port, _) = device?.wifiConnectionMethod { .wifi(host: host, port: port) } else { nil }
-    let fallbackBluetooth = lastDeviceID.map { ConnectionRequest.Target.bluetooth($0) }
+    let fallbackBluetooth = (device == nil ? sanitizedLastDeviceID : nil).map { ConnectionRequest.Target.bluetooth($0) }
     let targets: [ConnectionRequest.Target] = if case .wifi = device?.lastUsedConnectionMethod {
       [wifi, bluetooth].compactMap(\.self)
     } else {
@@ -48,7 +55,7 @@ public extension ConnectionManager {
     } catch let failure as ConnectionRequestFailure {
       guard isCurrent(failure) else { return }
       if case BLEError.authenticationFailed = failure.underlying,
-         let authDeviceID = bluetooth?.deviceID ?? lastDeviceID {
+         let authDeviceID = bluetooth?.deviceID ?? sanitizedLastDeviceID {
         surfaceAuthenticationFailure(deviceID: authDeviceID)
       }
       if targets.contains(where: { $0.transportType == .bluetooth }) { startReconnectionWatchdog() }

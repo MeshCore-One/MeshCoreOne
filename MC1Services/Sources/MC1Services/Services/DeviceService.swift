@@ -52,14 +52,14 @@ public actor DeviceService {
 
   private func startDeviceObservationIfNeeded() {
     guard observationTask == nil else { return }
-    let epochStream = dataStore.dirtyEpochUpdates()
-    let initialEpoch = dataStore.dirtyEpochs.devices
+    let invalidationStream = dataStore.invalidationUpdates()
     observationTask = Task { [weak self] in
-      var lastObservedEpoch = initialEpoch
-      for await epochs in epochStream {
+      for await batch in invalidationStream {
         guard let self, !Task.isCancelled else { return }
-        guard epochs.devices != lastObservedEpoch else { continue }
-        lastObservedEpoch = epochs.devices
+        guard let resolvedRadioID = self.radioID ?? self.dataStore.attachedHost?.connectionPhase.radioID else {
+          continue
+        }
+        guard batch.dirtyScopes(for: resolvedRadioID).contains(.devices) else { continue }
         await self.publishLatestDevice()
       }
     }

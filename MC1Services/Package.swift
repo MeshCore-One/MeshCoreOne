@@ -27,10 +27,7 @@ let package = Package(
     ),
     .target(
       name: "MC1Services",
-      dependencies: ["MC1FFIBindings"],
-      resources: [
-        .process("MECP/Languages")
-      ]
+      dependencies: ["MC1FFIBindings"]
     ),
     .target(
       name: "MC1TestSupport",

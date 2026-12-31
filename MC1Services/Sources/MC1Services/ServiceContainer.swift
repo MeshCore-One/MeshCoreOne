@@ -108,20 +108,21 @@ public final class ServiceContainer {
     syncCoordinator = resolvedSyncCoordinator
 
     heardRepeatsService = HeardRepeatsService(
-      backing: host.heardRepeatsService,
+      sharedEventHub: host.heardRepeatsService.eventHub,
       cancellationToken: cancellationToken
     )
     rxLogService = RxLogService(
       host: host,
       radioID: radioID,
       dataStore: resolvedStore,
-      backing: host.rxLogService,
+      sharedRegionUpdateHub: host.rxLogService.regionUpdateHub,
       cancellationToken: cancellationToken
     )
     let resolvedRemoteNodeService = RemoteNodeService(
       host: host,
       dataStore: resolvedStore,
-      backing: host.remoteNodeService,
+      sharedEventHub: host.remoteNodeService.eventHub,
+      sharedKeepAliveBox: host.remoteNodeService.keepAliveBox,
       cancellationToken: cancellationToken
     )
     remoteNodeService = resolvedRemoteNodeService
@@ -129,28 +130,29 @@ public final class ServiceContainer {
       host: host,
       dataStore: resolvedStore,
       syncCoordinator: resolvedSyncCoordinator,
-      backing: host.contactService,
+      sharedEventHub: host.contactService.eventHub,
       cancellationToken: cancellationToken
     )
     let resolvedMessageService = MessageService(
       host: host,
       radioID: radioID,
       dataStore: resolvedStore,
-      backing: host.messageService,
+      sharedStatusEventHub: host.messageService.statusEventHub,
       cancellationToken: cancellationToken
     )
     messageService = resolvedMessageService
     channelService = ChannelService(
       host: host,
       dataStore: resolvedStore,
-      backing: host.channelService
+      sharedSlotHandlerBox: host.channelService.slotHandlerBox,
+      sharedSlotOccupantHub: host.channelService.slotOccupantHub
     )
     settingsService = SettingsService(
       host: host,
       radioID: radioID,
       dataStore: resolvedStore,
       cancellationToken: cancellationToken,
-      backing: host.settingsService
+      sharedEventHub: host.settingsService.eventHub
     )
     deviceService = DeviceService(dataStore: resolvedStore, radioID: radioID)
     advertisementService = AdvertisementService(
@@ -158,7 +160,8 @@ public final class ServiceContainer {
       radioID: radioID,
       dataStore: resolvedStore,
       notificationService: resolvedNotificationService,
-      backing: host.advertisementService,
+      sharedEventHub: host.advertisementService.eventHub,
+      sharedNotificationRegistry: host.advertisementService.notificationRegistry,
       cancellationToken: cancellationToken
     )
     binaryProtocolService = BinaryProtocolService(host: host, radioID: radioID)
@@ -187,7 +190,7 @@ public final class ServiceContainer {
       host: host,
       dataStore: resolvedStore,
       radioID: radioID,
-      backing: host.roomServerService,
+      sharedEventHub: host.roomServerService.eventHub,
       cancellationToken: cancellationToken
     )
 

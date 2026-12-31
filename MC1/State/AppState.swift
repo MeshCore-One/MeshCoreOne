@@ -170,7 +170,6 @@ final class AppState {
 
   /// App-lifetime synthesizer audio controller for standalone `sq1:` messages and composer audition.
   let meshSeqPlaybackController: MeshSeqPlaybackController
-  private let bootstrapDebugLogBuffer: DebugLogBuffer
 
   /// Convenience accessors
   var connectionState: MC1Services.DeviceConnectionState {
@@ -236,7 +235,7 @@ final class AppState {
   /// Process-lifetime store after a radio has been paired. Nil until then
   /// so never-paired browsing stays empty.
   var offlineDataStore: PersistenceStore? {
-    guard connectionManager.lastConnectedDeviceID != nil else { return nil }
+    guard connectionManager.lastConnectedDeviceID != nil || connectionManager.lastConnectedRadioID != nil else { return nil }
     return connectionManager.persistenceStore
   }
 
@@ -585,32 +584,17 @@ final class AppState {
     textRulesPreference = connectionManager.persistenceStore.textRulesPreference
     isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
 
-    let bootstrapBuffer = DebugLogBuffer(dataStore: connectionManager.persistenceStore)
-    bootstrapDebugLogBuffer = bootstrapBuffer
     // The inert environment-default placeholder must not publish the process-global buffer,
     // or it would displace the live one and route logs into a discarded in-memory store.
     if !isPlaceholder {
-      DebugLogBuffer.shared = bootstrapBuffer
+      DebugLogBuffer.shared = connectionManager.debugLogBuffer
       let manager = connectionManager
       BackgroundTaskRunner.activeRuntimeHostProvider = { [weak manager] in
         manager?.rustHost
       }
     }
 
-    connectionManager.persistenceStore.setTextRulesObserver { [weak self] in
-      let applyCurrentState: @MainActor @Sendable () -> Void = { [weak self] in
-        guard let self else { return }
-        textRulesPreference = connectionManager.persistenceStore.textRulesPreference
-        isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
-      }
-      if Thread.isMainThread {
-        MainActor.assumeIsolated(applyCurrentState)
-      } else {
-        Task { @MainActor in
-          applyCurrentState()
-        }
-      }
-    }
+    installTextRulesObserver()
 
     batteryMonitor.configure(
       connectionManager: connectionManager,
@@ -719,7 +703,8 @@ final class AppState {
     if !isPlaceholder, !onboarding.hasCompletedOnboarding {
       Task { [regionAlreadySet = regionSelection != nil] in
         guard connectionManager.pairedAccessoriesCount > 0
-          || connectionManager.lastConnectedDeviceID != nil else { return }
+          || connectionManager.lastConnectedDeviceID != nil
+          || connectionManager.lastConnectedRadioID != nil else { return }
         let locationStatus = await locationService.resolveAuthorizationStatus()
         let suggested = await onboarding.suggestedStartingPath(
           connectionManager: connectionManager,
@@ -746,7 +731,9 @@ final class AppState {
 
   func attachRuntime(_ host: RustRuntimeHost) {
     connectionManager.attachRuntime(host)
+    installTextRulesObserver()
     if !isPlaceholder {
+      DebugLogBuffer.shared = connectionManager.debugLogBuffer
       protectedDataHostBox.withLock { $0 = host }
       if protectedDataObservers.isEmpty {
         installProtectedDataObservers()
@@ -762,6 +749,25 @@ final class AppState {
         _ = try await draftStore.migrateLegacyChannelDrafts(using: connectionManager.persistenceStore)
       } catch {
         logger.warning("Failed to migrate legacy channel drafts: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  private func installTextRulesObserver() {
+    textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+    isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
+    connectionManager.persistenceStore.setTextRulesObserver { [weak self] in
+      let applyCurrentState: @MainActor @Sendable () -> Void = { [weak self] in
+        guard let self else { return }
+        textRulesPreference = connectionManager.persistenceStore.textRulesPreference
+        isTextRulesLoading = connectionManager.persistenceStore.isTextRulesLoading
+      }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated(applyCurrentState)
+      } else {
+        Task { @MainActor in
+          applyCurrentState()
+        }
       }
     }
   }
@@ -911,7 +917,7 @@ final class AppState {
     // Check if disconnected pill should show (for fresh launch after termination)
     connectionUI.updateDisconnectedPillState(
       connectionState: connectionState,
-      lastConnectedDeviceID: connectionManager.lastConnectedDeviceID,
+      lastConnectedDeviceID: connectionManager.lastConnectedDeviceID ?? connectionManager.lastConnectedRadioID,
       shouldSuppressDisconnectedPill: connectionManager.shouldSuppressDisconnectedPill
     )
   }
@@ -1018,7 +1024,7 @@ final class AppState {
     syncCoordinator = nil
     connectionUI.handleDisconnect(
       connectionState: connectionState,
-      lastConnectedDeviceID: connectionManager.lastConnectedDeviceID,
+      lastConnectedDeviceID: connectionManager.lastConnectedDeviceID ?? connectionManager.lastConnectedRadioID,
       shouldSuppressDisconnectedPill: connectionManager.shouldSuppressDisconnectedPill
     )
     batteryMonitor.stop()
@@ -1175,7 +1181,13 @@ final class AppState {
           staleNodeCleanupRadioID = nil
         }
       }
-      guard !Task.isCancelled, connectionManager.currentConnection?.generation == generation else { return }
+      guard !Task.isCancelled else { return }
+      guard connectionManager.currentConnection?.generation == generation else {
+        if !connectionManager.shouldSuppressDisconnectedPill {
+          recordStaleNodeCleanupBackoff(for: radioID)
+        }
+        return
+      }
       do {
         let result = try await connectionManager.removeStaleNodes(
           olderThanDays: threshold,

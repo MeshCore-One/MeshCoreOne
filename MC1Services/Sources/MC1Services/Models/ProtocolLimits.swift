@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 /// Protocol size limits and constants
 public enum ProtocolLimits {
@@ -76,14 +77,12 @@ public enum ProtocolLimits {
     includesTransportCodes: Bool,
     pathByteCount: Int
   ) -> Int {
-    let plaintext = groupPlaintextHeaderBytes + composedUTF8Count
-    let block = cipherBlockSize
-    let padded = ((plaintext + block - 1) / block) * block
-    let payload = groupChannelHashBytes + cipherMacSize + padded
-    let raw = packetHeaderBytes
-      + (includesTransportCodes ? transportCodeBytes : 0)
-      + pathByteCount
-      + payload
-    return rxLogPushOverheadBytes + raw
+    Int(
+      MC1FFIBindings.groupTextRxLogFrameByteCount(
+        composedUtf8Count: UInt32(clamping: max(0, composedUTF8Count)),
+        includesTransportCodes: includesTransportCodes,
+        pathByteCount: UInt32(clamping: max(0, pathByteCount))
+      )
+    )
   }
 }

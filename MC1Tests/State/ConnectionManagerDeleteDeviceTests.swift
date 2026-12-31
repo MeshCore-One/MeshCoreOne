@@ -198,8 +198,9 @@ import Testing
       id: UUID,
       publicKey: Data = Data(repeating: 0x01, count: 32)
     ) -> DeviceDTO {
-      DeviceDTO(
-        radioID: UUID(),
+      let canonicalRadioID = (try? TestRustSeed.canonicalRadioID(publicKey: publicKey)) ?? UUID()
+      return DeviceDTO(
+        radioID: canonicalRadioID,
         publicKey: publicKey,
         nodeName: "TestDevice",
         firmwareVersion: 9,

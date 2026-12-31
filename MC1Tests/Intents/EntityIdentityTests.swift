@@ -280,11 +280,10 @@ struct EntityQueryScopingTests {
   }
 
   @Test func `channel resolve fails safe on zero match`() async throws {
-    let container = try TestRustSeed.openContainer(channels: [
+    let store = try makeStore()
+    try await store.saveChannel(
       makeChannel(radioID: Self.radioA, index: 0, name: "Only", secret: Data(repeating: 0x01, count: 16))
-    ])
-    defer { container.shutdown() }
-    let store = PersistenceStore(modelContainer: container)
+    )
     let fetched = try await store.fetchChannels(radioID: Self.radioA)
     #expect(fetched.first?.isSlotted == true)
 
@@ -296,12 +295,9 @@ struct EntityQueryScopingTests {
 
   @Test func `channel resolve accepts unique digest`() async throws {
     let secret = Data(repeating: 0x33, count: 16)
-    let container = try TestRustSeed.openContainer(channels: [
-      makeChannel(radioID: Self.radioA, index: 0, name: "Wanted", secret: secret),
-      makeChannel(radioID: Self.radioA, index: 1, name: "Other", secret: Data(repeating: 0x44, count: 16))
-    ])
-    defer { container.shutdown() }
-    let store = PersistenceStore(modelContainer: container)
+    let store = try makeStore()
+    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 0, name: "Wanted", secret: secret))
+    try await store.saveChannel(makeChannel(radioID: Self.radioA, index: 1, name: "Other", secret: Data(repeating: 0x44, count: 16)))
 
     let id = channelID(radioID: Self.radioA, secret: secret)
     let resolved = try await resolveUniqueChannels(matching: [id], in: store.fetchChannels(radioID: Self.radioA))

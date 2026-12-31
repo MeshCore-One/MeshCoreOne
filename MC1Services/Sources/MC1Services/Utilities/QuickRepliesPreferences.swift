@@ -1,4 +1,5 @@
 import Foundation
+internal import MC1FFIBindings
 
 public struct QuickRepliesPreferences: Codable, Sendable, Equatable {
   public var templates: [QuickReplyTemplate]
@@ -17,6 +18,18 @@ public struct QuickRepliesPreferences: Codable, Sendable, Equatable {
     }
   }
 
+  var codecValue: MC1FFIBindings.QuickRepliesPreferences {
+    MC1FFIBindings.QuickRepliesPreferences(
+      templates: templates.map(\.codecValue),
+      pathFormat: pathFormat.codecValue
+    )
+  }
+
+  init(codec: MC1FFIBindings.QuickRepliesPreferences) {
+    templates = codec.templates.map(QuickReplyTemplate.init(codec:))
+    pathFormat = QuickReplyPathFormat(codec: codec.pathFormat)
+  }
+
   public init(templates: [QuickReplyTemplate], pathFormat: QuickReplyPathFormat) {
     self.templates = templates
     self.pathFormat = pathFormat
@@ -32,6 +45,22 @@ public struct QuickRepliesPreferences: Codable, Sendable, Equatable {
     }
   }
 
+  public static let `default` = QuickRepliesPreferences(
+    codec: MC1FFIBindings.defaultQuickRepliesPreferences()
+  )
+
+  public static var defaultTemplates: [QuickReplyTemplate] {
+    Self.default.templates
+  }
+
+  public func encodedJSON() -> String {
+    MC1FFIBindings.encodeQuickRepliesPreferencesJson(prefs: codecValue)
+  }
+
+  public static func decodeJSON(_ raw: String) -> QuickRepliesPreferences? {
+    MC1FFIBindings.decodeQuickRepliesPreferencesJson(raw: raw).map(QuickRepliesPreferences.init(codec:))
+  }
+
   private static let ackSignalTemplateID = UUID(uuidString: "A1E0B4C2-1002-4D8E-9A11-000000000002")!
 
   private static let legacyAckSignalSegments: [QuickReplySegment] = [
@@ -43,39 +72,6 @@ public struct QuickRepliesPreferences: Codable, Sendable, Equatable {
     .token(.snr),
     .text(")")
   ]
-
-  public static let defaultTemplates: [QuickReplyTemplate] = [
-    QuickReplyTemplate(
-      id: UUID(uuidString: "A1E0B4C2-1001-4D8E-9A11-000000000001")!,
-      kind: .messageReply,
-      segments: [.text("ack, "), .token(.path)]
-    ),
-    QuickReplyTemplate(
-      id: ackSignalTemplateID,
-      kind: .messageReply,
-      segments: [
-        .text("ack. "),
-        .token(.hops),
-        .text(", "),
-        .token(.snr)
-      ]
-    ),
-    QuickReplyTemplate(
-      id: UUID(uuidString: "A1E0B4C2-1003-4D8E-9A11-000000000003")!,
-      kind: .messageReply,
-      segments: [.token(.sender), .text(" heard via "), .token(.lastHop)]
-    ),
-    QuickReplyTemplate(
-      id: UUID(uuidString: "A1E0B4C2-1004-4D8E-9A11-000000000004")!,
-      kind: .quickMessage,
-      segments: [.text("test")]
-    )
-  ]
-
-  public static let `default` = QuickRepliesPreferences(
-    templates: defaultTemplates,
-    pathFormat: .default
-  )
 
   public func replacingUnmodifiedAckSignalTemplate() -> QuickRepliesPreferences {
     guard let replacement = Self.defaultTemplates.first(where: { $0.id == Self.ackSignalTemplateID }),

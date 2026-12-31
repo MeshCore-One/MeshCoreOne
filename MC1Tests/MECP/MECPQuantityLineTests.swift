@@ -37,11 +37,11 @@ struct MECPQuantityLineTests {
       (5, "uk", "5 людей"),
       (21, "uk", "21 людина"),
       (22, "uk", "22 людини"),
-      (1, "ko", "1 person"),
-      (3, "ko", "3 people"),
+      (1, "ko", "1명"),
+      (3, "ko", "3명"),
     ]
     for (count, localization, expected) in lines {
-      let line = MECPCatalog.quantityLine(count: count, preferredLocalization: localization, bundle: .main)
+      let line = MECPCatalog.quantityLine(count: count, preferredLocalization: localization)
       #expect(line == expected)
     }
   }

@@ -107,12 +107,6 @@ final class PathManagementViewModel {
   /// Captured radio scope for persistence. Set by `loadRecentKeys(for:)`.
   private var currentRadioID: UUID?
 
-  /// Firmware `outPath` budget: 64 bytes. `encodePathLen` also clamps the
-  /// hop-count field to 6 bits (0…63). The effective cap is whichever is
-  /// smaller.
-  private static let pathByteBudget = 64
-  private static let pathHopFieldCap = 63
-
   var availableRepeaters: [ContactDTO] = [] // Known repeaters to add
   var availableRooms: [ContactDTO] = [] // Known rooms (may act as repeaters)
   var allContacts: [ContactDTO] = [] // All contacts for name resolution
@@ -158,7 +152,7 @@ final class PathManagementViewModel {
   /// Bounded by both the 6-bit hop-count field (0…63) and the 64-byte path
   /// payload. Past this cap, firmware silently truncates.
   var maxHopCount: Int {
-    min(Self.pathHopFieldCap, Self.pathByteBudget / hashSize)
+    PathEncoding.maxHops(forHashSize: hashSize) ?? PathEncoding.maxHopCount
   }
 
   /// True when `editablePath.count` has hit `maxHopCount`. Callers (the
@@ -329,22 +323,19 @@ final class PathManagementViewModel {
   ///
   /// - Precondition: `targetHashSize` is 1, 2, or 3.
   nonisolated static func normalizeHop(_ hop: PathHop, targetHashSize: Int) -> PathHop {
-    precondition(1...3 ~= targetHashSize, "targetHashSize must be 1, 2, or 3")
-    if let publicKey = hop.publicKey {
-      return PathHop(
-        hashBytes: Data(publicKey.prefix(targetHashSize)),
-        publicKey: publicKey,
-        resolvedName: hop.resolvedName
-      )
+    let value = EditablePathHopValue(
+      hashBytes: hop.hashBytes,
+      publicKey: hop.publicKey,
+      resolvedName: hop.resolvedName
+    )
+    guard let normalized = try? EditablePathCodec.normalizeHop(value, targetHashSize: targetHashSize) else {
+      preconditionFailure("targetHashSize must be 1, 2, or 3")
     }
-    if hop.hashBytes.count > targetHashSize {
-      return PathHop(
-        hashBytes: Data(hop.hashBytes.prefix(targetHashSize)),
-        publicKey: nil,
-        resolvedName: hop.resolvedName
-      )
-    }
-    return hop
+    return PathHop(
+      hashBytes: normalized.hashBytes,
+      publicKey: normalized.publicKey,
+      resolvedName: normalized.resolvedName
+    )
   }
 
   /// Append a node to the path. No-op when `isPathFull`. Records the pubkey
@@ -402,42 +393,47 @@ final class PathManagementViewModel {
     targetHashSize: Int,
     maxHopCount: Int
   ) -> String? {
-    precondition(1...3 ~= targetHashSize, "targetHashSize must be 1, 2, or 3")
-    // `Data.prefix(n)` returns `min(count, n)` bytes — no padding. A hop
-    // whose stored `hashBytes` are narrower than `targetHashSize` and has no
-    // full `publicKey` to widen from would serialise short, and firmware
-    // would mis-parse the path against the declared `pathLength`.
-    let hopNeedsResize = hops.contains { hop in
-      hop.publicKey == nil && hop.hashBytes.count < targetHashSize
+    let values = hops.map {
+      EditablePathHopValue(
+        hashBytes: $0.hashBytes,
+        publicKey: $0.publicKey,
+        resolvedName: $0.resolvedName
+      )
     }
-    if hopNeedsResize {
-      return L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired
+    do {
+      guard let rejection = try EditablePathCodec.validateSave(
+        values,
+        targetHashSize: targetHashSize,
+        maxHopCount: maxHopCount
+      ) else {
+        return nil
+      }
+      switch rejection {
+      case .hopResizeRequired:
+        return L10n.Contacts.Contacts.PathManagement.Error.hopResizeRequired
+      case let .tooManyHops(limit):
+        return L10n.Contacts.Contacts.PathManagement.Error.tooManyHops(limit)
+      }
+    } catch {
+      preconditionFailure("targetHashSize must be 1, 2, or 3")
     }
-    if hops.count > maxHopCount {
-      return L10n.Contacts.Contacts.PathManagement.Error.tooManyHops(maxHopCount)
-    }
-    return nil
   }
 
-  /// Encode the path payload at the device's current hash size. Prefers the
-  /// full 32-byte public key when available; falls back to stored
-  /// `hashBytes`. Callers must have called `saveRejection` first to ensure
-  /// the fallback never truncates below `targetHashSize`.
-  ///
-  /// - Precondition: `targetHashSize` is 1, 2, or 3.
   nonisolated static func encodeEditablePath(
     _ hops: [PathHop],
     targetHashSize: Int
   ) -> (path: Data, length: UInt8) {
-    precondition(1...3 ~= targetHashSize, "targetHashSize must be 1, 2, or 3")
-    let pathData = Data(hops.flatMap { hop -> Data in
-      if let publicKey = hop.publicKey {
-        return publicKey.prefix(targetHashSize)
-      }
-      return hop.hashBytes.prefix(targetHashSize)
-    })
-    let pathLength = encodePathLen(hashSize: targetHashSize, hopCount: hops.count)
-    return (pathData, pathLength)
+    let values = hops.map {
+      EditablePathHopValue(
+        hashBytes: $0.hashBytes,
+        publicKey: $0.publicKey,
+        resolvedName: $0.resolvedName
+      )
+    }
+    guard let encoded = try? EditablePathCodec.encode(values, targetHashSize: targetHashSize) else {
+      preconditionFailure("targetHashSize must be 1, 2, or 3")
+    }
+    return encoded
   }
 
   /// Save the edited path to the contact. Hops may have been loaded from a

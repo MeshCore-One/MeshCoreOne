@@ -1,3 +1,4 @@
+import MC1Services
 import SwiftUI
 
 struct MaidenheadGridSquareRow: View {
@@ -13,7 +14,7 @@ struct MaidenheadGridSquareRow: View {
   }
 
   static func spelledOutAccessibilityString(for square: String) -> AttributedString {
-    var attributed = AttributedString(square)
+    var attributed = AttributedString(MaidenheadLocator.spelledOut(square))
     attributed.accessibilitySpeechSpellsOutCharacters = true
     return attributed
   }

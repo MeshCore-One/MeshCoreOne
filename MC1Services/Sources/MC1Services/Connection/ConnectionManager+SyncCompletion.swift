@@ -497,7 +497,7 @@ extension ConnectionManager {
     connectedDevice = replacement.device
     desiredRequest?.committedGeneration = replacement.generation
     persistConnection(
-      deviceID: replacement.target.deviceID ?? replacement.device.bluetoothPeripheralID ?? replacement.device.radioID,
+      deviceID: replacement.target.deviceID ?? replacement.device.bluetoothPeripheralID,
       radioID: replacement.device.radioID,
       deviceName: replacement.device.nodeName
     )

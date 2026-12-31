@@ -14,7 +14,8 @@ import Testing
 /// framework-driven confirmation and foreground handoff are verified on device.
 @MainActor
 struct SendMessageIntentTests {
-  private static let radioID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+  private static let radioPublicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
+  private static let radioID = (try? TestRustSeed.canonicalRadioID(publicKey: radioPublicKey))!
   private static let sampleV4WithWhitespace =
     #" im4:S[wr7*}F]C)qzB$geYLC[N;DH"~MdZ4^Vt6D=N7y49>]XBco_wR|x(YYqbUgg4B[^yTy3+T|eLd(wioM?ttPFlwJS,<:BIP#671iF,s/H:SK`ICjcEfRTD5I#i|b&>%uXeKNrp8U~$fCAA"#
 
@@ -28,7 +29,8 @@ struct SendMessageIntentTests {
     isVirtualLocalCli: Bool = false
   ) -> ContactDTO {
     ContactDTO(
-      id: UUID(), radioID: radioID, publicKey: publicKey, name: name,
+      id: (try? TestRustSeed.canonicalContactID(radioID: radioID, publicKey: publicKey)) ?? UUID(),
+      radioID: radioID, publicKey: publicKey, name: name,
       nodeType: ContactNodeType(contactType: type), flags: 0, outPathLength: 0, outPath: Data(),
       lastAdvertTimestamp: 0, latitude: 0, longitude: 0, lastModified: 0,
       lastHeardTimestamp: nil,
@@ -44,7 +46,10 @@ struct SendMessageIntentTests {
     secret: Data = Data(repeating: 0x5A, count: 16)
   ) -> ChannelDTO {
     ChannelDTO(
-      id: UUID(), radioID: radioID, slotIndex: slotIndex, name: name,
+      id: slotIndex.flatMap {
+        try? TestRustSeed.canonicalChannelID(radioID: radioID, slotIndex: $0, name: name, secret: secret)
+      } ?? UUID(),
+      radioID: radioID, slotIndex: slotIndex, name: name,
       secret: secret, isEnabled: true,
       lastMessageDate: nil, unreadCount: 0
     )

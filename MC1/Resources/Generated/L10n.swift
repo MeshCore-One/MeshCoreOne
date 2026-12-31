@@ -2931,6 +2931,8 @@ public enum L10n {
       public enum KeyGeneration {
         /// Location: KeyGenerationError+UserFacingMessage.swift - Key data is not a valid Ed25519 expanded private key
         public static let invalidKey = L10n.tr("Localizable", "error.keyGeneration.invalidKey", fallback: "The key is not a valid Ed25519 private key.")
+        /// Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix contains non-hexadecimal characters
+        public static let invalidPrefix = L10n.tr("Localizable", "error.keyGeneration.invalidPrefix", fallback: "Prefix must contain only valid hexadecimal characters.")
         /// Location: KeyGenerationError+UserFacingMessage.swift - Vanity prefix search exhausted its attempt budget
         public static let maxAttemptsExceeded = L10n.tr("Localizable", "error.keyGeneration.maxAttemptsExceeded", fallback: "Could not generate a key with that prefix. Try a different one.")
         /// Location: KeyGenerationError+UserFacingMessage.swift - System random number generator failed

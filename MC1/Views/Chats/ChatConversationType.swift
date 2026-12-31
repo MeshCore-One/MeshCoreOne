@@ -130,6 +130,24 @@ enum ChatConversationType {
     }
   }
 
+  var lastReadSortDate: Date? {
+    switch self {
+    case let .dm(contact):
+      contact.lastReadSortDate
+    case let .channel(channel):
+      channel.lastReadSortDate
+    }
+  }
+
+  var lastReadMessageID: UUID? {
+    switch self {
+    case let .dm(contact):
+      contact.lastReadMessageID
+    case let .channel(channel):
+      channel.lastReadMessageID
+    }
+  }
+
   var hasUnreadReminder: Bool {
     switch self {
     case let .dm(contact):

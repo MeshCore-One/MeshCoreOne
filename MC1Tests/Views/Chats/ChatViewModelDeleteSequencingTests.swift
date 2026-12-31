@@ -24,7 +24,7 @@ struct ChatViewModelDeleteSequencingTests {
     ContactDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
+      publicKey: id.ffiBytes + id.ffiBytes,
       name: name,
       nodeType: .chat,
       flags: 0,
@@ -53,7 +53,7 @@ struct ChatViewModelDeleteSequencingTests {
     RoomMembershipDTO(
       id: id,
       radioID: radioID,
-      publicKey: Data(repeating: UInt8(truncatingIfNeeded: id.hashValue), count: 32),
+      publicKey: id.ffiBytes + id.ffiBytes,
       name: name,
       isConnected: true,
       isPinned: false,

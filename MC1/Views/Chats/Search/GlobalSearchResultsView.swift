@@ -150,9 +150,19 @@ struct GlobalSearchResultsView<ConversationRowView: View>: View {
             referenceDate: referenceDate,
             onSelect: { onSelectMessageHit(hit) }
           )
+          .onAppear {
+            if index == hits.count - 1, searchState.hasMoreHits, !searchState.isLoadingMore {
+              Task { await searchState.loadMoreHits() }
+            }
+          }
           if index < hits.count - 1 {
             Divider().padding(.leading, GlobalSearchLayout.rowSeparatorLeadingInset)
           }
+        }
+        if searchState.isLoadingMore {
+          ProgressView()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, GlobalSearchLayout.sectionHeaderVerticalPadding)
         }
       }
     } header: {

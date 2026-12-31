@@ -39,6 +39,9 @@ final class ChatSearchState {
   var isActive = false
   var queryText = ""
   private(set) var hits: [ConversationSearchHit] = []
+  private(set) var nextCursor: MessageSearchCursor?
+  private(set) var hasMoreHits = false
+  private(set) var isLoadingMore = false
   private(set) var currentHitIndex: Int?
   private(set) var isSearching = false
   private(set) var isJumping = false
@@ -169,6 +172,9 @@ final class ChatSearchState {
     let parsed = ChatSearchQuery(rawQuery: newValue)
     guard !parsed.isEmpty else {
       hits = []
+      nextCursor = nil
+      hasMoreHits = false
+      isLoadingMore = false
       currentHitIndex = nil
       lastCommittedHitIndex = nil
       isSearching = false
@@ -177,6 +183,9 @@ final class ChatSearchState {
     }
 
     isSearching = true
+    nextCursor = nil
+    hasMoreHits = false
+    isLoadingMore = false
     let scope = scope
     let dataStore = dataStoreProvider()
     let debounce = debounceDuration
@@ -195,6 +204,8 @@ final class ChatSearchState {
 
       guard let scope, let dataStore else {
         hits = []
+        nextCursor = nil
+        hasMoreHits = false
         currentHitIndex = nil
         lastCommittedHitIndex = nil
         highlight.clear()
@@ -202,33 +213,28 @@ final class ChatSearchState {
       }
 
       do {
-        let fetchedHits: [ConversationSearchHit] = switch scope {
+        let (radioID, target): (UUID, ConversationTarget) = switch scope {
         case let .dm(radioID, contactID, _):
-          try await dataStore.searchDirectMessages(
-            radioID: radioID,
-            contactID: contactID,
-            query: parsed,
-            limit: Self.defaultResultLimit
-          )
+          (radioID, .direct(contactID: contactID))
         case let .channel(radioID, channelID, _):
-          try await dataStore.searchChannelMessages(
-            radioID: radioID,
-            channelID: channelID,
-            query: parsed,
-            limit: Self.defaultResultLimit
-          )
+          (radioID, .channel(channelID: channelID))
         case let .room(radioID, sessionID, _, _):
-          try await dataStore.searchRoomMessages(
-            radioID: radioID,
-            sessionID: sessionID,
-            query: parsed,
-            limit: Self.defaultResultLimit
-          )
+          (radioID, .room(roomMembershipID: sessionID))
         }
+        let page = try await dataStore.searchConversationPage(
+          radioID: radioID,
+          target: target,
+          query: parsed,
+          cursor: nil,
+          limit: Self.defaultResultLimit
+        )
+        let fetchedHits = page.hits
 
         guard !Task.isCancelled, generation == searchGeneration else { return }
         isSearching = false
         hits = fetchedHits
+        nextCursor = page.nextCursor
+        hasMoreHits = page.hasMore
         currentHitIndex = nil
         lastCommittedHitIndex = nil
 
@@ -248,12 +254,58 @@ final class ChatSearchState {
       } catch {
         guard !Task.isCancelled, generation == searchGeneration else { return }
         hits = []
+        nextCursor = nil
+        hasMoreHits = false
         currentHitIndex = nil
         lastCommittedHitIndex = nil
         highlight.clear()
         inlineErrorMessage = L10n.Chats.Chats.Search.error
         logger.error("Conversation search failed: \(error.localizedDescription, privacy: .public)")
       }
+    }
+  }
+
+  func loadMoreHits() async {
+    guard hasMoreHits, !isLoadingMore, !isSearching,
+          let cursor = nextCursor,
+          let scope, let dataStore = dataStoreProvider() else {
+      return
+    }
+    let parsed = ChatSearchQuery(rawQuery: queryText)
+    guard !parsed.isEmpty else { return }
+    let generation = searchGeneration
+    isLoadingMore = true
+    defer {
+      if generation == searchGeneration {
+        isLoadingMore = false
+      }
+    }
+
+    do {
+      let (radioID, target): (UUID, ConversationTarget) = switch scope {
+      case let .dm(radioID, contactID, _):
+        (radioID, .direct(contactID: contactID))
+      case let .channel(radioID, channelID, _):
+        (radioID, .channel(channelID: channelID))
+      case let .room(radioID, sessionID, _, _):
+        (radioID, .room(roomMembershipID: sessionID))
+      }
+      let page = try await dataStore.searchConversationPage(
+        radioID: radioID,
+        target: target,
+        query: parsed,
+        cursor: cursor,
+        limit: Self.defaultResultLimit
+      )
+      guard !Task.isCancelled, generation == searchGeneration else { return }
+      let existingIDs = Set(hits.map(\.id))
+      hits.append(contentsOf: page.hits.filter { !existingIDs.contains($0.id) })
+      nextCursor = page.nextCursor
+      hasMoreHits = page.hasMore
+    } catch is CancellationError {
+      return
+    } catch {
+      logger.error("Conversation search page fetch failed: \(error.localizedDescription, privacy: .public)")
     }
   }
 
@@ -281,6 +333,9 @@ final class ChatSearchState {
     isActive = false
     queryText = ""
     hits = []
+    nextCursor = nil
+    hasMoreHits = false
+    isLoadingMore = false
     currentHitIndex = nil
     lastCommittedHitIndex = nil
     isShowingResultsSheet = false

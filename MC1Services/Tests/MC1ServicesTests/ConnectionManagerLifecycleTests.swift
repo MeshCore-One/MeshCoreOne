@@ -128,7 +128,7 @@ struct ConnectionManagerLifecycleTests {
       #expect(sawNonNilServicesOnReadyCallback)
       #expect(manager.connectionState == .ready)
       #expect(manager.currentTransportType == transportType)
-      #expect(manager.lastConnectedDeviceID == (snapshot.device.bluetoothPeripheralID ?? snapshot.device.radioID))
+      #expect(manager.lastConnectedDeviceID == snapshot.device.bluetoothPeripheralID)
       #expect(manager.lastConnectedRadioID == snapshot.device.radioID)
 
       if transportType == .wifi {
@@ -309,7 +309,7 @@ struct ConnectionManagerLifecycleTests {
 
       _ = await manager.disconnect(reason: .userInitiated)
       let wifiOnlyKey = Data(repeating: 0x77, count: TestMeshLink.publicKeyLength)
-      let wifiOnlyID = DeviceIdentity.deriveUUID(from: wifiOnlyKey)
+      let wifiOnlyID = try #require(EditablePathCodec.deriveDeviceUUID(from: wifiOnlyKey))
       let wifiOnlyDevice = DeviceDTO.testDevice(radioID: wifiOnlyID, publicKey: wifiOnlyKey, pairingState: .ghost).copy {
         $0.connectionMethods = [.wifi(host: "10.0.0.99", port: 5000, displayName: nil)]
       }

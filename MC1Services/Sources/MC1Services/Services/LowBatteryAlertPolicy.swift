@@ -1,6 +1,6 @@
 import Foundation
+internal import MC1FFIBindings
 
-/// Chosen low-battery alert percentage, plus the fixed critical floor.
 public struct LowBatteryAlertPolicy: Sendable, Equatable {
   public static let criticalFloor = 5
   public static let maximumThreshold = 30
@@ -17,22 +17,16 @@ public struct LowBatteryAlertPolicy: Sendable, Equatable {
     self.threshold = Self.normalizedThreshold(threshold)
   }
 
-  /// Active alert levels, highest first. The critical floor is included once.
+  var ffiValue: MC1FFIBindings.LowBatteryAlertPolicy {
+    MC1FFIBindings.LowBatteryAlertPolicy(threshold: UInt8(clamping: threshold))
+  }
+
   public var thresholds: [Int] {
-    if threshold == Self.criticalFloor {
-      [Self.criticalFloor]
-    } else {
-      [threshold, Self.criticalFloor]
-    }
+    MC1FFIBindings.lowBatteryPolicyThresholds(policy: ffiValue).map(Int.init)
   }
 
   public static func normalizedThreshold(_ value: Int) -> Int {
-    let clamped = min(max(value, criticalFloor), maximumThreshold)
-    let remainder = clamped % thresholdStep
-    guard remainder != 0 else { return clamped }
-    let roundedDown = clamped - remainder
-    let rounded = remainder * 2 >= thresholdStep ? roundedDown + thresholdStep : roundedDown
-    return min(rounded, maximumThreshold)
+    Int(MC1FFIBindings.normalizeLowBatteryThreshold(value: Int32(clamping: value)))
   }
 
   public static func current(defaults: UserDefaults = .standard) -> LowBatteryAlertPolicy {

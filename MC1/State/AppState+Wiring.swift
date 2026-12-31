@@ -106,10 +106,7 @@ extension AppState {
         switch event {
         case let .contactUpdated(contact, scope):
           if let contact, let scope {
-            let store = connectionManager.persistenceStore
-            guard await (try? store.currentDirectMessageContact(contact, scope: scope)) != nil,
-                  scope.isCurrent else { continue }
-            guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
+            guard contact.radioID == scope.radioID, scope.isCurrent else { continue }
           }
           noteContactsChanged()
           discoverTraceLogger.debug("B4 contactUpdated bump contactsVersion=\(contactsVersion)")

@@ -314,21 +314,18 @@ extension BLEStateMachine {
       return
     }
 
-    // Primary stale-callback fence: reject disconnect callbacks from a previous generation.
-    // After app resume, iOS may deliver queued disconnects from before the suspend.
-    // We use CFAbsoluteTime (not a generation counter captured at callback delivery time)
-    // because CoreBluetooth's didDisconnectPeripheral timestamp reflects the disconnect
-    // event time per Apple's header ("now or a few seconds ago"), not delivery time.
-    // A generation captured at delivery time would be unsafe if advanceConnectionGeneration()
-    // runs between the event and callback delivery. CFAbsoluteTimeGetCurrent() is not
-    // guaranteed monotonic (NTP adjustments can cause backward jumps), so the 1.0s
-    // tolerance accommodates typical clock corrections. The peripheral identity check
-    // above provides the primary defense; this timestamp fence is a secondary guard for
-    // same-peripheral stale callbacks across generation boundaries.
+    // While in .connecting, didConnect has not fired for the current generation, so any
+    // disconnect timestamp predating generationStart belongs to a prior cancelled attempt.
     let generationStart = connectionGenerationStartTime
+    let tolerance: CFAbsoluteTime = if case .connecting = phase {
+      0
+    } else {
+      Self.disconnectTimestampTolerance
+    }
     if Self.isDisconnectCallbackFromPreviousGeneration(
       timestamp: timestamp,
-      generationStart: generationStart
+      generationStart: generationStart,
+      tolerance: tolerance
     ) {
       let callbackAge = CFAbsoluteTimeGetCurrent() - timestamp
       logger.warning(

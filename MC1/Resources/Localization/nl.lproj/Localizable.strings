@@ -657,6 +657,9 @@
 /* Location: KeyGenerationError+UserFacingMessage.swift - Vanity prefix search exhausted its attempt budget */
 "error.keyGeneration.maxAttemptsExceeded" = "Kon geen sleutel met dat voorvoegsel genereren. Probeer een ander.";
 
+/* TODO: translate */
+"error.keyGeneration.invalidPrefix" = "Prefix must contain only valid hexadecimal characters.";
+
 /* Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix byte is reserved by firmware */
 "error.keyGeneration.reservedPrefix" = "Dat voorvoegsel is gereserveerd en kan niet worden gebruikt.";
 

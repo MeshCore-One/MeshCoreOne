@@ -40,7 +40,7 @@ struct MECPCatalogTests {
     #expect(display("MECP/1/R03 2h", localization: "en") == "URGENT ETA 2 hours")
     #expect(display("MECP/1/R03 1h30min", localization: "en") == "URGENT ETA 1 hour, 30 minutes")
 
-    for localization in ["de", "es", "fr", "it", "nl", "pl", "pt", "ru", "uk", "zh-Hans"] {
+    for localization in ["de", "es", "fr", "it", "ko", "nl", "pl", "pt", "ru", "uk", "zh-Hans"] {
       let text = display("MECP/1/R03 15", localization: localization)
       #expect(!text.contains("["), "\(localization)")
       #expect(text.contains("15"), "\(localization)")
@@ -80,16 +80,17 @@ struct MECPCatalogTests {
     #expect(display("MECP/0/M01", localization: "de").contains("Verletzung"))
 
     let korean = display("MECP/0/M01 1pax", localization: "ko")
-    #expect(korean.contains("Injury"))
-    #expect(korean.contains("1 person"))
+    #expect(korean.contains("부상"))
+    #expect(korean.contains("1명"))
+    #expect(!korean.contains("Injury"))
     let koreanMany = display("MECP/0/M01 3pax", localization: "ko")
-    #expect(koreanMany.contains("3 people"))
+    #expect(koreanMany.contains("3명"))
+    #expect(!koreanMany.contains("3 people"))
   }
 
   @Test
   func `a code missing from English uses the active pack unknown label`() throws {
-    let english = try #require(MECPCatalog.languagePack(stem: "en"))
-    let unknown = try #require(english.unknownCode)
+    let unknown = try #require(MECPCatalog.uiString(key: "unknown_code", locale: "en"))
     #expect(unknown == "Unknown code")
     let englishText = display("MECP/0/Z99", localization: "en")
     #expect(englishText.hasSuffix("Z99: \(unknown)"))
@@ -99,35 +100,14 @@ struct MECPCatalogTests {
   }
 
   @Test
-  func `a pack with no unknown label uses the literal fallback`() throws {
-    let data = Data(#"{"severities":{"0":{"local":"MAYDAY"}},"codes":{},"ui":{}}"#.utf8)
-    let pack = try #require(MECPCatalog.LanguagePack(data: data))
-    let english = MECPCatalog.LanguagePack(severityLocal: [:], codes: [:], unknownCode: nil)
-    let message = try #require(decodeMecpMessage(text: "MECP/0/Z99"))
-    #expect(MECPCatalog.phrase(for: "Z99", message: message, pack: pack, english: english, locale: Locale(identifier: "en")) == "Z99: Unknown code")
-  }
-
-  @Test
-  func `every English code exists in the other packs`() throws {
-    let english = try #require(MECPCatalog.languagePack(stem: "en"))
-    let others = MECPCatalog.packStems.filter { $0 != "en" }
+  func `every English code exists in the other packs`() {
+    let englishCodes = Set(MECPCatalog.allCodes(locale: "en").map(\.code))
+    let others = MECPCatalog.supportedLocales().map(\.stem).filter { $0 != "en" }
     for stem in others {
-      let pack = try #require(MECPCatalog.languagePack(stem: stem))
-      let missing = english.codes.keys.filter { pack.codes[$0] == nil }.sorted()
-      #expect(missing.isEmpty)
+      let packCodes = Set(MECPCatalog.allCodes(locale: stem).map(\.code))
+      let missing = englishCodes.subtracting(packCodes).sorted()
+      #expect(missing.isEmpty, "\(stem) missing \(missing)")
     }
-  }
-
-  @Test
-  func `a failed pack load returns the input unchanged`() {
-    let input = "MECP/0/M01"
-    let display = MECPCatalog.displayText(
-      input,
-      bundle: .module,
-      preferredLocalizations: ["en"],
-      resourceBundle: .module
-    )
-    #expect(display == input)
   }
 
   @Test

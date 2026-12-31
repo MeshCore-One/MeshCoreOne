@@ -23,12 +23,6 @@ public enum ReactionParser {
 
   public static func parseSummary(_ summary: String?) -> [(emoji: String, count: Int)] {
     guard let summary, !summary.isEmpty else { return [] }
-
-    return summary.split(separator: ",").compactMap { part in
-      let components = part.split(separator: ":")
-      guard components.count == 2,
-            let count = Int(components[1]) else { return nil }
-      return (String(components[0]), count)
-    }
+    return MC1FFIBindings.parseReactionSummary(summary: summary).map { ($0.emoji, Int($0.count)) }
   }
 }

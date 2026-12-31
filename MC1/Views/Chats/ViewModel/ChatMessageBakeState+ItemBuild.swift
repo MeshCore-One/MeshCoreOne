@@ -618,6 +618,8 @@ extension ChatMessageBakeState {
   func computeDividerPosition(
     from messages: [MessageDTO],
     lastReadWatermark: Int64?,
+    lastReadSortDate: Date? = nil,
+    lastReadMessageID: UUID? = nil,
     hasUnreadReminder: Bool = false,
     unreadCount: Int
   ) {
@@ -627,8 +629,21 @@ extension ChatMessageBakeState {
     }
     if let firstUnread = messages.first(where: { message in
       guard !message.isOutgoing else { return false }
-      guard let lastReadWatermark else { return true }
-      return message.admittedSeq > lastReadWatermark
+      if let lastReadWatermark {
+        return message.admittedSeq > lastReadWatermark
+      }
+      if let lastReadSortDate {
+        let messageMs = Int64((message.sortDate.timeIntervalSince1970 * 1000.0).rounded())
+        let readMs = Int64((lastReadSortDate.timeIntervalSince1970 * 1000.0).rounded())
+        if messageMs != readMs {
+          return messageMs > readMs
+        }
+        if let lastReadMessageID {
+          return message.id.uuidString > lastReadMessageID.uuidString
+        }
+        return false
+      }
+      return true
     }) {
       newMessagesDividerMessageID = firstUnread.id
     }

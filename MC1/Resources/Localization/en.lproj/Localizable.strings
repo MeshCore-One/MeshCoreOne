@@ -652,6 +652,9 @@
 /* Location: KeyGenerationError+UserFacingMessage.swift - Vanity prefix search exhausted its attempt budget */
 "error.keyGeneration.maxAttemptsExceeded" = "Could not generate a key with that prefix. Try a different one.";
 
+/* Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix contains non-hexadecimal characters */
+"error.keyGeneration.invalidPrefix" = "Prefix must contain only valid hexadecimal characters.";
+
 /* Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix byte is reserved by firmware */
 "error.keyGeneration.reservedPrefix" = "That prefix is reserved and cannot be used.";
 

@@ -26,8 +26,7 @@ final class ClosedChatTailSync {
     var isConversationActive: @MainActor (ConversationKind) -> Bool
     var isInForeground: @MainActor () -> Bool
     var channel: @MainActor (UUID, UUID) async -> ChannelDTO?
-    // Re-fetched at refresh time so the bake reads the post-increment unread count.
-    var contact: @MainActor (UUID, UUID) async -> ContactDTO?
+    var contact: (@MainActor (UUID, UUID) async -> ContactDTO?)?
     var linkPreviewCache: @MainActor () -> (any LinkPreviewCaching)?
   }
 
@@ -128,7 +127,11 @@ final class ClosedChatTailSync {
 
     let conversation: ChatConversationType? = switch kind {
     case let .dm(contact):
-      await hooks.contact(contact.radioID, contact.id).map(ChatConversationType.dm) ?? .dm(contact)
+      if let fetchContact = hooks.contact {
+        await fetchContact(contact.radioID, contact.id).map(ChatConversationType.dm) ?? .dm(contact)
+      } else {
+        .dm(contact)
+      }
     case let .channel(radioID, channelID):
       await hooks.channel(radioID, channelID).map(ChatConversationType.channel)
     }

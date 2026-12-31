@@ -652,6 +652,9 @@
 /* Location: KeyGenerationError+UserFacingMessage.swift - Vanity prefix search exhausted its attempt budget */
 "error.keyGeneration.maxAttemptsExceeded" = "해당 접두사로 키를 생성할 수 없습니다. 다른 접두사를 사용해 보십시오.";
 
+/* TODO: translate */
+"error.keyGeneration.invalidPrefix" = "Prefix must contain only valid hexadecimal characters.";
+
 /* Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix byte is reserved by firmware */
 "error.keyGeneration.reservedPrefix" = "예약된 접두사이므로 사용할 수 없습니다.";
 

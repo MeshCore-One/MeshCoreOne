@@ -7,6 +7,9 @@ public enum KeyGenerationError: Error, LocalizedError, Sendable {
   /// Generation loop exceeded the maximum number of attempts without finding a matching key.
   case maxAttemptsExceeded
 
+  /// The requested prefix is not valid hexadecimal.
+  case invalidPrefix
+
   /// The requested prefix byte is reserved by firmware and cannot be used.
   case reservedPrefix
 
@@ -20,6 +23,8 @@ public enum KeyGenerationError: Error, LocalizedError, Sendable {
     switch self {
     case .maxAttemptsExceeded:
       "Could not generate a key with that prefix. Try a different one."
+    case .invalidPrefix:
+      "Prefix must contain only valid hexadecimal characters."
     case .reservedPrefix:
       "That prefix is reserved and cannot be used."
     case .randomGenerationFailed:
@@ -43,10 +48,6 @@ public enum KeyGenerationService: Sendable {
     host: RustRuntimeHost? = nil
   ) async throws -> (expandedPrivateKey: Data, publicKey: Data) {
     let normalized = hexPrefix?.uppercased()
-    if let normalized, normalized.count >= 2,
-       normalized.hasPrefix("00") || normalized.hasPrefix("FF") {
-      throw KeyGenerationError.reservedPrefix
-    }
 
     var seed = Data(count: seedByteCount)
     let status = seed.withUnsafeMutableBytes { rawBuffer -> OSStatus in
@@ -76,6 +77,10 @@ public enum KeyGenerationService: Sendable {
             )
           } catch FfiError.Cancelled {
             continuation.resume(throwing: CancellationError())
+          } catch FfiError.KeygenInvalidPrefix {
+            continuation.resume(throwing: KeyGenerationError.invalidPrefix)
+          } catch FfiError.KeygenReservedPrefix {
+            continuation.resume(throwing: KeyGenerationError.reservedPrefix)
           } catch FfiError.InvalidArgument {
             continuation.resume(throwing: KeyGenerationError.invalidKey)
           } catch FfiError.Keygen {
@@ -102,18 +107,7 @@ public enum KeyGenerationService: Sendable {
   /// - Parameter data: The key data to validate.
   /// - Throws: ``KeyGenerationError/invalidKey`` if the data is not a valid expanded key.
   public static func validateExpandedKey(_ data: Data) throws {
-    guard data.count == ProtocolLimits.privateKeySize else {
-      throw KeyGenerationError.invalidKey
-    }
-    // Index relative to startIndex so a non-zero-based slice validates the right bytes.
-    let scalarFirst = data[data.startIndex]
-    let scalarLast = data[data.index(data.startIndex, offsetBy: 31)]
-    // RFC 8032 clamping: lowest 3 bits of byte 0 must be clear
-    guard scalarFirst & 0x07 == 0 else {
-      throw KeyGenerationError.invalidKey
-    }
-    // Byte 31: highest bit clear, second-highest set
-    guard scalarLast & 0x80 == 0, scalarLast & 0x40 == 0x40 else {
+    guard MC1FFIBindings.validateExpandedPrivateKey(privateKey: data) else {
       throw KeyGenerationError.invalidKey
     }
   }

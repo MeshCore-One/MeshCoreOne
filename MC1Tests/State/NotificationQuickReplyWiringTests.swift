@@ -45,7 +45,8 @@ struct NotificationQuickReplyWiringTests {
 
   @Test
   func `matching radio sends the reply and clears channel unread count`() async throws {
-    let radioID = UUID()
+    let publicKey = Data(repeating: 0x01, count: ProtocolLimits.publicKeySize)
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: publicKey)
     let channel = ChannelDTO(
       id: UUID(), radioID: radioID, slotIndex: Self.channelIndex, name: "Ops",
       secret: Data(repeating: 0x5A, count: 16), isEnabled: true,
@@ -53,7 +54,8 @@ struct NotificationQuickReplyWiringTests {
     )
     let harness = try await makeHarness(preSeededRadioID: radioID, channels: [channel])
     defer { harness.cleanup() }
-    try await verifyAcceptedReply(harness, radioID: harness.radioID, channelID: channel.id)
+    let seededChannel = try #require(try await harness.services.dataStore.fetchChannels(radioID: harness.radioID).first)
+    try await verifyAcceptedReply(harness, radioID: harness.radioID, channelID: seededChannel.id)
   }
 
   @Test

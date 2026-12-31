@@ -110,8 +110,10 @@ struct BLEStateMachineRestorationAndTeardownTests {
   // MARK: - .discoveryComplete teardown classification
 
   @Test
-  func `discoveryComplete teardown records the bond-loss classification for the in-flight connect`() async {
+  func `discoveryComplete teardown cancels OS auto-reconnect and records bond-loss classification`() async {
     let sm = BLEStateMachine()
+    let central = RestorationTestCentralManager(delegate: nil, queue: nil)
+    await sm.injectCentralManager(central)
     let peripheral = makeLeakedPeripheral(RestorationDisconnectedPeripheral.self)
     await sm.primeDiscoveryComplete(peripheral: peripheral)
 
@@ -123,6 +125,7 @@ struct BLEStateMachineRestorationAndTeardownTests {
     )
 
     #expect(await sm.currentPhase.name == "idle")
+    #expect(central.cancelledPeripherals == [peripheral.identifier])
     let recorded = await sm.discoveryCompleteTeardownError
     guard case .authenticationFailed = recorded else {
       Issue.record("Expected recorded authenticationFailed, got \(String(describing: recorded))")
@@ -276,9 +279,21 @@ private func makeLeakedPeripheral<T: CBPeripheral>(_ type: T.Type) -> T {
   return peripheral
 }
 
+private final class RestorationTestCentralManager: CBCentralManager, @unchecked Sendable {
+  private(set) nonisolated(unsafe) var cancelledPeripherals: [UUID] = []
+
+  override func cancelPeripheralConnection(_ peripheral: CBPeripheral) {
+    cancelledPeripherals.append(peripheral.identifier)
+  }
+}
+
 /// Actor-isolated seams that install the phases these handlers switch on,
 /// then let tests drive the real handlers.
 private extension BLEStateMachine {
+  func injectCentralManager(_ manager: CBCentralManager) {
+    centralManager = manager
+  }
+
   func primeWaitingForBluetooth(box: ContinuationBox) {
     guard let continuation = box.continuation else { return }
     phase = .waitingForBluetooth(continuation: continuation)

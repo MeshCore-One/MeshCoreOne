@@ -152,6 +152,30 @@ public final class RustRuntimeHost: Sendable {
   public static let pushEventBufferCapacity = 256
   public static let stateStreamBufferCapacity = 64
   public static let defaultBackgroundCheckpointTimeoutMs: UInt32 = 500
+  public static let defaultSuspensionDrainTimeoutMs: UInt32 = 1500
+
+  public struct BackgroundAssertionToken: Sendable {
+    private let releaseHandler: @Sendable () async -> Void
+
+    public init(release: @escaping @Sendable () async -> Void) {
+      releaseHandler = release
+    }
+
+    public func release() async {
+      await releaseHandler()
+    }
+  }
+
+  public typealias BackgroundAssertionAcquirer = @Sendable (
+    _ name: String,
+    _ host: RustRuntimeHost
+  ) async -> BackgroundAssertionToken?
+
+  private static let backgroundAssertionAcquirerBox = Mutex<BackgroundAssertionAcquirer?>(nil)
+
+  public static func setBackgroundAssertionAcquirer(_ acquirer: BackgroundAssertionAcquirer?) {
+    backgroundAssertionAcquirerBox.withLock { $0 = acquirer }
+  }
 
   private static let loggingInitialized: Void = {
     initLogging()
@@ -231,6 +255,106 @@ public final class RustRuntimeHost: Sendable {
         rxLog: scopes.contains(.rxLog) ? rxLog &+ 1 : rxLog,
         settings: scopes.contains(.settings) ? settings &+ 1 : settings
       )
+    }
+  }
+
+  public enum ChangedConversationKey: Sendable, Equatable, Hashable {
+    case direct(radioID: UUID, contactID: UUID)
+    case channel(radioID: UUID, channelID: UUID)
+    case room(radioID: UUID, roomMembershipID: UUID)
+
+    public var radioID: UUID {
+      switch self {
+      case let .direct(radioID, _),
+           let .channel(radioID, _),
+           let .room(radioID, _):
+        radioID
+      }
+    }
+
+    init?(ffi: FfiConversationKey) {
+      switch ffi {
+      case let .direct(radioId, contactId):
+        guard let contactID = UUID(ffiBytes: contactId) else { return nil }
+        self = .direct(radioID: radioId.uuid, contactID: contactID)
+      case let .channel(radioId, channelId):
+        self = .channel(radioID: radioId.uuid, channelID: channelId.uuid)
+      case let .room(radioId, roomMembershipId):
+        guard let membershipID = UUID(ffiBytes: roomMembershipId) else { return nil }
+        self = .room(radioID: radioId.uuid, roomMembershipID: membershipID)
+      }
+    }
+  }
+
+  public struct ScopedInvalidation: Sendable, Equatable, Hashable {
+    public let radioID: UUID?
+    public let dirtyScopesBits: UInt8
+
+    public init(radioID: UUID?, dirtyScopesBits: UInt8) {
+      self.radioID = radioID
+      self.dirtyScopesBits = dirtyScopesBits
+    }
+
+    public var dirtyScopes: DirtyScope {
+      DirtyScope(rawValue: dirtyScopesBits)
+    }
+
+    init(ffi: FfiScopedInvalidation) {
+      radioID = ffi.radioId?.uuid
+      dirtyScopesBits = ffi.dirtyScopesBits
+    }
+  }
+
+  public struct InvalidationBatch: Sendable, Equatable, Hashable {
+    public let dirtyScopesBits: UInt8
+    public let droppedDirtyScopesBits: UInt8
+    public let scopedInvalidations: [ScopedInvalidation]
+    public let changedConversations: [ChangedConversationKey]
+    public let changedConversationsOverflowed: Bool
+
+    public init(
+      dirtyScopesBits: UInt8,
+      droppedDirtyScopesBits: UInt8 = 0,
+      scopedInvalidations: [ScopedInvalidation] = [],
+      changedConversations: [ChangedConversationKey] = [],
+      changedConversationsOverflowed: Bool = false
+    ) {
+      self.dirtyScopesBits = dirtyScopesBits
+      self.droppedDirtyScopesBits = droppedDirtyScopesBits
+      self.scopedInvalidations = scopedInvalidations
+      self.changedConversations = changedConversations
+      self.changedConversationsOverflowed = changedConversationsOverflowed
+    }
+
+    public var dirtyScopes: DirtyScope {
+      DirtyScope(rawValue: dirtyScopesBits)
+    }
+
+    public var droppedDirtyScopes: DirtyScope {
+      DirtyScope(rawValue: droppedDirtyScopesBits)
+    }
+
+    public var isEmpty: Bool {
+      dirtyScopesBits == 0
+        && droppedDirtyScopesBits == 0
+        && scopedInvalidations.isEmpty
+        && changedConversations.isEmpty
+        && !changedConversationsOverflowed
+    }
+
+    public func dirtyScopes(for radioID: UUID) -> DirtyScope {
+      if scopedInvalidations.isEmpty {
+        return dirtyScopes
+      }
+      var bits: UInt8 = 0
+      for entry in scopedInvalidations where entry.radioID == nil || entry.radioID == radioID {
+        bits |= entry.dirtyScopesBits
+      }
+      return DirtyScope(rawValue: bits)
+    }
+
+    public func changedConversations(for radioID: UUID) -> [ChangedConversationKey] {
+      changedConversations.filter { $0.radioID == radioID }
     }
   }
 
@@ -428,8 +552,6 @@ public final class RustRuntimeHost: Sendable {
     let heardRepeatsService: HeardRepeatsService
     let nodeConfigService: NodeConfigService
     let remoteNodeService: RemoteNodeService
-    let repeaterAdminService: RemoteAdminService
-    let roomAdminService: RemoteAdminService
     let roomServerService: RoomServerService
     let discoverHub: StreamBroadcastHub<DiscoverResponse>
     private let pushRouterTask: Mutex<Task<Void, Never>?>
@@ -450,20 +572,6 @@ public final class RustRuntimeHost: Sendable {
       nodeConfigService = NodeConfigService(host: host)
       let remoteNode = RemoteNodeService(host: host, dataStore: store)
       remoteNodeService = remoteNode
-      repeaterAdminService = RemoteAdminService(
-        host: host,
-        remoteNodeService: remoteNode,
-        dataStore: store,
-        radioID: nil,
-        role: .repeater
-      )
-      roomAdminService = RemoteAdminService(
-        host: host,
-        remoteNodeService: remoteNode,
-        dataStore: store,
-        radioID: nil,
-        role: .roomServer
-      )
       roomServerService = RoomServerService(host: host, dataStore: store, radioID: nil)
       discoverHub = StreamBroadcastHub<DiscoverResponse>(
         bufferingPolicy: .bufferingNewest(RustRuntimeHost.discoverBufferCapacity)
@@ -697,6 +805,7 @@ public final class RustRuntimeHost: Sendable {
     let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
     let connectionStateHub: ReplayStreamHub<EngineConnectionState>
     let dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
+    let invalidationHub: StreamBroadcastHub<InvalidationBatch>
     let backgroundRegistry = BackgroundWorkRegistry()
     let closedFlag = Mutex(false)
     let traceTagCounter = Mutex<UInt32>(1)
@@ -715,7 +824,8 @@ public final class RustRuntimeHost: Sendable {
       rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
       rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
       connectionStateHub: ReplayStreamHub<EngineConnectionState>,
-      dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>
+      dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs>,
+      invalidationHub: StreamBroadcastHub<InvalidationBatch>
     ) {
       self.paths = paths
       self.runtime = runtime
@@ -730,6 +840,7 @@ public final class RustRuntimeHost: Sendable {
       self.rxPulseHub = rxPulseHub
       self.connectionStateHub = connectionStateHub
       self.dirtyEpochHub = dirtyEpochHub
+      self.invalidationHub = invalidationHub
     }
   }
 
@@ -757,6 +868,7 @@ public final class RustRuntimeHost: Sendable {
   private var rxPulseHub: StreamBroadcastHub<RxPacketPulse> { core.rxPulseHub }
   private var connectionStateHub: ReplayStreamHub<EngineConnectionState> { core.connectionStateHub }
   private var dirtyEpochHub: ReplayStreamHub<DirtyScopeEpochs> { core.dirtyEpochHub }
+  private var invalidationHub: StreamBroadcastHub<InvalidationBatch> { core.invalidationHub }
   private var backgroundRegistry: BackgroundWorkRegistry { core.backgroundRegistry }
 
   private init(core: Core, ownsLifecycle: Bool) {
@@ -890,6 +1002,9 @@ public final class RustRuntimeHost: Sendable {
       initial: DirtyScopeEpochs(),
       bufferingPolicy: .bufferingNewest(1)
     )
+    let invalidationHub = StreamBroadcastHub<InvalidationBatch>(
+      bufferingPolicy: .bufferingNewest(pushEventBufferCapacity)
+    )
     let observer = EventObserver(
       transportRelay: transportRelay,
       pushEventHub: pushEventHub,
@@ -898,7 +1013,8 @@ public final class RustRuntimeHost: Sendable {
       rxLogHub: rxLogHub,
       rxPulseHub: rxPulseHub,
       connectionStateHub: connectionStateHub,
-      dirtyEpochHub: dirtyEpochHub
+      dirtyEpochHub: dirtyEpochHub,
+      invalidationHub: invalidationHub
     )
     let secretStore = KeychainFfiSecretStore(client: keychainClient)
     let runtime: Mc1Runtime
@@ -930,7 +1046,8 @@ public final class RustRuntimeHost: Sendable {
       rxLogHub: rxLogHub,
       rxPulseHub: rxPulseHub,
       connectionStateHub: connectionStateHub,
-      dirtyEpochHub: dirtyEpochHub
+      dirtyEpochHub: dirtyEpochHub,
+      invalidationHub: invalidationHub
     )
     let clients = DomainClients(
       host: RustRuntimeHost(core: core, ownsLifecycle: false),
@@ -995,13 +1112,11 @@ public final class RustRuntimeHost: Sendable {
   }
 
   public var repeaterAdminService: RemoteAdminService {
-    core.domainClientsBox.withLock { $0 }?.repeaterAdminService
-      ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .repeater)
+    RemoteAdminService(host: self, remoteNodeService: remoteNodeService, dataStore: dataStore, radioID: nil, role: .repeater)
   }
 
   public var roomAdminService: RemoteAdminService {
-    core.domainClientsBox.withLock { $0 }?.roomAdminService
-      ?? RemoteAdminService(host: self, remoteNodeService: remoteNodeService, radioID: nil, role: .roomServer)
+    RemoteAdminService(host: self, remoteNodeService: remoteNodeService, dataStore: dataStore, radioID: nil, role: .roomServer)
   }
 
   public var roomServerService: RoomServerService {
@@ -1085,6 +1200,14 @@ public final class RustRuntimeHost: Sendable {
 
   public func dirtyEpochUpdates() -> AsyncStream<DirtyScopeEpochs> {
     dirtyEpochHub.makeStream()
+  }
+
+  public func invalidationUpdates() -> AsyncStream<InvalidationBatch> {
+    invalidationHub.makeStream()
+  }
+
+  func invalidationUpdates(scopedTo token: CancellationToken?) -> AsyncStream<InvalidationBatch> {
+    invalidationHub.makeStream(scopedTo: token)
   }
 
   public func connectionPhaseUpdates() -> AsyncStream<ConnectionPhase> {
@@ -1250,25 +1373,47 @@ public final class RustRuntimeHost: Sendable {
     return useSecond ? readQueues.1 : readQueues.0
   }
 
+  func withBackgroundAssertion<T: Sendable>(
+    named name: String,
+    _ operation: () async throws -> T
+  ) async rethrows -> T {
+    guard let acquirer = Self.backgroundAssertionAcquirerBox.withLock({ $0 }) else {
+      return try await operation()
+    }
+    let token = await acquirer(name, self)
+    do {
+      let result = try await operation()
+      await token?.release()
+      return result
+    } catch {
+      await token?.release()
+      throw error
+    }
+  }
+
   func runRead<T: Sendable>(
     _ body: @escaping @Sendable (Mc1Runtime) throws -> T
   ) async throws -> T {
     try checkOpen()
-    return try await Self.runOnQueue(nextReadQueue()) { [self] in
-      try withOpenRuntime(body)
+    return try await withBackgroundAssertion(named: "RustStorageRead") {
+      try await Self.runOnQueue(nextReadQueue()) { [self] in
+        try withOpenRuntime(body)
+      }
     }
   }
 
   func runCancellableRead<T: Sendable>(
     _ body: @escaping @Sendable (Mc1Runtime, FfiCancelToken) throws -> T
   ) async throws -> T {
-    try await withCancelToken { token in
-      try await Self.runOnQueue(nextReadQueue()) { [self] in
-        if token.isCancelled() {
-          throw CancellationError()
-        }
-        return try withOpenRuntime { runtime in
-          try body(runtime, token)
+    try await withBackgroundAssertion(named: "RustStorageRead") {
+      try await withCancelToken { token in
+        try await Self.runOnQueue(nextReadQueue()) { [self] in
+          if token.isCancelled() {
+            throw CancellationError()
+          }
+          return try withOpenRuntime { runtime in
+            try body(runtime, token)
+          }
         }
       }
     }
@@ -1278,8 +1423,10 @@ public final class RustRuntimeHost: Sendable {
     _ body: @escaping @Sendable (Mc1Runtime) throws -> T
   ) async throws -> T {
     try checkOpen()
-    return try await Self.runOnQueue(writeQueue) { [self] in
-      try withOpenRuntime(body)
+    return try await withBackgroundAssertion(named: "RustStorageWrite") {
+      try await Self.runOnQueue(writeQueue) { [self] in
+        try withOpenRuntime(body)
+      }
     }
   }
 
@@ -1485,6 +1632,67 @@ public final class RustRuntimeHost: Sendable {
     }
   }
 
+  /// Cancels background work and waits for in-flight storage and lifecycle queues to quiesce
+  /// within `timeoutMilliseconds` so iOS does not suspend the process while SQLite holds locks.
+  public func drainInFlightWorkForSuspension(
+    timeoutMilliseconds: UInt32 = RustRuntimeHost.defaultSuspensionDrainTimeoutMs
+  ) async {
+    cancelBackgroundWork()
+    guard !isClosed else { return }
+
+    let startedAt = ContinuousClock.now
+    let budget = Duration.milliseconds(Int(timeoutMilliseconds))
+    let drainedBeforeTimeout = await waitForQueuesToQuiesce(timeoutMilliseconds: timeoutMilliseconds)
+    guard drainedBeforeTimeout, !isClosed else { return }
+
+    let elapsed = startedAt.duration(to: ContinuousClock.now)
+    let remaining = budget - elapsed
+    let remainingMs = Int64(remaining.components.seconds) * 1000
+      + remaining.components.attoseconds / 1_000_000_000_000_000
+    guard remainingMs >= 50 else { return }
+
+    let checkpointTimeout = UInt32(min(remainingMs, Int64(Self.defaultBackgroundCheckpointTimeoutMs)))
+    _ = try? await drainReadersAndCheckpointBeforeSuspend(timeoutMilliseconds: checkpointTimeout)
+  }
+
+  private func waitForQueuesToQuiesce(timeoutMilliseconds: UInt32) async -> Bool {
+    await withCheckedContinuation { continuation in
+      let resumed = Mutex(false)
+      let finish: @Sendable (Bool) -> Void = { drained in
+        let shouldResume = resumed.withLock { already -> Bool in
+          guard !already else { return false }
+          already = true
+          return true
+        }
+        if shouldResume {
+          continuation.resume(returning: drained)
+        }
+      }
+
+      let group = DispatchGroup()
+      for queue in [writeQueue, readQueues.0, readQueues.1, backupQueue, protectedDataQueue] {
+        group.enter()
+        queue.async {
+          group.leave()
+        }
+      }
+      group.enter()
+      lifecycleQueue.async(flags: .barrier) {
+        group.leave()
+      }
+
+      let timeoutWork = DispatchWorkItem {
+        finish(false)
+      }
+      let notifyQueue = DispatchQueue.global(qos: .userInitiated)
+      notifyQueue.asyncAfter(deadline: .now() + .milliseconds(Int(timeoutMilliseconds)), execute: timeoutWork)
+      group.notify(queue: notifyQueue) {
+        timeoutWork.cancel()
+        finish(true)
+      }
+    }
+  }
+
   public func cancelBackgroundWorkAndWait() async {
     backgroundRegistry.cancelAll()
     guard !isClosed else { return }
@@ -1530,6 +1738,7 @@ public final class RustRuntimeHost: Sendable {
     rxLogHub.close()
     rxPulseHub.close()
     dirtyEpochHub.close()
+    invalidationHub.close()
     runtime.shutdown()
   }
 
@@ -1876,21 +2085,25 @@ private final class PushEventBroadcastHub: Sendable {
   }
 
   @discardableResult
-  func publish(_ elements: [PushEvent], to targetIDs: [UInt64]) -> Bool {
-    guard !targetIDs.isEmpty, !elements.isEmpty else { return false }
+  func publish(
+    _ elements: [PushEvent],
+    to targetIDs: [UInt64],
+    dirtyScopesBits: (PushEvent) -> UInt8
+  ) -> UInt8 {
+    guard !targetIDs.isEmpty, !elements.isEmpty else { return 0 }
     let continuations = state.withLock { current -> [AsyncStream<PushEvent>.Continuation] in
       guard !current.closed else { return [] }
       return targetIDs.compactMap { current.continuations[$0] }
     }
-    var didDrop = false
+    var droppedBits: UInt8 = 0
     for continuation in continuations {
       for element in elements {
         if case .dropped = continuation.yield(element) {
-          didDrop = true
+          droppedBits |= dirtyScopesBits(element)
         }
       }
     }
-    return didDrop
+    return droppedBits
   }
 
   func close() {
@@ -2039,6 +2252,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
   private let rxPulseHub: StreamBroadcastHub<RxPacketPulse>
   private let connectionStateHub: ReplayStreamHub<EngineConnectionState>
   private let dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
+  private let invalidationHub: StreamBroadcastHub<RustRuntimeHost.InvalidationBatch>
 
   init(
     transportRelay: TransportRelay,
@@ -2048,7 +2262,8 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     rxLogHub: StreamBroadcastHub<RxLogEntryDto>,
     rxPulseHub: StreamBroadcastHub<RxPacketPulse>,
     connectionStateHub: ReplayStreamHub<EngineConnectionState>,
-    dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>
+    dirtyEpochHub: ReplayStreamHub<RustRuntimeHost.DirtyScopeEpochs>,
+    invalidationHub: StreamBroadcastHub<RustRuntimeHost.InvalidationBatch>
   ) {
     self.transportRelay = transportRelay
     self.pushEventHub = pushEventHub
@@ -2058,6 +2273,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     self.rxPulseHub = rxPulseHub
     self.connectionStateHub = connectionStateHub
     self.dirtyEpochHub = dirtyEpochHub
+    self.invalidationHub = invalidationHub
   }
 
   func onEvents(batch: FfiEventBatch) {
@@ -2066,19 +2282,28 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     // so waiters woken by a transition never receive events from that same FfiEventBatch.
     let pushTargets = pushEventHub.snapshotTargets()
     var activeRadioID = connectionStateHub.current.radioIDOrNil
-    var dirtyBits = batch.dirtyScopesBits
+    var dirtyBits = batch.dirtyScopesBits | batch.droppedDirtyScopesBits
+    var droppedDirtyBits = batch.droppedDirtyScopesBits
+    var extraDroppedByRadio: [UUID?: UInt8] = [:]
     var nonRxEvents: [PushEvent] = []
     nonRxEvents.reserveCapacity(batch.events.count)
     var stateTransitions: [EngineConnectionState] = []
 
+    let recordLocalDrop: (UUID?, UInt8) -> Void = { radioID, bits in
+      guard bits != 0 else { return }
+      dirtyBits |= bits
+      droppedDirtyBits |= bits
+      extraDroppedByRadio[radioID, default: 0] |= bits
+    }
+
     for ffiPulse in batch.rxPulses {
       if let pulse = RxPacketPulse(ffi: ffiPulse), rxPulseHub.publish(pulse) {
-        dirtyBits |= RustRuntimeHost.DirtyScope.rxLog.rawValue
+        recordLocalDrop(pulse.radioID, RustRuntimeHost.DirtyScope.rxLog.rawValue)
       }
     }
     for entry in batch.rxLogEntries {
       if rxLogHub.publish(entry) {
-        dirtyBits |= RustRuntimeHost.DirtyScope.rxLog.rawValue
+        recordLocalDrop(UUID(ffiBytes: entry.radioId), RustRuntimeHost.DirtyScope.rxLog.rawValue)
       }
     }
 
@@ -2094,7 +2319,8 @@ private final class EventObserver: Mc1EventObserver, Sendable {
           return changed ? next : nil
         }
         if didDrop {
-          dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
+          let wifiScopeBits = RustRuntimeHost.DirtyScope([.devices, .settings]).rawValue
+          recordLocalDrop(radioID.uuid, wifiScopeBits)
         }
       }
       let syncDropped = syncStageHub.mutate { current in
@@ -2102,11 +2328,11 @@ private final class EventObserver: Mc1EventObserver, Sendable {
         return next.apply(event, activeRadioID: activeRadioID) ? next : nil
       }
       if syncDropped {
-        dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
+        recordLocalDrop(activeRadioID, Self.dirtyScopesBits(for: event))
       }
       if case let .rxLogEntryRecorded(entry) = event {
         if rxLogHub.publish(entry) {
-          dirtyBits |= RustRuntimeHost.DirtyScope.rxLog.rawValue
+          recordLocalDrop(UUID(ffiBytes: entry.radioId), RustRuntimeHost.DirtyScope.rxLog.rawValue)
         }
       } else {
         nonRxEvents.append(event)
@@ -2115,7 +2341,7 @@ private final class EventObserver: Mc1EventObserver, Sendable {
 
     for state in stateTransitions {
       if connectionStateHub.update(state) {
-        dirtyBits |= RustRuntimeHost.DirtyScope.all.rawValue
+        recordLocalDrop(state.radioIDOrNil, RustRuntimeHost.DirtyScope.devices.rawValue)
       }
     }
     if dirtyBits != 0 {
@@ -2124,11 +2350,103 @@ private final class EventObserver: Mc1EventObserver, Sendable {
         return next != current ? next : nil
       }
     }
-    if !nonRxEvents.isEmpty, pushEventHub.publish(nonRxEvents, to: pushTargets) {
-      dirtyEpochHub.mutate { current in
-        let next = current.bumping(RustRuntimeHost.DirtyScope.all.rawValue)
-        return next != current ? next : nil
+    if !nonRxEvents.isEmpty {
+      let droppedPushBits = pushEventHub.publish(
+        nonRxEvents,
+        to: pushTargets,
+        dirtyScopesBits: Self.dirtyScopesBits(for:)
+      )
+      if droppedPushBits != 0 {
+        recordLocalDrop(activeRadioID, droppedPushBits)
+        dirtyEpochHub.mutate { current in
+          let next = current.bumping(droppedPushBits)
+          return next != current ? next : nil
+        }
       }
+    }
+
+    var scopedMap: [UUID?: UInt8] = [:]
+    var scopedOrder: [UUID?] = []
+    for item in batch.scopedInvalidations {
+      let key = item.radioId?.uuid
+      if scopedMap[key] == nil {
+        scopedOrder.append(key)
+      }
+      scopedMap[key, default: 0] |= item.dirtyScopesBits
+    }
+    for (radioID, bits) in extraDroppedByRadio where bits != 0 {
+      if scopedMap[radioID] == nil {
+        scopedOrder.append(radioID)
+      }
+      scopedMap[radioID, default: 0] |= bits
+    }
+    let scopedInvalidations: [RustRuntimeHost.ScopedInvalidation] = scopedOrder.compactMap { key in
+      guard let bits = scopedMap[key], bits != 0 else { return nil }
+      return RustRuntimeHost.ScopedInvalidation(radioID: key, dirtyScopesBits: bits)
+    }
+    let changedConversations = batch.changedConversations.compactMap(
+      RustRuntimeHost.ChangedConversationKey.init(ffi:)
+    )
+    let invalidationBatch = RustRuntimeHost.InvalidationBatch(
+      dirtyScopesBits: dirtyBits,
+      droppedDirtyScopesBits: droppedDirtyBits,
+      scopedInvalidations: scopedInvalidations,
+      changedConversations: changedConversations,
+      changedConversationsOverflowed: batch.changedConversationsOverflowed
+    )
+    if !invalidationBatch.isEmpty {
+      invalidationHub.publish(invalidationBatch)
+    }
+  }
+
+  private static func dirtyScopesBits(for event: PushEvent) -> UInt8 {
+    switch event {
+    case .syncCompleted:
+      return RustRuntimeHost.DirtyScope([.messages, .contacts, .channels, .devices]).rawValue
+    case .newContactDiscovered, .routingChanged, .contactAdvertisementApplied:
+      return RustRuntimeHost.DirtyScope.contacts.rawValue
+    case .identityImportSucceeded, .radioWiFiChanged:
+      return RustRuntimeHost.DirtyScope([.devices, .settings]).rawValue
+    case .channelSlotOccupantsChanged:
+      return RustRuntimeHost.DirtyScope([.messages, .channels, .settings]).rawValue
+    case .radioEraseDeferred:
+      return RustRuntimeHost.DirtyScope.all.rawValue
+    case .orphanDirectMessagesAdopted:
+      return RustRuntimeHost.DirtyScope([.messages, .contacts]).rawValue
+    case .contactsDeleted:
+      return RustRuntimeHost.DirtyScope([.messages, .contacts, .watchlist, .rooms, .settings]).rawValue
+    case let .inboundMessageCommitted(_, _, contactId, channelId, _),
+         let .reactionStatusResolved(_, _, _, _, _, contactId, channelId),
+         let .reactionDeleted(_, _, _, _, contactId, channelId):
+      var scopes: RustRuntimeHost.DirtyScope = .messages
+      if contactId != nil {
+        scopes.insert(.contacts)
+      }
+      if channelId != nil {
+        scopes.insert(.channels)
+      }
+      return scopes.rawValue
+    case .reactionCommitted, .messagesRegionUpdated, .heardRepeatRecorded,
+         .messageStatusResolved, .messageRetrying, .messageResent:
+      return RustRuntimeHost.DirtyScope.messages.rawValue
+    case .roomMessageCommitted, .roomMessageStatusUpdated,
+         .roomConnectionRecovered, .roomMembershipUpdated:
+      return RustRuntimeHost.DirtyScope.rooms.rawValue
+    case .remoteAdminTargetUpdated, .remoteAdminTargetRemoved:
+      return RustRuntimeHost.DirtyScope([.rooms, .watchlist, .settings]).rawValue
+    case .watchlistRefreshStarted, .watchlistFailuresUpdated, .watchlistRefreshFinished:
+      return RustRuntimeHost.DirtyScope.watchlist.rawValue
+    case .watchlistTargetCompleted:
+      return RustRuntimeHost.DirtyScope([.contacts, .watchlist]).rawValue
+    case .rxLogEntryRecorded:
+      return RustRuntimeHost.DirtyScope.rxLog.rawValue
+    case .roomMembershipRemoved:
+      return RustRuntimeHost.DirtyScope([.rooms, .settings]).rawValue
+    case .connectionStateChanged, .identityImportFailed, .syncActivityStarted,
+         .syncActivityEnded, .syncExhausted, .nodeStorageFullChanged,
+         .inboundCliResponse, .watchlistPhaseChanged, .traceSnrObserved,
+         .meshBattery, .meshTraceData, .meshDiscoverResponse:
+      return 0
     }
   }
 }

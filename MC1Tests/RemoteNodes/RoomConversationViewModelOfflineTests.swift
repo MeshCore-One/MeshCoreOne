@@ -273,4 +273,73 @@ struct RoomConversationViewModelOfflineTests {
     #expect(!legacyAvailability.canSendDM)
     #expect(!legacyAvailability.canSendAgain)
   }
+
+  @Test
+  func `loadMessages loads bounded pageSize, loadOlderMessages prepends history, and after direction pages newer`() async throws {
+    let store = try makeStore()
+    let radioID = UUID()
+    let session = RoomMembershipDTO(
+      radioID: radioID,
+      publicKey: Data(repeating: 0xAB, count: 32),
+      name: "Paged Room",
+      isConnected: false
+    )
+    try await store.saveRoomMembershipDTO(session)
+
+    let totalCount = RoomConversationViewModel.pageSize + 15
+    var seededIDsOldestFirst: [UUID] = []
+    for index in 0..<totalCount {
+      let id = UUID()
+      seededIDsOldestFirst.append(id)
+      try await store.saveRoomMessage(RoomMessageDTO(
+        id: id,
+        roomMembershipID: session.id,
+        author: .remote(prefix: Data([0xAA, 0xBB, 0xCC, 0xDD])),
+        authorName: "Alice",
+        text: "Room message \(index)",
+        timestamp: UInt32(1_700_000_000 + index),
+        createdAt: Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + index)),
+        status: .received,
+        failureSeen: false
+      ))
+    }
+
+    let viewModel = RoomConversationViewModel()
+    viewModel.configure(
+      roomServerService: { nil },
+      dataStore: { store },
+      syncCoordinator: { nil },
+      notificationService: { nil }
+    )
+
+    await viewModel.loadMessages(for: session)
+    #expect(viewModel.messages.count == RoomConversationViewModel.pageSize)
+    #expect(viewModel.hasMoreOlder)
+    #expect(viewModel.messages.map(\.id) == Array(seededIDsOldestFirst.suffix(RoomConversationViewModel.pageSize)))
+
+    await viewModel.loadOlderMessages()
+    #expect(viewModel.messages.count == totalCount)
+    #expect(!viewModel.hasMoreOlder)
+    #expect(viewModel.messages.map(\.id) == seededIDsOldestFirst)
+
+    let olderPage = try await store.fetchRoomMessageWindowPage(
+      radioID: radioID,
+      roomMembershipID: session.id,
+      direction: .before,
+      cursor: nil,
+      offset: 10,
+      limit: 5
+    )
+    let newerCursor = try #require(olderPage.newestCursor)
+    let newerPage = try await store.fetchRoomMessageWindowPage(
+      radioID: radioID,
+      roomMembershipID: session.id,
+      direction: .after,
+      cursor: newerCursor,
+      offset: 0,
+      limit: 5
+    )
+    #expect(newerPage.messages.count == 5)
+    #expect(newerPage.messages.map(\.id) == Array(seededIDsOldestFirst[(totalCount - 10)..<(totalCount - 5)]))
+  }
 }

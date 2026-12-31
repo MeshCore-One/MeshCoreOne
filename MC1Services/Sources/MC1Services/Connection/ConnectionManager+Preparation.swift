@@ -169,7 +169,7 @@ extension ConnectionManager {
     }
 
     persistConnection(
-      deviceID: link.target.deviceID ?? link.device.bluetoothPeripheralID ?? link.device.radioID,
+      deviceID: link.target.deviceID ?? link.device.bluetoothPeripheralID,
       radioID: link.device.radioID,
       deviceName: link.device.nodeName
     )

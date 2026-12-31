@@ -134,11 +134,14 @@ extension ConnectionManager {
       if installedLink?.requestID == request.id { installedLink?.resource.revoke() }
       request.revokeAttempt()
     case let .autoReconnecting(_, errorInfo):
-      if installedLink?.requestID == request.id { installedLink?.resource.revoke() }
+      let hadLiveLink = installedLink?.requestID == request.id
+      if hadLiveLink { installedLink?.resource.revoke() }
       request.revokeAttempt()
       persistDisconnectDiagnostic("source=ble.autoReconnecting, device=\(origin.deviceID.uuidString.prefix(8)), error=\(errorInfo)")
       if radioEraseBlocksReconnect { return }
-      if shouldDeferOpportunisticReconnect, request.origin != .pairing {
+      // Passive pairing-setup confirmation must not sever OS auto-reconnect on a live radio.
+      let blocksLiveAutoRecovery = isPairingInProgress || removalOperationID != nil
+      if blocksLiveAutoRecovery || (isPairingFlowActive && !hadLiveLink), request.origin != .pairing {
         await retireLostBLE(request, origin: origin, error: nil)
         return
       }

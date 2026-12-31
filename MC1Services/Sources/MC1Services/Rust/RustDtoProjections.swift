@@ -29,6 +29,152 @@ public struct RustWatchlistFailure: Sendable, Equatable {
   }
 }
 
+public enum ConversationTarget: Sendable, Equatable, Hashable {
+  case direct(contactID: UUID)
+  case channel(channelID: UUID)
+  case room(roomMembershipID: UUID)
+}
+
+public enum MessagePageDirection: Sendable, Equatable, Hashable {
+  case before
+  case after
+}
+
+public struct ConversationListSnapshot: Sendable, Equatable {
+  public let radioID: UUID
+  public let contacts: [ContactDTO]
+  public let channels: [ChannelDTO]
+  public let rooms: [RoomMembershipDTO]
+  public let lastMessagesByConversationID: [UUID: MessageDTO]
+  public let lastRoomMessagesByRoomID: [UUID: RoomMessageDTO]
+  public let failedSendKeys: FailedSendConversationKeys
+  public let totalUnreadDirect: Int
+  public let totalUnreadChannel: Int
+  public let totalUnreadRoom: Int
+
+  public init(
+    radioID: UUID,
+    contacts: [ContactDTO],
+    channels: [ChannelDTO],
+    rooms: [RoomMembershipDTO],
+    lastMessagesByConversationID: [UUID: MessageDTO],
+    lastRoomMessagesByRoomID: [UUID: RoomMessageDTO],
+    failedSendKeys: FailedSendConversationKeys,
+    totalUnreadDirect: Int,
+    totalUnreadChannel: Int,
+    totalUnreadRoom: Int
+  ) {
+    self.radioID = radioID
+    self.contacts = contacts
+    self.channels = channels
+    self.rooms = rooms
+    self.lastMessagesByConversationID = lastMessagesByConversationID
+    self.lastRoomMessagesByRoomID = lastRoomMessagesByRoomID
+    self.failedSendKeys = failedSendKeys
+    self.totalUnreadDirect = totalUnreadDirect
+    self.totalUnreadChannel = totalUnreadChannel
+    self.totalUnreadRoom = totalUnreadRoom
+  }
+}
+
+public struct RemoveContactsBatchResult: Sendable, Equatable {
+  public let removedIDs: [UUID]
+  public let skippedIDs: [UUID]
+  public let radioRemovalsQueued: Int
+
+  public init(removedIDs: [UUID], skippedIDs: [UUID], radioRemovalsQueued: Int) {
+    self.removedIDs = removedIDs
+    self.skippedIDs = skippedIDs
+    self.radioRemovalsQueued = radioRemovalsQueued
+  }
+}
+
+public struct MessageWindowPage: Sendable, Equatable {
+  public let messages: [MessageDTO]
+  public let hasMore: Bool
+  public let oldestCursor: MessagePageCursor?
+  public let newestCursor: MessagePageCursor?
+
+  public init(
+    messages: [MessageDTO],
+    hasMore: Bool,
+    oldestCursor: MessagePageCursor?,
+    newestCursor: MessagePageCursor?
+  ) {
+    self.messages = messages
+    self.hasMore = hasMore
+    self.oldestCursor = oldestCursor
+    self.newestCursor = newestCursor
+  }
+}
+
+public struct RoomMessagePageCursor: Sendable, Equatable, Hashable {
+  public let timestamp: UInt32
+  public let createdAtMs: Int64
+  public let id: UUID
+
+  public init(timestamp: UInt32, createdAtMs: Int64, id: UUID) {
+    self.timestamp = timestamp
+    self.createdAtMs = createdAtMs
+    self.id = id
+  }
+}
+
+public struct RoomMessageWindowPage: Sendable, Equatable {
+  public let messages: [RoomMessageDTO]
+  public let hasMore: Bool
+  public let oldestCursor: RoomMessagePageCursor?
+  public let newestCursor: RoomMessagePageCursor?
+
+  public init(
+    messages: [RoomMessageDTO],
+    hasMore: Bool,
+    oldestCursor: RoomMessagePageCursor?,
+    newestCursor: RoomMessagePageCursor?
+  ) {
+    self.messages = messages
+    self.hasMore = hasMore
+    self.oldestCursor = oldestCursor
+    self.newestCursor = newestCursor
+  }
+}
+
+public struct MessageSearchCursor: Sendable, Equatable, Hashable {
+  public let sortDateMs: Int64
+  public let admittedSeq: Int64
+  public let messageID: UUID
+
+  public init(sortDateMs: Int64, admittedSeq: Int64, messageID: UUID) {
+    self.sortDateMs = sortDateMs
+    self.admittedSeq = admittedSeq
+    self.messageID = messageID
+  }
+}
+
+public struct ConversationSearchPage: Sendable, Equatable {
+  public let hits: [ConversationSearchHit]
+  public let nextCursor: MessageSearchCursor?
+  public let hasMore: Bool
+
+  public init(hits: [ConversationSearchHit], nextCursor: MessageSearchCursor?, hasMore: Bool) {
+    self.hits = hits
+    self.nextCursor = nextCursor
+    self.hasMore = hasMore
+  }
+}
+
+public struct GlobalMessageSearchPage: Sendable, Equatable {
+  public let hits: [GlobalMessageSearchHit]
+  public let nextCursor: MessageSearchCursor?
+  public let hasMore: Bool
+
+  public init(hits: [GlobalMessageSearchHit], nextCursor: MessageSearchCursor?, hasMore: Bool) {
+    self.hits = hits
+    self.nextCursor = nextCursor
+    self.hasMore = hasMore
+  }
+}
+
 enum RustUtf8HighlightBridge {
   static func utf8SpanToUtf16Range(
     in text: String,
@@ -106,6 +252,14 @@ private func decodeRequiredUUID(_ bytes: Data) throws -> UUID {
     throw PersistenceStoreError.fetchFailed("Invalid UUID bytes in Rust FFI payload.")
   }
   return uuid
+}
+
+private func decodeMsDate(_ ms: Int64) -> Date {
+  Date(timeIntervalSince1970: Double(ms) / 1000.0)
+}
+
+private func encodeMsDate(_ date: Date) -> Int64 {
+  Int64((date.timeIntervalSince1970 * 1000.0).rounded())
 }
 
 extension MC1Services.PairingState {
@@ -586,6 +740,44 @@ extension MeshNodeDirectory {
 }
 
 extension ContactDTO {
+  init(ffi c: MC1FFIBindings.FfiContactRecordV2) {
+    self = ContactDTO(
+      id: c.id.uuid,
+      radioID: c.radioId.uuid,
+      publicKey: c.publicKey,
+      name: c.name,
+      nodeType: ContactNodeType(ffi: c.nodeType),
+      flags: c.flags,
+      outPathLength: c.outPathLength,
+      outPath: c.outPath,
+      lastAdvertTimestamp: c.lastAdvertTimestamp,
+      latitude: c.latitude,
+      longitude: c.longitude,
+      lastModified: c.rfLastModifiedSecs,
+      lastHeardTimestamp: c.lastHeardTimestamp,
+      nickname: c.nickname,
+      isBlocked: c.isBlocked,
+      isMuted: c.isMuted,
+      isFavorite: c.isFavorite,
+      isPinned: c.isPinned,
+      lastMessageDate: c.lastMessageDateMs.map(decodeMsDate),
+      unreadCount: Int(c.unreadCount),
+      unreadMentionCount: Int(c.unreadMentionCount),
+      lastReadWatermark: nil,
+      lastReadSortDate: c.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: c.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
+      hasUnreadReminder: c.hasUnreadReminder,
+      ocvPreset: c.ocvPreset,
+      customOCVArrayString: c.customOcvArrayString,
+      avatarImageData: nil,
+      isMyNode: c.isMyNode,
+      isVirtualLocalCli: c.isVirtualLocalCli,
+      myNodeFirmwareVersion: c.myNodeFirmwareVersion,
+      hasAvatar: c.hasAvatar,
+      avatarUpdatedAt: c.avatarUpdatedAtMs.map(decodeMsDate)
+    )
+  }
+
   init(ffi c: MC1FFIBindings.ContactDto) throws {
     let id = try decodeRequiredUUID(c.id)
     self = try ContactDTO(
@@ -653,6 +845,28 @@ extension MC1Services.ChannelKind {
 }
 
 extension ChannelDTO {
+  init(ffi c: MC1FFIBindings.FfiChannelRecordV2) {
+    self = ChannelDTO(
+      id: c.id.uuid,
+      radioID: c.radioId.uuid,
+      slotIndex: c.slotIndex,
+      kind: MC1Services.ChannelKind(ffi: c.kind),
+      name: c.name,
+      secret: c.secret,
+      isEnabled: c.slotIndex != nil,
+      lastMessageDate: c.lastMessageDateMs.map(decodeMsDate),
+      unreadCount: Int(c.unreadCount),
+      unreadMentionCount: Int(c.unreadMentionCount),
+      lastReadWatermark: nil,
+      lastReadSortDate: c.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: c.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
+      hasUnreadReminder: c.hasUnreadReminder,
+      notificationLevel: NotificationLevel(rawValue: Int(c.notificationLevel)) ?? .all,
+      isPinned: c.isPinned,
+      floodScope: FloodScope(ffi: c.floodScope)
+    )
+  }
+
   init(ffi c: MC1FFIBindings.ChannelDto) throws {
     let id = try decodeRequiredUUID(c.id)
     self = try ChannelDTO(
@@ -764,7 +978,114 @@ extension RoomMessageStatus {
   }
 }
 
+private enum ChannelDatagramEnvelope {
+  private static let meshSeqFormatByte: UInt8 = 0x44
+  private static let varintPayloadMask = 0x7F
+  private static let varintContinueBit: UInt8 = 0x80
+  private static let varintShift = 7
+
+  static func reconstructMediaBlob(from record: MC1FFIBindings.FfiMessageRecordV2) -> Data? {
+    guard record.payloadKind != .text,
+          let senderName = record.senderNodeName else {
+      return nil
+    }
+    switch (record.payloadKind, record.content) {
+    case let (.mcoImage, .mcoImageBytes(appPayload)) where !senderName.isEmpty:
+      return encodeEnvelope(appPayload: appPayload, senderName: senderName)
+    case let (.meshSeq, .meshSeqBytes(rawPayload)):
+      let sendTime: UInt32 = record.hasWireSendTime ? (record.senderTimestamp ?? record.timestamp) : 0
+      var appPayload = Data()
+      appPayload.reserveCapacity(1 + MemoryLayout<UInt32>.size + rawPayload.count)
+      appPayload.append(meshSeqFormatByte)
+      var littleEndianTime = sendTime.littleEndian
+      withUnsafeBytes(of: &littleEndianTime) { appPayload.append(contentsOf: $0) }
+      appPayload.append(rawPayload)
+      return encodeEnvelope(appPayload: appPayload, senderName: senderName)
+    default:
+      return nil
+    }
+  }
+
+  private static func encodeEnvelope(appPayload: Data, senderName: String) -> Data {
+    let nameBytes = Data(senderName.utf8)
+    var out = Data()
+    out.reserveCapacity(5 + nameBytes.count + appPayload.count)
+    var remaining = nameBytes.count
+    while true {
+      var byte = UInt8(remaining & varintPayloadMask)
+      remaining >>= varintShift
+      if remaining != 0 {
+        byte |= varintContinueBit
+      }
+      out.append(byte)
+      if remaining == 0 { break }
+    }
+    out.append(nameBytes)
+    out.append(appPayload)
+    return out
+  }
+}
+
 extension MessageDTO {
+  init(ffi record: MC1FFIBindings.FfiMessageRecordV2) throws {
+    try self.init(ffi: record, mediaBlob: nil)
+  }
+
+  init(ffi record: MC1FFIBindings.FfiMessageRecordV2, mediaBlob: Data?) throws {
+    let resolvedMediaBlob = mediaBlob ?? ChannelDatagramEnvelope.reconstructMediaBlob(from: record)
+    try self.init(
+      id: decodeRequiredUUID(record.id),
+      admittedSeq: record.admittedSeq,
+      radioID: record.radioId.uuid,
+      contactID: record.contactId?.uuid,
+      channelID: record.channelId?.uuid,
+      text: record.text,
+      timestamp: record.timestamp,
+      createdAt: decodeMsDate(record.createdAtMs),
+      sortDate: decodeMsDate(record.sortDateMs),
+      direction: MessageDirection(rawValue: Int(record.direction)) ?? .outgoing,
+      status: MessageStatus(ffi: record.status),
+      textType: TextType(rawValue: record.textType) ?? .plain,
+      ackCode: record.ackCode,
+      pathLength: record.pathLength,
+      snr: record.snr,
+      rssi: record.rssi.map(Int.init),
+      pathNodes: record.pathNodes,
+      senderKeyPrefix: record.senderKeyPrefix,
+      senderNodeName: record.senderNodeName,
+      replyToID: record.replyToId.flatMap(UUID.init(ffiBytes:)),
+      roundTripTime: record.roundTripTime,
+      heardRepeats: Int(record.heardRepeats),
+      sendCount: Int(record.sendCount),
+      retryAttempt: Int(record.retryAttempt),
+      maxRetryAttempts: Int(record.maxRetryAttempts),
+      deduplicationKey: nil,
+      linkPreviewURL: record.linkPreviewUrl,
+      linkPreviewTitle: record.linkPreviewTitle,
+      linkPreviewImageData: record.linkPreviewImageData,
+      linkPreviewIconData: record.linkPreviewIconData,
+      linkPreviewFetched: record.linkPreviewFetched,
+      containsSelfMention: record.containsSelfMention,
+      mentionSeen: record.mentionSeen,
+      failureSeen: record.failureSeen,
+      timestampCorrected: record.timestampCorrected,
+      senderTimestamp: record.senderTimestamp,
+      reactionSummary: record.reactionSummaryRaw,
+      reactionSummaryItems: record.reactionSummary.map(ReactionSummaryItem.init(ffi:)),
+      reactionTargetMessageID: nil,
+      reactionSenderName: nil,
+      routeType: record.routeType.flatMap(RouteType.init(rawValue:)),
+      regionScope: record.regionScope,
+      regionScopeMatches: record.regionScopeMatches,
+      transportRawValue: record.transportRawValue,
+      payloadKind: MessagePayloadKind(ffi: record.payloadKind),
+      mediaBlob: resolvedMediaBlob,
+      hasWireSendTime: record.hasWireSendTime,
+      hasInlineMedia: record.hasInlineMedia,
+      content: MessageContent(ffi: record.content)
+    )
+  }
+
   init(ffi view: MC1FFIBindings.FfiMessageView) throws {
     try self.init(
       ffi: view.message,
@@ -842,11 +1163,29 @@ extension MessagePageCursor {
     )
   }
 
+  init(ffiV2: MC1FFIBindings.FfiMessagePageCursorV2) throws {
+    try self.init(
+      sortDate: decodeMsDate(ffiV2.sortDateMs),
+      timestamp: ffiV2.timestamp,
+      createdAt: decodeMsDate(ffiV2.createdAtMs),
+      id: decodeRequiredUUID(ffiV2.id)
+    )
+  }
+
   var ffiValue: MC1FFIBindings.MessagePageCursor {
     MC1FFIBindings.MessagePageCursor(
       sortDate: sortDate.timeIntervalSince1970,
       timestamp: timestamp,
       createdAt: createdAt.timeIntervalSince1970,
+      id: id.ffiBytes
+    )
+  }
+
+  var ffiV2Value: MC1FFIBindings.FfiMessagePageCursorV2 {
+    MC1FFIBindings.FfiMessagePageCursorV2(
+      sortDateMs: encodeMsDate(sortDate),
+      timestamp: timestamp,
+      createdAtMs: encodeMsDate(createdAt),
       id: id.ffiBytes
     )
   }
@@ -957,6 +1296,33 @@ extension FieldPatch where Value == OCVPatchValue {
 }
 
 extension RoomMembershipDTO {
+  init(ffi record: MC1FFIBindings.FfiRoomMembershipRecordV2) throws {
+    let id = try decodeRequiredUUID(record.id)
+    let fallbackLastMessageDate: Date? = record.lastSyncTimestamp > 0
+      ? Date(timeIntervalSince1970: TimeInterval(record.lastSyncTimestamp))
+      : nil
+    self = RoomMembershipDTO(
+      id: id,
+      radioID: record.radioId.uuid,
+      publicKey: record.publicKey,
+      name: record.name,
+      latitude: record.latitude,
+      longitude: record.longitude,
+      isConnected: record.isConnected,
+      permissionLevel: RoomPermissionLevel(rawValue: record.permissionLevel) ?? .guest,
+      lastConnectedDate: record.lastConnectedMs.map(decodeMsDate),
+      unreadCount: Int(record.unreadCount),
+      lastReadWatermark: nil,
+      lastReadSortDate: record.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: record.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
+      hasUnreadReminder: record.hasUnreadReminder,
+      notificationLevel: NotificationLevel(rawValue: Int(record.notificationLevel)) ?? .all,
+      isPinned: record.isPinned,
+      lastSyncTimestamp: record.lastSyncTimestamp,
+      lastMessageDate: record.lastMessageDateMs.map(decodeMsDate) ?? fallbackLastMessageDate
+    )
+  }
+
   init(ffi view: MC1FFIBindings.RoomMembershipView) throws {
     let m = view.membership
     let id = try decodeRequiredUUID(m.id)
@@ -1014,6 +1380,32 @@ extension RoomPostAuthor {
 }
 
 extension RoomMessageDTO {
+  init(ffi record: MC1FFIBindings.FfiRoomMessageRecordV2) throws {
+    let author = RoomPostAuthor(ffi: record.author)
+    try self.init(
+      id: decodeRequiredUUID(record.id),
+      admittedSeq: record.admittedSeq,
+      roomMembershipID: decodeRequiredUUID(record.roomMembershipId),
+      author: author,
+      authorName: record.authorName,
+      text: record.text,
+      timestamp: record.timestamp,
+      createdAt: decodeMsDate(record.createdAtMs),
+      deduplicationKey: RoomMessageDTO.generateDeduplicationKey(
+        timestamp: record.timestamp,
+        authorKeyPrefix: author.keyPrefix ?? Data(),
+        text: record.text
+      ),
+      status: RoomMessageStatus(ffi: record.status),
+      ackCode: record.ackCode,
+      roundTripTime: record.roundTripTime,
+      retryAttempt: Int(record.retryAttempt),
+      maxRetryAttempts: Int(record.maxRetryAttempts),
+      failureSeen: record.failureSeen,
+      hasInlineMedia: record.hasInlineMedia
+    )
+  }
+
   init(ffi: MC1FFIBindings.RoomMessageDto) throws {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
@@ -1342,6 +1734,131 @@ extension RustWatchlistFailure {
   }
 }
 
+extension ConversationTarget {
+  var ffiValue: MC1FFIBindings.FfiConversationTarget {
+    switch self {
+    case let .direct(contactID):
+      .direct(contactId: ContactId(contactID))
+    case let .channel(channelID):
+      .channel(channelId: ChannelId(channelID))
+    case let .room(roomMembershipID):
+      .room(roomMembershipId: roomMembershipID.ffiBytes)
+    }
+  }
+}
+
+extension MessagePageDirection {
+  var ffiValue: MC1FFIBindings.FfiMessagePageDirection {
+    switch self {
+    case .before: .before
+    case .after: .after
+    }
+  }
+}
+
+extension ConversationListSnapshot {
+  init(ffi snapshot: MC1FFIBindings.FfiConversationListSnapshot) throws {
+    var lastMessagesByConversationID: [UUID: MessageDTO] = [:]
+    var lastRoomMessagesByRoomID: [UUID: RoomMessageDTO] = [:]
+    for preview in snapshot.previews {
+      switch preview.conversation {
+      case let .direct(_, contactId):
+        if let message = preview.message, let id = UUID(ffiBytes: contactId) {
+          lastMessagesByConversationID[id] = try MessageDTO(ffi: message)
+        }
+      case let .channel(_, channelId):
+        if let message = preview.message {
+          lastMessagesByConversationID[channelId.uuid] = try MessageDTO(ffi: message)
+        }
+      case let .room(_, roomMembershipId):
+        if let roomMessage = preview.roomMessage, let id = UUID(ffiBytes: roomMembershipId) {
+          lastRoomMessagesByRoomID[id] = try RoomMessageDTO(ffi: roomMessage)
+        }
+      }
+    }
+    try self.init(
+      radioID: snapshot.radioId.uuid,
+      contacts: snapshot.contacts.map(ContactDTO.init(ffi:)),
+      channels: snapshot.channels.map(ChannelDTO.init(ffi:)),
+      rooms: snapshot.rooms.map(RoomMembershipDTO.init(ffi:)),
+      lastMessagesByConversationID: lastMessagesByConversationID,
+      lastRoomMessagesByRoomID: lastRoomMessagesByRoomID,
+      failedSendKeys: FailedSendConversationKeys(ffi: snapshot.failedSendKeys),
+      totalUnreadDirect: Int(snapshot.totalUnreadCounts.contacts),
+      totalUnreadChannel: Int(snapshot.totalUnreadCounts.channels),
+      totalUnreadRoom: Int(snapshot.totalUnreadCounts.rooms)
+    )
+  }
+}
+
+extension RemoveContactsBatchResult {
+  init(ffi result: MC1FFIBindings.FfiRemoveContactsResult) {
+    self.init(
+      removedIDs: result.removedIds.map(\.uuid),
+      skippedIDs: result.skippedIds.map(\.uuid),
+      radioRemovalsQueued: Int(result.radioRemovalsQueued)
+    )
+  }
+}
+
+extension MessageWindowPage {
+  init(ffi page: MC1FFIBindings.FfiMessageWindowPageV2) throws {
+    try self.init(
+      messages: page.messages.map(MessageDTO.init(ffi:)),
+      hasMore: page.hasMore,
+      oldestCursor: page.oldestCursor.map(MessagePageCursor.init(ffiV2:)),
+      newestCursor: page.newestCursor.map(MessagePageCursor.init(ffiV2:))
+    )
+  }
+}
+
+extension RoomMessagePageCursor {
+  init(ffi: MC1FFIBindings.FfiRoomMessageCursorV2) throws {
+    try self.init(
+      timestamp: ffi.timestamp,
+      createdAtMs: ffi.createdAtMs,
+      id: decodeRequiredUUID(ffi.id)
+    )
+  }
+
+  var ffiValue: MC1FFIBindings.FfiRoomMessageCursorV2 {
+    MC1FFIBindings.FfiRoomMessageCursorV2(
+      timestamp: timestamp,
+      createdAtMs: createdAtMs,
+      id: id.ffiBytes
+    )
+  }
+}
+
+extension RoomMessageWindowPage {
+  init(ffi page: MC1FFIBindings.FfiRoomMessageWindowPageV2) throws {
+    try self.init(
+      messages: page.messages.map(RoomMessageDTO.init(ffi:)),
+      hasMore: page.hasMore,
+      oldestCursor: page.oldestCursor.map(RoomMessagePageCursor.init(ffi:)),
+      newestCursor: page.newestCursor.map(RoomMessagePageCursor.init(ffi:))
+    )
+  }
+}
+
+extension MessageSearchCursor {
+  init(ffi: MC1FFIBindings.FfiMessageSearchCursor) throws {
+    try self.init(
+      sortDateMs: ffi.sortDateMs,
+      admittedSeq: ffi.admittedSeq,
+      messageID: decodeRequiredUUID(ffi.messageId)
+    )
+  }
+
+  var ffiValue: MC1FFIBindings.FfiMessageSearchCursor {
+    MC1FFIBindings.FfiMessageSearchCursor(
+      sortDateMs: sortDateMs,
+      admittedSeq: admittedSeq,
+      messageId: messageID.ffiBytes
+    )
+  }
+}
+
 extension ChatConversationID {
   var ffiConversationKey: FfiConversationKey {
     switch conversation {
@@ -1452,6 +1969,92 @@ enum RustSearchProjections {
           timestamp: raw.timestamp
         )
       }
+    )
+  }
+
+  static func projectConversationPage(
+    ffi page: MC1FFIBindings.FfiMessageSearchPage,
+    limit: Int
+  ) throws -> ConversationSearchPage {
+    guard limit > 0 else {
+      return ConversationSearchPage(hits: [], nextCursor: nil, hasMore: false)
+    }
+    var seenIDs: Set<UUID> = []
+    var projected: [ConversationSearchHit] = []
+    projected.reserveCapacity(min(page.hits.count, limit))
+
+    for (index, raw) in page.hits.enumerated() {
+      if index.isMultiple(of: cancellationStride) {
+        try Task.checkCancellation()
+      }
+      guard let id = UUID(ffiBytes: raw.id),
+            seenIDs.insert(id).inserted else {
+        continue
+      }
+      projected.append(
+        ConversationSearchHit(
+          id: id,
+          sortDate: decodeMsDate(raw.sortDateMs),
+          timestamp: raw.timestamp,
+          displayText: ChatSearchQuery.normalizeSearchableText(raw.text),
+          senderName: raw.senderName,
+          isOutgoing: raw.isOutgoing
+        )
+      )
+      if projected.count == limit {
+        break
+      }
+    }
+
+    return try ConversationSearchPage(
+      hits: projected,
+      nextCursor: page.nextCursor.map(MessageSearchCursor.init(ffi:)),
+      hasMore: page.hasMore
+    )
+  }
+
+  static func projectGlobalPage(
+    ffi page: MC1FFIBindings.FfiGlobalMessageSearchPage,
+    limit: Int
+  ) throws -> GlobalMessageSearchPage {
+    guard limit > 0 else {
+      return GlobalMessageSearchPage(hits: [], nextCursor: nil, hasMore: false)
+    }
+    var seenIDs: Set<UUID> = []
+    var projected: [GlobalMessageSearchHit] = []
+    projected.reserveCapacity(min(page.hits.count, limit))
+
+    for (index, raw) in page.hits.enumerated() {
+      if index.isMultiple(of: cancellationStride) {
+        try Task.checkCancellation()
+      }
+      guard let id = UUID(ffiBytes: raw.id),
+            let conversationID = UUID(ffiBytes: raw.conversationId),
+            seenIDs.insert(id).inserted else {
+        continue
+      }
+      projected.append(
+        GlobalMessageSearchHit(
+          id: id,
+          conversationID: conversationID,
+          conversationKind: GlobalMessageSearchHit.ConversationKind(ffi: raw.conversationKind),
+          conversationTitle: raw.conversationTitle,
+          senderName: raw.senderName,
+          isOutgoing: raw.isOutgoing,
+          displayText: ChatSearchQuery.normalizeSearchableText(raw.text),
+          sortDate: decodeMsDate(raw.sortDateMs),
+          timestamp: raw.timestamp
+        )
+      )
+      if projected.count == limit {
+        break
+      }
+    }
+
+    return try GlobalMessageSearchPage(
+      hits: projected,
+      nextCursor: page.nextCursor.map(MessageSearchCursor.init(ffi:)),
+      hasMore: page.hasMore
     )
   }
 }

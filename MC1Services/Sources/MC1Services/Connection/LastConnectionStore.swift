@@ -18,12 +18,17 @@ struct LastConnectionStore: @unchecked Sendable {
     self.defaults = defaults
   }
 
-  /// The last connected device ID (for auto-reconnect).
+  /// The last connected Bluetooth peripheral ID (for auto-reconnect).
+  /// Self-heals poisoned values where `radioID` was stored in place of a peripheral UUID.
   var deviceID: UUID? {
-    guard let uuidString = defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID) else {
+    guard let uuidString = defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID),
+          let parsed = UUID(uuidString: uuidString) else {
       return nil
     }
-    return UUID(uuidString: uuidString)
+    if parsed != MockDataProvider.simulatorDeviceID, parsed == radioID {
+      return nil
+    }
+    return parsed
   }
 
   /// The last connected radio ID (for offline data scoping).
@@ -40,10 +45,26 @@ struct LastConnectionStore: @unchecked Sendable {
   }
 
   /// Records a successful connection for future restoration.
-  func persist(deviceID: UUID, radioID: UUID, deviceName: String) {
-    defaults.set(deviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+  /// Clears `lastConnectedDeviceID` when `deviceID` is nil (WiFi-only radio).
+  func persist(deviceID: UUID?, radioID: UUID, deviceName: String) {
+    if let deviceID {
+      defaults.set(deviceID.uuidString, forKey: PersistenceKeys.lastConnectedDeviceID)
+    } else {
+      defaults.removeObject(forKey: PersistenceKeys.lastConnectedDeviceID)
+    }
     defaults.set(radioID.uuidString, forKey: PersistenceKeys.lastConnectedRadioID)
     defaults.set(deviceName, forKey: PersistenceKeys.lastConnectedDeviceName)
+  }
+
+  /// Removes a poisoned `lastConnectedDeviceID` that equals `lastConnectedRadioID`.
+  func healPoisonedDeviceIDIfNeeded() {
+    guard let uuidString = defaults.string(forKey: PersistenceKeys.lastConnectedDeviceID),
+          let rawDeviceID = UUID(uuidString: uuidString),
+          rawDeviceID != MockDataProvider.simulatorDeviceID,
+          rawDeviceID == radioID else {
+      return
+    }
+    defaults.removeObject(forKey: PersistenceKeys.lastConnectedDeviceID)
   }
 
   /// Removes the last-connection slot when `deviceID` holds it.

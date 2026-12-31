@@ -29,75 +29,8 @@ extension QuickReplyToken {
 }
 
 enum QuickReplyDisplay {
-  private static let sampleLatitude = 37.7749
-  private static let sampleLongitude = -122.4194
-  private static let sampleAltitudeMeters = 420.0
-  private static let sampleSNR = 8.5
-  private static let sampleRSSI = -94
-  private static let sampleArrivalCount = 3
-  private static let sampleBatteryPercent = 84
-  private static let sampleBatteryVoltage = 4.05
-
-  private static let sampleNow: Date = {
-    var components = DateComponents()
-    components.year = 2026
-    components.month = 6
-    components.day = 15
-    components.hour = 14
-    components.minute = 30
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .current
-    return calendar.date(from: components) ?? Date(timeIntervalSince1970: 1_781_533_800)
-  }()
-
-  private static let sampleReceivedAt: Date = {
-    var components = DateComponents()
-    components.year = 2026
-    components.month = 6
-    components.day = 15
-    components.hour = 14
-    components.minute = 28
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .current
-    return calendar.date(from: components) ?? Date(timeIntervalSince1970: 1_781_533_680)
-  }()
-
   static func sampleContext(for kind: QuickReplyTemplateKind) -> QuickReplyContext {
-    switch kind {
-    case .messageReply:
-      QuickReplyContext(
-        senderName: "Alex",
-        pathHops: ["2B", "2E", "8B", "A2"],
-        isZeroHop: false,
-        isPathUnavailable: false,
-        snr: sampleSNR,
-        hasMessageContext: true,
-        rssi: sampleRSSI,
-        messageReceivedAt: sampleReceivedAt,
-        arrivalCount: sampleArrivalCount,
-        firstHopName: "Ridge",
-        lastHopName: "Summit",
-        hasConnectedRadio: true,
-        batteryPercent: sampleBatteryPercent,
-        batteryVoltage: sampleBatteryVoltage,
-        region: "#us-west",
-        latitude: sampleLatitude,
-        longitude: sampleLongitude,
-        altitudeMeters: sampleAltitudeMeters,
-        now: sampleNow
-      )
-    case .quickMessage:
-      QuickReplyContext.standalone(
-        hasConnectedRadio: true,
-        batteryPercent: sampleBatteryPercent,
-        batteryVoltage: sampleBatteryVoltage,
-        region: "#us-west",
-        latitude: sampleLatitude,
-        longitude: sampleLongitude,
-        altitudeMeters: sampleAltitudeMeters,
-        now: sampleNow
-      )
-    }
+    QuickReplyContext.sample(for: kind)
   }
 
   static func tokenGroups(for kind: QuickReplyTemplateKind) -> [[QuickReplyToken]] {

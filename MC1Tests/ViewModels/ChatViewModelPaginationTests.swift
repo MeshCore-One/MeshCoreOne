@@ -101,7 +101,7 @@ private func createChannelMessage(
     channelID: channelID,
     text: text,
     timestamp: timestamp,
-    createdAt: Date(),
+    createdAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
     direction: .incoming,
     status: .received,
     textType: .plain,

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 internal import MC1FFIBindings
 import Synchronization
@@ -12,9 +11,9 @@ public actor ContactService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let syncCoordinator: SyncCoordinator?
-  private let backing: ContactService?
+  private let ownsEventHub: Bool
   private let cancellationToken: CancellationToken?
-  private let eventHub: StreamBroadcastHub<ContactServiceEvent>
+  let eventHub: StreamBroadcastHub<ContactServiceEvent>
 
   public init(
     host: RustRuntimeHost,
@@ -25,7 +24,7 @@ public actor ContactService {
     self.host = host
     self.dataStore = resolvedStore
     self.syncCoordinator = syncCoordinator
-    backing = nil
+    ownsEventHub = true
     cancellationToken = nil
     eventHub = StreamBroadcastHub<ContactServiceEvent>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
@@ -36,19 +35,19 @@ public actor ContactService {
     host: RustRuntimeHost,
     dataStore: RustDataStore,
     syncCoordinator: SyncCoordinator?,
-    backing: ContactService,
+    sharedEventHub: StreamBroadcastHub<ContactServiceEvent>,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     self.dataStore = dataStore
     self.syncCoordinator = syncCoordinator
-    self.backing = backing
+    ownsEventHub = false
     self.cancellationToken = cancellationToken
-    eventHub = backing.eventHub
+    eventHub = sharedEventHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -62,7 +61,7 @@ public actor ContactService {
   }
 
   public func stopEventMonitoring() {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -260,69 +259,55 @@ public actor ContactService {
       return RemoveUnfavoritedResult(removed: 0, total: 0, deferredCount: deferredCount)
     }
 
-    var removedCount = 0
-    var totalCount = batchTargets.count
-    var removedOnRadio = false
+    if await !shouldContinue() {
+      deferredCount += batchTargets.count
+      return RemoveUnfavoritedResult(removed: 0, total: 0, deferredCount: deferredCount)
+    }
+    try Task.checkCancellation()
+    guard await isStillConnected() else {
+      return RemoveUnfavoritedResult(removed: 0, total: batchTargets.count, deferredCount: deferredCount)
+    }
 
-    for (index, target) in batchTargets.enumerated() {
-      if await !shouldContinue() {
-        let remaining = batchTargets.count - index
-        totalCount -= remaining
-        deferredCount += remaining
-        break
-      }
-      try Task.checkCancellation()
-      guard await isStillConnected() else {
-        break
-      }
-      guard let contact = try await dataStore.fetchContact(id: target.id), predicate(contact) else {
-        totalCount -= 1
-        continue
-      }
-      try Task.checkCancellation()
-      guard await isStillConnected() else {
-        break
-      }
-
-      do {
-        try await removeContact(radioID: radioID, publicKey: contact.publicKey, notify: false)
-        removedCount += 1
-        removedOnRadio = true
-        onRemove?(contact)
-      } catch ContactServiceError.contactNotFound {
-        do {
-          try await removeLocalContact(contactID: contact.id, publicKey: contact.publicKey, notify: false)
-          removedCount += 1
-          logger.info("Contact not found on device, cleaned up locally: \(contact.name)")
-        } catch is CancellationError {
-          try Task.checkCancellation()
-          break
-        } catch {
-          logger.warning("Failed to clean up local data for \(contact.name): \(RustErrorBridge.describeError(error))")
-        }
-      } catch is CancellationError {
-        try Task.checkCancellation()
-        break
-      } catch {
-        logger.warning("Failed to remove contact \(contact.name): \(RustErrorBridge.describeError(error))")
-        break
+    let result = try await dataStore.removeContacts(
+      radioID: radioID,
+      contactIDs: batchTargets.map(\.id)
+    )
+    let removedIDSet = Set(result.removedIDs)
+    if let onRemove, !removedIDSet.isEmpty {
+      for contact in batchTargets where removedIDSet.contains(contact.id) {
+        onRemove(contact)
       }
     }
-    if removedCount > 0 {
-      if removedOnRadio {
+
+    if !result.removedIDs.isEmpty {
+      if result.radioRemovalsQueued > 0 {
         eventHub.publish(.nodeDeleted)
       }
       syncCoordinator?.notifyContactsChanged()
       syncCoordinator?.notifyConversationsChanged()
     }
     try Task.checkCancellation()
-    return RemoveUnfavoritedResult(removed: removedCount, total: totalCount, deferredCount: deferredCount)
+    return RemoveUnfavoritedResult(
+      removed: result.removedIDs.count,
+      total: batchTargets.count,
+      deferredCount: deferredCount
+    )
   }
 
   public func clearContactMessages(contactID: UUID) async throws {
-    try await dataStore.deleteMessagesForContact(contactID: contactID)
-    try await dataStore.clearUnreadCount(contactID: contactID)
-    try await dataStore.clearUnreadMentionCount(contactID: contactID)
+    let targetRadioID: UUID
+    if let contact = try await dataStore.fetchContact(id: contactID) {
+      targetRadioID = contact.radioID
+    } else if let connectedRadioID = host.connectionState.radioIDOrNil {
+      targetRadioID = connectedRadioID
+    } else {
+      return
+    }
+    try await clearContactMessages(radioID: targetRadioID, contactID: contactID)
+  }
+
+  public func clearContactMessages(radioID: UUID, contactID: UUID) async throws {
+    try await dataStore.clearDirectConversation(radioID: radioID, contactID: contactID)
     syncCoordinator?.notifyConversationsChanged()
   }
 
@@ -486,11 +471,10 @@ public actor ContactService {
 
   @discardableResult
   public func setContactFavorite(_ contactID: UUID, isFavorite: Bool) async throws -> ContactDTO {
-    try await performContactMutation(
+    guard let updated = try await performContactMutationReturning(
       contactID: contactID,
       action: .setFavorite(isFavorite: isFavorite)
-    )
-    guard let updated = try await dataStore.fetchContact(id: contactID) else {
+    ) else {
       throw ContactServiceError.contactNotFound
     }
     syncCoordinator?.notifyContactsChanged()
@@ -503,11 +487,12 @@ public actor ContactService {
     radioID: UUID,
     isMember: Bool
   ) async throws -> ContactDTO {
+    let updated: ContactDTO?
     if isMember {
       guard host.connectionState.radioIDOrNil == radioID else {
         throw ContactServiceError.notConnected
       }
-      try await performContactMutation(
+      updated = try await performContactMutationReturning(
         contactID: contactID,
         action: .setWatchlistWrite(isMember: true)
       )
@@ -517,8 +502,9 @@ public actor ContactService {
       } catch {
         throw RustErrorBridge.mapContactError(error)
       }
+      updated = try await dataStore.fetchContact(id: contactID)
     }
-    guard let updated = try await dataStore.fetchContact(id: contactID) else {
+    guard let updated else {
       throw ContactServiceError.contactNotFound
     }
     syncCoordinator?.notifyContactsChanged()
@@ -530,15 +516,14 @@ public actor ContactService {
     _ contactID: UUID,
     telemetryBits: MC1Services.ContactFlags
   ) async throws -> ContactDTO {
-    try await performContactMutation(
+    guard let updated = try await performContactMutationReturning(
       contactID: contactID,
       action: .setTelemetryPermissions(
         shareLocation: telemetryBits.contains(.telemetryLocation),
         shareEnvironment: telemetryBits.contains(.telemetryEnvironment),
         shareBase: telemetryBits.contains(.telemetryBase)
       )
-    )
-    guard let updated = try await dataStore.fetchContact(id: contactID) else {
+    ) else {
       throw ContactServiceError.contactNotFound
     }
     syncCoordinator?.notifyContactsChanged()
@@ -590,16 +575,24 @@ public actor ContactService {
     contactID: UUID,
     action: ContactMutationAction
   ) async throws {
-    let rawID = contactID.ffiBytes
+    _ = try await performContactMutationReturning(contactID: contactID, action: action)
+  }
+
+  private func performContactMutationReturning(
+    contactID: UUID,
+    action: ContactMutationAction
+  ) async throws -> ContactDTO? {
+    let ffiContactID = ContactId(contactID)
     do {
-      try await host.runCancellableAsyncOp { runtime, clock, cancel in
-        try await runtime.mutateContact(
-          contactId: rawID,
+      let record = try await host.runCancellableAsyncOp { runtime, clock, cancel in
+        try await runtime.mutateContactReturning(
+          contactId: ffiContactID,
           action: action,
           clock: clock,
           cancel: cancel
         )
       }
+      return record.map(ContactDTO.init(ffi:))
     } catch {
       throw RustErrorBridge.mapContactError(error)
     }
@@ -614,19 +607,53 @@ public actor ContactService {
 }
 
 public actor ChannelService {
+  final class SlotHandlerBox: Sendable {
+    private struct State {
+      var activeToken: UUID?
+      var handler: (@Sendable (UUID, Set<UInt8>) async -> Void)?
+    }
+
+    private let state = Mutex(State())
+
+    func set(_ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void, token: UUID) {
+      state.withLock {
+        $0.activeToken = token
+        $0.handler = handler
+      }
+    }
+
+    func clear(matching token: UUID) {
+      state.withLock {
+        if $0.activeToken == token {
+          $0.activeToken = nil
+          $0.handler = nil
+        }
+      }
+    }
+
+    func clearAll() {
+      state.withLock {
+        $0.activeToken = nil
+        $0.handler = nil
+      }
+    }
+
+    func currentHandler() -> (@Sendable (UUID, Set<UInt8>) async -> Void)? {
+      state.withLock { $0.handler }
+    }
+  }
+
   public static let publicChannelSecret = Data([
     0x8B, 0x33, 0x87, 0xE9, 0xC5, 0xCD, 0xEA, 0x6A,
     0xC9, 0xE5, 0xED, 0xBA, 0xA1, 0x15, 0xCD, 0x72
   ])
-  private static let secretByteCount = 16
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  private let backing: ChannelService?
+  private let ownsHub: Bool
   private let handlerToken = UUID()
-  private var activeHandlerToken: UUID?
-  private var slotOccupantChangedHandler: (@Sendable (UUID, Set<UInt8>) async -> Void)?
-  private let slotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
+  let slotHandlerBox: SlotHandlerBox
+  let slotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
 
   public init(
     host: RustRuntimeHost,
@@ -634,7 +661,8 @@ public actor ChannelService {
   ) {
     self.host = host
     self.dataStore = dataStore ?? host.dataStore
-    backing = nil
+    ownsHub = true
+    slotHandlerBox = SlotHandlerBox()
     slotOccupantHub = StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
     )
@@ -643,16 +671,18 @@ public actor ChannelService {
   init(
     host: RustRuntimeHost,
     dataStore: RustDataStore,
-    backing: ChannelService
+    sharedSlotHandlerBox: SlotHandlerBox,
+    sharedSlotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
   ) {
     self.host = host
     self.dataStore = dataStore
-    self.backing = backing
-    slotOccupantHub = backing.slotOccupantHub
+    ownsHub = false
+    slotHandlerBox = sharedSlotHandlerBox
+    slotOccupantHub = sharedSlotOccupantHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsHub {
       slotOccupantHub.close()
     }
   }
@@ -662,16 +692,15 @@ public actor ChannelService {
   }
 
   public func stopEventMonitoring() async {
-    if let backing {
-      await backing.clearSlotOccupantChangedHandler(matching: handlerToken)
-      return
+    if ownsHub {
+      slotHandlerBox.clearAll()
+    } else {
+      slotHandlerBox.clear(matching: handlerToken)
     }
-    slotOccupantChangedHandler = nil
-    activeHandlerToken = nil
   }
 
   public static func hashSecret(_ passphrase: String) -> Data {
-    Data(SHA256.hash(data: Data(passphrase.utf8)).prefix(secretByteCount))
+    MC1FFIBindings.hashtagChannelSecret(channelName: passphrase)
   }
 
   public static func exportChannelURI(
@@ -685,27 +714,7 @@ public actor ChannelService {
   public func setSlotOccupantChangedHandler(
     _ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void
   ) async {
-    if let backing {
-      await backing.setSlotOccupantChangedHandler(handler, token: handlerToken)
-      return
-    }
-    activeHandlerToken = handlerToken
-    slotOccupantChangedHandler = handler
-  }
-
-  private func setSlotOccupantChangedHandler(
-    _ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void,
-    token: UUID
-  ) {
-    activeHandlerToken = token
-    slotOccupantChangedHandler = handler
-  }
-
-  private func clearSlotOccupantChangedHandler(matching token: UUID) {
-    if activeHandlerToken == token {
-      activeHandlerToken = nil
-      slotOccupantChangedHandler = nil
-    }
+    slotHandlerBox.set(handler, token: handlerToken)
   }
 
   public func setChannel(
@@ -770,11 +779,7 @@ public actor ChannelService {
   }
 
   public func clearChannelMessages(radioID: UUID, channelID: UUID) async throws {
-    try await dataStore.deleteMessagesForChannel(radioID: radioID, channelID: channelID)
-    if let channel = try await dataStore.fetchChannel(id: channelID) {
-      try await dataStore.clearChannelUnreadCount(channelID: channel.id)
-      _ = try await dataStore.markMentionsSeen(radioID: radioID, channelID: channelID)
-    }
+    try await dataStore.clearChannelConversation(radioID: radioID, channelID: channelID)
   }
 
   public func setupPublicChannel(radioID: UUID) async throws {
@@ -788,7 +793,9 @@ public actor ChannelService {
 
   func handleSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) async {
     slotOccupantHub.publish((radioID: radioID, slots: slots))
-    await slotOccupantChangedHandler?(radioID, slots)
+    if let handler = slotHandlerBox.currentHandler() {
+      await handler(radioID, slots)
+    }
   }
 }
 
@@ -796,9 +803,9 @@ public actor MessageService {
   public let host: RustRuntimeHost
   public let radioID: UUID?
   public let dataStore: RustDataStore
-  private let backing: MessageService?
+  private let ownsStatusEventHub: Bool
   private let cancellationToken: CancellationToken?
-  private let statusEventHub: StreamBroadcastHub<MessageStatusEvent>
+  let statusEventHub: StreamBroadcastHub<MessageStatusEvent>
 
   public init(
     host: RustRuntimeHost,
@@ -808,7 +815,7 @@ public actor MessageService {
     self.host = host
     self.radioID = radioID
     self.dataStore = dataStore ?? host.dataStore
-    backing = nil
+    ownsStatusEventHub = true
     cancellationToken = nil
     statusEventHub = StreamBroadcastHub<MessageStatusEvent>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
@@ -819,19 +826,19 @@ public actor MessageService {
     host: RustRuntimeHost,
     radioID: UUID,
     dataStore: RustDataStore,
-    backing: MessageService,
+    sharedStatusEventHub: StreamBroadcastHub<MessageStatusEvent>,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     self.radioID = radioID
     self.dataStore = dataStore
-    self.backing = backing
+    ownsStatusEventHub = false
     self.cancellationToken = cancellationToken
-    statusEventHub = backing.statusEventHub
+    statusEventHub = sharedStatusEventHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsStatusEventHub {
       statusEventHub.close()
     }
   }
@@ -841,7 +848,7 @@ public actor MessageService {
   }
 
   nonisolated func closeEventStreams() {
-    if backing == nil {
+    if ownsStatusEventHub {
       statusEventHub.close()
     }
   }
@@ -957,24 +964,28 @@ public actor MessageService {
     }
     let preparedText = try Self.prepareDirectMessageText(text, to: contact)
     let messageID = UUID()
+    let rawMessageID = messageID.ffiBytes
+    let ffiContactID = ContactId(contact.id)
+    let rawReplyToID = replyToID?.ffiBytes
+    let textTypeRaw = textType.rawValue
+    let engineClock = host.currentClock()
+    let message: MessageDTO
     do {
-      try await host.dispatch(
-        .enqueueDirectMessage(
-          messageId: messageID.ffiBytes,
-          contactId: contact.id.ffiBytes,
+      let record = try await host.runWrite { runtime in
+        try runtime.sendDirectMessageReturning(
+          messageId: rawMessageID,
+          contactId: ffiContactID,
           text: preparedText,
-          textType: textType.rawValue,
-          replyToId: replyToID?.ffiBytes,
+          textType: textTypeRaw,
+          replyToId: rawReplyToID,
           isResend: false,
-          isSingleAttempt: false
+          isSingleAttempt: false,
+          clock: engineClock
         )
-      )
+      }
+      message = try MessageDTO(ffi: record)
     } catch {
       throw RustErrorBridge.mapMessageError(error)
-    }
-
-    guard let message = try await dataStore.fetchMessage(id: messageID) else {
-      throw MessageServiceError.notConnected
     }
     if let onMessageCreated {
       await onMessageCreated(message)
@@ -1016,22 +1027,25 @@ public actor MessageService {
     guard host.connectionState.radioIDOrNil == radioID else {
       throw MessageServiceError.notConnected
     }
+    let rawMessageID = messageID.ffiBytes
+    let ffiChannelID = ChannelId(channelID)
+    let ffiPayloadKind = payloadKind.ffiValue
+    let engineClock = host.currentClock()
+    let message: MessageDTO
     do {
-      try await host.dispatch(
-        .enqueueChannelDatagram(
-          messageId: messageID.ffiBytes,
-          channelId: ChannelId(channelID),
-          payloadKind: payloadKind.ffiValue,
+      let record = try await host.runWrite { runtime in
+        try runtime.sendChannelDatagramReturning(
+          messageId: rawMessageID,
+          channelId: ffiChannelID,
+          payloadKind: ffiPayloadKind,
           mediaBlob: mediaBlob,
-          isResend: isResend
+          isResend: isResend,
+          clock: engineClock
         )
-      )
+      }
+      message = try MessageDTO(ffi: record, mediaBlob: mediaBlob)
     } catch {
       throw RustErrorBridge.mapMessageError(error)
-    }
-
-    guard let message = try await dataStore.fetchMessage(id: messageID) else {
-      throw MessageServiceError.notConnected
     }
     if let onMessageCreated {
       await onMessageCreated(message)
@@ -1088,23 +1102,28 @@ public actor MessageService {
         onMessageCreated: onMessageCreated
       )
     }
+    let rawMessageID = messageID.ffiBytes
+    let ffiChannelID = ChannelId(channelID)
+    let canonicalText = prepared.canonicalText
+    let textTypeRaw = textType.rawValue
+    let forceGroupText = prepared.forceGroupText
+    let engineClock = host.currentClock()
+    let message: MessageDTO
     do {
-      try await host.dispatch(
-        .enqueueChannelMessage(
-          messageId: messageID.ffiBytes,
-          channelId: ChannelId(channelID),
-          text: prepared.canonicalText,
-          textType: textType.rawValue,
+      let record = try await host.runWrite { runtime in
+        try runtime.sendChannelMessageReturning(
+          messageId: rawMessageID,
+          channelId: ffiChannelID,
+          text: canonicalText,
+          textType: textTypeRaw,
           isResend: false,
-          forceGroupText: prepared.forceGroupText
+          forceGroupText: forceGroupText,
+          clock: engineClock
         )
-      )
+      }
+      message = try MessageDTO(ffi: record)
     } catch {
       throw RustErrorBridge.mapMessageError(error)
-    }
-
-    guard let message = try await dataStore.fetchMessage(id: messageID) else {
-      throw MessageServiceError.notConnected
     }
     if let onMessageCreated {
       await onMessageCreated(message)

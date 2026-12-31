@@ -653,6 +653,9 @@
 /* Location: KeyGenerationError+UserFacingMessage.swift - Vanity prefix search exhausted its attempt budget */
 "error.keyGeneration.maxAttemptsExceeded" = "无法生成具有该前缀的密钥。请尝试其他前缀。";
 
+/* TODO: translate */
+"error.keyGeneration.invalidPrefix" = "Prefix must contain only valid hexadecimal characters.";
+
 /* Location: KeyGenerationError+UserFacingMessage.swift - Requested prefix byte is reserved by firmware */
 "error.keyGeneration.reservedPrefix" = "该前缀已被保留，无法使用。";
 

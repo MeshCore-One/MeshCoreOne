@@ -106,8 +106,9 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
   public static func loadQuickRepliesPreferences(
     from defaults: UserDefaults = .standard
   ) -> QuickRepliesPreferences? {
-    guard let data = defaults.data(forKey: quickRepliesPreferencesKey) else { return nil }
-    return try? JSONDecoder().decode(QuickRepliesPreferences.self, from: data)
+    guard let data = defaults.data(forKey: quickRepliesPreferencesKey),
+          let raw = String(data: data, encoding: .utf8) else { return nil }
+    return QuickRepliesPreferences.decodeJSON(raw)
   }
 
   @discardableResult
@@ -115,7 +116,7 @@ public struct BackupUserDefaults: Codable, Sendable, Equatable {
     _ preferences: QuickRepliesPreferences?,
     to defaults: UserDefaults = .standard
   ) -> Bool {
-    if let preferences, let data = try? JSONEncoder().encode(preferences) {
+    if let preferences, let data = preferences.encodedJSON().data(using: .utf8) {
       defaults.set(data, forKey: quickRepliesPreferencesKey)
       return true
     } else {

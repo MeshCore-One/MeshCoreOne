@@ -875,6 +875,8 @@ private struct SeedBackupContact: Encodable {
   let lastAdvertTimestamp: UInt32
   let lastHeardTimestamp: UInt32?
   let lastMessageDateMs: Int64?
+  let lastReadMessageID: String?
+  let lastReadSortDateMs: Int64?
   let latitude: Double
   let longitude: Double
   let myNodeFirmwareVersion: String?
@@ -891,7 +893,11 @@ private struct SeedBackupContact: Encodable {
   let unreadMentionCount: Int64
   let userUpdatedAtMs: Int64
 
-  init(_ dto: ContactDTO) {
+  init(
+    _ dto: ContactDTO,
+    lastReadSortDateMs: Int64? = nil,
+    lastReadMessageID: String? = nil
+  ) {
     avatarImageData = dto.avatarImageData
     customOCVArrayString = dto.customOCVArrayString
     flags = dto.isFavorite ? (dto.flags | 0x01) : (dto.flags & ~0x01)
@@ -904,6 +910,8 @@ private struct SeedBackupContact: Encodable {
     lastAdvertTimestamp = dto.lastAdvertTimestamp
     lastHeardTimestamp = dto.lastHeardTimestamp
     lastMessageDateMs = seedOptEpochMs(dto.lastMessageDate)
+    self.lastReadMessageID = lastReadMessageID
+    self.lastReadSortDateMs = lastReadSortDateMs
     latitude = dto.latitude
     longitude = dto.longitude
     myNodeFirmwareVersion = dto.myNodeFirmwareVersion
@@ -948,6 +956,8 @@ private struct SeedBackupChannel: Encodable {
   let isPinned: Bool
   let kind: String
   let lastMessageDateMs: Int64?
+  let lastReadMessageID: String?
+  let lastReadSortDateMs: Int64?
   let name: String
   let notificationLevel: UInt8
   let radioID: String
@@ -959,16 +969,23 @@ private struct SeedBackupChannel: Encodable {
 
   private enum CodingKeys: String, CodingKey {
     case floodScope, hasUnreadReminder, id, isPinned, kind, lastMessageDateMs
+    case lastReadMessageID, lastReadSortDateMs
     case name, notificationLevel, radioID, secret, unreadCount, unreadMentionCount, userUpdatedAtMs
   }
 
-  init(_ dto: ChannelDTO) {
+  init(
+    _ dto: ChannelDTO,
+    lastReadSortDateMs: Int64? = nil,
+    lastReadMessageID: String? = nil
+  ) {
     floodScope = SeedBackupFloodScope(dto.floodScope)
     hasUnreadReminder = false
     id = dto.id.uuidString
     isPinned = dto.isPinned
     kind = dto.kind.rawValue
     lastMessageDateMs = seedOptEpochMs(dto.lastMessageDate)
+    self.lastReadMessageID = lastReadMessageID
+    self.lastReadSortDateMs = lastReadSortDateMs
     name = dto.name
     notificationLevel = UInt8(clamping: dto.notificationLevel.rawValue)
     radioID = dto.radioID.uuidString
@@ -1633,17 +1650,83 @@ public extension RustDataStore {
     return try await fetchChannel(id: dto.id) ?? dto
   }
 
+  private static func seedWatermark(
+    messages: [MessageDTO],
+    unreadCount: Int,
+    isDM: Bool
+  ) -> (sortDateMs: Int64?, messageID: String?) {
+    let incoming = messages
+      .filter { $0.direction == .incoming && !ReactionParser.isReactionText($0.text, isDM: isDM) }
+      .sorted { lhs, rhs in
+        let lhsMs = seedEpochMs(lhs.sortDate)
+        let rhsMs = seedEpochMs(rhs.sortDate)
+        if lhsMs != rhsMs { return lhsMs < rhsMs }
+        return lhs.id.uuidString < rhs.id.uuidString
+      }
+    let readCount = incoming.count - max(0, unreadCount)
+    guard readCount > 0 else { return (nil, nil) }
+    let watermark = incoming[readCount - 1]
+    return (seedEpochMs(watermark.sortDate), watermark.id.uuidString)
+  }
+
+  private static func placeholderSeedContact(id: UUID, radioID: UUID) -> ContactDTO {
+    let raw = id.ffiBytes
+    let digest = Data(SHA256.hash(data: raw + radioID.ffiBytes))
+    return ContactDTO(
+      id: id,
+      radioID: radioID,
+      publicKey: digest,
+      name: "Contact",
+      nodeType: .chat,
+      flags: 0,
+      outPathLength: 0xFF,
+      outPath: Data(),
+      lastAdvertTimestamp: 0,
+      latitude: 0,
+      longitude: 0,
+      lastModified: 0,
+      lastHeardTimestamp: nil,
+      nickname: nil,
+      isBlocked: false,
+      isMuted: false,
+      isFavorite: false,
+      lastMessageDate: nil,
+      unreadCount: 0
+    )
+  }
+
   func saveMessage(_ dto: MessageDTO) async throws {
     if try await fetchMessage(id: dto.id) != nil {
       try await deleteMessage(id: dto.id)
     }
+    let isIncomingContent = dto.direction == .incoming && !ReactionParser.isReactionText(dto.text, isDM: dto.channelID == nil)
+    let dtoSortMs = seedEpochMs(dto.sortDate)
     var contacts: [SeedBackupContact] = []
-    if let contactID = dto.contactID, let contact = try await fetchContact(id: contactID) {
-      contacts = [SeedBackupContact(contact)]
+    if let contactID = dto.contactID {
+      if let contact = try await fetchContact(id: contactID) {
+        let shouldAdvanceRead = isIncomingContent && contact.unreadCount == 0
+        contacts = [SeedBackupContact(
+          contact,
+          lastReadSortDateMs: shouldAdvanceRead ? dtoSortMs : nil,
+          lastReadMessageID: shouldAdvanceRead ? dto.id.uuidString : nil
+        )]
+      } else {
+        let placeholder = Self.placeholderSeedContact(id: contactID, radioID: dto.radioID)
+        contacts = [SeedBackupContact(
+          placeholder,
+          lastReadSortDateMs: isIncomingContent ? dtoSortMs : nil,
+          lastReadMessageID: isIncomingContent ? dto.id.uuidString : nil
+        )]
+      }
     }
     var channels: [SeedBackupChannel] = []
     if let channelID = dto.channelID, let channel = try await fetchChannel(id: channelID) {
-      channels = [SeedBackupChannel(channel)]
+      let shouldAdvanceRead = isIncomingContent && channel.unreadCount == 0
+      channels = [SeedBackupChannel(
+        channel,
+        lastReadSortDateMs: shouldAdvanceRead ? dtoSortMs : nil,
+        lastReadMessageID: shouldAdvanceRead ? dto.id.uuidString : nil
+      )]
     }
     try await commitSeedEnvelope(
       contacts: contacts,
@@ -1659,9 +1742,39 @@ public extension RustDataStore {
     channel: ChannelDTO? = nil
   ) async throws {
     let radioIDs = Set(dtos.map(\.radioID) + [contact?.radioID, channel?.radioID].compactMap(\.self))
+    var seedContacts: [SeedBackupContact] = []
+    var coveredContactIDs: Set<UUID> = []
+    if let contact {
+      let dmMessages = dtos.filter { $0.contactID == contact.id && $0.channelID == nil }
+      let wm = Self.seedWatermark(messages: dmMessages, unreadCount: contact.unreadCount, isDM: true)
+      seedContacts.append(SeedBackupContact(contact, lastReadSortDateMs: wm.sortDateMs, lastReadMessageID: wm.messageID))
+      coveredContactIDs.insert(contact.id)
+    }
+    for dto in dtos {
+      guard let contactID = dto.contactID, coveredContactIDs.insert(contactID).inserted else { continue }
+      if let existing = try await fetchContact(id: contactID) {
+        seedContacts.append(SeedBackupContact(existing))
+      } else {
+        seedContacts.append(SeedBackupContact(Self.placeholderSeedContact(id: contactID, radioID: dto.radioID)))
+      }
+    }
+    var seedChannels: [SeedBackupChannel] = []
+    var coveredChannelIDs: Set<UUID> = []
+    if let channel {
+      let chMessages = dtos.filter { $0.channelID == channel.id }
+      let wm = Self.seedWatermark(messages: chMessages, unreadCount: channel.unreadCount, isDM: false)
+      seedChannels.append(SeedBackupChannel(channel, lastReadSortDateMs: wm.sortDateMs, lastReadMessageID: wm.messageID))
+      coveredChannelIDs.insert(channel.id)
+    }
+    for dto in dtos {
+      guard let channelID = dto.channelID, coveredChannelIDs.insert(channelID).inserted else { continue }
+      if let existing = try await fetchChannel(id: channelID) {
+        seedChannels.append(SeedBackupChannel(existing))
+      }
+    }
     try await commitSeedEnvelope(
-      contacts: contact.map { [SeedBackupContact($0)] } ?? [],
-      channels: channel.map { [SeedBackupChannel($0)] } ?? [],
+      contacts: seedContacts,
+      channels: seedChannels,
       messages: dtos.map(SeedBackupMessage.init),
       ensureRadioIDs: Array(radioIDs)
     )

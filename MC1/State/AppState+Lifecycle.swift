@@ -76,6 +76,8 @@ extension AppState {
        !connectionUI.isCurrentConnectionAction(operation.actionID)
        || (shouldCompleteFreshPairingOnForeground && operation.requestID != connectionManager.connectionRequestID) {
       finishFreshPairingOperation(operation.actionID)
+    } else if freshPairingOperation == nil {
+      reconcilePairingFlowActive()
     }
     await Task.yield()
     await DebugLogBuffer.shared?.flush()

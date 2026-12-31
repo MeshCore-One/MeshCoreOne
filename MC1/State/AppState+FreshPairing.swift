@@ -7,7 +7,10 @@ extension AppState {
   private static let freshPairingForegroundRetryDelay: Duration = .milliseconds(400)
 
   func startDeviceScan() {
-    guard !isRecoveringPairing else { return }
+    guard !isRecoveringPairing else {
+      reconcilePairingFlowActive()
+      return
+    }
     let (operation, previous) = beginFreshPairingOperation(source: .explicitSwitch)
     connectionUI.hideDisconnectedPill()
     connectionUI.clearPairingFailure()
@@ -94,12 +97,17 @@ extension AppState {
     finishFreshPairingOperation(actionID)
   }
 
+  func reconcilePairingFlowActive() {
+    connectionManager.isPairingFlowActive =
+      freshPairingOperation != nil || connectionUI.pendingSystemPairingSetup != nil
+  }
+
   func finishFreshPairingOperation(_ actionID: UUID) {
     guard freshPairingOperation?.actionID == actionID else { return }
     freshPairingOperation = nil
     freshPairingForegroundRetryTask?.cancel()
     freshPairingForegroundRetryTask = nil
-    connectionManager.isPairingFlowActive = false
+    reconcilePairingFlowActive()
     connectionUI.finishConnectionAction(actionID)
   }
 
@@ -109,7 +117,7 @@ extension AppState {
     if let operation = freshPairingOperation {
       finishFreshPairingOperation(operation.actionID)
     } else {
-      connectionManager.isPairingFlowActive = false
+      reconcilePairingFlowActive()
     }
   }
 

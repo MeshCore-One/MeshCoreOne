@@ -80,6 +80,18 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     attachedHost?.dirtyEpochUpdates() ?? AsyncStream { $0.finish() }
   }
 
+  public func invalidationUpdates() -> AsyncStream<RustRuntimeHost.InvalidationBatch> {
+    attachedHost?.invalidationUpdates() ?? AsyncStream { $0.finish() }
+  }
+
+  public func fetchConversationListSnapshot(radioID: UUID) async throws -> ConversationListSnapshot {
+    let ffiRadioID = RadioId(radioID)
+    return try await runCancellableRead { runtime, cancel in
+      let snapshot = try runtime.fetchConversationListSnapshot(radioId: ffiRadioID, cancel: cancel)
+      return try ConversationListSnapshot(ffi: snapshot)
+    }
+  }
+
   private func runRead<T: Sendable>(
     _ body: @escaping @Sendable (Mc1Runtime) throws -> T
   ) async throws -> T {
@@ -340,24 +352,25 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   @discardableResult
   public func updateContactAvatar(contactID: UUID, imageData: Data?) async throws -> ContactDTO {
     let normalized = (imageData?.isEmpty == true) ? nil : imageData
-    let updatedAt = Double(clock.unixSeconds())
-    try await applyPureMutation(
-      .updateContactAvatar(
-        contactId: contactID.ffiBytes,
+    let updatedAtMs = Int64(clock.unixSeconds()) * 1000
+    let ffiContactID = ContactId(contactID)
+    guard let record = try await runWrite(notFoundError: PersistenceStoreError.contactNotFound, { runtime in
+      try runtime.updateContactAvatarReturning(
+        contactId: ffiContactID,
         imageData: normalized,
-        updatedAt: updatedAt
-      ),
-      notFoundError: PersistenceStoreError.contactNotFound
-    )
-    guard let updated = try await fetchContact(id: contactID) else {
+        updatedAtMs: updatedAtMs
+      )
+    }) else {
       throw PersistenceStoreError.contactNotFound
     }
+    let updated = ContactDTO(ffi: record)
     if let normalized {
       return updated.with(avatarImageData: normalized)
     }
     return updated
   }
 
+  @discardableResult
   public func updateContactLocalFields(
     contactID: UUID,
     nickname: FieldPatch<String> = .unchanged,
@@ -367,36 +380,45 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     isPinned: Bool? = nil,
     isMuted: Bool? = nil,
     ocv: FieldPatch<OCVPatchValue> = .unchanged
-  ) async throws {
-    try await applyEngineMutation(
-      .updateContactLocalFields(
-        contactId: contactID.ffiBytes,
-        nickname: nickname.ffiStringPatch,
+  ) async throws -> ContactDTO {
+    let resolvedHost = try requireHost(isWrite: true)
+    let engineClock = resolvedHost.currentClock()
+    let ffiContactID = ContactId(contactID)
+    let nicknamePatch = nickname.ffiStringPatch
+    let ocvPatch = ocv.ffiOcvPatch
+    guard let record = try await runWrite(notFoundError: PersistenceStoreError.contactNotFound, { runtime in
+      try runtime.updateContactLocalFieldsReturning(
+        contactId: ffiContactID,
+        nickname: nicknamePatch,
         isBlocked: isBlocked,
         isFavorite: isFavorite,
         clearRemoteCli: clearRemoteCLI,
         isPinned: isPinned,
         isMuted: isMuted,
-        ocv: ocv.ffiOcvPatch
-      ),
-      notFoundError: PersistenceStoreError.contactNotFound
-    )
+        ocv: ocvPatch,
+        clock: engineClock
+      )
+    }) else {
+      throw PersistenceStoreError.contactNotFound
+    }
+    return ContactDTO(ffi: record)
   }
 
+  @discardableResult
   public func updateContactLocalPreferences(
     contactID: UUID,
     nickname: ContactNicknameUpdate,
     isBlocked: Bool?,
     isFavorite: Bool?,
     clearRemoteCLI: Bool
-  ) async throws {
+  ) async throws -> ContactDTO {
     let nicknamePatch: FieldPatch<String> = switch nickname {
     case .unchanged: .unchanged
     case .clear: .clear
     case let .set(value): .set(value)
     }
 
-    try await updateContactLocalFields(
+    return try await updateContactLocalFields(
       contactID: contactID,
       nickname: nicknamePatch,
       isBlocked: isBlocked,
@@ -415,10 +437,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       contactID: contactID,
       ocv: .set(OCVPatchValue(preset: preset, customArray: customArray))
     )
-    guard let updated = try await fetchContact(id: contactID) else {
-      throw PersistenceStoreError.contactNotFound
-    }
-    return updated
   }
 
   public func setContactPinned(_ contactID: UUID, isPinned: Bool) async throws {
@@ -428,8 +446,49 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     )
   }
 
-  public func setContactMuted(_ contactID: UUID, isMuted: Bool) async throws {
+  @discardableResult
+  public func setContactMuted(_ contactID: UUID, isMuted: Bool) async throws -> ContactDTO {
     try await updateContactLocalFields(contactID: contactID, isMuted: isMuted)
+  }
+
+  public func removeContacts(
+    radioID: UUID,
+    contactIDs: [UUID]
+  ) async throws -> RemoveContactsBatchResult {
+    guard !contactIDs.isEmpty else {
+      return RemoveContactsBatchResult(removedIDs: [], skippedIDs: [], radioRemovalsQueued: 0)
+    }
+    let ffiRadioID = RadioId(radioID)
+    let ffiContactIDs = contactIDs.map(ContactId.init)
+    let result = try await runWrite { runtime in
+      try runtime.removeContacts(radioId: ffiRadioID, contactIds: ffiContactIDs)
+    }
+    return RemoveContactsBatchResult(ffi: result)
+  }
+
+  public func clearConversation(
+    radioID: UUID,
+    target: ConversationTarget
+  ) async throws {
+    let resolvedHost = try requireHost(isWrite: true)
+    let engineClock = resolvedHost.currentClock()
+    let ffiRadioID = RadioId(radioID)
+    let ffiTarget = target.ffiValue
+    try await runWrite { runtime in
+      try runtime.clearConversation(radioId: ffiRadioID, target: ffiTarget, clock: engineClock)
+    }
+  }
+
+  public func clearDirectConversation(radioID: UUID, contactID: UUID) async throws {
+    try await clearConversation(radioID: radioID, target: .direct(contactID: contactID))
+  }
+
+  public func clearChannelConversation(radioID: UUID, channelID: UUID) async throws {
+    try await clearConversation(radioID: radioID, target: .channel(channelID: channelID))
+  }
+
+  public func clearRoomConversation(radioID: UUID, sessionID: UUID) async throws {
+    try await clearConversation(radioID: radioID, target: .room(roomMembershipID: sessionID))
   }
 
   public func setContactReadState(_ contactID: UUID, isRead: Bool) async throws {
@@ -563,25 +622,42 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     try await fetchChannel(id: id)
   }
 
-  public func setChannelPinned(_ channelID: UUID, isPinned: Bool) async throws {
-    try await applyPureMutation(
-      .setConversationPinned(kind: .channel, id: channelID.ffiBytes, isPinned: isPinned),
-      notFoundError: PersistenceStoreError.channelNotFound
-    )
+  @discardableResult
+  public func updateChannelPreferences(
+    channelID: UUID,
+    isPinned: Bool? = nil,
+    notificationLevel: NotificationLevel? = nil,
+    floodScope: FloodScope? = nil
+  ) async throws -> ChannelDTO {
+    let ffiChannelID = ChannelId(channelID)
+    let rawLevel = notificationLevel.map { UInt8(clamping: $0.rawValue) }
+    let ffiScope = floodScope?.ffiValue
+    guard let record = try await runWrite(notFoundError: PersistenceStoreError.channelNotFound, { runtime in
+      try runtime.updateChannelPreferencesReturning(
+        channelId: ffiChannelID,
+        isPinned: isPinned,
+        notificationLevel: rawLevel,
+        floodScope: ffiScope
+      )
+    }) else {
+      throw PersistenceStoreError.channelNotFound
+    }
+    return ChannelDTO(ffi: record)
   }
 
-  public func setChannelNotificationLevel(_ channelID: UUID, level: NotificationLevel) async throws {
-    try await applyPureMutation(
-      .setChannelNotificationLevel(channelId: ChannelId(channelID), level: UInt8(clamping: level.rawValue)),
-      notFoundError: PersistenceStoreError.channelNotFound
-    )
+  @discardableResult
+  public func setChannelPinned(_ channelID: UUID, isPinned: Bool) async throws -> ChannelDTO {
+    try await updateChannelPreferences(channelID: channelID, isPinned: isPinned)
   }
 
-  public func setChannelFloodScope(_ channelID: UUID, floodScope: FloodScope) async throws {
-    try await applyPureMutation(
-      .setChannelFloodScope(channelId: ChannelId(channelID), scope: floodScope.ffiValue),
-      notFoundError: PersistenceStoreError.channelNotFound
-    )
+  @discardableResult
+  public func setChannelNotificationLevel(_ channelID: UUID, level: NotificationLevel) async throws -> ChannelDTO {
+    try await updateChannelPreferences(channelID: channelID, notificationLevel: level)
+  }
+
+  @discardableResult
+  public func setChannelFloodScope(_ channelID: UUID, floodScope: FloodScope) async throws -> ChannelDTO {
+    try await updateChannelPreferences(channelID: channelID, floodScope: floodScope)
   }
 
   public func setChannelReadState(_ channelID: UUID, isRead: Bool) async throws {
@@ -679,14 +755,14 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     contactID: UUID,
     limit: Int = 50
   ) async throws -> [MessageDTO] {
-    guard limit > 0 else { return [] }
-    let key = FfiConversationKey.direct(radioId: RadioId(radioID), contactId: contactID.ffiBytes)
-    let clampedLimit = UInt32(clamping: limit)
-    return try await runRead { runtime in
-      try runtime.fetchMessageWindow(target: key, anchorSortDate: nil, limit: clampedLimit)
-        .messages
-        .map(MessageDTO.init(ffi:))
-    }
+    try await fetchMessageWindowPage(
+      radioID: radioID,
+      contactID: contactID,
+      direction: .before,
+      cursor: nil,
+      offset: 0,
+      limit: limit
+    ).messages
   }
 
   public func fetchMessages(
@@ -694,13 +770,74 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     channelID: UUID,
     limit: Int = 50
   ) async throws -> [MessageDTO] {
-    guard limit > 0 else { return [] }
-    let key = FfiConversationKey.channel(radioId: RadioId(radioID), channelId: ChannelId(channelID))
+    try await fetchMessageWindowPage(
+      radioID: radioID,
+      channelID: channelID,
+      direction: .before,
+      cursor: nil,
+      offset: 0,
+      limit: limit
+    ).messages
+  }
+
+  public func fetchMessageWindowPage(
+    radioID: UUID,
+    contactID: UUID,
+    direction: MessagePageDirection = .before,
+    cursor: MessagePageCursor? = nil,
+    offset: Int = 0,
+    limit: Int
+  ) async throws -> MessageWindowPage {
+    try await fetchMessageWindowPage(
+      target: .direct(radioId: RadioId(radioID), contactId: contactID.ffiBytes),
+      direction: direction,
+      cursor: cursor,
+      offset: offset,
+      limit: limit
+    )
+  }
+
+  public func fetchMessageWindowPage(
+    radioID: UUID,
+    channelID: UUID,
+    direction: MessagePageDirection = .before,
+    cursor: MessagePageCursor? = nil,
+    offset: Int = 0,
+    limit: Int
+  ) async throws -> MessageWindowPage {
+    try await fetchMessageWindowPage(
+      target: .channel(radioId: RadioId(radioID), channelId: ChannelId(channelID)),
+      direction: direction,
+      cursor: cursor,
+      offset: offset,
+      limit: limit
+    )
+  }
+
+  private func fetchMessageWindowPage(
+    target: FfiConversationKey,
+    direction: MessagePageDirection,
+    cursor: MessagePageCursor?,
+    offset: Int,
+    limit: Int
+  ) async throws -> MessageWindowPage {
+    guard limit > 0 else {
+      return MessageWindowPage(messages: [], hasMore: false, oldestCursor: nil, newestCursor: nil)
+    }
+    let ffiDirection = direction.ffiValue
+    let ffiCursor = cursor?.ffiV2Value
+    let clampedOffset = UInt32(clamping: max(0, offset))
     let clampedLimit = UInt32(clamping: limit)
-    return try await runRead { runtime in
-      try runtime.fetchMessageWindow(target: key, anchorSortDate: nil, limit: clampedLimit)
-        .messages
-        .map(MessageDTO.init(ffi:))
+    return try await runCancellableRead { runtime, cancel in
+      let page = try runtime.fetchMessageWindowPage(
+        target: target,
+        direction: ffiDirection,
+        cursor: ffiCursor,
+        offset: clampedOffset,
+        limit: clampedLimit,
+        cancel: cancel
+      )
+      return try MessageWindowPage(ffi: page)
     }
   }
 
@@ -711,6 +848,17 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     floorLimit: Int
   ) async throws -> (messages: [MessageDTO], hasMore: Bool) {
     guard floorLimit > 0 else { return ([], false) }
+    if anchorSortDate == nil {
+      let page = try await fetchMessageWindowPage(
+        radioID: radioID,
+        contactID: contactID,
+        direction: .before,
+        cursor: nil,
+        offset: 0,
+        limit: floorLimit
+      )
+      return (page.messages, page.hasMore)
+    }
     let key = FfiConversationKey.direct(radioId: RadioId(radioID), contactId: contactID.ffiBytes)
     let anchor = anchorSortDate?.timeIntervalSince1970
     let clampedLimit = UInt32(clamping: floorLimit)
@@ -727,6 +875,17 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     floorLimit: Int
   ) async throws -> (messages: [MessageDTO], hasMore: Bool) {
     guard floorLimit > 0 else { return ([], false) }
+    if anchorSortDate == nil {
+      let page = try await fetchMessageWindowPage(
+        radioID: radioID,
+        channelID: channelID,
+        direction: .before,
+        cursor: nil,
+        offset: 0,
+        limit: floorLimit
+      )
+      return (page.messages, page.hasMore)
+    }
     let key = FfiConversationKey.channel(radioId: RadioId(radioID), channelId: ChannelId(channelID))
     let anchor = anchorSortDate?.timeIntervalSince1970
     let clampedLimit = UInt32(clamping: floorLimit)
@@ -849,20 +1008,19 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     newer: Bool,
     limit: Int
   ) async throws -> MessageCursorPage {
-    guard limit > 0 else {
-      return MessageCursorPage(messages: [], hasMore: false, boundaryCursor: nil)
-    }
-    let ffiCursor = cursor.ffiValue
-    let clampedLimit = UInt32(clamping: limit)
-    return try await runRead { runtime in
-      let page = try runtime.fetchMessageCursorPage(
-        target: target,
-        cursor: ffiCursor,
-        newer: newer,
-        limit: clampedLimit
-      )
-      return try MessageCursorPage(ffi: page)
-    }
+    let direction: MessagePageDirection = newer ? .after : .before
+    let page = try await fetchMessageWindowPage(
+      target: target,
+      direction: direction,
+      cursor: cursor,
+      offset: 0,
+      limit: limit
+    )
+    return MessageCursorPage(
+      messages: page.messages,
+      hasMore: page.hasMore,
+      boundaryCursor: newer ? page.newestCursor : page.oldestCursor
+    )
   }
 
   private static func projectLastMessages(
@@ -1120,18 +1278,34 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     }
   }
 
-  public func setSessionPinned(_ sessionID: UUID, isPinned: Bool) async throws {
-    try await applyPureMutation(
-      .setConversationPinned(kind: .room, id: sessionID.ffiBytes, isPinned: isPinned),
-      notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
-    )
+  @discardableResult
+  public func updateRoomMembershipPreferences(
+    sessionID: UUID,
+    isPinned: Bool? = nil,
+    notificationLevel: NotificationLevel? = nil
+  ) async throws -> RoomMembershipDTO {
+    let rawID = sessionID.ffiBytes
+    let rawLevel = notificationLevel.map { UInt8(clamping: $0.rawValue) }
+    guard let record = try await runWrite(notFoundError: PersistenceStoreError.remoteNodeSessionNotFound, { runtime in
+      try runtime.updateRoomMembershipPreferencesReturning(
+        roomMembershipId: rawID,
+        isPinned: isPinned,
+        notificationLevel: rawLevel
+      )
+    }) else {
+      throw PersistenceStoreError.remoteNodeSessionNotFound
+    }
+    return try RoomMembershipDTO(ffi: record)
   }
 
-  public func setSessionNotificationLevel(_ sessionID: UUID, level: NotificationLevel) async throws {
-    try await applyPureMutation(
-      .setRoomNotificationLevel(roomMembershipId: sessionID.ffiBytes, level: UInt8(clamping: level.rawValue)),
-      notFoundError: PersistenceStoreError.remoteNodeSessionNotFound
-    )
+  @discardableResult
+  public func setSessionPinned(_ sessionID: UUID, isPinned: Bool) async throws -> RoomMembershipDTO {
+    try await updateRoomMembershipPreferences(sessionID: sessionID, isPinned: isPinned)
+  }
+
+  @discardableResult
+  public func setSessionNotificationLevel(_ sessionID: UUID, level: NotificationLevel) async throws -> RoomMembershipDTO {
+    try await updateRoomMembershipPreferences(sessionID: sessionID, notificationLevel: level)
   }
 
   public func setRoomReadState(_ sessionID: UUID, isRead: Bool) async throws {
@@ -1148,13 +1322,45 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
   }
 
   public func clearRoomConversation(sessionID: UUID) async throws {
-    try await applyEngineMutation(.clearRoomConversation(roomMembershipId: sessionID.ffiBytes))
+    guard let membership = try await fetchRoomMembership(id: sessionID) else { return }
+    try await clearRoomConversation(radioID: membership.radioID, sessionID: sessionID)
   }
 
   public func fetchRoomMessage(id: UUID) async throws -> RoomMessageDTO? {
     let rawID = id.ffiBytes
     return try await runRead { runtime in
       try runtime.fetchRoomMessageById(messageId: rawID).map(RoomMessageDTO.init(ffi:))
+    }
+  }
+
+  public func fetchRoomMessageWindowPage(
+    radioID: UUID,
+    roomMembershipID: UUID,
+    direction: MessagePageDirection = .before,
+    cursor: RoomMessagePageCursor? = nil,
+    offset: Int = 0,
+    limit: Int
+  ) async throws -> RoomMessageWindowPage {
+    guard limit > 0 else {
+      return RoomMessageWindowPage(messages: [], hasMore: false, oldestCursor: nil, newestCursor: nil)
+    }
+    let ffiRadioID = RadioId(radioID)
+    let rawRoomMembershipID = roomMembershipID.ffiBytes
+    let ffiDirection = direction.ffiValue
+    let ffiCursor = cursor?.ffiValue
+    let clampedOffset = UInt32(clamping: max(0, offset))
+    let clampedLimit = UInt32(clamping: limit)
+    return try await runCancellableRead { runtime, cancel in
+      let page = try runtime.fetchRoomMessageWindowPage(
+        radioId: ffiRadioID,
+        roomMembershipId: rawRoomMembershipID,
+        direction: ffiDirection,
+        cursor: ffiCursor,
+        offset: clampedOffset,
+        limit: clampedLimit,
+        cancel: cancel
+      )
+      return try RoomMessageWindowPage(ffi: page)
     }
   }
 
@@ -1165,6 +1371,16 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     offset: Int? = nil
   ) async throws -> [RoomMessageDTO] {
     if let limit, limit <= 0 { return [] }
+    if limit == nil, offset == nil {
+      return try await fetchRoomMessageWindowPage(
+        radioID: radioID,
+        roomMembershipID: roomMembershipID,
+        direction: .before,
+        cursor: nil,
+        offset: 0,
+        limit: Int(Int32.max)
+      ).messages
+    }
     let ffiRadioID = RadioId(radioID)
     let rawRoomMembershipID = roomMembershipID.ffiBytes
     let clampedLimit = limit.map { UInt32(clamping: $0) }
@@ -1187,11 +1403,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     query: ChatSearchQuery,
     limit: Int = 200
   ) async throws -> [ConversationSearchHit] {
-    try await searchConversation(
-      target: .direct(radioId: RadioId(radioID), contactId: contactID.ffiBytes),
+    try await searchConversationPage(
+      radioID: radioID,
+      target: .direct(contactID: contactID),
       query: query,
+      cursor: nil,
       limit: limit
-    )
+    ).hits
   }
 
   public func searchChannelMessages(
@@ -1200,11 +1418,13 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     query: ChatSearchQuery,
     limit: Int = 200
   ) async throws -> [ConversationSearchHit] {
-    try await searchConversation(
-      target: .channel(radioId: RadioId(radioID), channelId: ChannelId(channelID)),
+    try await searchConversationPage(
+      radioID: radioID,
+      target: .channel(channelID: channelID),
       query: query,
+      cursor: nil,
       limit: limit
-    )
+    ).hits
   }
 
   public func searchRoomMessages(
@@ -1213,35 +1433,85 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     query: ChatSearchQuery,
     limit: Int = 200
   ) async throws -> [ConversationSearchHit] {
-    try await searchConversation(
-      target: .room(radioId: RadioId(radioID), roomMembershipId: sessionID.ffiBytes),
+    try await searchConversationPage(
+      radioID: radioID,
+      target: .room(roomMembershipID: sessionID),
       query: query,
+      cursor: nil,
       limit: limit
-    )
+    ).hits
   }
 
-  private func searchConversation(
-    target: FfiConversationKey,
+  public func searchConversationPage(
+    radioID: UUID,
+    target: ConversationTarget,
     query: ChatSearchQuery,
-    limit: Int
-  ) async throws -> [ConversationSearchHit] {
-    guard !query.isEmpty, limit > 0 else { return [] }
+    cursor: MessageSearchCursor? = nil,
+    limit: Int = 200
+  ) async throws -> ConversationSearchPage {
+    guard !query.isEmpty, limit > 0 else {
+      return ConversationSearchPage(hits: [], nextCursor: nil, hasMore: false)
+    }
+    let ffiRadioID = RadioId(radioID)
+    let ffiTarget = target.ffiValue
+    let filter = FfiMessageSearchFilter(
+      rawQuery: query.tokens.joined(separator: " "),
+      locale: Locale.current.identifier
+    )
+    let ffiCursor = cursor?.ffiValue
     let fetchLimit = UInt32(clamping: limit)
-    let queryText = query.tokens.joined(separator: " ")
 
-    let rawHits = try await runCancellableRead { runtime, cancel in
-      try runtime.searchConversationMessages(
-        target: target,
-        query: queryText,
+    let page = try await runCancellableRead { runtime, cancel in
+      try runtime.searchConversationPage(
+        radioId: ffiRadioID,
+        target: ffiTarget,
+        query: filter,
+        cursor: ffiCursor,
         limit: fetchLimit,
         cancel: cancel
       )
     }
 
-    return try RustSearchProjections.projectConversationHits(
-      rawHits: rawHits,
-      limit: limit
+    return try RustSearchProjections.projectConversationPage(ffi: page, limit: limit)
+  }
+
+  public func searchGlobalMessagesPage(
+    radioID: UUID?,
+    query: ChatSearchQuery,
+    includeDirect: Bool = true,
+    includeChannels: Bool = true,
+    includeRooms: Bool = true,
+    cursor: MessageSearchCursor? = nil,
+    limit: Int = 200
+  ) async throws -> GlobalMessageSearchPage {
+    guard !query.isEmpty, limit > 0, includeDirect || includeChannels || includeRooms else {
+      return GlobalMessageSearchPage(hits: [], nextCursor: nil, hasMore: false)
+    }
+    let ffiRadioID = radioID.map(RadioId.init)
+    let scope = FfiGlobalSearchScope(
+      includeDirect: includeDirect,
+      includeChannels: includeChannels,
+      includeRooms: includeRooms
     )
+    let filter = FfiMessageSearchFilter(
+      rawQuery: query.tokens.joined(separator: " "),
+      locale: Locale.current.identifier,
+      scope: scope
+    )
+    let ffiCursor = cursor?.ffiValue
+    let fetchLimit = UInt32(clamping: limit)
+
+    let page = try await runCancellableRead { runtime, cancel in
+      try runtime.searchGlobalMessagesPage(
+        radioId: ffiRadioID,
+        query: filter,
+        cursor: ffiCursor,
+        limit: fetchLimit,
+        cancel: cancel
+      )
+    }
+
+    return try RustSearchProjections.projectGlobalPage(ffi: page, limit: limit)
   }
 
   public func searchAllMessages(
@@ -1252,32 +1522,15 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     includeRooms: Bool = true,
     limit: Int = 200
   ) async throws -> [GlobalMessageSearchHit] {
-    guard !query.isEmpty, limit > 0, includeDirect || includeChannels || includeRooms else {
-      return []
-    }
-    let fetchLimit = UInt32(clamping: limit)
-    let ffiRadioID = RadioId(radioID)
-    let queryText = query.tokens.joined(separator: " ")
-    let scope = FfiGlobalSearchScope(
+    try await searchGlobalMessagesPage(
+      radioID: radioID,
+      query: query,
       includeDirect: includeDirect,
       includeChannels: includeChannels,
-      includeRooms: includeRooms
-    )
-
-    let rawHits = try await runCancellableRead { runtime, cancel in
-      try runtime.searchGlobalMessages(
-        radioId: ffiRadioID,
-        query: queryText,
-        scope: scope,
-        limit: fetchLimit,
-        cancel: cancel
-      )
-    }
-
-    return try RustSearchProjections.projectGlobalHits(
-      rawHits: rawHits,
+      includeRooms: includeRooms,
+      cursor: nil,
       limit: limit
-    )
+    ).hits
   }
 
   // MARK: - Discovered Nodes

@@ -20,7 +20,7 @@ struct NodesContactInvalidationTests {
   private func `confirmed removal clears only the matching root while Nodes is hidden`(
     _ selection: ConfirmedSelection
   ) async throws {
-    let radioID = UUID()
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
     let contact = makeContact(radioID: radioID)
     let replacement = selection == .replacement ? makeContact(radioID: radioID, byte: 0xBB) : nil
     let seededContacts = [contact] + (replacement.map { [$0] } ?? [])
@@ -98,7 +98,7 @@ struct NodesContactInvalidationTests {
 
   @Test
   func `contactsChanged prunes a missing selected contact without a mounted Nodes view`() async throws {
-    let radioID = UUID()
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
     let contact = makeContact(radioID: radioID)
     let fixture = try await makeConnectedFixture(radioID: radioID, contacts: [contact])
     defer { fixture.stop() }
@@ -127,7 +127,7 @@ struct NodesContactInvalidationTests {
   func `existing contact survives contact refresh while connected or manually disconnected`(
     disconnected: Bool
   ) async throws {
-    let radioID = UUID()
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: Data(repeating: 1, count: ProtocolLimits.publicKeySize))
     let contact = makeContact(radioID: radioID)
     let fixture = try await makeConnectedFixture(radioID: radioID, contacts: [contact])
     defer { fixture.stop() }
@@ -223,10 +223,12 @@ struct NodesContactInvalidationTests {
   }
 
   private func makeContact(radioID: UUID, byte: UInt8 = 0xAA) -> ContactDTO {
-    ContactDTO(
-      id: UUID(),
+    let publicKey = Data(repeating: byte, count: ProtocolLimits.publicKeySize)
+    let id = (try? TestRustSeed.canonicalContactID(radioID: radioID, publicKey: publicKey)) ?? UUID()
+    return ContactDTO(
+      id: id,
       radioID: radioID,
-      publicKey: Data(repeating: byte, count: ProtocolLimits.publicKeySize),
+      publicKey: publicKey,
       name: "Alex",
       nodeType: .chat,
       flags: 0,

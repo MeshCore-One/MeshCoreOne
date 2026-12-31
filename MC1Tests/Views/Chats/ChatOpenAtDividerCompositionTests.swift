@@ -75,6 +75,21 @@ struct ChatOpenAtDividerCompositionTests {
 
     #expect(reopenedViewModel.timeline.firstSnapshot == .withhold)
   }
+
+  @Test
+  func `computeDividerPosition falls back to lastReadSortDate and lastReadMessageID when lastReadWatermark is nil`() {
+    let messages = (0..<10).map { makeMessage(index: $0) }
+    let viewModel = ChatViewModel()
+    let lastRead = messages[6]
+    viewModel.bake.computeDividerPosition(
+      from: messages,
+      lastReadWatermark: nil,
+      lastReadSortDate: lastRead.sortDate,
+      lastReadMessageID: lastRead.id,
+      unreadCount: 3
+    )
+    #expect(viewModel.bake.newMessagesDividerMessageID == messages[7].id)
+  }
 }
 
 private func makeConversation(unreadCount: Int) -> ChatConversationType {

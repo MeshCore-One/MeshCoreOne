@@ -131,7 +131,8 @@ public final class ConnectionManager {
 
   /// Process-lifetime persistence actor, created once in `init`. Session
   /// services receive this instance; no production path mints a second one.
-  public let persistenceStore: PersistenceStore
+  public private(set) var persistenceStore: PersistenceStore
+  public private(set) var debugLogBuffer: DebugLogBuffer
 
   // MARK: - Internal Components
 
@@ -392,8 +393,12 @@ public final class ConnectionManager {
   }
 
   /// Records a successful connection for future restoration
-  func persistConnection(deviceID: UUID, radioID: UUID, deviceName: String) {
+  func persistConnection(deviceID: UUID?, radioID: UUID, deviceName: String) {
     lastConnectionStore.persist(deviceID: deviceID, radioID: radioID, deviceName: deviceName)
+  }
+
+  func healPoisonedLastDeviceIDIfNeeded() {
+    lastConnectionStore.healPoisonedDeviceIDIfNeeded()
   }
 
   /// Clears the last-connection slot when `deviceID` holds it.
@@ -481,7 +486,9 @@ public final class ConnectionManager {
     self.notificationSystemOperations = notificationSystemOperations
     self.makeWiFiTransport = makeWiFiTransport
     self.reconnectionClock = reconnectionClock ?? ContinuousClock()
-    persistenceStore = RustDataStore(host: host)
+    let initialStore = host?.dataStore ?? RustDataStore(host: nil)
+    persistenceStore = initialStore
+    debugLogBuffer = host?.debugLogBuffer ?? DebugLogBuffer(dataStore: initialStore)
     self.defaults = defaults
     lastConnectionStore = LastConnectionStore(defaults: defaults)
     connectionIntent = .restored(from: defaults)
@@ -522,7 +529,17 @@ public final class ConnectionManager {
       displacedHost?.shutdown()
     }
     rustHost = host
-    persistenceStore.bindHost(host)
+    let previousStore = persistenceStore
+    let previousBuffer = debugLogBuffer
+    previousStore.bindHost(host)
+    persistenceStore = host.dataStore
+    debugLogBuffer = host.debugLogBuffer
+    if previousBuffer !== host.debugLogBuffer {
+      if DebugLogBuffer.shared === previousBuffer {
+        DebugLogBuffer.shared = host.debugLogBuffer
+      }
+      Task { await previousBuffer.flush() }
+    }
     let resolvedBridge: AppleRustEngineBridge
     if let bridge {
       resolvedBridge = bridge

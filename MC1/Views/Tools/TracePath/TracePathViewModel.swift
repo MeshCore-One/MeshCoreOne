@@ -259,16 +259,11 @@ final class TracePathViewModel {
 
   /// Effective trace hash width. A 3-byte routing mode has no trace equivalent, so it falls back to 1 byte.
   var effectiveTraceHashWidth: TraceHashWidth {
-    if let traceHashWidth { return traceHashWidth }
-    guard let mode = connectedDevice?.pathHashMode,
-          let routingWidth = RoutingHashWidth(pathHashMode: mode) else {
-      return .oneByte
-    }
-    switch routingWidth {
-    case .oneByte: return .oneByte
-    case .twoByte: return .twoByte
-    case .threeByte: return .oneByte
-    }
+    let deviceRoutingWidth = connectedDevice.flatMap { RoutingHashWidth(pathHashMode: $0.pathHashMode) }
+    return PathEncoding.effectiveTraceHashWidth(
+      override: traceHashWidth,
+      deviceRoutingWidth: deviceRoutingWidth
+    )
   }
 
   var hashSize: Int {
@@ -1260,21 +1255,7 @@ extension TracePathViewModel: HopPickerSource {
   }
 
   static func inferredTraceHashWidth(from input: String) -> TraceHashWidth? {
-    let tokens = input
-      .split(separator: ",")
-      .map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { !$0.isEmpty }
-    guard !tokens.isEmpty else { return nil }
-
-    var width: Int?
-    for token in tokens {
-      guard token.count.isMultiple(of: 2), token.allSatisfy(\.isHexDigit) else { return nil }
-      let bytes = token.count / 2
-      if let width, width != bytes { return nil }
-      width = bytes
-    }
-    guard let bytes = width else { return nil }
-    return TraceHashWidth(rawValue: UInt8(clamping: bytes))
+    PathEncoding.inferredTraceHashWidth(from: input)
   }
 
   func recordRecent(_ publicKey: Data) {

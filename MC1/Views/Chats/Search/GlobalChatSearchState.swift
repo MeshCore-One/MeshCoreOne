@@ -12,6 +12,9 @@ final class GlobalChatSearchState {
   private static let defaultResultLimit = 50
 
   private(set) var hits: [GlobalMessageSearchHit] = []
+  private(set) var nextCursor: MessageSearchCursor?
+  private(set) var hasMoreHits = false
+  private(set) var isLoadingMore = false
   private(set) var queryTokens: [String] = []
   private(set) var isSearching = false
   private(set) var errorMessage: String?
@@ -60,6 +63,9 @@ final class GlobalChatSearchState {
     searchTask = nil
     searchGeneration &+= 1
     hits = []
+    nextCursor = nil
+    hasMoreHits = false
+    isLoadingMore = false
     errorMessage = nil
 
     let parsed = ChatSearchQuery(rawQuery: lastQueryText)
@@ -94,6 +100,9 @@ final class GlobalChatSearchState {
     let parsed = ChatSearchQuery(rawQuery: queryText)
     guard !parsed.isEmpty else {
       hits = []
+      nextCursor = nil
+      hasMoreHits = false
+      isLoadingMore = false
       queryTokens = []
       isSearching = false
       errorMessage = nil
@@ -101,6 +110,9 @@ final class GlobalChatSearchState {
     }
 
     queryTokens = parsed.tokens
+    nextCursor = nil
+    hasMoreHits = false
+    isLoadingMore = false
     errorMessage = nil
     isSearching = true
 
@@ -128,16 +140,19 @@ final class GlobalChatSearchState {
       guard let dataStore = dataStoreProvider(),
             let radioID = currentRadioIDProvider() else {
         hits = []
+        nextCursor = nil
+        hasMoreHits = false
         return
       }
 
       do {
-        let fetchedHits = try await dataStore.searchAllMessages(
+        let page = try await dataStore.searchGlobalMessagesPage(
           radioID: radioID,
           query: parsed,
           includeDirect: filter.includesDirectMessages,
           includeChannels: filter.includesChannels,
           includeRooms: filter.includesRooms,
+          cursor: nil,
           limit: Self.defaultResultLimit
         )
         guard !Task.isCancelled,
@@ -145,15 +160,63 @@ final class GlobalChatSearchState {
               currentRadioIDProvider() == radioID else {
           return
         }
-        hits = fetchedHits
+        hits = page.hits
+        nextCursor = page.nextCursor
+        hasMoreHits = page.hasMore
       } catch is CancellationError {
         return
       } catch {
         guard !Task.isCancelled, generation == searchGeneration else { return }
         hits = []
+        nextCursor = nil
+        hasMoreHits = false
         errorMessage = L10n.Chats.Chats.Search.error
         logger.error("Global chat search failed for \(parsed.tokens.count) token(s): \(String(describing: type(of: error)), privacy: .public)")
       }
+    }
+  }
+
+  func loadMoreHits() async {
+    guard hasMoreHits, !isLoadingMore, !isSearching,
+          let cursor = nextCursor,
+          let dataStore = dataStoreProvider(),
+          let radioID = currentRadioIDProvider() else {
+      return
+    }
+    let parsed = ChatSearchQuery(rawQuery: lastQueryText)
+    guard !parsed.isEmpty else { return }
+    let generation = searchGeneration
+    let filter = lastFilter
+    isLoadingMore = true
+    defer {
+      if generation == searchGeneration {
+        isLoadingMore = false
+      }
+    }
+
+    do {
+      let page = try await dataStore.searchGlobalMessagesPage(
+        radioID: radioID,
+        query: parsed,
+        includeDirect: filter.includesDirectMessages,
+        includeChannels: filter.includesChannels,
+        includeRooms: filter.includesRooms,
+        cursor: cursor,
+        limit: Self.defaultResultLimit
+      )
+      guard !Task.isCancelled,
+            generation == searchGeneration,
+            currentRadioIDProvider() == radioID else {
+        return
+      }
+      let existingIDs = Set(hits.map(\.id))
+      hits.append(contentsOf: page.hits.filter { !existingIDs.contains($0.id) })
+      nextCursor = page.nextCursor
+      hasMoreHits = page.hasMore
+    } catch is CancellationError {
+      return
+    } catch {
+      logger.error("Global chat search page fetch failed: \(String(describing: type(of: error)), privacy: .public)")
     }
   }
 }

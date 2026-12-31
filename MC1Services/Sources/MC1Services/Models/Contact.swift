@@ -35,6 +35,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
   public let unreadCount: Int
   public let unreadMentionCount: Int
   public let lastReadWatermark: Int64?
+  public let lastReadSortDate: Date?
+  public let lastReadMessageID: UUID?
   public let hasUnreadReminder: Bool
   public let ocvPreset: String?
   public let customOCVArrayString: String?
@@ -70,6 +72,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     unreadCount: Int,
     unreadMentionCount: Int = 0,
     lastReadWatermark: Int64? = nil,
+    lastReadSortDate: Date? = nil,
+    lastReadMessageID: UUID? = nil,
     hasUnreadReminder: Bool = false,
     ocvPreset: String? = nil,
     customOCVArrayString: String? = nil,
@@ -102,6 +106,8 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
     self.unreadCount = unreadCount
     self.unreadMentionCount = unreadMentionCount
     self.lastReadWatermark = lastReadWatermark
+    self.lastReadSortDate = lastReadSortDate
+    self.lastReadMessageID = lastReadMessageID
     self.hasUnreadReminder = hasUnreadReminder
     self.ocvPreset = ocvPreset
     self.customOCVArrayString = customOCVArrayString
@@ -228,22 +234,7 @@ public struct ContactDTO: Sendable, Equatable, Identifiable, Hashable, RepeaterR
 
   /// The active OCV array for this contact (preset or custom)
   public var activeOCVArray: [Int] {
-    // If custom preset with valid custom string, parse it
-    if ocvPreset == OCVPreset.custom.rawValue, let customString = customOCVArrayString {
-      let parsed = customString.split(separator: ",")
-        .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-      if parsed.count == 11 {
-        return parsed
-      }
-    }
-
-    // Use preset if set
-    if let presetName = ocvPreset, let preset = OCVPreset(rawValue: presetName) {
-      return preset.ocvArray
-    }
-
-    // Default to Li-Ion
-    return OCVPreset.liIon.ocvArray
+    BatteryCodec.activeOCVArray(presetRaw: ocvPreset, customArray: customOCVArrayString)
   }
 
   // MARK: - RepeaterResolvable

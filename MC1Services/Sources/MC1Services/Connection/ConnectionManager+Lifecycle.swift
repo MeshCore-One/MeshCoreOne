@@ -182,6 +182,7 @@ public extension ConnectionManager {
       guard currentOwnerID == activationOwnerID else { return }
 
       // Auto-reconnect to last device if available
+      healPoisonedLastDeviceIDIfNeeded()
       if lastConnectedRadioID != nil || lastConnectedDeviceID != nil {
         let lastDeviceID = lastConnectedDeviceID
         logger.info("Attempting auto-reconnect to last device: \(lastDeviceID?.uuidString ?? lastConnectedRadioID?.uuidString ?? "none")")

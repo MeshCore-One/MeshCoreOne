@@ -119,14 +119,17 @@ struct CLIToolViewModelLocalCommandsTests {
   // MARK: - Advert closure
 
   @Test
-  func `advert sends zero-hop`() async {
+  func `advert sends flood and advert.zerohop sends zero-hop`() async {
     let mock = TestRadioTransport()
     let floods = FloodRecorder()
     let viewModel = await makeViewModel(mock: mock, floods: floods)
 
     await run(viewModel, "advert")
+    #expect(floods.recorded == [true])
+    #expect(lastResponse(viewModel) == "OK - flood advert sent")
 
-    #expect(floods.recorded == [false])
+    await run(viewModel, "advert.zerohop")
+    #expect(floods.recorded == [true, false])
     #expect(lastResponse(viewModel) == "OK - zero-hop advert sent")
   }
 

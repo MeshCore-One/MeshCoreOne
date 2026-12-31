@@ -12,7 +12,7 @@ struct ChatViewModelReactionSendTests {
   func `reaction still sends after an earlier request times out`() async throws {
     let radio = TestRadioTransport()
     let clock = TestRustClock()
-    let radioID = UUID()
+    let radioID = try TestRustSeed.canonicalRadioID(publicKey: radio.publicKey)
     let deviceID = UUID()
     let seededDevice = DeviceDTO.testFixture(
       radioID: radioID,

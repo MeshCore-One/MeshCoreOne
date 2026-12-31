@@ -14,9 +14,9 @@ public actor SettingsService {
   public let dataStore: RustDataStore
   public nonisolated let radioID: UUID?
   private let cancellationToken: CancellationToken
-  private let backing: SettingsService?
+  private let ownsEventHub: Bool
 
-  private let eventHub: StreamBroadcastHub<SettingsEvent>
+  let eventHub: StreamBroadcastHub<SettingsEvent>
 
   public init(
     host: RustRuntimeHost,
@@ -28,7 +28,7 @@ public actor SettingsService {
     self.radioID = radioID
     self.dataStore = dataStore ?? host.dataStore
     self.cancellationToken = cancellationToken
-    backing = nil
+    ownsEventHub = true
     eventHub = StreamBroadcastHub<SettingsEvent>(
       bufferingPolicy: .bufferingNewest(SettingsService.eventBufferCapacity)
     )
@@ -39,28 +39,28 @@ public actor SettingsService {
     radioID: UUID,
     dataStore: RustDataStore,
     cancellationToken: CancellationToken,
-    backing: SettingsService
+    sharedEventHub: StreamBroadcastHub<SettingsEvent>
   ) {
     self.host = host
     self.radioID = radioID
     self.dataStore = dataStore
     self.cancellationToken = cancellationToken
-    self.backing = backing
-    eventHub = backing.eventHub
+    ownsEventHub = false
+    eventHub = sharedEventHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
 
   public func events() -> AsyncStream<SettingsEvent> {
-    eventHub.makeStream(scopedTo: backing != nil ? cancellationToken : nil)
+    eventHub.makeStream(scopedTo: ownsEventHub ? nil : cancellationToken)
   }
 
   nonisolated func closeEvents() {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -704,7 +704,7 @@ public actor NodeConfigService {
 }
 
 public actor AdvertisementService {
-  private struct ScopedEvent: Sendable {
+  struct ScopedEvent: Sendable {
     let radioID: UUID
     let event: AdvertisementEvent
   }
@@ -715,15 +715,37 @@ public actor AdvertisementService {
     weak var service: NotificationService?
   }
 
+  final class NotificationRegistry: @unchecked Sendable {
+    private let state = Mutex<[UUID: NotificationRegistration]>([:])
+
+    func register(_ service: NotificationService, forRadioID radioID: UUID, token: UUID) {
+      state.withLock {
+        $0[radioID] = NotificationRegistration(token: token, radioID: radioID, service: service)
+      }
+    }
+
+    func unregister(forRadioID radioID: UUID, token: UUID) {
+      state.withLock {
+        if $0[radioID]?.token == token {
+          $0.removeValue(forKey: radioID)
+        }
+      }
+    }
+
+    func service(forRadioID radioID: UUID) -> NotificationService? {
+      state.withLock { $0[radioID]?.service }
+    }
+  }
+
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let notificationService: NotificationService?
-  private let backing: AdvertisementService?
+  private let ownsEventHub: Bool
   private let cancellationToken: CancellationToken?
   private let registrationToken = UUID()
   private let monitoredRadioIDBox: Mutex<UUID?>
-  private let eventHub: StreamBroadcastHub<ScopedEvent>
-  private var registeredNotifications: [UUID: NotificationRegistration] = [:]
+  let eventHub: StreamBroadcastHub<ScopedEvent>
+  let notificationRegistry: NotificationRegistry
 
   public init(
     host: RustRuntimeHost,
@@ -735,11 +757,12 @@ public actor AdvertisementService {
     monitoredRadioIDBox = Mutex(radioID)
     self.dataStore = dataStore ?? host.dataStore
     self.notificationService = notificationService
-    backing = nil
+    ownsEventHub = true
     cancellationToken = nil
     eventHub = StreamBroadcastHub<ScopedEvent>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
     )
+    notificationRegistry = NotificationRegistry()
   }
 
   init(
@@ -747,20 +770,22 @@ public actor AdvertisementService {
     radioID: UUID,
     dataStore: RustDataStore,
     notificationService: NotificationService?,
-    backing: AdvertisementService,
+    sharedEventHub: StreamBroadcastHub<ScopedEvent>,
+    sharedNotificationRegistry: NotificationRegistry,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     monitoredRadioIDBox = Mutex(radioID)
     self.dataStore = dataStore
     self.notificationService = notificationService
-    self.backing = backing
+    ownsEventHub = false
     self.cancellationToken = cancellationToken
-    eventHub = backing.eventHub
+    eventHub = sharedEventHub
+    notificationRegistry = sharedNotificationRegistry
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -787,8 +812,8 @@ public actor AdvertisementService {
 
   public func startEventMonitoring(radioID: UUID) async {
     monitoredRadioIDBox.withLock { $0 = radioID }
-    if let backing, let notificationService {
-      await backing.registerNotificationService(
+    if !ownsEventHub, let notificationService {
+      notificationRegistry.register(
         notificationService,
         forRadioID: radioID,
         token: registrationToken
@@ -797,32 +822,13 @@ public actor AdvertisementService {
   }
 
   public func stopEventMonitoring() async {
-    if let backing {
-      let radioID = monitoredRadioIDBox.withLock { $0 }
-      if let radioID {
-        await backing.unregisterNotificationService(forRadioID: radioID, token: registrationToken)
+    if !ownsEventHub {
+      if let radioID = monitoredRadioIDBox.withLock({ $0 }) {
+        notificationRegistry.unregister(forRadioID: radioID, token: registrationToken)
       }
       return
     }
     eventHub.close()
-  }
-
-  private func registerNotificationService(
-    _ service: NotificationService,
-    forRadioID radioID: UUID,
-    token: UUID
-  ) {
-    registeredNotifications[radioID] = NotificationRegistration(
-      token: token,
-      radioID: radioID,
-      service: service
-    )
-  }
-
-  private func unregisterNotificationService(forRadioID radioID: UUID, token: UUID) {
-    if registeredNotifications[radioID]?.token == token {
-      registeredNotifications.removeValue(forKey: radioID)
-    }
   }
 
   public func sendSelfAdvertisement(flood: Bool) async throws {
@@ -876,7 +882,7 @@ public actor AdvertisementService {
       guard matchesMonitoredRadio(radioID) else { return }
       let contactIDs = rawContactIDs.compactMap(UUID.init(ffiBytes:))
       if !contactIDs.isEmpty {
-        let cleaner = notificationService ?? registeredNotifications[radioID.uuid]?.service
+        let cleaner = notificationService ?? notificationRegistry.service(forRadioID: radioID.uuid)
         await cleaner?.removeDeliveredNotifications(forContactIDs: Set(contactIDs))
         eventHub.publish(
           ScopedEvent(radioID: radioID.uuid, event: .contactDeletedCleanup(contactIDs: contactIDs))
@@ -899,9 +905,9 @@ public final class RxLogService: Sendable {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let monitoredRadioID: Mutex<UUID?>
-  private let backing: RxLogService?
+  private let ownsRegionUpdateHub: Bool
   private let cancellationToken: CancellationToken?
-  private let regionUpdateHub: StreamBroadcastHub<[UUID]>
+  let regionUpdateHub: StreamBroadcastHub<[UUID]>
 
   public init(
     host: RustRuntimeHost,
@@ -911,7 +917,7 @@ public final class RxLogService: Sendable {
     self.host = host
     monitoredRadioID = Mutex(radioID)
     self.dataStore = dataStore ?? host.dataStore
-    backing = nil
+    ownsRegionUpdateHub = true
     cancellationToken = nil
     regionUpdateHub = StreamBroadcastHub<[UUID]>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.rxLogBufferCapacity)
@@ -922,19 +928,19 @@ public final class RxLogService: Sendable {
     host: RustRuntimeHost,
     radioID: UUID,
     dataStore: RustDataStore,
-    backing: RxLogService,
+    sharedRegionUpdateHub: StreamBroadcastHub<[UUID]>,
     cancellationToken: CancellationToken
   ) {
     self.host = host
     monitoredRadioID = Mutex(radioID)
     self.dataStore = dataStore
-    self.backing = backing
+    ownsRegionUpdateHub = false
     self.cancellationToken = cancellationToken
-    regionUpdateHub = backing.regionUpdateHub
+    regionUpdateHub = sharedRegionUpdateHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsRegionUpdateHub {
       regionUpdateHub.close()
     }
   }
@@ -976,7 +982,7 @@ public final class RxLogService: Sendable {
   }
 
   public func stopEventMonitoring() {
-    if backing == nil {
+    if ownsRegionUpdateHub {
       regionUpdateHub.close()
     }
   }
@@ -1005,26 +1011,29 @@ public final class RxLogService: Sendable {
 }
 
 public final class HeardRepeatsService: Sendable {
-  private let backing: HeardRepeatsService?
+  private let ownsEventHub: Bool
   private let cancellationToken: CancellationToken?
-  private let eventHub: StreamBroadcastHub<HeardRepeatEvent>
+  let eventHub: StreamBroadcastHub<HeardRepeatEvent>
 
   public init() {
-    backing = nil
+    ownsEventHub = true
     cancellationToken = nil
     eventHub = StreamBroadcastHub<HeardRepeatEvent>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
     )
   }
 
-  init(backing: HeardRepeatsService, cancellationToken: CancellationToken) {
-    self.backing = backing
+  init(
+    sharedEventHub: StreamBroadcastHub<HeardRepeatEvent>,
+    cancellationToken: CancellationToken
+  ) {
+    ownsEventHub = false
     self.cancellationToken = cancellationToken
-    eventHub = backing.eventHub
+    eventHub = sharedEventHub
   }
 
   deinit {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -1039,7 +1048,7 @@ public final class HeardRepeatsService: Sendable {
   }
 
   public func stopEventMonitoring() {
-    if backing == nil {
+    if ownsEventHub {
       eventHub.close()
     }
   }
@@ -1130,13 +1139,6 @@ struct SyncStageState: Sendable, Equatable {
 }
 
 public actor SyncCoordinator {
-  private struct NotifiedEpochs {
-    var contacts: UInt64
-    var messages: UInt64
-    var channels: UInt64
-    var rooms: UInt64
-  }
-
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   public let radioID: UUID
@@ -1149,10 +1151,9 @@ public actor SyncCoordinator {
     bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
   )
   private let scopeBox: Mutex<ReceiveScope>
-  private let lastNotifiedEpochs: Mutex<NotifiedEpochs>
   private let pushEventsTask = Mutex<Task<Void, Never>?>(nil)
   private let syncStageTask = Mutex<Task<Void, Never>?>(nil)
-  private let dirtyEpochsTask = Mutex<Task<Void, Never>?>(nil)
+  private let invalidationTask = Mutex<Task<Void, Never>?>(nil)
 
   private var onSyncStarted: (@Sendable () async -> Void)?
   private var onSyncEnded: (@Sendable (_ succeeded: Bool) async -> Void)?
@@ -1173,7 +1174,7 @@ public actor SyncCoordinator {
     cancellationToken: CancellationToken = CancellationToken(),
     autoMonitorPushEvents: Bool = true
   ) {
-    let resolvedStore = dataStore ?? RustDataStore(host: host)
+    let resolvedStore = dataStore ?? host.dataStore
     let resolvedScope = receiveScope ?? ReceiveScope(
       radioID: radioID,
       link: CancellationToken(),
@@ -1182,16 +1183,7 @@ public actor SyncCoordinator {
     let (initialState, stageStream) = host.syncStageUpdates()
     let resolvedStage = initialState.stage(for: radioID)
     let pushStream = autoMonitorPushEvents ? host.pushEvents() : nil
-    let epochStream = host.dirtyEpochUpdates()
-    let initialEpochs = host.dirtyEpochs
-    lastNotifiedEpochs = Mutex(
-      NotifiedEpochs(
-        contacts: initialEpochs.contacts,
-        messages: initialEpochs.messages,
-        channels: initialEpochs.channels,
-        rooms: initialEpochs.rooms
-      )
-    )
+    let invalidationStream = host.invalidationUpdates(scopedTo: cancellationToken)
     self.host = host
     self.dataStore = resolvedStore
     self.radioID = radioID
@@ -1222,29 +1214,28 @@ public actor SyncCoordinator {
       pushEventsTask.withLock { $0 = pushTask }
     }
 
-    let epochTask = Task { [weak self] in
-      for await current in epochStream {
+    let scopedInvalidationTask = Task { [weak self] in
+      for await batch in invalidationStream {
         guard let self, !Task.isCancelled, self.isActive else { return }
-        let (contactsBumped, conversationsBumped) = self.lastNotifiedEpochs.withLock { previous in
-          let contactsChanged = current.contacts > previous.contacts
-          let conversationsChanged = current.messages > previous.messages
-            || current.channels > previous.channels
-            || current.rooms > previous.rooms
-          previous.contacts = max(previous.contacts, current.contacts)
-          previous.messages = max(previous.messages, current.messages)
-          previous.channels = max(previous.channels, current.channels)
-          previous.rooms = max(previous.rooms, current.rooms)
-          return (contactsChanged, conversationsChanged)
+        let scopes = batch.dirtyScopes(for: self.radioID)
+        let changedConversations = batch.changedConversations(for: self.radioID)
+        guard !scopes.isEmpty || !changedConversations.isEmpty || batch.changedConversationsOverflowed else {
+          continue
         }
-        if contactsBumped {
+        if scopes.contains(.contacts) {
           self.dataEventHub.publish(.contactsChanged)
         }
-        if conversationsBumped {
+        let conversationsDirty = scopes.contains(.messages)
+          || scopes.contains(.channels)
+          || scopes.contains(.rooms)
+          || !changedConversations.isEmpty
+          || batch.changedConversationsOverflowed
+        if conversationsDirty {
           self.dataEventHub.publish(.conversationsChanged)
         }
       }
     }
-    dirtyEpochsTask.withLock { $0 = epochTask }
+    invalidationTask.withLock { $0 = scopedInvalidationTask }
   }
 
   public init(
@@ -1268,7 +1259,7 @@ public actor SyncCoordinator {
     cancellationToken.cancel()
     pushEventsTask.withLock { $0?.cancel() }
     syncStageTask.withLock { $0?.cancel() }
-    dirtyEpochsTask.withLock { $0?.cancel() }
+    invalidationTask.withLock { $0?.cancel() }
     scopeBox.withLock { $0.retireLink() }
     dataEventHub.close()
   }
@@ -1277,24 +1268,34 @@ public actor SyncCoordinator {
     dataEventHub.makeStream()
   }
 
+  public nonisolated func invalidationUpdates() -> AsyncStream<RustRuntimeHost.InvalidationBatch> {
+    let targetRadioID = radioID
+    let upstream = host.invalidationUpdates(scopedTo: cancellationToken)
+    return AsyncStream(bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)) { continuation in
+      let task = Task {
+        for await batch in upstream {
+          let hasRelevantInvalidation = !batch.dirtyScopes(for: targetRadioID).isEmpty
+            || !batch.changedConversations(for: targetRadioID).isEmpty
+            || batch.changedConversationsOverflowed
+          guard hasRelevantInvalidation else { continue }
+          continuation.yield(batch)
+        }
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in
+        task.cancel()
+      }
+    }
+  }
+
   public nonisolated func notifyContactsChanged() {
     guard isActive else { return }
-    let current = host.dirtyEpochs
-    lastNotifiedEpochs.withLock { previous in
-      previous.contacts = max(previous.contacts, current.contacts)
-    }
     dataEventHub.publish(.contactsChanged)
   }
 
   public nonisolated func notifyConversationsChanged(scope: ReceiveScope? = nil) {
     guard isActive else { return }
     if let scope, !scope.isCurrent { return }
-    let current = host.dirtyEpochs
-    lastNotifiedEpochs.withLock { previous in
-      previous.messages = max(previous.messages, current.messages)
-      previous.channels = max(previous.channels, current.channels)
-      previous.rooms = max(previous.rooms, current.rooms)
-    }
     dataEventHub.publish(.conversationsChanged)
   }
 
@@ -1321,7 +1322,7 @@ public actor SyncCoordinator {
       task = nil
       return current
     }
-    let epochTask = dirtyEpochsTask.withLock { task -> Task<Void, Never>? in
+    let scopedTask = invalidationTask.withLock { task -> Task<Void, Never>? in
       let current = task
       current?.cancel()
       task = nil
@@ -1331,7 +1332,7 @@ public actor SyncCoordinator {
     dataEventHub.close()
     await pushTask?.value
     await stageTask?.value
-    await epochTask?.value
+    await scopedTask?.value
     reportedStage = .idle
     reportedActivityStarted = false
     if let notificationService {

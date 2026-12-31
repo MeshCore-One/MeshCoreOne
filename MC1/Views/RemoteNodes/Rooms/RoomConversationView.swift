@@ -159,6 +159,16 @@ struct RoomConversationView: View {
             if viewModel.lastLoadFailed {
               return .failed
             }
+            while !viewModel.tiledRows.contains(where: { $0.id == hit.id }), viewModel.hasMoreOlder {
+              let previousCount = viewModel.messages.count
+              await viewModel.loadOlderMessages()
+              if viewModel.errorMessage != nil {
+                return .failed
+              }
+              if viewModel.messages.count <= previousCount {
+                break
+              }
+            }
             return viewModel.tiledRows.contains(where: { $0.id == hit.id }) ? .loaded : .messageNotFound
           },
           onScrollToHit: { id in
@@ -564,6 +574,7 @@ private struct MessagesView: View {
           scrollTargetID: scrollToTargetID,
           suppressAutoScrollOnAppend: suppressAutoScrollOnAppend,
           initialScrollTargetID: scrollToTargetID,
+          onLoadOlder: viewModel.hasMoreOlder ? { await viewModel.loadOlderMessages() } : nil,
           onInitialTargetConsumed: onInitialTargetConsumed
         )
         .overlay {

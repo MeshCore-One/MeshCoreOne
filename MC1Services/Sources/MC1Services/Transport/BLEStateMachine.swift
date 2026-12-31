@@ -255,14 +255,15 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     discoveryCompleteTeardownError = nil
   }
 
+  /// Must remain strictly less than `ConnectionManager.connectRetryBaseDelay` (0.3s) so a
+  /// delayed disconnect from a cancelled attempt cannot bypass the fence and kill a retry.
+  static let disconnectTimestampTolerance: CFAbsoluteTime = 0.2
+
   /// Returns true when a disconnect callback's timestamp predates the current generation boundary.
-  /// Uses CFAbsoluteTime from CoreBluetooth's didDisconnectPeripheral (reflects disconnect event
-  /// time per Apple's header: "now or a few seconds ago", not callback delivery time).
-  /// The tolerance accounts for non-monotonic clock adjustments (NTP sync, user clock changes).
   static func isDisconnectCallbackFromPreviousGeneration(
     timestamp: CFAbsoluteTime,
     generationStart: CFAbsoluteTime,
-    tolerance: CFAbsoluteTime = 1.0
+    tolerance: CFAbsoluteTime = BLEStateMachine.disconnectTimestampTolerance
   ) -> Bool {
     timestamp + tolerance < generationStart
   }
@@ -373,6 +374,7 @@ actor BLEStateMachine: BLEStateMachineProtocol {
     if isConnected {
       if connectedID == deviceID {
         logger.info("Already connected to device: \(deviceID)")
+        _ = renewDataStream()
         return
       }
       throw BLEError.connectionFailed(
@@ -1058,10 +1060,9 @@ extension BLEStateMachine {
     case let .connected(_, _, _, dataContinuation):
       dataContinuation.finish()
 
-    case .discoveryComplete:
-      // Continuation already consumed; connect() is between discovery and
-      // adopting .connected. Record why the phase was torn down so connect()
-      // surfaces the real classification instead of a generic failure.
+    case let .discoveryComplete(peripheral, _, _):
+      // Release any OS auto-reconnect request held by bluetoothd before settling in .idle.
+      centralManager?.cancelPeripheralConnection(peripheral)
       discoveryCompleteTeardownError = error as? BLEError ?? ReconnectPolicy.makeConnectionError(error)
 
     case .idle, .autoReconnecting, .restoringState, .disconnecting:

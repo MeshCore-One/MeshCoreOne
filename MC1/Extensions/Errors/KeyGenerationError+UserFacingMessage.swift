@@ -7,6 +7,8 @@ extension KeyGenerationError {
     switch self {
     case .maxAttemptsExceeded:
       L10n.Localizable.Error.KeyGeneration.maxAttemptsExceeded
+    case .invalidPrefix:
+      L10n.Localizable.Error.KeyGeneration.invalidPrefix
     case .reservedPrefix:
       L10n.Localizable.Error.KeyGeneration.reservedPrefix
     case .randomGenerationFailed:

@@ -92,6 +92,7 @@ public final class AppleRustEngineBridge: Sendable {
     var activeLink: ActiveLink?
     var teardownTasks: [UUID: Task<Void, Never>] = [:]
     var pairingRemovalTasks: [UUID: Task<Void, Never>] = [:]
+    var backgroundPrepTasks: [UUID: Task<Void, Never>] = [:]
   }
 
   private let host: RustRuntimeHost
@@ -553,7 +554,7 @@ public final class AppleRustEngineBridge: Sendable {
 
     case .prepareForBackground:
       if let bleStateMachine {
-        enqueueTeardown {
+        enqueueBackgroundPrep {
           await bleStateMachine.appDidEnterBackground()
         }
       }
@@ -630,19 +631,21 @@ public final class AppleRustEngineBridge: Sendable {
   }
 
   private func dispatchInboundSignal(_ signal: InboundSignal) async {
-    switch signal {
-    case let .frame(holder, generation, bytes):
-      guard linkLifecycle.withLock({ $0.activeLink === holder }) else { return }
-      await invokeRuntimeWriteIgnoringClosed { [self] runtime in
-        try runtime.inboundFrame(generation: generation, bytes: bytes, clock: currentClock())
-      }
+    await host.withBackgroundAssertion(named: "BLEInboundSignal") {
+      switch signal {
+      case let .frame(holder, generation, bytes):
+        guard linkLifecycle.withLock({ $0.activeLink === holder }) else { return }
+        await invokeRuntimeWriteIgnoringClosed { [self] runtime in
+          try runtime.inboundFrame(generation: generation, bytes: bytes, clock: currentClock())
+        }
 
-    case let .dropped(holder, generation, reason):
-      guard let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
-        await reportDisconnectedOnce(holder: holder, generation: generation, reason: reason)
-        await holder.link.disconnect()
-      }) else { return }
-      await detached.task.value
+      case let .dropped(holder, generation, reason):
+        guard let detached = detachLink(where: { $0 === holder }, teardown: { [self] holder, _ in
+          await reportDisconnectedOnce(holder: holder, generation: generation, reason: reason)
+          await holder.link.disconnect()
+        }) else { return }
+        await detached.task.value
+      }
     }
   }
 
@@ -665,8 +668,10 @@ public final class AppleRustEngineBridge: Sendable {
             try await clock.sleep(milliseconds: targetMs - now)
           }
           try Task.checkCancellation()
-          await invokeRuntimeWriteIgnoringClosed { runtime in
-            try runtime.tick(clock: self.currentClock())
+          await host.withBackgroundAssertion(named: "RuntimeTimerTick") {
+            await invokeRuntimeWriteIgnoringClosed { runtime in
+              try runtime.tick(clock: self.currentClock())
+            }
           }
         } catch is CancellationError {
         } catch {
@@ -824,11 +829,23 @@ public final class AppleRustEngineBridge: Sendable {
     }
   }
 
+  private func enqueueBackgroundPrep(_ operation: @escaping @Sendable () async -> Void) {
+    let id = UUID()
+    linkLifecycle.withLock { state in
+      state.backgroundPrepTasks[id] = Task { [weak self] in
+        await operation()
+        _ = self?.linkLifecycle.withLock { $0.backgroundPrepTasks.removeValue(forKey: id) }
+      }
+    }
+  }
+
   private func awaitPendingTeardowns(includePairingRemovals: Bool = false) async {
     while true {
       let pending = linkLifecycle.withLock { state in
         if includePairingRemovals {
-          Array(state.teardownTasks.values) + Array(state.pairingRemovalTasks.values)
+          Array(state.teardownTasks.values)
+            + Array(state.pairingRemovalTasks.values)
+            + Array(state.backgroundPrepTasks.values)
         } else {
           Array(state.teardownTasks.values)
         }
@@ -973,8 +990,12 @@ final class BLEMeshLinkAdapter: RustMeshLink, Sendable {
     await transport.setDeviceID(deviceID)
     try await transport.connect()
     guard isBindingActive else { throw CancellationError() }
-    await transport.refreshDataStream()
-    guard isBindingActive else { throw CancellationError() }
+    // BLEStateMachine creates/renews its stream atomically inside connect(); refreshing again
+    // across an actor hop would drop early handshake RX frames.
+    if !(transport is BLEStateMachine) {
+      await transport.refreshDataStream()
+      guard isBindingActive else { throw CancellationError() }
+    }
     let stream = await transport.receivedData
     pendingStream.withLock { $0 = stream }
   }

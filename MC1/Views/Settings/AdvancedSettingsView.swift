@@ -168,26 +168,12 @@ struct AdvancedSettingsView: View {
 
   private func loadOCVFromDevice() {
     guard let device = appState.connectedDevice else { return }
-
-    if let presetName = device.ocvPreset {
-      if presetName == OCVPreset.custom.rawValue, let customString = device.customOCVArrayString {
-        let parsed = customString.split(separator: ",")
-          .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-        if parsed.count == 11 {
-          ocvValues = parsed
-          selectedOCVPreset = .custom
-          return
-        }
-      }
-      if let preset = OCVPreset(rawValue: presetName) {
-        selectedOCVPreset = preset
-        ocvValues = preset.ocvArray
-        return
-      }
-    }
-
-    selectedOCVPreset = .liIon
-    ocvValues = OCVPreset.liIon.ocvArray
+    let editorState = BatteryCodec.loadEditorState(
+      presetRaw: device.ocvPreset,
+      customArray: device.customOCVArrayString
+    )
+    selectedOCVPreset = editorState.preset
+    ocvValues = editorState.values
   }
 
   private func saveOCVToDevice(preset: OCVPreset, values: [Int]) async {
@@ -195,7 +181,7 @@ struct AdvancedSettingsView: View {
           let radioID = appState.connectedDevice?.radioID else { return }
 
     if preset == .custom {
-      let customString = values.map(String.init).joined(separator: ",")
+      let customString = BatteryCodec.encodeCustomOCVArray(values)
       try? await deviceService.updateOCVSettings(
         radioID: radioID,
         preset: OCVPreset.custom.rawValue,

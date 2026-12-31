@@ -9,7 +9,8 @@ struct ChatSearchResultsSheet: View {
   var body: some View {
     NavigationStack {
       List {
-        ForEach(Array(searchState.hits.enumerated()), id: \.element.id) { index, hit in
+        let hits = searchState.hits
+        ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
           Button {
             dismiss()
             searchState.selectHit(at: index)
@@ -17,6 +18,16 @@ struct ChatSearchResultsSheet: View {
             hitRow(hit, isSelected: index == searchState.currentHitIndex)
           }
           .buttonStyle(.plain)
+          .onAppear {
+            if index == hits.count - 1, searchState.hasMoreHits, !searchState.isLoadingMore {
+              Task { await searchState.loadMoreHits() }
+            }
+          }
+        }
+        if searchState.isLoadingMore {
+          ProgressView()
+            .frame(maxWidth: .infinity)
+            .listRowSeparator(.hidden)
         }
       }
       .navigationTitle(L10n.Chats.Chats.Search.resultsTitle)
