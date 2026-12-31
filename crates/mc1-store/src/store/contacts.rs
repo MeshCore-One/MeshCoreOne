@@ -93,6 +93,16 @@ fn query_contacts_list(
     store.with_read(|conn| query_all(conn, &sql, params, map_contact_with_radio_pk_row))
 }
 
+pub(crate) fn fetch_conversations_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+) -> Result<Vec<ContactDto>, StorageError> {
+    let sql = format!(
+        "SELECT {CONTACT_SELECT_COLS_JOIN} FROM {CONTACT_JOIN_FROM} WHERE c.radio_id = ?1 AND c.last_message_date_ms IS NOT NULL ORDER BY c.last_message_date_ms DESC;"
+    );
+    query_all(conn, &sql, [&radio_id[..]], map_contact_with_meta_row)
+}
+
 fn query_contacts_meta_list(
     store: &SqliteStore,
     where_clause: &str,
@@ -198,6 +208,16 @@ fn upsert_contact_from_frame_tx(
     clear_tombstone_tx(tx, SyncEntityKind::Contacts, &id)?;
     mark_sync_dirty_tx(tx, SyncEntityKind::Contacts, &id)?;
     Ok((id, existing_id.is_none(), false))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchDeleteContactsOutcome {
+    pub removed_ids: Vec<UuidBytes>,
+    pub removed_public_keys: Vec<[u8; 32]>,
+    pub skipped_ids: Vec<UuidBytes>,
+    pub any_was_my_node: bool,
+    pub any_was_blocked: bool,
+    pub orphaned_secrets: Vec<crate::store::OrphanedSecret>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -972,6 +992,37 @@ impl SqliteStore {
         })
     }
 
+    pub fn clear_direct_conversation_for_radio(
+        &self,
+        radio_id: UuidBytes,
+        contact_id: UuidBytes,
+    ) -> Result<bool, StorageError> {
+        self.with_write_tx(|tx| {
+            let exists = query_exists(
+                tx,
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE id = ?1 AND radio_id = ?2);",
+                params![&contact_id[..], &radio_id[..]],
+            )?;
+            if !exists {
+                return Ok(false);
+            }
+            let now_ms = wall_clock_now_ms();
+            delete_contact_cascade_tx(tx, &contact_id, false, now_ms)?;
+            tx.execute(
+                "UPDATE contacts
+                 SET unread_count = 0,
+                     unread_mention_count = 0,
+                     last_read_sort_date_ms = NULL,
+                     last_read_message_id = NULL,
+                     has_unread_reminder = 0,
+                     last_message_date_ms = NULL
+                 WHERE id = ?1 AND radio_id = ?2;",
+                params![&contact_id[..], &radio_id[..]],
+            )?;
+            Ok(true)
+        })
+    }
+
     pub fn delete_contact(&self, id: UuidBytes) -> Result<(), StorageError> {
         let _ = self.delete_contact_returning_flags(id)?;
         Ok(())
@@ -1069,6 +1120,107 @@ impl SqliteStore {
                 }
             }
             Ok(deleted_ids)
+        })
+    }
+
+    pub fn delete_contacts_by_ids_atomic(
+        &self,
+        radio_id: UuidBytes,
+        contact_ids: &[UuidBytes],
+    ) -> Result<BatchDeleteContactsOutcome, StorageError> {
+        if contact_ids.is_empty() {
+            return Ok(BatchDeleteContactsOutcome::default());
+        }
+        self.with_write_tx(|tx| {
+            let radio_pk: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT public_key FROM radios WHERE radio_id = ?1;",
+                    [&radio_id[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let now_ms = wall_clock_now_ms();
+            let mut seen = BTreeSet::new();
+            let mut outcome = BatchDeleteContactsOutcome::default();
+            let mut deleted_keys = BTreeSet::new();
+            for &contact_id in contact_ids {
+                if !seen.insert(contact_id) {
+                    continue;
+                }
+                let meta = query_opt(
+                    tx,
+                    "SELECT public_key, is_my_node, is_blocked
+                     FROM contacts
+                     WHERE id = ?1 AND radio_id = ?2
+                     LIMIT 1;",
+                    params![&contact_id[..], &radio_id[..]],
+                    |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, bool>(2)?,
+                        ))
+                    },
+                )?;
+                let Some((pk, was_my_node, was_blocked)) = meta else {
+                    outcome.skipped_ids.push(contact_id);
+                    continue;
+                };
+                if is_virtual_local_cli_pk(&pk, radio_pk.as_deref()) {
+                    outcome.skipped_ids.push(contact_id);
+                    continue;
+                }
+                delete_contact_cascade_tx(tx, &contact_id, true, now_ms)?;
+                tx.execute("DELETE FROM contacts WHERE id = ?1;", [&contact_id[..]])?;
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::Contacts,
+                    &contact_id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
+                outcome.removed_ids.push(contact_id);
+                if let Ok(pk32) = <[u8; 32]>::try_from(pk.as_slice()) {
+                    outcome.removed_public_keys.push(pk32);
+                }
+                outcome.any_was_my_node |= was_my_node;
+                outcome.any_was_blocked |= was_blocked;
+                deleted_keys.insert(pk);
+            }
+            if !deleted_keys.is_empty() {
+                reap_orphan_avatars_for_radio_tx(tx, &deleted_keys, &radio_id)?;
+                for pk in &deleted_keys {
+                    reap_orphan_remote_snapshots_for_pk_tx(tx, pk)?;
+                    let room_exists = query_exists(
+                        tx,
+                        "SELECT EXISTS(SELECT 1 FROM room_memberships WHERE public_key = ?1);",
+                        [pk.as_slice()],
+                    )?;
+                    let admin_exists = query_exists(
+                        tx,
+                        "SELECT EXISTS(SELECT 1 FROM remote_admin_targets WHERE public_key = ?1);",
+                        [pk.as_slice()],
+                    )?;
+                    let contact_exists = query_exists(
+                        tx,
+                        "SELECT EXISTS(SELECT 1 FROM contacts WHERE public_key = ?1);",
+                        [pk.as_slice()],
+                    )?;
+                    if !contact_exists && !room_exists {
+                        outcome.orphaned_secrets.push(crate::store::OrphanedSecret {
+                            scope: crate::store::SecretScope::RoomMember,
+                            public_key: pk.clone(),
+                        });
+                    }
+                    if !contact_exists && !admin_exists {
+                        outcome.orphaned_secrets.push(crate::store::OrphanedSecret {
+                            scope: crate::store::SecretScope::RemoteAdmin,
+                            public_key: pk.clone(),
+                        });
+                    }
+                }
+            }
+            Ok(outcome)
         })
     }
 

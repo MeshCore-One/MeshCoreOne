@@ -19,7 +19,7 @@ import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiSessionAction
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import uniffi.meshcore.PathInfo as RustPathInfo
+import uniffi.mc1_ffi.PathInfo as RustPathInfo
 
 interface ContactRadioBackend {
     suspend fun activeRadioId(): Uuid?

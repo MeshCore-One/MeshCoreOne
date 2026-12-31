@@ -25,7 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import uniffi.meshcore.PathInfo as RustPathInfo
+import uniffi.mc1_ffi.PathInfo as RustPathInfo
 
 class BlockSenderViewModelTest {
     private class Fixture(

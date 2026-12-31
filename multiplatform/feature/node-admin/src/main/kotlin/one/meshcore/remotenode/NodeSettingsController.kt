@@ -8,7 +8,7 @@ import one.meshcore.settings.RadioOptions
 import uniffi.mc1_ffi.remoteNodeSettingsLimits
 import uniffi.mc1_ffi.validateRemoteBehaviorFields
 import uniffi.mc1_ffi.validateRemoteIdentityFields
-import uniffi.meshcore.CliResponse
+import uniffi.mc1_ffi.CliResponse
 import kotlin.time.Duration
 
 sealed interface SettingsApplyResult {

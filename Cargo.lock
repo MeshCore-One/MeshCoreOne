@@ -593,6 +593,7 @@ name = "mc1-codecs"
 version = "0.1.0"
 dependencies = [
  "meshcore",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",

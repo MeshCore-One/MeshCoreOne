@@ -282,6 +282,8 @@ class RustHostServicesLifecycleTest {
             FfiException.Backup("export failed"),
             FfiException.Session("missing session"),
             FfiException.Keygen("max attempts"),
+            FfiException.KeygenInvalidPrefix("invalid hex prefix"),
+            FfiException.KeygenReservedPrefix("reserved prefix 00"),
             FfiException.Io("broken pipe"),
             FfiException.Op(OpError.Timeout),
         )

@@ -396,7 +396,33 @@ struct RustRuntimeHostTests {
     #expect(elapsed < .milliseconds(100))
 
     link.setLoginBehavior(.succeed(isAdmin: true, permissions: 3, firmwareLevel: 1))
-    let retryOutcome = try await fixture.host.runCancellableAsyncOp { runtime, clock, cancel in
+    // 1. Prove the active_mesh request gate freed immediately without advancing the clock
+    // by logging in against a distinct peer key (0xA5...).
+    let distinctKey = try PublicKey(data: Data(repeating: 0xA5, count: TestMeshLink.publicKeyLength))
+    let distinctTarget = FfiRemoteLoginTarget.node(
+      publicKey: distinctKey,
+      role: 2,
+      name: "OtherRepeater",
+      password: .explicit(Data("secret".utf8)),
+      passwordPersistence: .preserveStored,
+      requireAdmin: true,
+      isBackground: false,
+      useFloodOverride: false
+    )
+    let immediateRetry = try await fixture.host.runCancellableAsyncOp { runtime, clock, cancel in
+      try await runtime.loginRemote(
+        target: distinctTarget,
+        onFloodRetry: nil,
+        clock: clock,
+        cancel: cancel
+      )
+    }
+    #expect(immediateRetry.isAdmin)
+
+    // 2. Advance the deterministic clock past the cancelled SendLogin's 4-byte prefix wire hold
+    // and verify the original peer key (0xA4...) can now log in cleanly.
+    fixture.clock.advance(milliseconds: 20000)
+    let samePeerRetry = try await fixture.host.runCancellableAsyncOp { runtime, clock, cancel in
       try await runtime.loginRemote(
         target: loginTarget,
         onFloodRetry: nil,
@@ -404,7 +430,7 @@ struct RustRuntimeHostTests {
         cancel: cancel
       )
     }
-    #expect(retryOutcome.isAdmin)
+    #expect(samePeerRetry.isAdmin)
   }
 
   @Test

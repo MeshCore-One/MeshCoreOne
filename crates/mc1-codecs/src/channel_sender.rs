@@ -55,6 +55,67 @@ pub fn channel_sender_display_names_match(lhs: &str, rhs: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ChannelMessageParts {
+    pub sender_name: String,
+    pub message_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ChannelMessageOriginalFields {
+    pub sender: Option<String>,
+    pub body: String,
+}
+
+fn trim_horizontal_whitespace(s: &str) -> &str {
+    s.trim_matches([' ', '\t'])
+}
+
+/// Parses `"NodeName: MessageText"` format from decrypted channel messages.
+///
+/// Trims only horizontal whitespace (`' '` and `'\t'`) around the sender and body so multiline
+/// messages starting or ending with `\n` preserve their newlines identically across Apple and Android.
+pub fn parse_channel_message(text: &str) -> Option<ChannelMessageParts> {
+    let colon_index = text.find(':')?;
+    if colon_index == 0 {
+        return None;
+    }
+    let sender_name = trim_horizontal_whitespace(&text[..colon_index]).to_owned();
+    let after_colon = &text[colon_index + 1..];
+    let message_text = if after_colon.is_empty() {
+        String::new()
+    } else {
+        trim_horizontal_whitespace(after_colon).to_owned()
+    };
+    Some(ChannelMessageParts {
+        sender_name,
+        message_text,
+    })
+}
+
+/// Removes the sender delimiter and its single framing ASCII space for rule matching,
+/// preserving newlines, tabs, and any additional leading/trailing whitespace.
+pub fn extract_channel_message_original_fields(text: &str) -> ChannelMessageOriginalFields {
+    let Some(colon_index) = text.find(':') else {
+        return ChannelMessageOriginalFields {
+            sender: None,
+            body: text.to_owned(),
+        };
+    };
+    if colon_index == 0 {
+        return ChannelMessageOriginalFields {
+            sender: None,
+            body: text.to_owned(),
+        };
+    }
+    let sender = Some(text[..colon_index].to_owned());
+    let rest = &text[colon_index + 1..];
+    let body = rest.strip_prefix(' ').unwrap_or(rest).to_owned();
+    ChannelMessageOriginalFields { sender, body }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

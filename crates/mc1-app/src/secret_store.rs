@@ -36,6 +36,13 @@ pub trait SecretStore: Send + Sync {
         scope: SecretScope,
         public_key: PublicKey,
     ) -> Result<(), SecretStoreError>;
+    /// Returns true when the secret store implementation owns draining SQLite `local_pending_secret_ops`
+    /// asynchronously off the engine worker thread.
+    fn manages_pending_secret_outbox(&self) -> bool {
+        false
+    }
+    /// Non-blocking signal to drain any pending secret ops when `manages_pending_secret_outbox()` is true.
+    fn schedule_outbox_flush(&self) {}
 }
 
 #[derive(Debug, Default)]

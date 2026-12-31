@@ -75,23 +75,50 @@ fn fetch_channel_opt(
     store.with_read(|conn| query_opt(conn, &sql, params, map_channel_row))
 }
 
+pub(crate) fn fetch_channels_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+) -> Result<Vec<ChannelDto>, StorageError> {
+    let sql = format!(
+        "SELECT {CHANNEL_JOIN_SELECT_COLS}
+         FROM channels c
+         LEFT JOIN radio_channel_slots rcs
+             ON rcs.radio_id = c.radio_id AND rcs.channel_id = c.id
+         WHERE c.radio_id = ?1
+         GROUP BY c.id
+         ORDER BY
+             CASE WHEN MIN(rcs.slot_index) IS NULL THEN 1 ELSE 0 END ASC,
+             MIN(rcs.slot_index) ASC,
+             c.last_message_date_ms DESC,
+             c.name ASC,
+             c.id ASC;"
+    );
+    query_all(conn, &sql, [&radio_id[..]], map_channel_row)
+}
+
+pub(crate) fn fetch_radio_channel_slots_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+) -> Result<Vec<RadioChannelSlotBinding>, StorageError> {
+    query_all(
+        conn,
+        "SELECT slot_index, channel_id
+         FROM radio_channel_slots
+         WHERE radio_id = ?1
+         ORDER BY slot_index ASC;",
+        [&radio_id[..]],
+        |r| {
+            Ok(RadioChannelSlotBinding {
+                slot_index: r.get(0)?,
+                channel_id: blob_uuid(r, 1)?,
+            })
+        },
+    )
+}
+
 impl SqliteStore {
     pub fn fetch_channels(&self, radio_id: UuidBytes) -> Result<Vec<ChannelDto>, StorageError> {
-        let sql = format!(
-            "SELECT {CHANNEL_JOIN_SELECT_COLS}
-             FROM channels c
-             LEFT JOIN radio_channel_slots rcs
-                 ON rcs.radio_id = c.radio_id AND rcs.channel_id = c.id
-             WHERE c.radio_id = ?1
-             GROUP BY c.id
-             ORDER BY
-                 CASE WHEN MIN(rcs.slot_index) IS NULL THEN 1 ELSE 0 END ASC,
-                 MIN(rcs.slot_index) ASC,
-                 c.last_message_date_ms DESC,
-                 c.name ASC,
-                 c.id ASC;"
-        );
-        self.with_read(|conn| query_all(conn, &sql, [&radio_id[..]], map_channel_row))
+        self.with_read(|conn| fetch_channels_conn(conn, radio_id))
     }
 
     pub fn fetch_channel_by_index(
@@ -134,22 +161,7 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<RadioChannelSlotBinding>, StorageError> {
-        self.with_read(|conn| {
-            query_all(
-                conn,
-                "SELECT slot_index, channel_id
-                 FROM radio_channel_slots
-                 WHERE radio_id = ?1
-                 ORDER BY slot_index ASC;",
-                [&radio_id[..]],
-                |r| {
-                    Ok(RadioChannelSlotBinding {
-                        slot_index: r.get(0)?,
-                        channel_id: blob_uuid(r, 1)?,
-                    })
-                },
-            )
-        })
+        self.with_read(|conn| fetch_radio_channel_slots_conn(conn, radio_id))
     }
 
     pub fn fetch_channel_id_for_slot(
@@ -654,6 +666,56 @@ impl SqliteStore {
         self.with_write_tx(|tx| {
             mark_channel_read_tx(tx, &channel_id)?;
             Ok(())
+        })
+    }
+
+    pub fn update_channel_preferences(
+        &self,
+        channel_id: UuidBytes,
+        is_pinned: Option<bool>,
+        notification_level: Option<u8>,
+        flood_scope: Option<&FloodScope>,
+    ) -> Result<Option<ChannelDto>, StorageError> {
+        if let Some(level) = notification_level
+            && level > crate::backup::dto::NOTIFICATION_LEVEL_ALL
+        {
+            return Err(StorageError::InvalidData("invalid notification_level"));
+        }
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let mut changed = false;
+            if let Some(pinned) = is_pinned {
+                changed |= tx.execute(
+                    "UPDATE channels SET is_pinned = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                    params![&channel_id[..], i64::from(pinned), now_ms],
+                )? > 0;
+            }
+            if let Some(level) = notification_level {
+                changed |= tx.execute(
+                    "UPDATE channels SET notification_level = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                    params![&channel_id[..], level, now_ms],
+                )? > 0;
+            }
+            if let Some(scope) = flood_scope {
+                let encoded = scope.to_sql_string();
+                changed |= tx.execute(
+                    "UPDATE channels SET flood_scope = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                    params![&channel_id[..], encoded, now_ms],
+                )? > 0;
+            }
+            if changed {
+                mark_sync_dirty_tx(tx, SyncEntityKind::Channels, &channel_id)?;
+            }
+            let sql = format!(
+                "SELECT {CHANNEL_JOIN_SELECT_COLS}
+                 FROM channels c
+                 LEFT JOIN radio_channel_slots rcs
+                     ON rcs.radio_id = c.radio_id AND rcs.channel_id = c.id
+                 WHERE c.id = ?1
+                 GROUP BY c.id
+                 LIMIT 1;"
+            );
+            query_opt(tx, &sql, [&channel_id[..]], map_channel_row)
         })
     }
 

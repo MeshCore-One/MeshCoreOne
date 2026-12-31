@@ -17,7 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import uniffi.meshcore.PathInfo as RustPathInfo
+import uniffi.mc1_ffi.PathInfo as RustPathInfo
 
 class UnfavoritedNodeRemovalTest {
     private val selfKey = ByteArray(32) { 0x11 }

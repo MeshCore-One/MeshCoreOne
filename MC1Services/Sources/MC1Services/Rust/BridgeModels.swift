@@ -663,6 +663,8 @@ enum RustErrorBridge {
          let .Backup(detail),
          let .Session(detail),
          let .Keygen(detail),
+         let .KeygenInvalidPrefix(detail),
+         let .KeygenReservedPrefix(detail),
          let .Io(detail):
       detail
     case let .MessageTooLong(max, actual):

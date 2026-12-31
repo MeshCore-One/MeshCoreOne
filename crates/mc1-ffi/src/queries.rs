@@ -1,6 +1,12 @@
 use crate::custom_types::UuidBytes;
 use crate::error::FfiError;
 use crate::runtime::{FfiCancelToken, Mc1Runtime};
+use crate::v2_types::{
+    FfiConversationListSnapshot, FfiConversationTarget, FfiGlobalMessageSearchPage,
+    FfiMessagePageCursorV2, FfiMessagePageDirection, FfiMessageSearchCursor,
+    FfiMessageSearchFilter, FfiMessageSearchPage, FfiMessageWindowPageV2, FfiRoomMessageCursorV2,
+    FfiRoomMessageWindowPageV2,
+};
 use mc1_codecs::media::{
     PreparedChannelMessage, decode_channel_app_data_envelope, mco_image_app_payload_from_text,
     parse_channel_mesh_seq, prepare_channel_message_for_device,
@@ -1161,5 +1167,200 @@ impl Mc1Runtime {
             device_info,
             force_group_text,
         )?)
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave 5: Coarse Atomic 2.0 Snapshots, Structured Search & Window Paging
+    // -----------------------------------------------------------------------
+
+    #[uniffi::method(default(cancel = None))]
+    pub fn fetch_conversation_list_snapshot(
+        &self,
+        radio_id: RadioId,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<FfiConversationListSnapshot, FfiError> {
+        let connected = self
+            .connected_room_memberships_snapshot()
+            .remove(&radio_id)
+            .unwrap_or_default();
+        let snap = match cancel {
+            Some(ref tok) => self.with_registered_cancel_token(tok, |s, flag| {
+                Ok(s.fetch_conversation_list_snapshot(radio_id.0, Some(flag.as_ref()))?)
+            })?,
+            None => {
+                self.with_store(|s| Ok(s.fetch_conversation_list_snapshot(radio_id.0, None)?))?
+            }
+        };
+        Ok(FfiConversationListSnapshot::from_store(snap, &connected))
+    }
+
+    #[uniffi::method(default(cursor = None, cancel = None))]
+    pub fn search_conversation_page(
+        &self,
+        radio_id: RadioId,
+        target: FfiConversationTarget,
+        query: FfiMessageSearchFilter,
+        cursor: Option<FfiMessageSearchCursor>,
+        limit: u32,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<FfiMessageSearchPage, FfiError> {
+        let store_filter = query.into_store_filter();
+        let store_cursor = cursor.map(Into::into);
+        let store_target = target.into_search_target();
+        let page = match cancel {
+            Some(ref tok) => self.with_registered_cancel_token(tok, |s, flag| {
+                Ok(s.search_conversation_page(
+                    radio_id.0,
+                    store_target,
+                    &store_filter,
+                    store_cursor,
+                    limit as usize,
+                    flag.as_ref(),
+                )?)
+            })?,
+            None => {
+                let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                self.with_store(|s| {
+                    Ok(s.search_conversation_page(
+                        radio_id.0,
+                        store_target,
+                        &store_filter,
+                        store_cursor,
+                        limit as usize,
+                        &no_cancel,
+                    )?)
+                })?
+            }
+        };
+        Ok(page.into())
+    }
+
+    #[uniffi::method(default(radio_id = None, cursor = None, cancel = None))]
+    pub fn search_global_messages_page(
+        &self,
+        radio_id: Option<RadioId>,
+        query: FfiMessageSearchFilter,
+        cursor: Option<FfiMessageSearchCursor>,
+        limit: u32,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<FfiGlobalMessageSearchPage, FfiError> {
+        let store_filter = query.into_store_filter();
+        let store_cursor = cursor.map(Into::into);
+        let rid = radio_id.map(|r| r.0);
+        let page = match cancel {
+            Some(ref tok) => self.with_registered_cancel_token(tok, |s, flag| {
+                Ok(s.search_global_messages_page(
+                    rid,
+                    &store_filter,
+                    store_cursor,
+                    limit as usize,
+                    flag.as_ref(),
+                )?)
+            })?,
+            None => {
+                let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                self.with_store(|s| {
+                    Ok(s.search_global_messages_page(
+                        rid,
+                        &store_filter,
+                        store_cursor,
+                        limit as usize,
+                        &no_cancel,
+                    )?)
+                })?
+            }
+        };
+        Ok(page.into())
+    }
+
+    #[uniffi::method(default(cursor = None, offset = 0, cancel = None))]
+    pub fn fetch_message_window_page(
+        &self,
+        target: FfiConversationKey,
+        direction: FfiMessagePageDirection,
+        cursor: Option<FfiMessagePageCursorV2>,
+        offset: u32,
+        limit: u32,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<FfiMessageWindowPageV2, FfiError> {
+        let newer = matches!(direction, FfiMessagePageDirection::After);
+        let store_cursor = cursor.map(Into::into);
+        let run = |s: &SqliteStore, flag: Option<&std::sync::atomic::AtomicBool>| match target {
+            FfiConversationKey::Direct {
+                radio_id,
+                contact_id,
+            } => Ok(s.fetch_dm_message_window_page(
+                radio_id.0,
+                contact_id,
+                store_cursor,
+                newer,
+                offset as usize,
+                limit as usize,
+                flag,
+            )?),
+            FfiConversationKey::Channel {
+                radio_id,
+                channel_id,
+            } => Ok(s.fetch_channel_message_window_page(
+                radio_id.0,
+                channel_id.0,
+                store_cursor,
+                newer,
+                offset as usize,
+                limit as usize,
+                flag,
+            )?),
+            FfiConversationKey::Room { .. } => Err(FfiError::InvalidArgument {
+                detail: "use fetch_room_message_window_page for room conversations".into(),
+            }),
+        };
+        let page = match cancel {
+            Some(ref tok) => {
+                self.with_registered_cancel_token(tok, |s, flag| run(s, Some(flag.as_ref())))?
+            }
+            None => self.with_store(|s| run(s, None))?,
+        };
+        Ok(page.into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[uniffi::method(default(cursor = None, offset = 0, cancel = None))]
+    pub fn fetch_room_message_window_page(
+        &self,
+        radio_id: RadioId,
+        room_membership_id: UuidBytes,
+        direction: FfiMessagePageDirection,
+        cursor: Option<FfiRoomMessageCursorV2>,
+        offset: u32,
+        limit: u32,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<FfiRoomMessageWindowPageV2, FfiError> {
+        let newer = matches!(direction, FfiMessagePageDirection::After);
+        let store_cursor = cursor.map(Into::into);
+        let page = match cancel {
+            Some(ref tok) => self.with_registered_cancel_token(tok, |s, flag| {
+                Ok(s.fetch_room_message_window_page(
+                    radio_id.0,
+                    room_membership_id,
+                    store_cursor,
+                    newer,
+                    offset as usize,
+                    limit as usize,
+                    Some(flag.as_ref()),
+                )?)
+            })?,
+            None => self.with_store(|s| {
+                Ok(s.fetch_room_message_window_page(
+                    radio_id.0,
+                    room_membership_id,
+                    store_cursor,
+                    newer,
+                    offset as usize,
+                    limit as usize,
+                    None,
+                )?)
+            })?,
+        };
+        Ok(page.into())
     }
 }

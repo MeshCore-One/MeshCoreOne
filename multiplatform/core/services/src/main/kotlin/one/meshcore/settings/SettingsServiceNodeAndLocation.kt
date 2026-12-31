@@ -21,7 +21,7 @@ import one.meshcore.rust.stores.toFfi
 import one.meshcore.trace.RoutingHashWidth
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRadioWrite
-import uniffi.meshcore.AutoAddConfig
+import uniffi.mc1_ffi.AutoAddConfig
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds

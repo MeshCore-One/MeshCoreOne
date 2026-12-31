@@ -117,9 +117,9 @@ object CliLocalCommandParser {
         is RustCliLocalCommand.SetMultiAcks -> CliLocalCommand.SetMultiAcks(command.value.toInt())
         is RustCliLocalCommand.SetPathHashMode -> {
             val mode = when (command.width) {
-                uniffi.meshcore.RoutingHashWidth.ONE_BYTE -> 0
-                uniffi.meshcore.RoutingHashWidth.TWO_BYTE -> 1
-                uniffi.meshcore.RoutingHashWidth.THREE_BYTE -> 2
+                uniffi.mc1_codecs.RoutingHashWidth.ONE_BYTE -> 0
+                uniffi.mc1_codecs.RoutingHashWidth.TWO_BYTE -> 1
+                uniffi.mc1_codecs.RoutingHashWidth.THREE_BYTE -> 2
             }
             CliLocalCommand.SetPathHashMode(mode)
         }

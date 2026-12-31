@@ -57,6 +57,10 @@ pub enum FfiError {
     Session { detail: String },
     #[error("keygen error: {detail}")]
     Keygen { detail: String },
+    #[error("invalid vanity keygen prefix: {detail}")]
+    KeygenInvalidPrefix { detail: String },
+    #[error("reserved vanity keygen prefix: {detail}")]
+    KeygenReservedPrefix { detail: String },
     #[error("I/O error: {detail}")]
     Io { detail: String },
     #[error("operation failed: {error}")]
@@ -181,7 +185,10 @@ impl From<KeygenError> for FfiError {
     fn from(err: KeygenError) -> Self {
         match err {
             KeygenError::Cancelled => Self::Cancelled,
-            KeygenError::InvalidPrefix | KeygenError::ReservedPrefix => Self::InvalidArgument {
+            KeygenError::InvalidPrefix => Self::KeygenInvalidPrefix {
+                detail: err.to_string(),
+            },
+            KeygenError::ReservedPrefix => Self::KeygenReservedPrefix {
                 detail: err.to_string(),
             },
             KeygenError::MaxAttemptsExceeded => Self::Keygen {

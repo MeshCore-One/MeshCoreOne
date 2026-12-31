@@ -30,7 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
-import uniffi.meshcore.TraceHashWidth as RustTraceHashWidth
+import uniffi.mc1_codecs.TraceHashWidth as RustTraceHashWidth
 
 class ZeroHopPingTest {
     @Test

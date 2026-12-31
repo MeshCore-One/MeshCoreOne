@@ -148,10 +148,10 @@ import uniffi.mc1_store.SnapshotSampleKind as RustSnapshotSampleKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
 import uniffi.mc1_store.WifiEndpoint as RustWifiEndpoint
-import uniffi.meshcore.OutboundRoute as RustOutboundRoute
-import uniffi.meshcore.PacketPath as RustPacketPath
-import uniffi.meshcore.RoutingHashWidth as RustRoutingHashWidth
-import uniffi.meshcore.TraceHashWidth as RustTraceHashWidth
+import uniffi.mc1_codecs.OutboundRoute as RustOutboundRoute
+import uniffi.mc1_codecs.PacketPath as RustPacketPath
+import uniffi.mc1_codecs.RoutingHashWidth as RustRoutingHashWidth
+import uniffi.mc1_codecs.TraceHashWidth as RustTraceHashWidth
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val FLOOD_PATH_LENGTH = 0xFF

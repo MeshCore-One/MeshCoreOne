@@ -17,10 +17,10 @@ import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_app.OpError
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRadioWrite
-import uniffi.meshcore.MeshPath
+import uniffi.mc1_ffi.MeshPath
 import kotlin.math.roundToInt
-import uniffi.meshcore.ContactType as RustContactType
-import uniffi.meshcore.MeshContact as RustMeshContact
+import uniffi.mc1_codecs.ContactType as RustContactType
+import uniffi.mc1_ffi.MeshContact as RustMeshContact
 
 private const val MICRODEGREES_PER_DEGREE = 1_000_000.0
 private const val FLOOD_PATH_LEN_SENTINEL = 0xFF

@@ -34,7 +34,7 @@ import uniffi.mc1_app.ConfigImportStep as RustConfigImportStep
 import uniffi.mc1_app.ConfigSections as RustConfigSections
 import uniffi.mc1_app.CoordinateField as RustCoordinateField
 import uniffi.mc1_app.RadioField as RustRadioField
-import uniffi.meshcore.SelfInfo as RustSelfInfo
+import uniffi.mc1_ffi.SelfInfo as RustSelfInfo
 
 private const val MICRODEGREES_PER_DEGREE = 1_000_000.0
 private const val KHZ_PER_MHZ = 1_000.0

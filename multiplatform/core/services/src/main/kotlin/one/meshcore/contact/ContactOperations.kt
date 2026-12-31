@@ -30,7 +30,7 @@ import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.zcVcontactPublicKey
-import uniffi.meshcore.MeshPath
+import uniffi.mc1_ffi.MeshPath
 import kotlin.random.Random
 
 private const val FLOOD_PATH_LEN = 0xFF

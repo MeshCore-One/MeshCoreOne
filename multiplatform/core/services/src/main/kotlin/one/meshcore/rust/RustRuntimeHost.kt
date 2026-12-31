@@ -85,7 +85,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.ContinuationInterceptor
-import uniffi.meshcore.BatteryInfo as RustBatteryInfo
+import uniffi.mc1_codecs.BatteryInfo as RustBatteryInfo
 
 private const val FLOOD_RETRY_BUFFER_CAPACITY = 16
 private const val RX_LOG_EVENTS_CAPACITY = 256
@@ -773,6 +773,8 @@ fun FfiException.toMeshBridgeException(): MeshBridgeException = when (this) {
     is FfiException.BackupInvalidFile -> MeshBridgeException(BridgeErrorCode.PARSE_ERROR, detail, this)
     is FfiException.Backup -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
     is FfiException.Keygen -> MeshBridgeException(BridgeErrorCode.COMMAND_FAILED, detail, this)
+    is FfiException.KeygenInvalidPrefix -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, detail, this)
+    is FfiException.KeygenReservedPrefix -> MeshBridgeException(BridgeErrorCode.INVALID_INPUT, detail, this)
 }
 
 internal fun FfiException.toException(): Exception = when (this) {

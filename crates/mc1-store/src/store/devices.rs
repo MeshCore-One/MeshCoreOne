@@ -1395,39 +1395,48 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
     ) -> Result<UnreadCounts, StorageError> {
-        self.with_read_tx(|conn| {
-            let contacts: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
-                 FROM contacts
-                 WHERE radio_id = ?1
-                   AND (unread_count > 0 OR has_unread_reminder != 0)
-                   AND is_muted = 0
-                   AND is_blocked = 0
-                   AND type_raw_value != 2;",
-                [&radio_id[..]],
-                |r| r.get(0),
-            )?;
-            let channels: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(CASE WHEN notification_level = ?2 THEN unread_mention_count ELSE MAX(unread_count, has_unread_reminder) END), 0)
-                 FROM channels
-                 WHERE radio_id = ?1
-                   AND notification_level != 0
-                   AND (unread_count > 0 OR unread_mention_count > 0 OR has_unread_reminder != 0);",
-                params![&radio_id[..], NOTIFICATION_LEVEL_MENTIONS_ONLY],
-                |r| r.get(0),
-            )?;
-            let rooms: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
-                 FROM room_memberships
-                 WHERE radio_id = ?1
-                   AND notification_level != 0
-                   AND (unread_count > 0 OR has_unread_reminder != 0);",
-                [&radio_id[..]],
-                |r| r.get(0),
-            )?;
-            Ok(UnreadCounts { contacts, channels, rooms })
-        })
+        self.with_read_tx(|conn| get_total_unread_counts_conn(conn, radio_id))
     }
+}
+
+pub(crate) fn get_total_unread_counts_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+) -> Result<UnreadCounts, StorageError> {
+    let contacts: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
+         FROM contacts
+         WHERE radio_id = ?1
+           AND (unread_count > 0 OR has_unread_reminder != 0)
+           AND is_muted = 0
+           AND is_blocked = 0
+           AND type_raw_value != 2;",
+        [&radio_id[..]],
+        |r| r.get(0),
+    )?;
+    let channels: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN notification_level = ?2 THEN unread_mention_count ELSE MAX(unread_count, has_unread_reminder) END), 0)
+         FROM channels
+         WHERE radio_id = ?1
+           AND notification_level != 0
+           AND (unread_count > 0 OR unread_mention_count > 0 OR has_unread_reminder != 0);",
+        params![&radio_id[..], NOTIFICATION_LEVEL_MENTIONS_ONLY],
+        |r| r.get(0),
+    )?;
+    let rooms: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(MAX(unread_count, has_unread_reminder)), 0)
+         FROM room_memberships
+         WHERE radio_id = ?1
+           AND notification_level != 0
+           AND (unread_count > 0 OR has_unread_reminder != 0);",
+        [&radio_id[..]],
+        |r| r.get(0),
+    )?;
+    Ok(UnreadCounts {
+        contacts,
+        channels,
+        rooms,
+    })
 }
 
 fn load_identity_import_source_tx(

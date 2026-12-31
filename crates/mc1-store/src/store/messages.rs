@@ -2761,61 +2761,7 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
     ) -> Result<FailedSendConversationKeys, StorageError> {
-        self.with_read_tx(|tx| {
-            let (mut contact_ids, mut channel_ids) = (BTreeSet::new(), BTreeSet::new());
-            let mut unseen_failed_dm_count = 0i64;
-            let mut newest_failed_dm: Option<(i64, i64, UuidBytes)> = None;
-            for (cid, ch_id, heard_repeats, created_at_ms) in query_all(
-                tx,
-                "SELECT contact_id, channel_id, heard_repeats, created_at_ms
-                 FROM messages
-                 WHERE radio_id = ?1
-                   AND status = 'failed'
-                   AND direction_raw_value = 1
-                   AND failure_seen = 0
-                 ORDER BY created_at_ms DESC;",
-                [&radio_id[..]],
-                |r| {
-                    Ok((
-                        opt_blob_uuid(r, 0)?,
-                        opt_blob_uuid(r, 1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
-                },
-            )? {
-                if let Some(contact_id) = cid {
-                    contact_ids.insert(contact_id);
-                    if newest_failed_dm.is_none_or(|(ts, _, _)| created_at_ms > ts) {
-                        newest_failed_dm = Some((created_at_ms, heard_repeats, contact_id));
-                    }
-                    unseen_failed_dm_count += 1;
-                }
-                channel_ids.extend(ch_id);
-            }
-            for (contact_id, received_at_ms) in fetch_failed_unseen_dm_reactions_tx(tx, radio_id)? {
-                contact_ids.insert(contact_id);
-                if newest_failed_dm.is_none_or(|(ts, _, _)| received_at_ms > ts) {
-                    newest_failed_dm = Some((received_at_ms, 0, contact_id));
-                }
-                unseen_failed_dm_count += 1;
-            }
-            channel_ids.extend(fetch_failed_unseen_channel_reactions_tx(tx, radio_id)?);
-            let room_membership_ids = fetch_failed_room_membership_ids_tx(tx, radio_id)?;
-            let (newest_failed_dm_repeats_heard, newest_failed_dm_contact_id) =
-                match newest_failed_dm {
-                    Some((_, repeats, cid)) => (repeats, Some(cid)),
-                    None => (0, None),
-                };
-            Ok(FailedSendConversationKeys {
-                contact_ids,
-                channel_ids,
-                room_membership_ids,
-                unseen_failed_dm_count,
-                newest_failed_dm_repeats_heard,
-                newest_failed_dm_contact_id,
-            })
-        })
+        self.with_read_tx(|tx| fetch_failed_send_conversation_keys_conn(tx, radio_id))
     }
 
     pub fn mark_failed_sends_seen_for_contact(
@@ -2857,6 +2803,118 @@ impl SqliteStore {
             Ok(())
         })
     }
+}
+
+pub(crate) type LastMessageMap = BTreeMap<UuidBytes, MessageDto>;
+
+pub(crate) fn fetch_last_single_messages_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+    contact_ids: &[UuidBytes],
+    channel_ids: &[UuidBytes],
+) -> Result<(LastMessageMap, LastMessageMap), StorageError> {
+    let dm_sql = message_select_no_preview!(
+        "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
+    );
+    let dm_map = query_last_messages(
+        conn,
+        dm_sql,
+        contact_ids.iter().map(|&cid| {
+            (
+                cid,
+                [
+                    Value::Blob(cid.to_vec()),
+                    Value::Blob(radio_id.to_vec()),
+                    Value::Integer(1),
+                ],
+            )
+        }),
+    )?;
+    let dm_previews = dm_map
+        .into_iter()
+        .filter_map(|(k, mut v)| v.pop().map(|m| (k, m)))
+        .collect();
+
+    let ch_sql = message_select_no_preview!(
+        "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
+    );
+    let ch_map = query_last_messages(
+        conn,
+        ch_sql,
+        channel_ids.iter().map(|&cid| {
+            (
+                cid,
+                [
+                    Value::Blob(cid.to_vec()),
+                    Value::Blob(radio_id.to_vec()),
+                    Value::Integer(1),
+                ],
+            )
+        }),
+    )?;
+    let ch_previews = ch_map
+        .into_iter()
+        .filter_map(|(k, mut v)| v.pop().map(|m| (k, m)))
+        .collect();
+    Ok((dm_previews, ch_previews))
+}
+
+pub(crate) fn fetch_failed_send_conversation_keys_conn(
+    tx: &Transaction<'_>,
+    radio_id: UuidBytes,
+) -> Result<FailedSendConversationKeys, StorageError> {
+    let (mut contact_ids, mut channel_ids) = (BTreeSet::new(), BTreeSet::new());
+    let mut unseen_failed_dm_count = 0i64;
+    let mut newest_failed_dm: Option<(i64, i64, UuidBytes)> = None;
+    for (cid, ch_id, heard_repeats, created_at_ms) in query_all(
+        tx,
+        "SELECT contact_id, channel_id, heard_repeats, created_at_ms
+         FROM messages
+         WHERE radio_id = ?1
+           AND status = 'failed'
+           AND direction_raw_value = 1
+           AND failure_seen = 0
+         ORDER BY created_at_ms DESC;",
+        [&radio_id[..]],
+        |r| {
+            Ok((
+                opt_blob_uuid(r, 0)?,
+                opt_blob_uuid(r, 1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
+    )? {
+        if let Some(contact_id) = cid {
+            contact_ids.insert(contact_id);
+            if newest_failed_dm.is_none_or(|(ts, _, _)| created_at_ms > ts) {
+                newest_failed_dm = Some((created_at_ms, heard_repeats, contact_id));
+            }
+            unseen_failed_dm_count += 1;
+        }
+        channel_ids.extend(ch_id);
+    }
+    for (contact_id, received_at_ms) in fetch_failed_unseen_dm_reactions_tx(tx, radio_id)? {
+        contact_ids.insert(contact_id);
+        if newest_failed_dm.is_none_or(|(ts, _, _)| received_at_ms > ts) {
+            newest_failed_dm = Some((received_at_ms, 0, contact_id));
+        }
+        unseen_failed_dm_count += 1;
+    }
+    channel_ids.extend(fetch_failed_unseen_channel_reactions_tx(tx, radio_id)?);
+    let room_membership_ids = fetch_failed_room_membership_ids_tx(tx, radio_id)?;
+    let (newest_failed_dm_repeats_heard, newest_failed_dm_contact_id) = match newest_failed_dm {
+        Some((_, repeats, cid)) => (repeats, Some(cid)),
+        None => (0, None),
+    };
+    Ok(FailedSendConversationKeys {
+        contact_ids,
+        channel_ids,
+        room_membership_ids,
+        unseen_failed_dm_count,
+        newest_failed_dm_repeats_heard,
+        newest_failed_dm_contact_id,
+    })
 }
 
 #[cfg(test)]

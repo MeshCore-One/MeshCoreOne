@@ -1,6 +1,7 @@
 use crate::custom_types::{MeshContact, PathInfo, UuidBytes};
 use crate::error::{FfiError, parse_key64};
-use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture};
+use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture, WorkerFlags};
+use crate::v2_types::{FfiContactRecordV2, FfiMessageRecordV2, FfiRoomMessageRecordV2};
 use mc1_app::{
     BinaryQueryRequest as Bq, ClockSyncOutcome, ConfigImportStep, ConfigSections,
     ContactMutationAction, DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei,
@@ -9,11 +10,11 @@ use mc1_app::{
     PrivateKeyBytes, RadioCommandOutput as Ro, RadioWiFiCredentials, RadioWiFiStatus,
     RegionDiscoveryOutcome, RegionMutationOutcome, RegionRemoveOutcome, RemoteAdminOutput as Ao,
     RemoteAdvertOutcome, RemoteCliOperation as Rco, RemoteCliOutput as Rcout, RemoteClockReading,
-    RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, RepeaterRegionEntry, SecretString,
-    SensorSetting, SettingsCommand as Sc, SettingsOutput as So, SimpleRadioOp as Sr,
+    RemoteLoginOutcome, RemoteNeighboursResult, RemoteOpId, RepeaterRegionEntry, SecretScope,
+    SecretString, SensorSetting, SettingsCommand as Sc, SettingsOutput as So, SimpleRadioOp as Sr,
     TraceExecutionMode, TraceExecutionOutput, WatchlistRefreshScope, WriteId, WriteOutcome,
 };
-use mc1_codecs::{ChannelId, ChannelSecret16, LinkGeneration, PublicKey, RadioId};
+use mc1_codecs::{ChannelId, ChannelSecret16, ContactId, LinkGeneration, PublicKey, RadioId};
 use mc1_store::backup::dto::MessagePayloadKind;
 use meshcore::{
     AutoAddConfig, BatteryInfo, ContactType, DeviceCapabilities, MessageSentInfo,
@@ -747,6 +748,7 @@ impl Mc1Runtime {
         utc_offset_secs: Option<i32>,
         clock: EngineClock,
     ) -> Result<(), FfiError> {
+        self.secret_worker.schedule_prewarm_and_flush();
         self.step_sync(Ei::AppWillEnterForeground { utc_offset_secs }, clock)
     }
 
@@ -1224,6 +1226,42 @@ impl Mc1Runtime {
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<RemoteLoginOutcome, FfiError> {
+        // Non-blocking prefetch off run_engine_worker so stored passwords are hot in the zeroizing cache.
+        match &target {
+            FfiRemoteLoginTarget::Node { public_key, .. } => {
+                self.secret_worker
+                    .prefetch_secret(SecretScope::RemoteAdmin, *public_key);
+            }
+            FfiRemoteLoginTarget::Sensor { contact_id, .. } => {
+                if let Ok(Some(c)) =
+                    self.with_store(|s| Ok(s.fetch_contact_without_avatar_by_id(*contact_id)?))
+                    && let Ok(pk) = <[u8; 32]>::try_from(c.public_key.as_slice())
+                {
+                    self.secret_worker
+                        .prefetch_secret(SecretScope::RemoteAdmin, PublicKey(pk));
+                }
+            }
+            FfiRemoteLoginTarget::JoinRoom { contact_id, .. } => {
+                if let Ok(Some(c)) =
+                    self.with_store(|s| Ok(s.fetch_contact_without_avatar_by_id(*contact_id)?))
+                    && let Ok(pk) = <[u8; 32]>::try_from(c.public_key.as_slice())
+                {
+                    self.secret_worker
+                        .prefetch_secret(SecretScope::RoomMember, PublicKey(pk));
+                }
+            }
+            FfiRemoteLoginTarget::ReconnectRoom {
+                room_membership_id, ..
+            } => {
+                if let Ok(Some(rm)) =
+                    self.with_store(|s| Ok(s.fetch_room_membership_by_id(*room_membership_id)?))
+                    && let Ok(pk) = <[u8; 32]>::try_from(rm.public_key.as_slice())
+                {
+                    self.secret_worker
+                        .prefetch_secret(SecretScope::RoomMember, PublicKey(pk));
+                }
+            }
+        }
         let id = self.alloc_op_id();
         self.start_op(
             id,
@@ -1249,6 +1287,26 @@ impl Mc1Runtime {
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<String, FfiError> {
+        match &target {
+            FfiCliTarget::RemoteAdminTarget { target_id, .. } => {
+                if let Ok(Some(t)) =
+                    self.with_store(|s| Ok(s.fetch_remote_admin_target_by_id(*target_id)?))
+                    && let Ok(pk) = <[u8; 32]>::try_from(t.public_key.as_slice())
+                {
+                    self.secret_worker
+                        .prefetch_secret(SecretScope::RemoteAdmin, PublicKey(pk));
+                }
+            }
+            FfiCliTarget::Contact { contact_id } => {
+                if let Ok(Some(c)) =
+                    self.with_store(|s| Ok(s.fetch_contact_without_avatar_by_id(*contact_id)?))
+                    && let Ok(pk) = <[u8; 32]>::try_from(c.public_key.as_slice())
+                {
+                    self.secret_worker
+                        .prefetch_secret(SecretScope::RemoteAdmin, PublicKey(pk));
+                }
+            }
+        }
         let command = SecretString::new(command);
         self.run_op(
             clock,
@@ -1541,6 +1599,152 @@ impl Mc1Runtime {
             out_unit,
         )
         .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave 5: Committed-DTO Returning Outbound Sends & Contact Mutations
+    // -----------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_direct_message_returning(
+        &self,
+        message_id: UuidBytes,
+        contact_id: ContactId,
+        text: String,
+        text_type: u8,
+        reply_to_id: Option<UuidBytes>,
+        is_resend: bool,
+        is_single_attempt: bool,
+        clock: EngineClock,
+    ) -> Result<FfiMessageRecordV2, FfiError> {
+        let input = Ei::EnqueueDirectMessage {
+            message_id,
+            contact_id: contact_id.0,
+            text,
+            text_type,
+            reply_to_id,
+            is_resend,
+            is_single_attempt,
+        };
+        self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
+            state.run_step(input, clock)?;
+            let dto = store
+                .fetch_message(message_id)?
+                .ok_or_else(|| FfiError::NotFound {
+                    detail: "committed direct message not found".into(),
+                })?;
+            Ok(dto.into())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_channel_message_returning(
+        &self,
+        message_id: UuidBytes,
+        channel_id: ChannelId,
+        text: String,
+        text_type: u8,
+        is_resend: bool,
+        force_group_text: bool,
+        clock: EngineClock,
+    ) -> Result<FfiMessageRecordV2, FfiError> {
+        let input = Ei::EnqueueChannelMessage {
+            message_id,
+            channel_id: channel_id.0,
+            text,
+            text_type,
+            is_resend,
+            force_group_text,
+        };
+        self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
+            state.run_step(input, clock)?;
+            let dto = store
+                .fetch_message(message_id)?
+                .ok_or_else(|| FfiError::NotFound {
+                    detail: "committed channel message not found".into(),
+                })?;
+            Ok(dto.into())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_channel_datagram_returning(
+        &self,
+        message_id: UuidBytes,
+        channel_id: ChannelId,
+        payload_kind: MessagePayloadKind,
+        media_blob: Vec<u8>,
+        is_resend: bool,
+        clock: EngineClock,
+    ) -> Result<FfiMessageRecordV2, FfiError> {
+        let input = Ei::EnqueueChannelDatagram {
+            message_id,
+            channel_id: channel_id.0,
+            payload_kind,
+            media_blob,
+            is_resend,
+        };
+        self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
+            state.run_step(input, clock)?;
+            let dto = store
+                .fetch_message(message_id)?
+                .ok_or_else(|| FfiError::NotFound {
+                    detail: "committed channel datagram message not found".into(),
+                })?;
+            Ok(dto.into())
+        })
+    }
+
+    pub async fn post_room_message_returning(
+        &self,
+        room_membership_id: UuidBytes,
+        message_id: UuidBytes,
+        text: String,
+        clock: EngineClock,
+    ) -> Result<FfiRoomMessageRecordV2, FfiError> {
+        self.run_op(
+            clock,
+            None,
+            |op_id| Ei::SendRoomMessage {
+                op_id,
+                room_membership_id,
+                message_id,
+                text,
+            },
+            out_unit,
+        )
+        .await?;
+        let dto = self
+            .with_store(|s| Ok(s.fetch_room_message(message_id)?))?
+            .ok_or_else(|| FfiError::NotFound {
+                detail: "committed room message not found".into(),
+            })?;
+        Ok(dto.into())
+    }
+
+    #[uniffi::method(default(cancel = None))]
+    pub async fn mutate_contact_returning(
+        &self,
+        contact_id: ContactId,
+        action: ContactMutationAction,
+        clock: EngineClock,
+        cancel: Option<Arc<FfiCancelToken>>,
+    ) -> Result<Option<FfiContactRecordV2>, FfiError> {
+        self.run_op(
+            clock,
+            cancel,
+            |op_id| Ei::ContactMutation {
+                op_id,
+                contact_id: contact_id.0,
+                action,
+            },
+            out_unit,
+        )
+        .await?;
+        self.with_store(|s| {
+            Ok(s.fetch_contact_without_avatar_by_id(contact_id.0)?
+                .map(Into::into))
+        })
     }
 
     #[uniffi::method(default(cancel = None))]

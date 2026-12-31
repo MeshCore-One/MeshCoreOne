@@ -4,7 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import uniffi.mc1_ffi.parseCliResponse
-import uniffi.meshcore.CliResponse
+import uniffi.mc1_ffi.CliResponse
 import kotlin.time.Duration
 
 sealed interface RegionOpResult {

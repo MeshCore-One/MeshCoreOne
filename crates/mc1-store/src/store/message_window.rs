@@ -80,6 +80,14 @@ pub struct MessageWindow {
     pub has_more: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageWindowPage {
+    pub messages: Vec<MessageDto>,
+    pub has_more: bool,
+    pub oldest_cursor: Option<MessagePageCursor>,
+    pub newest_cursor: Option<MessagePageCursor>,
+}
+
 #[derive(Clone, Copy)]
 enum WindowScope {
     Dm {
@@ -137,8 +145,14 @@ const CHANNEL_CURSOR_NEWER_SQL: &str = message_select_no_preview!(
 const DM_WINDOW_FOR_RADIO_SQL: &str = message_select_no_preview!(
     "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
 );
+const DM_WINDOW_OFFSET_SQL: &str = message_select_no_preview!(
+    "WHERE contact_id = ?1 AND +radio_id = ?2 AND +channel_id IS NULL ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3 OFFSET ?4;"
+);
 const CHANNEL_WINDOW_SQL: &str = message_select_no_preview!(
     "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3;"
+);
+const CHANNEL_WINDOW_OFFSET_SQL: &str = message_select_no_preview!(
+    "WHERE channel_id = ?1 AND +radio_id = ?2 ORDER BY sort_date_ms DESC, timestamp DESC, created_at_ms DESC, id DESC LIMIT ?3 OFFSET ?4;"
 );
 
 fn fetch_canonical_page(
@@ -464,4 +478,121 @@ impl SqliteStore {
             limit,
         )
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_dm_message_window_page(
+        &self,
+        radio_id: UuidBytes,
+        contact_id: UuidBytes,
+        cursor: Option<MessagePageCursor>,
+        newer: bool,
+        offset: usize,
+        limit: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<MessageWindowPage, StorageError> {
+        fetch_window_page(
+            self,
+            WindowScope::Dm {
+                radio_id,
+                contact_id,
+            },
+            cursor,
+            newer,
+            offset,
+            limit,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_channel_message_window_page(
+        &self,
+        radio_id: UuidBytes,
+        channel_id: UuidBytes,
+        cursor: Option<MessagePageCursor>,
+        newer: bool,
+        offset: usize,
+        limit: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<MessageWindowPage, StorageError> {
+        fetch_window_page(
+            self,
+            WindowScope::Channel {
+                radio_id,
+                channel_id,
+            },
+            cursor,
+            newer,
+            offset,
+            limit,
+            cancel,
+        )
+    }
+}
+
+fn fetch_window_page(
+    store: &SqliteStore,
+    scope: WindowScope,
+    cursor: Option<MessagePageCursor>,
+    newer: bool,
+    offset: usize,
+    limit: usize,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<MessageWindowPage, StorageError> {
+    if limit == 0 {
+        return Ok(MessageWindowPage::default());
+    }
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(StorageError::Cancelled);
+    }
+    store.with_read(|conn| {
+        let (messages, has_more) = match cursor {
+            Some(cur) => {
+                let dir = if newer {
+                    CursorDirection::Newer
+                } else {
+                    CursorDirection::Older
+                };
+                fetch_canonical_page(conn, cur, scope, dir, limit)?
+            }
+            None => {
+                let probe = clamp_sql_limit(limit.saturating_add(1));
+                let sql_offset = clamp_sql_limit(offset);
+                let mut rows = match scope {
+                    WindowScope::Dm {
+                        radio_id,
+                        contact_id,
+                    } => query_all(
+                        conn,
+                        DM_WINDOW_OFFSET_SQL,
+                        params![&contact_id[..], &radio_id[..], probe, sql_offset],
+                        map_message_row,
+                    )?,
+                    WindowScope::Channel {
+                        radio_id,
+                        channel_id,
+                    } => query_all(
+                        conn,
+                        CHANNEL_WINDOW_OFFSET_SQL,
+                        params![&channel_id[..], &radio_id[..], probe, sql_offset],
+                        map_message_row,
+                    )?,
+                };
+                let has_more = rows.len() > limit;
+                if has_more {
+                    rows.pop();
+                }
+                rows.reverse();
+                (rows, has_more)
+            }
+        };
+        let oldest_cursor = messages.first().map(MessagePageCursor::from_message);
+        let newest_cursor = messages.last().map(MessagePageCursor::from_message);
+        Ok(MessageWindowPage {
+            messages,
+            has_more,
+            oldest_cursor,
+            newest_cursor,
+        })
+    })
 }

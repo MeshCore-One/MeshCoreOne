@@ -53,6 +53,7 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
   private var rxPulses: [FfiRxPacketPulse] = []
   private var rxLogEntries: [RxLogEntryDto] = []
   private var dirtyScopes: [UInt8] = []
+  private var batches: [FfiEventBatch] = []
 
   func onEvents(batch: FfiEventBatch) {
     condition.lock()
@@ -61,8 +62,19 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
     rxPulses.append(contentsOf: batch.rxPulses)
     rxLogEntries.append(contentsOf: batch.rxLogEntries)
     if batch.dirtyScopesBits != 0 { dirtyScopes.append(batch.dirtyScopesBits) }
+    batches.append(batch)
     condition.broadcast()
     condition.unlock()
+  }
+
+  func waitBatch(timeout: TimeInterval = 5.0, matching predicate: (FfiEventBatch) -> Bool) -> FfiEventBatch? {
+    let deadline = Date().addingTimeInterval(timeout)
+    condition.lock()
+    defer { condition.unlock() }
+    while true {
+      if let idx = batches.firstIndex(where: predicate) { return batches.remove(at: idx) }
+      if !condition.wait(until: deadline) { return batches.firstIndex(where: predicate).map { batches.remove(at: $0) } }
+    }
   }
 
   func waitRxPulse(timeout: TimeInterval = 5.0) -> FfiRxPacketPulse? {
@@ -134,6 +146,7 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
     rxPulses.removeAll()
     rxLogEntries.removeAll()
     dirtyScopes.removeAll()
+    batches.removeAll()
     condition.unlock()
   }
 }
@@ -687,9 +700,16 @@ struct MC1FFIContractTests {
       } catch FfiError.Cancelled {}
       #expect(ContinuousClock.now - cancelStart < .milliseconds(100))
 
+      // Under Wave 4 (`e0d1ead6a`), cancelling an in-flight SendLogin holds its 4-byte prefix
+      // until the wire hold expires; a login to a distinct peer proves the gate itself is freed immediately.
+      let retryTarget = try FfiRemoteLoginTarget.node(
+        publicKey: PublicKey(data: Data(repeating: 0x78, count: 32)), role: 2, name: "StalledRepeaterRetry",
+        password: .explicit(Data("admin".utf8)),
+        passwordPersistence: .preserveStored, requireAdmin: true, isBackground: false, useFloodOverride: false
+      )
       let retryToken = FfiCancelToken()
       let retryTask = Task {
-        try await runtime.loginRemote(target: loginTarget, onFloodRetry: nil, clock: EngineClock(monotonic: 6030, unix: 1_700_001_102), cancel: retryToken)
+        try await runtime.loginRemote(target: retryTarget, onFloodRetry: nil, clock: EngineClock(monotonic: 6030, unix: 1_700_001_102), cancel: retryToken)
       }
       guard case let .sendFrame(_, w2, b2) = try #require(observer.waitTransport(timeout: 1.0) { if case .sendFrame = $0 { true } else { false } }) else {
         Issue.record("retry blocked by stale gate"); return
@@ -2261,6 +2281,7 @@ struct MC1FFIContractTests {
       let login = try await joinTask.value
       #expect(login.isAdmin)
       _ = secrets.saveSecret(scope: .remoteAdmin, publicKey: roomPk, secretUtf8: Data("old-adm".utf8))
+      _ = secrets.saveSecret(scope: .roomMember, publicKey: roomPk, secretUtf8: Data("old-room-pw".utf8))
 
       func answerCli(_ reply: String, mono: UInt64, unix: UInt32) throws {
         let cliSend = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } })
@@ -2292,13 +2313,215 @@ struct MC1FFIContractTests {
       }
       try answerCli("password now: new-adm", mono: 2350, unix: 1_700_000_085)
       try await rotateTask.value
-      #expect(secrets.string(scope: .remoteAdmin, publicKey: roomPk) == nil)
+      #expect(secrets.string(scope: .roomMember, publicKey: roomPk) == nil)
+      #expect(secrets.string(scope: .remoteAdmin, publicKey: roomPk) == "old-adm")
 
       try runtime.handleDeviceLocked(monotonicMs: 2400, unixSecs: 1_700_000_090)
       do {
         _ = try await runtime.getRoomGuestPassword(targetId: login.id, clock: EngineClock(monotonic: 2410, unix: 1_700_000_091))
         Issue.record("expected DeviceLocked")
       } catch FfiError.DeviceLocked {}
+    }
+  }
+
+  @Test
+  func `Wave 5 codecs, keygen errors, decoupled secret store, and V2 surface`() async throws {
+    initLogging()
+    // 1. Codecs
+    #expect(measurementSystemForLocale(localeTag: "en-GB") == .metric)
+    #expect(measurementSystemForLocale(localeTag: "en-US") == .imperial)
+    let fmt = QuickReplyPathFormat(separator: .comma, uppercaseHex: true, zeroHopStyle: .direct)
+    let snrTemplate = QuickReplyTemplate(id: "snr", kind: .messageReply, segments: [.token(value: .snr)])
+    var nanCtx = sampleQuickReplyContext(kind: .messageReply, utcOffsetSeconds: 0, measurementSystem: .metric)
+    nanCtx.snr = .nan
+    #expect(resolveQuickReplyDetailed(template: snrTemplate, context: nanCtx, format: fmt) == .unavailable(missingToken: .snr))
+    var roundCtx = nanCtx
+    roundCtx.snr = 0.05
+    #expect(resolveQuickReplyDetailed(template: snrTemplate, context: roundCtx, format: fmt) == .resolved(text: "+0.1 dB"))
+
+    #expect(encodePathLen(hashSize: 3, hopCount: 30) == 0x95)
+    let parsedMsg = try #require(parseChannelMessage(text: "Alice:  \nhello\n  \t"))
+    #expect(parsedMsg.senderName == "Alice" && parsedMsg.messageText == "\nhello\n")
+
+    let presets = allOcvPresetInfos()
+    #expect(presets.count == 21)
+    let liIon = ocvPresetInfo(preset: .liIon)
+    let pct = estimateBatteryPercent(millivolts: 3900, ocvMillivolts: liIon.ocvMillivolts)
+    #expect(pct >= 50 && pct <= 90)
+    #expect(encodeMaidenhead(latitude: 37.7749, longitude: -122.4194, precision: .subsquare) == "CM87ss")
+
+    let locales = mecpSupportedLocales()
+    #expect(locales.count == 12)
+    #expect(locales.contains { $0.stem == "ko" })
+    #expect(mecpDisplayText(input: "MECP/1/R03 15", locale: "ko").contains("15"))
+
+    // 2. Keygen distinct errors
+    let keyCancel = FfiCancelToken()
+    let seed = try Seed32(data: Data(repeating: 0x42, count: 32))
+    expectFfiError("KeygenInvalidPrefix", { if case .KeygenInvalidPrefix = $0 { true } else { false } }) {
+      _ = try generateVanityKeypair(seed32: seed, prefixHex: "ZZZZ", cancel: keyCancel)
+    }
+    expectFfiError("KeygenReservedPrefix", { if case .KeygenReservedPrefix = $0 { true } else { false } }) {
+      _ = try generateVanityKeypair(seed32: seed, prefixHex: "00", cancel: keyCancel)
+    }
+    expectFfiError("KeygenReservedPrefix", { if case .KeygenReservedPrefix = $0 { true } else { false } }) {
+      _ = try generateVanityKeypair(seed32: seed, prefixHex: "FF", cancel: keyCancel)
+    }
+
+    // 3. Decoupled FfiSecretStore + V2 surface
+    final class LatchSecretStore: FfiSecretStore, @unchecked Sendable {
+      let entered = DispatchSemaphore(value: 0)
+      let release = DispatchSemaphore(value: 0)
+      private let lock = NSLock()
+      private var saves = 0
+      func saveCount() -> Int { lock.lock(); defer { lock.unlock() }; return saves }
+      func waitEntered(seconds: TimeInterval = 5) -> Bool { entered.wait(timeout: .now() + seconds) == .success }
+      func loadSecret(scope _: SecretScope, publicKey _: PublicKey) -> FfiSecretLoadResult { .notFound }
+      func saveSecret(scope _: SecretScope, publicKey _: PublicKey, secretUtf8 _: Data) -> FfiSecretWriteResult {
+        entered.signal()
+        release.wait()
+        lock.lock(); saves += 1; lock.unlock()
+        return .ok
+      }
+
+      func deleteSecret(scope _: SecretScope, publicKey _: PublicKey) -> FfiSecretWriteResult { .ok }
+    }
+
+    try await withTempDirs { _, dbDir, stagingDir in
+      let observer = RecordingObserver()
+      let secrets = LatchSecretStore()
+      let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: secrets)
+      defer {
+        secrets.release.signal()
+        runtime.shutdown()
+      }
+      let (gen, radioId) = try connectHandshake(
+        runtime: runtime, observer: observer, transportId: Data(repeating: 0x51, count: 16),
+        publicKey: Data(repeating: 0x52, count: 32), nodeName: "Wave5Swift"
+      )
+      observer.drainAll()
+
+      let alicePk = Data(repeating: 0x61, count: 32)
+      let roomPk = Data(repeating: 0x62, count: 32)
+      func addContact(_ pk: Data, _ type: ContactType, _ name: String, _ mono: UInt64) async throws {
+        let task = Task {
+          try await runtime.applyRadioWrite(
+            write: .addContact(contact: MeshContact(
+              publicKey: pk, contactType: type, flags: ContactFlags(0),
+              outPath: MeshPath(hashSize: 0, bytes: Data()), advertisedName: name,
+              lastAdvertisementSecs: 0, latitudeE6: 0, longitudeE6: 0, lastModifiedSecs: 0
+            )),
+            clock: EngineClock(monotonic: mono, unix: 1_700_000_100)
+          )
+        }
+        guard case let .sendFrame(_, w, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+          Issue.record("expected addContact send"); return
+        }
+        try runtime.writeCompleted(generation: gen, writeId: w, outcome: .acked, clock: EngineClock(monotonic: mono + 5, unix: 1_700_000_100))
+        try runtime.inboundFrame(generation: gen, bytes: Data([0x00]), clock: EngineClock(monotonic: mono + 8, unix: 1_700_000_100))
+        try await task.value
+      }
+
+      try await addContact(alicePk, .chat, "Alice", 2000)
+      try await addContact(roomPk, .room, "W5Room", 2020)
+      let alice = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: alicePk)))
+      let roomContact = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: roomPk)))
+      let pubCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
+
+      // Join room triggers saveSecret on dedicated worker while engine tick/queries remain non-blocking.
+      let joinTask = Task {
+        try await runtime.loginRemote(
+          target: .joinRoom(
+            contactId: roomContact.id,
+            password: .explicit(Data("pw".utf8)),
+            passwordPersistence: .storeOrDelete(remember: true),
+            useFloodOverride: false
+          ),
+          onFloodRetry: nil,
+          clock: EngineClock(monotonic: 2100, unix: 1_700_000_105),
+          cancel: nil
+        )
+      }
+      guard case let .sendFrame(_, wJoin, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
+        Issue.record("expected login send"); return
+      }
+      try runtime.writeCompleted(generation: gen, writeId: wJoin, outcome: .acked, clock: EngineClock(monotonic: 2105, unix: 1_700_000_105))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x06, 0x00, 1, 2, 3, 4]) + leBytes(UInt32(1000)), clock: EngineClock(monotonic: 2108, unix: 1_700_000_105))
+      try runtime.inboundFrame(generation: gen, bytes: Data([0x85, 0x00]) + roomPk.prefix(6) + Data([0x02, 0x01]), clock: EngineClock(monotonic: 2110, unix: 1_700_000_105))
+      #expect(secrets.waitEntered())
+
+      try runtime.tick(clock: EngineClock(monotonic: 2150, unix: 1_700_000_106))
+      let stalledSnap = try runtime.fetchConversationListSnapshot(radioId: radioId)
+      #expect(stalledSnap.rooms.count == 1)
+      secrets.release.signal()
+      let login = try await joinTask.value
+      #expect(login.scope == .roomMember)
+
+      // Inbound DM + returning send & conversation snapshot
+      try runtime.inboundFrame(
+        generation: gen,
+        bytes: Data([0x07]) + alicePk.prefix(6) + Data([0x00, 0x00]) + leBytes(UInt32(1_700_000_109)) + Data("hi".utf8),
+        clock: EngineClock(monotonic: 2190, unix: 1_700_000_109)
+      )
+      let aliceContactId = try ContactId(data: alice.id)
+      let pubChId = try ChannelId(data: pubCh.id)
+      let dmOut = try runtime.sendDirectMessageReturning(
+        messageId: Data(repeating: 0xE1, count: 16), contactId: aliceContactId,
+        text: "swift v2 dm", textType: 0, replyToId: nil, isResend: false, isSingleAttempt: false,
+        clock: EngineClock(monotonic: 2200, unix: 1_700_000_110)
+      )
+      #expect(dmOut.createdAtMs == 1_700_000_110_000)
+
+      for i in 0..<4 {
+        let ts = UInt32(1_700_000_120 + i)
+        try runtime.inboundFrame(
+          generation: gen,
+          bytes: Data([0x08, 0x00, 0x00, 0x00]) + leBytes(ts) + Data("Alice: swift beacon \(i)".utf8),
+          clock: EngineClock(monotonic: UInt64(2300 + i * 10), unix: ts)
+        )
+      }
+      let snap = try runtime.fetchConversationListSnapshot(radioId: radioId)
+      #expect(snap.contacts.contains { $0.id == aliceContactId })
+      #expect(snap.channels.contains { $0.id == pubChId && $0.slotIndices == Data([0]) })
+      #expect(snap.rooms.contains { $0.id == login.id })
+
+      // Structured search + cursor pagination + window paging
+      let sPage1 = try runtime.searchConversationPage(
+        radioId: radioId, target: .channel(channelId: pubChId),
+        query: FfiMessageSearchFilter(rawQuery: "beacon", senderFilter: "Alice"),
+        limit: 2
+      )
+      #expect(sPage1.hits.count == 2 && sPage1.hasMore)
+      let sPage2 = try runtime.searchConversationPage(
+        radioId: radioId, target: .channel(channelId: pubChId),
+        query: FfiMessageSearchFilter(rawQuery: "beacon", senderFilter: "Alice"),
+        cursor: sPage1.nextCursor, limit: 2
+      )
+      #expect(sPage2.hits.count == 2 && !sPage2.hasMore)
+      let gPage = try runtime.searchGlobalMessagesPage(
+        radioId: radioId, query: FfiMessageSearchFilter(rawQuery: "beacon"), limit: 10
+      )
+      #expect(gPage.hits.count == 4)
+
+      let wPage = try runtime.fetchMessageWindowPage(
+        target: .channel(radioId: radioId, channelId: pubChId), direction: .before, limit: 2
+      )
+      #expect(wPage.messages.count == 2 && wPage.hasMore)
+
+      // Clear conversation emits scopedInvalidations + changedConversations
+      observer.drainAll()
+      try runtime.clearConversation(radioId: radioId, target: .direct(contactId: aliceContactId), clock: EngineClock(monotonic: 2400, unix: 1_700_000_130))
+      let clearBatch = try #require(observer.waitBatch { batch in
+        batch.changedConversations.contains(.direct(radioId: radioId, contactId: alice.id)) &&
+          batch.scopedInvalidations.contains { $0.radioId == radioId && ($0.dirtyScopesBits & 0x03) == 0x03 }
+      })
+      #expect(!clearBatch.scopedInvalidations.isEmpty)
+
+      // Batch removeContacts
+      let unknownId = try ContactId(data: Data(repeating: 0xFE, count: 16))
+      let removed = try runtime.removeContacts(radioId: radioId, contactIds: [aliceContactId, unknownId])
+      #expect(removed.removedIds == [aliceContactId])
+      #expect(removed.skippedIds == [unknownId])
     }
   }
 }

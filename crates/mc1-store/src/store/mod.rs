@@ -9,6 +9,7 @@ pub mod message_window;
 pub mod messages;
 pub mod reactions;
 pub mod rooms;
+pub mod snapshot;
 pub mod sync_meta;
 pub mod text_rules;
 pub mod watchlist;
@@ -29,13 +30,15 @@ pub use crate::text_rules::{
 };
 pub use channels::{UnassignedChannelFrame, UnassignedChannelMessage};
 pub use contacts::{
-    MeshNodeCoordinate, MeshNodeDirectory, MeshNodeEntry, MeshNodePrefixMatch, MeshNodeSource,
-    PrefixMatch,
+    BatchDeleteContactsOutcome, MeshNodeCoordinate, MeshNodeDirectory, MeshNodeEntry,
+    MeshNodePrefixMatch, MeshNodeSource, PrefixMatch,
 };
 pub use diagnostics::NodeStatusSnapshotHistory;
 pub use mc1_codecs::reactions::ReactionSummaryEntry;
-pub use message_window::MAX_INITIAL_PAGE_SIZE;
+pub use message_window::{MAX_INITIAL_PAGE_SIZE, MessageWindowPage};
 pub use reactions::{AdmittedOutgoingReaction, OutgoingReactionInput, ReactionStatusUpdate};
+pub use rooms::{RoomMessagePageCursor, RoomMessageWindowPage};
+pub use snapshot::ConversationListSnapshot;
 pub use sync_meta::{
     EntityTombstoneRow, PendingRouteRestoreRow, PendingSecretOpKind, PendingSecretOpRow,
     SyncRecordMetaRow,

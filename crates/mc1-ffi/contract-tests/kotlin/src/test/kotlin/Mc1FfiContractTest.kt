@@ -71,6 +71,7 @@ private class RecordingObserver : Mc1EventObserver {
     private val rxPulses = ArrayDeque<FfiRxPacketPulse>()
     private val rxLogEntries = ArrayDeque<RxLogEntryDto>()
     private val dirtyScopes = ArrayDeque<UByte>()
+    private val batches = ArrayDeque<FfiEventBatch>()
 
     override fun onEvents(batch: FfiEventBatch) {
         lock.withLock {
@@ -79,7 +80,21 @@ private class RecordingObserver : Mc1EventObserver {
             rxPulses.addAll(batch.rxPulses)
             rxLogEntries.addAll(batch.rxLogEntries)
             if (batch.dirtyScopesBits != 0u.toUByte()) dirtyScopes.addLast(batch.dirtyScopesBits)
+            batches.addLast(batch)
             cond.signalAll()
+        }
+    }
+
+    fun waitBatch(timeoutMs: Long = 5_000, predicate: (FfiEventBatch) -> Boolean): FfiEventBatch? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        lock.withLock {
+            while (true) {
+                val idx = batches.indexOfFirst(predicate)
+                if (idx >= 0) return batches.removeAt(idx)
+                val rem = deadline - System.nanoTime()
+                if (rem <= 0) return batches.indexOfFirst(predicate).takeIf { it >= 0 }?.let { batches.removeAt(it) }
+                cond.awaitNanos(rem)
+            }
         }
     }
 
@@ -156,6 +171,7 @@ private class RecordingObserver : Mc1EventObserver {
         rxPulses.clear()
         rxLogEntries.clear()
         dirtyScopes.clear()
+        batches.clear()
     }
 }
 
@@ -472,13 +488,19 @@ class Mc1FfiContractTest {
                     cancel,
                 )
                 observer.drainAll()
+                val canonicalRadioBytes = runtime.fetchDevices().single().radioId
+                assertEquals(16, canonicalRadioBytes.size)
+                val radioId = RadioId.fromBytes(canonicalRadioBytes)
                 val contacts = runtime.fetchContacts(radioId, FfiContactListFilter.ALL)
                 assertEquals(1, contacts.size)
                 assertTrue(contacts[0].hasAvatar)
                 assertFalse(contacts[0].isVirtualLocalCli)
+                val contactId = contacts[0].id
+                assertEquals(16, contactId.size)
                 val memberships = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(radioId, false))
                 assertEquals(1, memberships.size)
-                assertArrayEquals(roomId, memberships[0].membership.id)
+                val roomId = memberships[0].membership.id
+                assertEquals(16, roomId.size)
                 assertFalse(memberships[0].isConnected)
                 assertTrue(runtime.fetchWatchlistFailures(radioId).isEmpty())
                 val prepared = runtime.prepareChannelMessage(radioId, "hello channel", false)
@@ -584,7 +606,7 @@ class Mc1FfiContractTest {
                 val commitStaged = runtime.stageBackupFromPath(backupFile.absolutePath, cancel)
                 val commitResult = runtime.commitStagedBackup(commitStaged, 1_700_000_450u, null, cancel)
                 assertEquals(1, commitResult.restoredDevices.size)
-                assertArrayEquals(radioIdBytes, commitResult.restoredDevices[0].radioId)
+                assertArrayEquals(canonicalRadioBytes, commitResult.restoredDevices[0].radioId)
                 assertEquals("KotlinNode", commitResult.restoredDevices[0].nodeName)
 
                 assertEquals(0L, runtime.prepareForBackground(500u, 600UL, 1_700_000_500u).busy)
@@ -713,10 +735,17 @@ class Mc1FfiContractTest {
                     ),
                     cancel,
                 )
-                assertEquals(listOf("m1", "m2", "m3", "m4"), runtime.fetchRoomMessages(radioId, roomId, null, null).map { it.text })
-                assertEquals(listOf("m4", "m3", "m2"), runtime.fetchRoomMessagesNewest(radioId, roomId, 3u).map { it.text })
-                val beforeCursor = MessagePageCursor(40.0, 1_700_000_300u, 40.0, ByteArray(16) { 0x54 })
-                assertEquals(listOf("m3", "m2"), runtime.fetchRoomMessagesBefore(radioId, roomId, beforeCursor, 2u).map { it.text })
+                val canonicalRadioBytes = runtime.fetchDevices().single().radioId
+                assertEquals(16, canonicalRadioBytes.size)
+                val canonicalRadioId = RadioId.fromBytes(canonicalRadioBytes)
+                val canonicalRoomId = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(canonicalRadioId, false)).single().membership.id
+                assertEquals(16, canonicalRoomId.size)
+                val allRoomMessages = runtime.fetchRoomMessages(canonicalRadioId, canonicalRoomId, null, null)
+                assertEquals(listOf("m1", "m2", "m3", "m4"), allRoomMessages.map { it.text })
+                val newestRoomMessages = runtime.fetchRoomMessagesNewest(canonicalRadioId, canonicalRoomId, 3u)
+                assertEquals(listOf("m4", "m3", "m2"), newestRoomMessages.map { it.text })
+                val beforeCursor = MessagePageCursor(40.0, 1_700_000_300u, 40.0, newestRoomMessages.first().id)
+                assertEquals(listOf("m3", "m2"), runtime.fetchRoomMessagesBefore(canonicalRadioId, canonicalRoomId, beforeCursor, 2u).map { it.text })
             } finally {
                 runtime.shutdown()
                 runtime.close()
@@ -1341,13 +1370,18 @@ class Mc1FfiContractTest {
                     cancel,
                 )
 
-                val roomRows = runtime.fetchRoomMessages(seedRadioId, roomId, null, null)
+                val canonicalRadioBytes = runtime.fetchDevices().single().radioId
+                assertEquals(16, canonicalRadioBytes.size)
+                val canonicalRadioId = RadioId.fromBytes(canonicalRadioBytes)
+                val canonicalRoomId = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(canonicalRadioId, false)).single().membership.id
+                assertEquals(16, canonicalRoomId.size)
+                val roomRows = runtime.fetchRoomMessages(canonicalRadioId, canonicalRoomId, null, null)
                 assertEquals(2, roomRows.size)
                 assertTrue(roomRows[0].hasInlineMedia)
                 assertFalse(roomRows[1].hasInlineMedia)
 
                 val mecpHits = runtime.searchConversationMessages(
-                    FfiConversationKey.Room(seedRadioId, roomId),
+                    FfiConversationKey.Room(canonicalRadioId, canonicalRoomId),
                     "injury",
                     20u,
                     cancel,
@@ -1368,7 +1402,7 @@ class Mc1FfiContractTest {
                 runtime.replaceTextRules(listOf(rule1, rule2))
                 assertEquals(2, runtime.fetchTextRules().size)
                 assertTrue(runtime.deleteTextRule(rule1.id))
-                val key = TextRulesKey(seedRadioBytes, roomId)
+                val key = TextRulesKey(canonicalRadioBytes, canonicalRoomId)
                 runtime.setTextRulesSelection(TextRulesKind.ROOM, TextRulesSelection.Fixed(listOf(key)))
                 assertTrue(runtime.setConversationTextRulesOverride(TextRulesKind.ROOM, key, null))
                 val pref = runtime.fetchTextRulesPreference()
@@ -2194,6 +2228,7 @@ class Mc1FfiContractTest {
                 }
                 assertTrue(login.isAdmin)
                 secrets.saveSecret(SecretScope.REMOTE_ADMIN, roomPk, "old-adm".toByteArray())
+                secrets.saveSecret(SecretScope.ROOM_MEMBER, roomPk, "old-room-pw".toByteArray())
 
                 fun answerCli(reply: String, mono: ULong, unix: UInt) {
                     val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
@@ -2228,7 +2263,8 @@ class Mc1FfiContractTest {
                     answerCli("password now: new-adm", 2_350UL, 1_700_000_085u)
                     job.await()
                 }
-                assertNull(secrets.getString(SecretScope.REMOTE_ADMIN, roomPk))
+                assertNull(secrets.getString(SecretScope.ROOM_MEMBER, roomPk))
+                assertEquals("old-adm", secrets.getString(SecretScope.REMOTE_ADMIN, roomPk))
 
                 runtime.handleDeviceLocked(2_400UL, 1_700_000_090u)
                 assertThrows(FfiException.DeviceLocked::class.java) {
@@ -2237,6 +2273,200 @@ class Mc1FfiContractTest {
                     }
                 }
             } finally {
+                runtime.shutdown()
+                runtime.close()
+            }
+        }
+    }
+
+    @Test
+    fun wave5CodecsKeygenDecoupledSecretsAndV2Surface() {
+        initLogging()
+        // 1. Codecs
+        assertEquals(MeasurementSystem.METRIC, measurementSystemForLocale("en-GB"))
+        assertEquals(MeasurementSystem.IMPERIAL, measurementSystemForLocale("en-US"))
+        val fmt = QuickReplyPathFormat(
+            QuickReplyCodecPathSeparator.COMMA,
+            true,
+            QuickReplyCodecZeroHopStyle.DIRECT,
+        )
+        val snrTpl = QuickReplyTemplate(
+            "snr",
+            QuickReplyCodecTemplateKind.MESSAGE_REPLY,
+            listOf(QuickReplySegment.Token(QuickReplyCodecToken.SNR)),
+        )
+        val nanCtx = sampleQuickReplyContext(
+            QuickReplyCodecTemplateKind.MESSAGE_REPLY,
+            0,
+            MeasurementSystem.METRIC,
+        ).copy(snr = Double.NaN)
+        assertEquals(
+            QuickReplyResolution.Unavailable(QuickReplyCodecToken.SNR),
+            resolveQuickReplyDetailed(snrTpl, nanCtx, fmt),
+        )
+        val roundCtx = nanCtx.copy(snr = 0.05)
+        assertEquals(QuickReplyResolution.Resolved("+0.1 dB"), resolveQuickReplyDetailed(snrTpl, roundCtx, fmt))
+
+        assertEquals(0x95u.toUByte(), encodePathLen(3u, 30u))
+        val parsedMsg = parseChannelMessage("Alice:  \nhello\n  \t")!!
+        assertEquals("Alice", parsedMsg.senderName)
+        assertEquals("\nhello\n", parsedMsg.messageText)
+
+        assertEquals(21, allOcvPresetInfos().size)
+        val liIon = ocvPresetInfo(OcvPreset.LI_ION)
+        val pct = estimateBatteryPercent(3_900u, liIon.ocvMillivolts).toInt()
+        assertTrue(pct in 50..90)
+        assertEquals("CM87ss", encodeMaidenhead(37.7749, -122.4194, MaidenheadPrecision.SUBSQUARE))
+
+        val locales = mecpSupportedLocales()
+        assertEquals(12, locales.size)
+        assertTrue(locales.any { it.stem == "ko" })
+        assertTrue(mecpDisplayText("MECP/1/R03 15", "ko").contains("15"))
+
+        // 2. Distinct keygen errors
+        val keyCancel = FfiCancelToken()
+        val seed = Seed32(ByteArray(32) { 0x42 })
+        assertThrows(FfiException.KeygenInvalidPrefix::class.java) {
+            generateVanityKeypair(seed, "ZZZZ", keyCancel)
+        }
+        assertThrows(FfiException.KeygenReservedPrefix::class.java) {
+            generateVanityKeypair(seed, "00", keyCancel)
+        }
+        assertThrows(FfiException.KeygenReservedPrefix::class.java) {
+            generateVanityKeypair(seed, "FF", keyCancel)
+        }
+
+        // 3. Decoupled FfiSecretStore + V2 surface
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val latchSecrets = object : FfiSecretStore {
+            override fun loadSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretLoadResult = FfiSecretLoadResult.NotFound
+            override fun saveSecret(scope: SecretScope, publicKey: PublicKey, secretUtf8: ByteArray): FfiSecretWriteResult {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return FfiSecretWriteResult.Ok
+            }
+            override fun deleteSecret(scope: SecretScope, publicKey: PublicKey): FfiSecretWriteResult = FfiSecretWriteResult.Ok
+        }
+
+        withTempDirs("mc1-ffi-kotlin-w5-") { _, dbDir, stagingDir ->
+            val observer = RecordingObserver()
+            val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, latchSecrets)
+            try {
+                val (gen, radioId) = connectHandshake(runtime, observer, ByteArray(16) { 0x51 }, ByteArray(32) { 0x52 }, "Wave5Kotlin")
+                observer.drainAll()
+
+                val alicePk = ByteArray(32) { 0x61 }
+                val roomPk = ByteArray(32) { 0x62 }
+                fun addContact(pk: ByteArray, type: ContactType, name: String, mono: ULong) {
+                    runBlocking {
+                        val job = async(Dispatchers.IO) {
+                            runtime.applyRadioWrite(
+                                FfiRadioWrite.AddContact(
+                                    MeshContact(pk, type, 0u.toUByte(), MeshPath(0u.toUByte(), ByteArray(0)), name, 0u, 0, 0, 0u),
+                                ),
+                                EngineClock(mono, 1_700_000_100u),
+                            )
+                        }
+                        val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                        runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(mono + 5UL, 1_700_000_100u))
+                        runtime.inboundFrame(gen, byteArrayOf(0x00), EngineClock(mono + 8UL, 1_700_000_100u))
+                        job.await()
+                    }
+                }
+                addContact(alicePk, ContactType.Chat, "Alice", 2_000UL)
+                addContact(roomPk, ContactType.Room, "W5Room", 2_020UL)
+                val alice = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, alicePk))!!
+                val roomContact = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, roomPk))!!
+                val pubCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 0u.toUByte()))!!
+
+                val login = runBlocking {
+                    val job = async(Dispatchers.IO) {
+                        runtime.loginRemote(
+                            FfiRemoteLoginTarget.JoinRoom(
+                                roomContact.id,
+                                LoginPasswordSource.Explicit("pw".toByteArray()),
+                                LoginPasswordPersistence.StoreOrDelete(true),
+                                false,
+                            ),
+                            null,
+                            EngineClock(2_100UL, 1_700_000_105u),
+                            null,
+                        )
+                    }
+                    val sf = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
+                    runtime.writeCompleted(gen, sf.writeId, WriteOutcome.ACKED, EngineClock(2_105UL, 1_700_000_105u))
+                    runtime.inboundFrame(gen, byteArrayOf(0x06, 0x00, 1, 2, 3, 4) + putU32Le(1_000u), EngineClock(2_108UL, 1_700_000_105u))
+                    runtime.inboundFrame(gen, byteArrayOf(0x85.toByte(), 0x00) + roomPk.copyOfRange(0, 6) + byteArrayOf(0x02, 0x01), EngineClock(2_110UL, 1_700_000_105u))
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+                    runtime.tick(EngineClock(2_150UL, 1_700_000_106u))
+                    assertEquals(1, runtime.fetchConversationListSnapshot(radioId).rooms.size)
+                    release.countDown()
+                    job.await()
+                }
+                assertEquals(SecretScope.ROOM_MEMBER, login.scope)
+
+                val aliceCid = one.meshcore.rustffi.ContactId.fromBytes(alice.id)
+                val pubChId = one.meshcore.rustffi.ChannelId.fromBytes(pubCh.id)
+                runtime.inboundFrame(
+                    gen,
+                    byteArrayOf(0x07) + alicePk.copyOfRange(0, 6) + byteArrayOf(0x00, 0x00) + putU32Le(1_700_000_109u) + "hi".toByteArray(Charsets.UTF_8),
+                    EngineClock(2_190UL, 1_700_000_109u),
+                )
+                val dmOut = runtime.sendDirectMessageReturning(
+                    ByteArray(16) { 0xE1.toByte() }, aliceCid, "kotlin v2 dm", 0u.toUByte(), null, false, false,
+                    EngineClock(2_200UL, 1_700_000_110u),
+                )
+                assertEquals(1_700_000_110_000L, dmOut.createdAtMs)
+
+                for (i in 0 until 4) {
+                    val ts = (1_700_000_120 + i).toUInt()
+                    runtime.inboundFrame(
+                        gen,
+                        byteArrayOf(0x08, 0x00, 0x00, 0x00) + putU32Le(ts) + "Alice: kotlin beacon $i".toByteArray(Charsets.UTF_8),
+                        EngineClock((2_300 + i * 10).toULong(), ts),
+                    )
+                }
+                val snap = runtime.fetchConversationListSnapshot(radioId)
+                assertTrue(snap.contacts.any { it.id == aliceCid })
+                assertTrue(snap.channels.any { it.id == pubChId && it.slotIndices.contentEquals(byteArrayOf(0)) })
+                assertTrue(snap.rooms.any { it.id.contentEquals(login.id) })
+
+                val sPage1 = runtime.searchConversationPage(
+                    radioId, FfiConversationTarget.Channel(pubChId),
+                    FfiMessageSearchFilter(rawQuery = "beacon", senderFilter = "Alice"),
+                    null, 2u, null,
+                )
+                assertEquals(2, sPage1.hits.size)
+                assertTrue(sPage1.hasMore)
+                val sPage2 = runtime.searchConversationPage(
+                    radioId, FfiConversationTarget.Channel(pubChId),
+                    FfiMessageSearchFilter(rawQuery = "beacon", senderFilter = "Alice"),
+                    sPage1.nextCursor, 2u, null,
+                )
+                assertEquals(2, sPage2.hits.size)
+                assertFalse(sPage2.hasMore)
+                assertEquals(4, runtime.searchGlobalMessagesPage(radioId, FfiMessageSearchFilter(rawQuery = "beacon"), null, 10u, null).hits.size)
+
+                val wPage = runtime.fetchMessageWindowPage(FfiConversationKey.Channel(radioId, pubChId), FfiMessagePageDirection.BEFORE, null, 0u, 2u, null)
+                assertEquals(2, wPage.messages.size)
+                assertTrue(wPage.hasMore)
+
+                observer.drainAll()
+                runtime.clearConversation(radioId, FfiConversationTarget.Direct(aliceCid), EngineClock(2_400UL, 1_700_000_130u))
+                val clearBatch = observer.waitBatch { batch ->
+                    batch.changedConversations.any { it is FfiConversationKey.Direct && it.radioId == radioId && it.contactId.contentEquals(alice.id) } &&
+                        batch.scopedInvalidations.any { it.radioId == radioId && (it.dirtyScopesBits.toInt() and 0x03) == 0x03 }
+                }
+                assertNotNull(clearBatch)
+
+                val unknownId = one.meshcore.rustffi.ContactId.fromBytes(ByteArray(16) { 0xFE.toByte() })
+                val removed = runtime.removeContacts(radioId, listOf(aliceCid, unknownId))
+                assertEquals(listOf(aliceCid), removed.removedIds)
+                assertEquals(listOf(unknownId), removed.skippedIds)
+            } finally {
+                release.countDown()
                 runtime.shutdown()
                 runtime.close()
             }

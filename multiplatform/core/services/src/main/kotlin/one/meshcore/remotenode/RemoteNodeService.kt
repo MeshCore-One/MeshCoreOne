@@ -45,10 +45,10 @@ import uniffi.mc1_ffi.FfiRemoteLoginTarget
 import uniffi.mc1_ffi.FfiRemoteTarget
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
-import uniffi.meshcore.LppDataPoint
-import uniffi.meshcore.LppSensorType
-import uniffi.meshcore.LppValue
-import uniffi.meshcore.StatusTail
+import uniffi.mc1_codecs.LppDataPoint
+import uniffi.mc1_codecs.LppSensorType
+import uniffi.mc1_codecs.LppValue
+import uniffi.mc1_ffi.StatusTail
 import one.meshcore.meshcore.StatusTail as DomainStatusTail
 import uniffi.mc1_app.ClockSyncOutcome as FfiClockSyncOutcome
 import uniffi.mc1_app.ParsedDefaultScope as FfiParsedDefaultScope
@@ -56,7 +56,7 @@ import uniffi.mc1_app.RegionMutationOutcome as FfiRegionMutationOutcome
 import uniffi.mc1_app.RegionRemoveOutcome as FfiRegionRemoveOutcome
 import uniffi.mc1_app.RemoteAdvertOutcome as FfiRemoteAdvertOutcome
 import uniffi.mc1_app.RemoteClockReading as FfiRemoteClockReading
-import uniffi.meshcore.Neighbour as RustNeighbour
+import uniffi.mc1_codecs.Neighbour as RustNeighbour
 
 private const val EVENT_BUFFER: Int = 32
 internal const val MILLIS_PER_SECOND_DOUBLE: Double = 1_000.0

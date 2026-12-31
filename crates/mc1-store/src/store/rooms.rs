@@ -311,6 +311,43 @@ fn fetch_remote_admin_target_by_id_conn(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomMessagePageCursor {
+    pub timestamp: u32,
+    pub created_at_ms: i64,
+    pub id: UuidBytes,
+}
+
+impl RoomMessagePageCursor {
+    pub fn from_room_message(dto: &RoomMessageDto) -> Self {
+        Self {
+            timestamp: dto.timestamp,
+            created_at_ms: dto.created_at_ms,
+            id: dto.id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RoomMessageWindowPage {
+    pub messages: Vec<RoomMessageDto>,
+    pub has_more: bool,
+    pub oldest_cursor: Option<RoomMessagePageCursor>,
+    pub newest_cursor: Option<RoomMessagePageCursor>,
+}
+
+pub(crate) fn fetch_room_memberships_conn(
+    conn: &Connection,
+    radio_id: UuidBytes,
+) -> Result<Vec<RoomMembershipDto>, StorageError> {
+    query_all(
+        conn,
+        ROOM_MEMBERSHIP_BY_RADIO_ORDERED_SQL,
+        [&radio_id[..]],
+        map_room_membership_row,
+    )
+}
+
 impl SqliteStore {
     pub fn fetch_room_membership_by_id(
         &self,
@@ -323,14 +360,7 @@ impl SqliteStore {
         &self,
         radio_id: UuidBytes,
     ) -> Result<Vec<RoomMembershipDto>, StorageError> {
-        self.with_read(|conn| {
-            query_all(
-                conn,
-                ROOM_MEMBERSHIP_BY_RADIO_ORDERED_SQL,
-                [&radio_id[..]],
-                map_room_membership_row,
-            )
-        })
+        self.with_read(|conn| fetch_room_memberships_conn(conn, radio_id))
     }
 
     pub fn fetch_room_membership_by_public_key(
@@ -573,6 +603,86 @@ impl SqliteStore {
                 [&room_membership_id[..]],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn clear_room_conversation_for_radio(
+        &self,
+        radio_id: UuidBytes,
+        room_membership_id: UuidBytes,
+    ) -> Result<bool, StorageError> {
+        self.with_write_tx(|tx| {
+            if !has_room_membership_conn(tx, radio_id, room_membership_id)? {
+                return Ok(false);
+            }
+            let msg_ids = query_all(
+                tx,
+                "SELECT id FROM room_messages WHERE room_membership_id = ?1;",
+                [&room_membership_id[..]],
+                |r| Ok(blob_uuid(r, 0)?),
+            )?;
+            let now_ms = wall_clock_now_ms();
+            for msg_id in &msg_ids {
+                record_tombstone_tx(
+                    tx,
+                    SyncEntityKind::RoomMessages,
+                    msg_id,
+                    Some(&radio_id),
+                    now_ms,
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM room_messages WHERE room_membership_id = ?1;",
+                [&room_membership_id[..]],
+            )?;
+            tx.execute(
+                "UPDATE room_memberships
+                 SET unread_count = 0,
+                     last_read_sort_date_ms = NULL,
+                     last_read_message_id = NULL,
+                     has_unread_reminder = 0,
+                     last_message_date_ms = NULL
+                 WHERE id = ?1 AND radio_id = ?2;",
+                params![&room_membership_id[..], &radio_id[..]],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub fn update_room_membership_preferences(
+        &self,
+        room_membership_id: UuidBytes,
+        is_pinned: Option<bool>,
+        notification_level: Option<u8>,
+    ) -> Result<Option<RoomMembershipDto>, StorageError> {
+        if let Some(level) = notification_level
+            && level > crate::backup::dto::NOTIFICATION_LEVEL_ALL
+        {
+            return Err(StorageError::InvalidData("invalid notification_level"));
+        }
+        self.with_write_tx(|tx| {
+            let now_ms = wall_clock_now_ms();
+            let mut changed = false;
+            if let Some(pinned) = is_pinned {
+                changed |= tx.execute(
+                    "UPDATE room_memberships SET is_pinned = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                    params![&room_membership_id[..], i64::from(pinned), now_ms],
+                )? > 0;
+            }
+            if let Some(level) = notification_level {
+                changed |= tx.execute(
+                    "UPDATE room_memberships SET notification_level = ?2, user_updated_at_ms = MAX(user_updated_at_ms, ?3) WHERE id = ?1;",
+                    params![&room_membership_id[..], level, now_ms],
+                )? > 0;
+            }
+            if changed {
+                crate::store::sync_meta::mark_sync_dirty_tx(
+                    tx,
+                    SyncEntityKind::RoomMemberships,
+                    &room_membership_id,
+                )?;
+            }
+            fetch_room_membership_by_id_conn(tx, &room_membership_id)
         })
     }
 
@@ -1365,6 +1475,29 @@ impl SqliteStore {
         })
     }
 
+    pub(crate) fn fetch_last_room_messages_conn_helper(
+        conn: &Connection,
+        room_ids: &[UuidBytes],
+    ) -> Result<std::collections::BTreeMap<UuidBytes, RoomMessageDto>, StorageError> {
+        let mut out = std::collections::BTreeMap::new();
+        if room_ids.is_empty() {
+            return Ok(out);
+        }
+        let sql = concat!(
+            "SELECT ",
+            room_message_select_cols!(),
+            " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp DESC, created_at_ms DESC, id DESC LIMIT 1;"
+        );
+        let mut stmt = conn.prepare(sql)?;
+        for &rid in room_ids {
+            let mut rows = stmt.query([&rid[..]])?;
+            if let Some(row) = rows.next()? {
+                out.insert(rid, map_room_message_row(row)?);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn fetch_room_messages_newest_first_for_radio(
         &self,
         radio_id: UuidBytes,
@@ -1419,6 +1552,103 @@ impl SqliteStore {
                 ],
                 map_room_message_row,
             )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_room_message_window_page(
+        &self,
+        radio_id: UuidBytes,
+        room_membership_id: UuidBytes,
+        cursor: Option<RoomMessagePageCursor>,
+        newer: bool,
+        offset: usize,
+        limit: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<RoomMessageWindowPage, StorageError> {
+        if limit == 0 {
+            return Ok(RoomMessageWindowPage::default());
+        }
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(StorageError::Cancelled);
+        }
+        self.with_read_tx(|tx| {
+            if !has_room_membership_conn(tx, radio_id, room_membership_id)? {
+                return Ok(RoomMessageWindowPage::default());
+            }
+            let probe = clamp_sql_limit(limit.saturating_add(1));
+            let mut rows = match cursor {
+                Some(cur) if newer => {
+                    let sql = concat!(
+                        "SELECT ",
+                        room_message_select_cols!(),
+                        " FROM room_messages WHERE room_membership_id = ?1 AND (timestamp, created_at_ms, id) > (?2, ?3, ?4) ORDER BY timestamp ASC, created_at_ms ASC, id ASC LIMIT ?5;"
+                    );
+                    query_all(
+                        tx,
+                        sql,
+                        params![
+                            &room_membership_id[..],
+                            cur.timestamp,
+                            cur.created_at_ms,
+                            &cur.id[..],
+                            probe
+                        ],
+                        map_room_message_row,
+                    )?
+                }
+                Some(cur) => {
+                    let sql = concat!(
+                        "SELECT ",
+                        room_message_select_cols!(),
+                        " FROM room_messages WHERE room_membership_id = ?1 AND (timestamp, created_at_ms, id) < (?2, ?3, ?4) ORDER BY timestamp DESC, created_at_ms DESC, id DESC LIMIT ?5;"
+                    );
+                    query_all(
+                        tx,
+                        sql,
+                        params![
+                            &room_membership_id[..],
+                            cur.timestamp,
+                            cur.created_at_ms,
+                            &cur.id[..],
+                            probe
+                        ],
+                        map_room_message_row,
+                    )?
+                }
+                None => {
+                    let sql = concat!(
+                        "SELECT ",
+                        room_message_select_cols!(),
+                        " FROM room_messages WHERE room_membership_id = ?1 ORDER BY timestamp DESC, created_at_ms DESC, id DESC LIMIT ?2 OFFSET ?3;"
+                    );
+                    query_all(
+                        tx,
+                        sql,
+                        params![
+                            &room_membership_id[..],
+                            probe,
+                            clamp_sql_limit(offset)
+                        ],
+                        map_room_message_row,
+                    )?
+                }
+            };
+            let has_more = rows.len() > limit;
+            if has_more {
+                rows.pop();
+            }
+            if !newer {
+                rows.reverse();
+            }
+            let oldest_cursor = rows.first().map(RoomMessagePageCursor::from_room_message);
+            let newest_cursor = rows.last().map(RoomMessagePageCursor::from_room_message);
+            Ok(RoomMessageWindowPage {
+                messages: rows,
+                has_more,
+                oldest_cursor,
+                newest_cursor,
+            })
         })
     }
 

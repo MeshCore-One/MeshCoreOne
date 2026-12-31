@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod codecs;
 pub mod custom_types;
 pub mod error;
 pub mod events;
@@ -11,6 +12,8 @@ pub mod observer;
 pub mod ops;
 pub mod queries;
 pub mod runtime;
+pub(crate) mod secret_worker;
+pub mod v2_types;
 
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;

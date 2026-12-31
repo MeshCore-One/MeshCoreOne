@@ -33,7 +33,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import uniffi.meshcore.PathInfo as RustPathInfo
+import uniffi.mc1_ffi.PathInfo as RustPathInfo
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContactListAdmissionTest {

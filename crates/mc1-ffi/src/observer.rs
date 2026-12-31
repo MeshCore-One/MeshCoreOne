@@ -1,11 +1,13 @@
 use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::events::FfiDeadlineUpdate;
+use crate::queries::FfiConversationKey;
+use crate::secret_worker::{DEFAULT_SECRET_FLUSH_WAIT_TIMEOUT, DecoupledSecretStore};
 use mc1_app::{DirtyScopes, OpCompletion, PushEvent, TransportDirective, mc1_log};
-use mc1_codecs::RadioId;
+use mc1_codecs::{ChannelId, RadioId};
 use mc1_store::store::RxLogEntryDto as StoreRxLogEntryDto;
 use mc1_store::uniffi_legacy::RxLogEntryDto;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -13,6 +15,47 @@ use std::thread::{self, JoinHandle};
 use tracing::Level;
 
 pub const OBSERVER_LANE_CAPACITY: usize = 256;
+pub const OBSERVER_CONTROL_EVENTS_CAPACITY: usize = 512;
+pub const OBSERVER_CHANGED_CONVERSATIONS_CAPACITY: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiScopedInvalidation {
+    pub radio_id: Option<RadioId>,
+    pub dirty_scopes_bits: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InvalidationHint {
+    pub radio_id: Option<RadioId>,
+    pub dirty: DirtyScopes,
+    pub conversations: Vec<FfiConversationKey>,
+}
+
+impl InvalidationHint {
+    pub(crate) fn new(radio_id: Option<RadioId>, dirty: DirtyScopes) -> Self {
+        Self {
+            radio_id,
+            dirty,
+            conversations: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_conversation(
+        radio_id: Option<RadioId>,
+        dirty: DirtyScopes,
+        conversation: FfiConversationKey,
+    ) -> Self {
+        Self {
+            radio_id,
+            dirty,
+            conversations: vec![conversation],
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.dirty.is_empty() && self.conversations.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRxPacketPulse {
@@ -39,6 +82,14 @@ pub struct FfiEventBatch {
     pub rx_pulses: Vec<FfiRxPacketPulse>,
     pub rx_log_entries: Vec<RxLogEntryDto>,
     pub dirty_scopes_bits: u8,
+    #[uniffi(default = [])]
+    pub scoped_invalidations: Vec<FfiScopedInvalidation>,
+    #[uniffi(default = [])]
+    pub changed_conversations: Vec<FfiConversationKey>,
+    #[uniffi(default = false)]
+    pub changed_conversations_overflowed: bool,
+    #[uniffi(default = 0)]
+    pub dropped_dirty_scopes_bits: u8,
 }
 
 impl FfiEventBatch {
@@ -49,6 +100,10 @@ impl FfiEventBatch {
             && self.rx_pulses.is_empty()
             && self.rx_log_entries.is_empty()
             && self.dirty_scopes_bits == 0
+            && self.scoped_invalidations.is_empty()
+            && self.changed_conversations.is_empty()
+            && !self.changed_conversations_overflowed
+            && self.dropped_dirty_scopes_bits == 0
     }
 }
 
@@ -229,17 +284,182 @@ fn is_coalescible_push_event(ev: &PushEvent) -> bool {
     }
 }
 
+fn is_critical_lifecycle_push_event(ev: &PushEvent) -> bool {
+    matches!(
+        ev,
+        PushEvent::ConnectionStateChanged(_)
+            | PushEvent::IdentityImportSucceeded { .. }
+            | PushEvent::IdentityImportFailed(_)
+            | PushEvent::RadioEraseDeferred { .. }
+    )
+}
+
+fn push_event_radio_id(ev: &PushEvent, fallback_radio_id: Option<RadioId>) -> Option<RadioId> {
+    use PushEvent as P;
+    match ev {
+        P::IdentityImportSucceeded { radio_id, .. }
+        | P::ChannelSlotOccupantsChanged { radio_id, .. }
+        | P::RadioEraseDeferred { radio_id }
+        | P::SyncCompleted { radio_id, .. }
+        | P::SyncExhausted { radio_id, .. }
+        | P::NewContactDiscovered { radio_id, .. }
+        | P::ContactAdvertisementApplied { radio_id, .. }
+        | P::OrphanDirectMessagesAdopted { radio_id, .. }
+        | P::ContactsDeleted { radio_id, .. }
+        | P::NodeStorageFullChanged { radio_id, .. }
+        | P::InboundMessageCommitted { radio_id, .. }
+        | P::ReactionCommitted { radio_id, .. }
+        | P::ReactionStatusResolved { radio_id, .. }
+        | P::ReactionDeleted { radio_id, .. }
+        | P::InboundCliResponse { radio_id, .. }
+        | P::RoomMessageCommitted { radio_id, .. }
+        | P::WatchlistRefreshStarted { radio_id, .. }
+        | P::WatchlistPhaseChanged { radio_id, .. }
+        | P::WatchlistTargetCompleted { radio_id, .. }
+        | P::WatchlistFailuresUpdated { radio_id, .. }
+        | P::WatchlistRefreshFinished { radio_id, .. }
+        | P::RadioWiFiChanged { radio_id, .. }
+        | P::TraceSnrObserved { radio_id, .. } => Some(*radio_id),
+        P::RxLogEntryRecorded { entry } => Some(RadioId(entry.radio_id)),
+        P::ConnectionStateChanged(_)
+        | P::IdentityImportFailed(_)
+        | P::MessagesRegionUpdated(_)
+        | P::HeardRepeatRecorded { .. }
+        | P::MessageStatusResolved { .. }
+        | P::MessageRetrying { .. }
+        | P::MessageResent { .. }
+        | P::RoutingChanged { .. }
+        | P::SyncActivityStarted
+        | P::SyncActivityEnded
+        | P::RoomMembershipUpdated { .. }
+        | P::RemoteAdminTargetUpdated { .. }
+        | P::RoomMessageStatusUpdated { .. }
+        | P::RoomConnectionRecovered { .. }
+        | P::RoomMembershipRemoved { .. }
+        | P::RemoteAdminTargetRemoved { .. }
+        | P::MeshBattery(_)
+        | P::MeshTraceData(_)
+        | P::MeshDiscoverResponse(_) => fallback_radio_id,
+    }
+}
+
+fn record_push_event_conversations(
+    ev: &PushEvent,
+    radio_id: Option<RadioId>,
+    out: &mut Vec<FfiConversationKey>,
+) {
+    use PushEvent as P;
+    match ev {
+        P::InboundMessageCommitted {
+            radio_id,
+            contact_id,
+            channel_id,
+            ..
+        }
+        | P::ReactionCommitted {
+            radio_id,
+            contact_id,
+            channel_id,
+            ..
+        }
+        | P::ReactionStatusResolved {
+            radio_id,
+            contact_id,
+            channel_id,
+            ..
+        }
+        | P::ReactionDeleted {
+            radio_id,
+            contact_id,
+            channel_id,
+            ..
+        } => {
+            if let Some(cid) = *contact_id {
+                out.push(FfiConversationKey::Direct {
+                    radio_id: *radio_id,
+                    contact_id: cid,
+                });
+            }
+            if let Some(chid) = *channel_id {
+                out.push(FfiConversationKey::Channel {
+                    radio_id: *radio_id,
+                    channel_id: ChannelId(chid),
+                });
+            }
+        }
+        P::RoomMessageCommitted {
+            radio_id,
+            room_membership_id,
+            ..
+        } => {
+            out.push(FfiConversationKey::Room {
+                radio_id: *radio_id,
+                room_membership_id: *room_membership_id,
+            });
+        }
+        P::RoomMessageStatusUpdated {
+            room_membership_id, ..
+        }
+        | P::RoomMembershipUpdated {
+            room_membership_id, ..
+        }
+        | P::RoomConnectionRecovered { room_membership_id }
+        | P::RoomMembershipRemoved { room_membership_id } => {
+            if let Some(rid) = radio_id {
+                out.push(FfiConversationKey::Room {
+                    radio_id: rid,
+                    room_membership_id: *room_membership_id,
+                });
+            }
+        }
+        P::OrphanDirectMessagesAdopted { radio_id, adopted } => {
+            for item in adopted {
+                out.push(FfiConversationKey::Direct {
+                    radio_id: *radio_id,
+                    contact_id: item.contact_id,
+                });
+            }
+        }
+        P::ContactsDeleted {
+            radio_id,
+            contact_ids,
+            ..
+        } => {
+            for &cid in contact_ids {
+                out.push(FfiConversationKey::Direct {
+                    radio_id: *radio_id,
+                    contact_id: cid,
+                });
+            }
+        }
+        P::RoutingChanged { contact_id } => {
+            if let Some(rid) = radio_id {
+                out.push(FfiConversationKey::Direct {
+                    radio_id: rid,
+                    contact_id: *contact_id,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 struct DispatcherQueue {
     transport: VecDeque<TransportDirective>,
     deadline_slot: FfiDeadlineUpdate,
     callbacks: VecDeque<ProgressCallback>,
     completions: VecDeque<QueuedCompletion>,
-    control_events: VecDeque<PushEvent>,
-    coalescible_events: VecDeque<PushEvent>,
+    control_events: VecDeque<(PushEvent, Option<RadioId>)>,
+    coalescible_events: VecDeque<(PushEvent, Option<RadioId>)>,
     rx_pulses: VecDeque<FfiRxPacketPulse>,
     rx_log_entries: VecDeque<RxLogEntryDto>,
     dirty_scopes: DirtyScopes,
+    scoped_dirty: BTreeMap<Option<RadioId>, DirtyScopes>,
+    changed_conversations: Vec<FfiConversationKey>,
+    changed_conversations_overflowed: bool,
+    dropped_dirty_scopes: DirtyScopes,
+    secret_wait_seq: u64,
     closed: bool,
 }
 
@@ -254,6 +474,51 @@ impl DispatcherQueue {
             && self.rx_pulses.is_empty()
             && self.rx_log_entries.is_empty()
             && self.dirty_scopes.is_empty()
+            && self.scoped_dirty.is_empty()
+            && self.changed_conversations.is_empty()
+            && !self.changed_conversations_overflowed
+            && self.dropped_dirty_scopes.is_empty()
+    }
+
+    fn record_scoped_dirty(&mut self, radio_id: Option<RadioId>, scopes: DirtyScopes) {
+        if scopes.is_empty() {
+            return;
+        }
+        self.dirty_scopes |= scopes;
+        let entry = self
+            .scoped_dirty
+            .entry(radio_id)
+            .or_insert(DirtyScopes::NONE);
+        *entry |= scopes;
+    }
+
+    fn record_conversation(&mut self, key: FfiConversationKey) {
+        if self.changed_conversations.contains(&key) {
+            return;
+        }
+        if self.changed_conversations.len() >= OBSERVER_CHANGED_CONVERSATIONS_CAPACITY {
+            self.changed_conversations_overflowed = true;
+            return;
+        }
+        self.changed_conversations.push(key);
+    }
+
+    fn record_invalidation_hint(&mut self, hint: InvalidationHint) {
+        self.record_scoped_dirty(hint.radio_id, hint.dirty);
+        for conv in hint.conversations {
+            self.record_conversation(conv);
+        }
+    }
+
+    fn record_dropped_event(&mut self, ev: &PushEvent, radio_id: Option<RadioId>) {
+        let scopes = ev.dirty_scopes();
+        self.dropped_dirty_scopes |= scopes;
+        self.record_scoped_dirty(radio_id, scopes);
+        let mut convs = Vec::new();
+        record_push_event_conversations(ev, radio_id, &mut convs);
+        for conv in convs {
+            self.record_conversation(conv);
+        }
     }
 
     fn enqueue_transport(&mut self, dir: TransportDirective) {
@@ -266,9 +531,21 @@ impl DispatcherQueue {
         }
     }
 
+    #[cfg(test)]
     fn enqueue_push(&mut self, ev: PushEvent, rx_log_streaming_enabled: bool) {
+        self.enqueue_push_scoped(ev, rx_log_streaming_enabled, None);
+    }
+
+    fn enqueue_push_scoped(
+        &mut self,
+        ev: PushEvent,
+        rx_log_streaming_enabled: bool,
+        fallback_radio_id: Option<RadioId>,
+    ) {
+        let ev_radio_id = push_event_radio_id(&ev, fallback_radio_id);
         match ev {
             PushEvent::RxLogEntryRecorded { entry } => {
+                let radio_id = Some(RadioId(entry.radio_id));
                 if self.rx_pulses.len() >= OBSERVER_LANE_CAPACITY {
                     self.rx_pulses.pop_front();
                 }
@@ -277,38 +554,98 @@ impl DispatcherQueue {
                 if rx_log_streaming_enabled {
                     if self.rx_log_entries.len() >= OBSERVER_LANE_CAPACITY {
                         self.rx_log_entries.pop_front();
-                        self.dirty_scopes |= DirtyScopes::RX_LOG;
+                        self.dropped_dirty_scopes |= DirtyScopes::RX_LOG;
+                        self.record_scoped_dirty(radio_id, DirtyScopes::RX_LOG);
                     }
                     self.rx_log_entries.push_back(RxLogEntryDto::from(*entry));
                 }
             }
             other if is_coalescible_push_event(&other) => {
                 if self.coalescible_events.len() >= OBSERVER_LANE_CAPACITY
-                    && let Some(dropped) = self.coalescible_events.pop_front()
+                    && let Some((dropped, dropped_rid)) = self.coalescible_events.pop_front()
                 {
-                    self.dirty_scopes |= dropped.dirty_scopes();
+                    self.record_dropped_event(&dropped, dropped_rid);
                 }
-                self.coalescible_events.push_back(other);
+                self.coalescible_events.push_back((other, ev_radio_id));
             }
-            other => self.control_events.push_back(other),
+            other => {
+                if self.control_events.len() >= OBSERVER_CONTROL_EVENTS_CAPACITY {
+                    let drop_idx = self
+                        .control_events
+                        .iter()
+                        .position(|(queued, _)| !is_critical_lifecycle_push_event(queued))
+                        .unwrap_or(0);
+                    if let Some((dropped, dropped_rid)) = self.control_events.remove(drop_idx) {
+                        self.record_dropped_event(&dropped, dropped_rid);
+                    }
+                }
+                self.control_events.push_back((other, ev_radio_id));
+            }
         }
     }
 
+    #[cfg(test)]
     fn drain_batch(&mut self) -> (FfiEventBatch, Vec<ProgressCallback>, Vec<QueuedCompletion>) {
+        let (batch, cbs, comps, _) = self.drain_batch_with_secret_seq();
+        (batch, cbs, comps)
+    }
+
+    fn drain_batch_with_secret_seq(
+        &mut self,
+    ) -> (
+        FfiEventBatch,
+        Vec<ProgressCallback>,
+        Vec<QueuedCompletion>,
+        u64,
+    ) {
         let transport_control: Vec<TransportDirective> = self.transport.drain(..).collect();
         let deadline_update =
             std::mem::replace(&mut self.deadline_slot, FfiDeadlineUpdate::Unchanged);
         let mut dirty = std::mem::take(&mut self.dirty_scopes);
+        let mut scoped_dirty = std::mem::take(&mut self.scoped_dirty);
+        let dropped_dirty = std::mem::take(&mut self.dropped_dirty_scopes);
+        let mut changed_conversations = std::mem::take(&mut self.changed_conversations);
+        let mut changed_conversations_overflowed =
+            std::mem::take(&mut self.changed_conversations_overflowed);
+        let secret_wait_seq = std::mem::take(&mut self.secret_wait_seq);
+
         let mut events =
             Vec::with_capacity(self.control_events.len() + self.coalescible_events.len());
-        for ev in self.control_events.drain(..) {
-            dirty |= ev.dirty_scopes();
+        let mut conv_buf = Vec::new();
+        for (ev, ev_rid) in self
+            .control_events
+            .drain(..)
+            .chain(self.coalescible_events.drain(..))
+        {
+            let ev_scopes = ev.dirty_scopes();
+            if !ev_scopes.is_empty() {
+                dirty |= ev_scopes;
+                let entry = scoped_dirty.entry(ev_rid).or_insert(DirtyScopes::NONE);
+                *entry |= ev_scopes;
+            }
+            conv_buf.clear();
+            record_push_event_conversations(&ev, ev_rid, &mut conv_buf);
+            for key in conv_buf.drain(..) {
+                if !changed_conversations.contains(&key) {
+                    if changed_conversations.len() >= OBSERVER_CHANGED_CONVERSATIONS_CAPACITY {
+                        changed_conversations_overflowed = true;
+                    } else {
+                        changed_conversations.push(key);
+                    }
+                }
+            }
             events.push(ev);
         }
-        for ev in self.coalescible_events.drain(..) {
-            dirty |= ev.dirty_scopes();
-            events.push(ev);
-        }
+
+        let scoped_invalidations: Vec<FfiScopedInvalidation> = scoped_dirty
+            .into_iter()
+            .filter(|(_, scopes)| !scopes.is_empty())
+            .map(|(radio_id, scopes)| FfiScopedInvalidation {
+                radio_id,
+                dirty_scopes_bits: scopes.bits(),
+            })
+            .collect();
+
         let rx_pulses: Vec<FfiRxPacketPulse> = self.rx_pulses.drain(..).collect();
         let rx_log_entries: Vec<RxLogEntryDto> = self.rx_log_entries.drain(..).collect();
         (
@@ -319,9 +656,14 @@ impl DispatcherQueue {
                 rx_pulses,
                 rx_log_entries,
                 dirty_scopes_bits: dirty.bits(),
+                scoped_invalidations,
+                changed_conversations,
+                changed_conversations_overflowed,
+                dropped_dirty_scopes_bits: dropped_dirty.bits(),
             },
             self.callbacks.drain(..).collect(),
             self.completions.drain(..).collect(),
+            secret_wait_seq,
         )
     }
 }
@@ -334,9 +676,18 @@ pub(crate) struct EventDispatcher {
 }
 
 impl EventDispatcher {
+    #[cfg(test)]
     pub(crate) fn start(
         observer: Arc<dyn Mc1EventObserver>,
         lock_epoch: Arc<AtomicLockEpoch>,
+    ) -> Self {
+        Self::start_with_secret_worker(observer, lock_epoch, None)
+    }
+
+    pub(crate) fn start_with_secret_worker(
+        observer: Arc<dyn Mc1EventObserver>,
+        lock_epoch: Arc<AtomicLockEpoch>,
+        secret_worker: Option<Arc<DecoupledSecretStore>>,
     ) -> Self {
         let queue = Arc::new((Mutex::new(DispatcherQueue::default()), Condvar::new()));
         let wq = Arc::clone(&queue);
@@ -344,7 +695,7 @@ impl EventDispatcher {
         let thread = thread::spawn(move || {
             let (lock, cv) = &*wq;
             loop {
-                let (batch, cbs, completions) = {
+                let (batch, cbs, completions, secret_wait_seq) = {
                     let mut g = lock_unpoisoned(lock);
                     while !g.closed && g.is_empty() {
                         g = cv.wait(g).unwrap_or_else(|p| p.into_inner());
@@ -352,7 +703,7 @@ impl EventDispatcher {
                     if g.closed {
                         break;
                     }
-                    g.drain_batch()
+                    g.drain_batch_with_secret_seq()
                 };
                 if !batch.is_empty()
                     && catch_unwind(AssertUnwindSafe(|| observer.on_events(batch))).is_err()
@@ -364,7 +715,12 @@ impl EventDispatcher {
                         mc1_log!(Level::ERROR, "mc1_progress_observer panicked");
                     }
                 }
-                // Resolve OpFutures strictly after on_events and progress callbacks for causal ordering.
+                if secret_wait_seq > 0
+                    && let Some(ref sw) = secret_worker
+                {
+                    sw.wait_flushed_up_to(secret_wait_seq, DEFAULT_SECRET_FLUSH_WAIT_TIMEOUT);
+                }
+                // Resolve OpFutures strictly after on_events, progress callbacks, and any secret write flush.
                 for comp in completions {
                     let epoch = wl.load();
                     if catch_unwind(AssertUnwindSafe(|| comp.deliver(epoch))).is_err() {
@@ -407,11 +763,41 @@ impl EventDispatcher {
         silent_dirty: DirtyScopes,
         deadline: FfiDeadlineUpdate,
     ) {
+        let hints = if silent_dirty.is_empty() {
+            Vec::new()
+        } else {
+            vec![InvalidationHint::new(None, silent_dirty)]
+        };
+        self.push_effects_scoped(
+            transport,
+            push,
+            callbacks,
+            completions,
+            hints,
+            deadline,
+            None,
+            0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_effects_scoped(
+        &self,
+        transport: Vec<TransportDirective>,
+        push: Vec<PushEvent>,
+        callbacks: Vec<ProgressCallback>,
+        completions: Vec<QueuedCompletion>,
+        invalidations: Vec<InvalidationHint>,
+        deadline: FfiDeadlineUpdate,
+        fallback_radio_id: Option<RadioId>,
+        secret_wait_seq: u64,
+    ) {
+        let has_inv = invalidations.iter().any(|h| !h.is_empty());
         if transport.is_empty()
             && push.is_empty()
             && callbacks.is_empty()
             && completions.is_empty()
-            && silent_dirty.is_empty()
+            && !has_inv
             && deadline == FfiDeadlineUpdate::Unchanged
         {
             return;
@@ -426,10 +812,15 @@ impl EventDispatcher {
                     g.enqueue_transport(dir);
                 }
                 for ev in push {
-                    g.enqueue_push(ev, rx_streaming);
+                    g.enqueue_push_scoped(ev, rx_streaming, fallback_radio_id);
                 }
-                g.dirty_scopes |= silent_dirty;
+                for hint in invalidations {
+                    g.record_invalidation_hint(hint);
+                }
                 g.callbacks.extend(callbacks);
+                if secret_wait_seq > g.secret_wait_seq {
+                    g.secret_wait_seq = secret_wait_seq;
+                }
                 let current_epoch = self.lock_epoch.load();
                 for mut comp in completions {
                     comp.scrub_if_stale(current_epoch);
@@ -461,12 +852,16 @@ impl EventDispatcher {
     }
 
     pub(crate) fn push_dirty_scopes(&self, scopes: DirtyScopes) {
-        if scopes.is_empty() {
+        self.push_invalidation(InvalidationHint::new(None, scopes));
+    }
+
+    pub(crate) fn push_invalidation(&self, hint: InvalidationHint) {
+        if hint.is_empty() {
             return;
         }
         let mut g = lock_unpoisoned(&self.queue.0);
         if !g.closed {
-            g.dirty_scopes |= scopes;
+            g.record_invalidation_hint(hint);
             self.queue.1.notify_one();
         }
     }

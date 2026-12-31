@@ -11,7 +11,7 @@ import one.meshcore.remotenode.applyBehaviorIntervalChanges
 import one.meshcore.remotenode.failureOrNull
 import one.meshcore.remotenode.fetchBehaviorIntervalReadings
 import one.meshcore.remotenode.runSettingsFetchResult
-import uniffi.meshcore.CliResponse
+import uniffi.mc1_ffi.CliResponse
 import kotlin.time.Duration
 
 class RoomAccessActions(

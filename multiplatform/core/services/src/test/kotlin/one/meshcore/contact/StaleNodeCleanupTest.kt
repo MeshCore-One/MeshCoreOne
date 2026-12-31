@@ -25,7 +25,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import uniffi.meshcore.PathInfo as RustPathInfo
+import uniffi.mc1_ffi.PathInfo as RustPathInfo
 
 private class TestCleanupPreferences(private var thresholdDays: Int = 0, private var lastRunSeconds: Long = 0L) :
     StaleNodeCleanupPreferences {

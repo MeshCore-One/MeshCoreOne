@@ -9,7 +9,7 @@ import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.NoReplyCommandKind
 import uniffi.mc1_ffi.FfiCliTarget
 import uniffi.mc1_ffi.parseCliResponse
-import uniffi.meshcore.CliResponse
+import uniffi.mc1_ffi.CliResponse
 import kotlin.time.Duration
 
 internal val DEFAULT_CLI_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI

@@ -152,8 +152,8 @@ import uniffi.mc1_app.TraceExecutionMode
 import uniffi.mc1_app.TraceExecutionOutput
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.FfiSessionAction
-import uniffi.meshcore.ContactType as RustContactType
-import uniffi.meshcore.TraceHopEntry as RustTraceHopEntry
+import uniffi.mc1_codecs.ContactType as RustContactType
+import uniffi.mc1_codecs.TraceHopEntry as RustTraceHopEntry
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val SNR_QUARTER_DB_SCALE = 4.0
@@ -1017,7 +1017,7 @@ private fun RustTraceHopEntry.toTraceNode(): TraceNode = when (this) {
     is RustTraceHopEntry.LocalReceiverSnr -> TraceNode(null, snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
 }
 
-private fun uniffi.meshcore.TraceInfo.toDomain(): TraceInfo = TraceInfo(
+private fun uniffi.mc1_codecs.TraceInfo.toDomain(): TraceInfo = TraceInfo(
     tag.toLong(),
     authCode.toLong(),
     flags.toInt(),

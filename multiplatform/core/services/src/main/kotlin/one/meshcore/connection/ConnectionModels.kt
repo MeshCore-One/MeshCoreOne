@@ -470,9 +470,9 @@ suspend fun contactZeroHopPing(
     }
 }
 
-private fun uniffi.meshcore.TraceHopEntry.snrDb(): Double = when (this) {
-    is uniffi.meshcore.TraceHopEntry.Intermediate -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
-    is uniffi.meshcore.TraceHopEntry.LocalReceiverSnr -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
+private fun uniffi.mc1_codecs.TraceHopEntry.snrDb(): Double = when (this) {
+    is uniffi.mc1_codecs.TraceHopEntry.Intermediate -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
+    is uniffi.mc1_codecs.TraceHopEntry.LocalReceiverSnr -> snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE
 }
 
 private const val SNR_QUARTER_DB_SCALE = 4.0

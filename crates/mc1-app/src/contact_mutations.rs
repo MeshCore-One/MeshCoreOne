@@ -196,6 +196,37 @@ fn apply_action_to_live_contact(live: &mut MeshContact, action: &ContactMutation
 }
 
 impl AppEngine {
+    /// Best-effort fire-and-forget radio `CMD_REMOVE_CONTACT` submission for contacts removed
+    /// atomically from SQLite when `radio_id` is the active non-retiring session.
+    pub fn queue_best_effort_radio_contact_removals(
+        &mut self,
+        radio_id: RadioId,
+        public_keys: &[[u8; 32]],
+        clock: EngineClock,
+    ) -> AppRes<(u32, Vec<EngineEffect>)> {
+        if public_keys.is_empty() || !self.session_for(radio_id).is_some_and(|s| !s.is_retiring()) {
+            return Ok((0, Vec::new()));
+        }
+        let mut lq = crate::error::Lq::new();
+        let mut fx = Vec::new();
+        let mut queued = 0u32;
+        for &public_key in public_keys {
+            if self
+                .enqueue_command_into(
+                    CommandTag::FireAndForget(Some("batch remove contact")),
+                    Command::RemoveContact { public_key },
+                    clock,
+                    &mut lq,
+                )
+                .is_ok()
+            {
+                queued = queued.saturating_add(1);
+            }
+        }
+        self.drain_link_effects(lq.into_iter().collect(), clock, &mut fx)?;
+        Ok((queued, fx))
+    }
+
     pub(crate) fn persist_contact_route_and_notify(
         &self,
         radio_id: RadioId,

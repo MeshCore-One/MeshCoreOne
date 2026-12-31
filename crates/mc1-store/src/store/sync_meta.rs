@@ -518,6 +518,47 @@ impl SqliteStore {
         Ok(self.exec_write("DELETE FROM local_pending_secret_ops WHERE id = ?1;", [id])? > 0)
     }
 
+    pub fn fetch_known_secret_keys(&self) -> Result<Vec<(SecretScope, [u8; 32])>, StorageError> {
+        self.with_read_tx(|tx| {
+            let mut keys = std::collections::BTreeSet::new();
+            for pk_vec in query_all(
+                tx,
+                "SELECT DISTINCT public_key FROM room_memberships WHERE LENGTH(public_key) = 32;",
+                [],
+                |r| Ok(r.get::<_, Vec<u8>>(0)?),
+            )? {
+                if let Ok(pk) = <[u8; 32]>::try_from(pk_vec) {
+                    keys.insert((SecretScope::RoomMember, pk));
+                    keys.insert((SecretScope::RemoteAdmin, pk));
+                }
+            }
+            for pk_vec in query_all(
+                tx,
+                "SELECT DISTINCT public_key FROM remote_admin_targets WHERE LENGTH(public_key) = 32;",
+                [],
+                |r| Ok(r.get::<_, Vec<u8>>(0)?),
+            )? {
+                if let Ok(pk) = <[u8; 32]>::try_from(pk_vec) {
+                    keys.insert((SecretScope::RemoteAdmin, pk));
+                }
+            }
+            for (pk_vec, type_raw) in query_all(
+                tx,
+                "SELECT DISTINCT public_key, type_raw_value FROM contacts WHERE LENGTH(public_key) = 32 AND type_raw_value IN (2, 3, 4);",
+                [],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?)),
+            )? {
+                if let Ok(pk) = <[u8; 32]>::try_from(pk_vec) {
+                    keys.insert((SecretScope::RemoteAdmin, pk));
+                    if type_raw == 3 {
+                        keys.insert((SecretScope::RoomMember, pk));
+                    }
+                }
+            }
+            Ok(keys.into_iter().collect())
+        })
+    }
+
     pub fn resolve_legacy_contact_read_watermark(
         &self,
         contact: &ContactDto,

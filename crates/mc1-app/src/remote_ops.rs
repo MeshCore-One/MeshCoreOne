@@ -131,6 +131,10 @@ impl AppEngine {
     }
 
     pub(crate) fn flush_pending_secret_ops(&mut self) {
+        if self.secret_store.manages_pending_secret_outbox() {
+            self.secret_store.schedule_outbox_flush();
+            return;
+        }
         let _ = self.flush_pending_secret_ops_inner();
     }
 
@@ -140,6 +144,26 @@ impl AppEngine {
         public_key: PublicKey,
         secret: &SecretString,
     ) {
+        if self.secret_store.manages_pending_secret_outbox() {
+            match self.secret_store.save_secret(scope, public_key, secret) {
+                Ok(()) => {}
+                Err(SecretStoreError::DeviceLocked) => {
+                    if let Err(err) = self.store.enqueue_pending_secret_op(
+                        PendingSecretOpKind::Save,
+                        scope,
+                        &public_key.0,
+                        Some(secret.as_str().as_bytes()),
+                        self.secret_op_timestamp_ms(),
+                    ) {
+                        mc1_log!(Level::WARN, "failed to enqueue locked secret save", pub error = %err);
+                    }
+                }
+                Err(err) => {
+                    mc1_log!(Level::WARN, "failed to persist remote secret", pub error = ?err);
+                }
+            }
+            return;
+        }
         let drained = self.flush_pending_secret_ops_inner();
         if !drained {
             if let Err(err) = self.store.enqueue_pending_secret_op(
@@ -173,6 +197,26 @@ impl AppEngine {
     }
 
     pub(crate) fn delete_secret(&self, scope: SecretScope, public_key: PublicKey) {
+        if self.secret_store.manages_pending_secret_outbox() {
+            match self.secret_store.delete_secret(scope, public_key) {
+                Ok(()) => {}
+                Err(SecretStoreError::DeviceLocked) => {
+                    if let Err(err) = self.store.enqueue_pending_secret_op(
+                        PendingSecretOpKind::Delete,
+                        scope,
+                        &public_key.0,
+                        None,
+                        self.secret_op_timestamp_ms(),
+                    ) {
+                        mc1_log!(Level::WARN, "failed to enqueue locked secret delete", pub error = %err);
+                    }
+                }
+                Err(err) => {
+                    mc1_log!(Level::WARN, "failed to delete remote secret", pub error = ?err);
+                }
+            }
+            return;
+        }
         let drained = self.flush_pending_secret_ops_inner();
         if !drained {
             if let Err(err) = self.store.enqueue_pending_secret_op(

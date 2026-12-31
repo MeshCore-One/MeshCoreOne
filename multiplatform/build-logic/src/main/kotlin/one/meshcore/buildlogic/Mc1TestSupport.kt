@@ -47,7 +47,7 @@ fun Test.configureMc1RobolectricTest(limiter: Provider<RobolectricTestLimiter>) 
     // Keep UniFFI handle maps, custom types, and JNA native dispatch in the parent classloader across Robolectric sandboxes.
     systemProperty(
         "org.robolectric.packagesToNotAcquire",
-        "uniffi.mc1_ffi,uniffi.mc1_codecs,uniffi.mc1_store,uniffi.mc1_app,uniffi.meshcore,one.meshcore.rustffi,com.sun.jna",
+        "uniffi.mc1_ffi,uniffi.mc1_codecs,uniffi.mc1_store,uniffi.mc1_app,one.meshcore.rustffi,com.sun.jna",
     )
     jvmArgumentProviders.add(
         OptionalSystemPropertyArgProvider(

@@ -11,14 +11,13 @@ uniffi = ["dep:uniffi"]
 
 [dependencies]
 meshcore = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = { version = "0.11", default-features = false }
 thiserror = "2"
 unicode-segmentation = { version = "1", default-features = false }
 uniffi = { version = "0.31", optional = true }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-
-[dev-dependencies]
-serde_json = "1"
 
 [lints]
 workspace = true

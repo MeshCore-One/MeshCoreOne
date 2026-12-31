@@ -158,12 +158,12 @@ interface ToolsRuntimeBindings {
                 is TraceExecutionOutput.TraceData -> {
                     val entries = output.trace.path.map { hop ->
                         when (hop) {
-                            is uniffi.meshcore.TraceHopEntry.Intermediate ->
+                            is uniffi.mc1_codecs.TraceHopEntry.Intermediate ->
                                 TraceHopEntry.Intermediate(
                                     hop.hopHash,
                                     hop.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
                                 )
-                            is uniffi.meshcore.TraceHopEntry.LocalReceiverSnr ->
+                            is uniffi.mc1_codecs.TraceHopEntry.LocalReceiverSnr ->
                                 TraceHopEntry.LocalReceiverSnr(
                                     hop.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
                                 )
