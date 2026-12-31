@@ -100,6 +100,7 @@ mod uniffi_types {
     });
 }
 
+pub mod channel_ops;
 pub mod cli;
 pub mod connection;
 pub mod contact_mutations;
@@ -109,6 +110,7 @@ pub mod identity;
 mod link_dispatch;
 pub mod link_types;
 pub mod live_discovery;
+pub mod local_radio_ops;
 pub mod node_config;
 pub mod node_config_planner;
 pub mod radio_cli;
@@ -137,6 +139,7 @@ pub mod sync_contacts;
 pub mod sync_inbound;
 pub mod sync_inbound_extras;
 pub mod sync_messages;
+pub mod trace;
 pub mod types;
 pub mod watchlist;
 
@@ -149,6 +152,7 @@ pub use contact_mutations::{ContactLocalFieldsUpdate, ContactMutationAction, Con
 pub use engine::{ActiveConnection, AppEngine, EstablishedRadioSession, TransportLink};
 pub use error::{AppEngineError, OpError, StepError};
 pub use link_types::{MeshRequestPriority, SessionError, WriteError, WriteId};
+pub use local_radio_ops::{RadioCommandOutput, SimpleRadioOp};
 pub use mc1_codecs::{
     ChannelSenderDisplayName, MAX_CHANNEL_SENDER_DISPLAY_NAME_GRAPHEMES,
     channel_sender_display_names_match, normalize_channel_sender_display_name,
@@ -247,9 +251,8 @@ pub use send_dm::dm_ack_timeout_ms;
 pub use send_queue::SendPurgeFilter;
 pub use settings::{
     COORDINATE_SCALE_E6, DeviceGpsState, LATITUDE_MAX_DEG, LATITUDE_MIN_DEG, LONGITUDE_MAX_DEG,
-    LONGITUDE_MIN_DEG, RadioCommandOutput, SettingsCommand, SettingsOutput, SimpleRadioOp,
-    scaled_coordinate_e6, scaled_latitude_e6, scaled_longitude_e6, trace_response_timeout_ms,
-    truncate_default_flood_scope_name, truncate_node_name,
+    LONGITUDE_MIN_DEG, SettingsCommand, SettingsOutput, scaled_coordinate_e6, scaled_latitude_e6,
+    scaled_longitude_e6, truncate_default_flood_scope_name, truncate_node_name,
 };
 pub use sync_channels::is_channel_configured;
 pub use sync_contacts::{classify_contact_watermark, incremental_since};
@@ -257,6 +260,7 @@ pub use sync_inbound::{
     adjust_inbound_timestamp, contains_self_mention, parse_channel_sender_and_body,
 };
 pub use sync_messages::extract_trace_snr;
+pub use trace::trace_response_timeout_ms;
 pub use types::{
     AccessListEntry, AdoptedContactMessages, CLOCK_SYNC_COOLDOWN_MS, ConnectionPhase,
     ContactWatermarkKind, DecodedTelemetry, DirtyScopes, DmSendBudget, EngineClock,

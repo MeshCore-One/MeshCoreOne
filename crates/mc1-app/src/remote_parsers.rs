@@ -10,12 +10,12 @@ use meshcore::protocol_limits::{
 };
 use meshcore::{
     CliResponse, ContactFlags, OtherParamsConfig, PERM_ACL_ADMIN, PERM_ACL_READ_WRITE,
-    PERM_ACL_ROLE_MASK,
+    PERM_ACL_ROLE_MASK, contains_ascii_case_insensitive, split_cli_wire_prefix,
 };
+pub use meshcore::{strip_cli_error_prefix, strip_cli_prompt, strip_leading_cli_spaces};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-const CLI_IGNORED_SPACE: u8 = 0x20;
 const CLOCK_SYNC_COMMAND: &str = "clock sync";
 const TIME_COMMAND_PREFIX: &str = "time ";
 const PASSWORD_CHANGED_PREFIX: &str = "password now:";
@@ -552,15 +552,6 @@ pub const fn resolve_permission_level(role: u8, is_admin: bool, acl_permissions:
     }
 }
 
-pub fn strip_leading_cli_spaces(command: &str) -> &str {
-    let bytes = command.as_bytes();
-    let idx = bytes
-        .iter()
-        .position(|&b| b != CLI_IGNORED_SPACE)
-        .unwrap_or(bytes.len());
-    &command[idx..]
-}
-
 pub fn rewrite_remote_cli_command(command: &str, unix_secs: i64) -> String {
     let trimmed = strip_leading_cli_spaces(command);
     let normalized = trimmed
@@ -575,17 +566,8 @@ pub fn rewrite_remote_cli_command(command: &str, unix_secs: i64) -> String {
     trimmed.to_owned()
 }
 
-fn strip_optional_cli_prefix(command: &str) -> &str {
-    let trimmed = strip_leading_cli_spaces(command);
-    if trimmed.len() > 4 && trimmed.as_bytes()[2] == b'|' {
-        &trimmed[3..]
-    } else {
-        trimmed
-    }
-}
-
 pub fn is_remote_region_load_command(command: &str) -> bool {
-    let body = strip_leading_cli_spaces(strip_optional_cli_prefix(command));
+    let body = strip_leading_cli_spaces(split_cli_wire_prefix(command).1);
     let mut parts = body.split(' ').filter(|part| !part.is_empty());
     let (Some(head), Some(sub)) = (parts.next(), parts.next()) else {
         return false;
@@ -596,7 +578,7 @@ pub fn is_remote_region_load_command(command: &str) -> bool {
 }
 
 pub fn classify_no_reply_command(command: &str) -> Option<NoReplyCommandKind> {
-    let trimmed = strip_optional_cli_prefix(command);
+    let trimmed = split_cli_wire_prefix(command).1;
     if trimmed.starts_with("reboot") || trimmed.starts_with("clkreboot") {
         Some(NoReplyCommandKind::Reboot)
     } else if trimmed.starts_with("poweroff") || trimmed.starts_with("shutdown") {
@@ -732,40 +714,6 @@ pub fn validate_sensor_setting_reply(response: &str) -> Result<(), OpError> {
     } else {
         Err(OpError::InvalidResponse)
     }
-}
-
-pub fn strip_cli_prompt(text: &str) -> &str {
-    let trimmed = text.trim();
-    if let Some(rest) = trimmed.strip_prefix("> ") {
-        rest
-    } else if trimmed == ">" {
-        ""
-    } else {
-        trimmed
-    }
-}
-
-pub fn strip_cli_error_prefix(message: &str) -> &str {
-    let trimmed = message.trim();
-    for prefix in [
-        "err: ", "err:", "err - ", "err ", "error: ", "error, ", "error ",
-    ] {
-        if let Some(head) = trimmed.get(..prefix.len())
-            && head.eq_ignore_ascii_case(prefix)
-        {
-            return trimmed[prefix.len()..].trim_start();
-        }
-    }
-    trimmed
-}
-
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
 fn is_leap_year(year: i64) -> bool {

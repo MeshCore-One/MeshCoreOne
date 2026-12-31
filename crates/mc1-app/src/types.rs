@@ -1,6 +1,7 @@
 use crate::contact_mutations::ContactMutationAction;
 use crate::error::OpError;
 use crate::link_types::{MeshRequestPriority, WriteError, WriteId};
+use crate::local_radio_ops::{RadioCommandOutput, SimpleRadioOp};
 use crate::node_config_planner::{
     ConfigImportPreview, ConfigImportStep, ConfigSections, NodeConfig,
 };
@@ -8,7 +9,7 @@ use crate::region_discovery::RegionDiscoveryOutcome;
 use crate::remote_admin::BinaryQueryRequest;
 use crate::remote_login::LoginPasswordPersistence;
 use crate::secret_store::{LoginPasswordSource, RemoteOpId};
-use crate::settings::{RadioCommandOutput, SettingsCommand, SettingsOutput, SimpleRadioOp};
+use crate::settings::{SettingsCommand, SettingsOutput};
 use crate::watchlist::{
     WatchlistFailureEntry, WatchlistPhase, WatchlistRefreshScope, WatchlistTargetOutcome,
 };

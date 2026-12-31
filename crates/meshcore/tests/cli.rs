@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use meshcore::{
-    CliResponse, cli_wire_prefix, is_plausible_response, is_read_only_query, split_cli_hex_prefix,
-    split_cli_wire_prefix, split_echoed_prefix,
+    CliResponse, cli_wire_prefix, contains_ascii_case_insensitive, is_plausible_response,
+    is_read_only_query, split_cli_hex_prefix, split_cli_wire_prefix, split_echoed_prefix,
+    strip_cli_error_prefix, strip_cli_prompt, strip_leading_cli_spaces, strip_prompt_prefix,
 };
 
 #[test]
@@ -281,4 +282,27 @@ fn cli_read_only_plausibility_and_echo_prefix_rules() {
     );
     assert_eq!(cli_wire_prefix("  zz|xy"), Some(*b"zz|"));
     assert_eq!(cli_wire_prefix("0A|x"), None);
+
+    assert_eq!(strip_leading_cli_spaces("   get name"), "get name");
+    assert_eq!(strip_leading_cli_spaces("\tget name"), "\tget name");
+    assert_eq!(strip_prompt_prefix("> my ssid "), Some("my ssid "));
+    assert_eq!(strip_prompt_prefix("> "), Some(""));
+    assert_eq!(strip_prompt_prefix(">"), Some(""));
+    assert_eq!(strip_prompt_prefix("OK"), None);
+    assert_eq!(strip_cli_prompt("  > value  "), "value");
+    assert_eq!(strip_cli_prompt(">"), "");
+    assert_eq!(strip_cli_prompt("plain"), "plain");
+    assert_eq!(strip_cli_error_prefix("ERR: denied"), "denied");
+    assert_eq!(
+        strip_cli_error_prefix("Err - unknown region"),
+        "unknown region"
+    );
+    assert_eq!(strip_cli_error_prefix("Error, bad"), "bad");
+    assert_eq!(strip_cli_error_prefix("ERR: "), "");
+    assert!(contains_ascii_case_insensitive(
+        "ERR: Clock Cannot Go Backwards",
+        "clock cannot go backwards"
+    ));
+    assert!(contains_ascii_case_insensitive("abc", ""));
+    assert!(!contains_ascii_case_insensitive("short", "longer"));
 }

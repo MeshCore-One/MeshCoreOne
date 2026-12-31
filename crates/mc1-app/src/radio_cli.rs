@@ -19,7 +19,7 @@ pub fn strip_trailing_line_endings(text: &str) -> &str {
 
 pub fn is_secret_cli_command(command: &str) -> bool {
     let (_, body) = meshcore::split_cli_wire_prefix(command);
-    let mut parts = body.trim_start_matches(' ').split_ascii_whitespace();
+    let mut parts = meshcore::strip_leading_cli_spaces(body).split_ascii_whitespace();
     let Some(verb) = parts.next() else {
         return false;
     };
@@ -35,7 +35,7 @@ pub fn is_secret_cli_command(command: &str) -> bool {
 
 pub fn validate_radio_cli_write(reply: &str) -> Result<(), OpError> {
     let marker = strip_trailing_line_endings(reply);
-    if marker == ">" || marker.starts_with("> ") {
+    if meshcore::strip_prompt_prefix(marker).is_some() {
         return Ok(());
     }
     match meshcore::CliResponse::parse(marker, None) {
@@ -49,11 +49,8 @@ pub fn validate_radio_cli_write(reply: &str) -> Result<(), OpError> {
 
 pub fn parse_radio_cli_get_reply(reply: &str) -> Result<Option<String>, OpError> {
     let marker = strip_trailing_line_endings(reply);
-    if let Some(value) = marker.strip_prefix("> ") {
+    if let Some(value) = meshcore::strip_prompt_prefix(marker) {
         return Ok(Some(value.to_owned()));
-    }
-    if marker == ">" {
-        return Ok(Some(String::new()));
     }
     match meshcore::CliResponse::parse(marker, None) {
         meshcore::CliResponse::UnknownCommand(_) => Ok(None),

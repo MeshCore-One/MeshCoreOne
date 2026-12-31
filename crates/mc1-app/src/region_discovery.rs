@@ -149,6 +149,7 @@ pub(crate) struct RegionProbeRun {
 pub(crate) struct RegionQueryRun {
     op_id: RemoteOpId,
     radio_id: RadioId,
+    ad_hoc: bool,
     known: BTreeSet<String>,
     remaining: VecDeque<[u8; 32]>,
     total: usize,
@@ -386,6 +387,7 @@ impl AppEngine {
         let run = Box::new(RegionQueryRun {
             op_id: p.op_id,
             radio_id,
+            ad_hoc,
             known: p.known,
             total,
             remaining: targets,
@@ -407,6 +409,16 @@ impl AppEngine {
             }
             self.region_rate_limits
                 .record_anon(run.radio_id, pk, cx.clock.monotonic);
+            let policy = if !run.ad_hoc
+                || self
+                    .store
+                    .fetch_contact_without_avatar_by_public_key(run.radio_id.0, &pk)?
+                    .is_some_and(|c| !c.is_virtual_local_cli)
+            {
+                RouteRepairPolicy::ZeroHopDirect
+            } else {
+                RouteRepairPolicy::None
+            };
             let zero_hop = MeshPath::direct(1, Vec::new()).expect("0-hop");
             let cmd = Command::RequestRegions {
                 public_key: pk,
@@ -418,7 +430,7 @@ impl AppEngine {
                 cmd,
                 MeshRequestPriority::Interactive,
                 None,
-                RouteRepairPolicy::ZeroHopDirect,
+                policy,
                 cx.clock,
                 cx.sq,
             ) else {
@@ -625,7 +637,105 @@ mod tests {
             .unwrap();
         let frames = send_frames(&fx_query);
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].2[0], CommandCode::GetContactByKey.as_byte());
+        assert_eq!(frames[0].2[0], CommandCode::SendAnonReq.as_byte());
         assert_eq!(&frames[0].2[1..33], &rep_pk);
+    }
+
+    #[test]
+    fn ad_hoc_region_discovery_uses_zero_hop_direct_only_for_synced_contacts() {
+        let (_dir, store, mut e, g, rid) = ready_engine_with_fw(13, "v1.16.0");
+        let synced_rep_pk = pk(0x81);
+        let uncached_rep_pk = pk(0x82);
+        let synced_contact = meshcore::MeshContact {
+            public_key: synced_rep_pk,
+            contact_type: ContactType::Repeater,
+            flags: meshcore::ContactFlags(0),
+            out_path: MeshPath::direct(1, vec![0xAA, 0xBB]).unwrap(),
+            advertised_name: "SyncedRepeater".to_owned(),
+            last_advertisement_secs: 1_700_000_000,
+            latitude_e6: 0,
+            longitude_e6: 0,
+            last_modified_secs: 1_700_000_000,
+        };
+        store
+            .save_contact_from_frame(rid.0, &synced_contact)
+            .unwrap();
+
+        let tag = 0x2233_4455u32;
+        let fx1 = e
+            .step(
+                EngineInput::DiscoverRegions {
+                    op_id: RemoteOpId(710),
+                    known_regions: Vec::new(),
+                    tag,
+                },
+                clk(1_000),
+            )
+            .unwrap();
+        ack_writes(&mut e, &fx1, 1_002);
+        let fx_disc = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: vec![ResponseCode::Ok.as_byte()],
+                },
+                clk(1_004),
+            )
+            .unwrap();
+        ack_writes(&mut e, &fx_disc, 1_006);
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: vec![ResponseCode::Ok.as_byte()],
+            },
+            clk(1_010),
+        )
+        .unwrap();
+
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: discover_resp_frame(ContactType::Repeater, tag, &synced_rep_pk),
+            },
+            clk(1_020),
+        )
+        .unwrap();
+        e.step(
+            EngineInput::InboundFrame {
+                generation: g,
+                bytes: discover_resp_frame(ContactType::Repeater, tag, &uncached_rep_pk),
+            },
+            clk(1_025),
+        )
+        .unwrap();
+
+        let fx_synced = e
+            .step(EngineInput::Tick, clk(1_010 + REGION_DISCOVERY_LISTEN_MS))
+            .unwrap();
+        let synced_frames = send_frames(&fx_synced);
+        assert_eq!(synced_frames.len(), 1);
+        assert_eq!(
+            synced_frames[0].2[0],
+            CommandCode::GetContactByKey.as_byte()
+        );
+        assert_eq!(&synced_frames[0].2[1..33], &synced_rep_pk);
+        ack_writes(&mut e, &fx_synced, 1_012 + REGION_DISCOVERY_LISTEN_MS);
+
+        let fx_uncached = e
+            .step(
+                EngineInput::InboundFrame {
+                    generation: g,
+                    bytes: vec![
+                        ResponseCode::Error.as_byte(),
+                        ErrorCode::TableFull.as_byte(),
+                    ],
+                },
+                clk(1_015 + REGION_DISCOVERY_LISTEN_MS),
+            )
+            .unwrap();
+        let uncached_frames = send_frames(&fx_uncached);
+        assert_eq!(uncached_frames.len(), 1);
+        assert_eq!(uncached_frames[0].2[0], CommandCode::SendAnonReq.as_byte());
+        assert_eq!(&uncached_frames[0].2[1..33], &uncached_rep_pk);
     }
 }

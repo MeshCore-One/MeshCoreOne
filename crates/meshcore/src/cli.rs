@@ -32,8 +32,8 @@ pub enum CliResponse {
 impl CliResponse {
     pub fn parse(text: &str, query: Option<&str>) -> Self {
         let raw_trimmed = text.trim();
-        let has_prompt = raw_trimmed.starts_with("> ") || raw_trimmed == ">";
-        if !has_prompt {
+        let prompt_value = strip_prompt_prefix(raw_trimmed);
+        if prompt_value.is_none() {
             let status = raw_trimmed
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
@@ -62,7 +62,7 @@ impl CliResponse {
             }
         }
 
-        let value = strip_prompt_prefix(raw_trimmed);
+        let value = prompt_value.unwrap_or(raw_trimmed);
         let parsed = match query {
             Some("get name") => Some(Self::Name(value.to_owned())),
             Some("get owner.info") => Some(Self::OwnerInfo(value.to_owned())),
@@ -159,6 +159,10 @@ pub fn is_plausible_response(response: &str, query: &str) -> bool {
     }
 }
 
+pub fn strip_leading_cli_spaces(command: &str) -> &str {
+    command.trim_start_matches(' ')
+}
+
 pub fn split_echoed_prefix(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     if bytes.len() >= ECHO_PREFIX_LEN
@@ -172,7 +176,7 @@ pub fn split_echoed_prefix(text: &str) -> Option<(&str, &str)> {
 }
 
 pub fn split_cli_wire_prefix(command: &str) -> (Option<&str>, &str) {
-    let trimmed = command.trim_start_matches(' ');
+    let trimmed = strip_leading_cli_spaces(command);
     let bytes = trimmed.as_bytes();
     if bytes.len() >= MIN_PREFIXED_CLI_BYTES && bytes[2] == ECHO_SEPARATOR {
         return (
@@ -184,7 +188,7 @@ pub fn split_cli_wire_prefix(command: &str) -> (Option<&str>, &str) {
 }
 
 pub fn split_cli_hex_prefix(command: &str) -> (Option<&str>, &str) {
-    let trimmed = command.trim_start_matches(' ');
+    let trimmed = strip_leading_cli_spaces(command);
     if trimmed.len() >= MIN_PREFIXED_CLI_BYTES
         && let Some((prefix, body)) = split_echoed_prefix(trimmed)
     {
@@ -200,14 +204,33 @@ pub fn cli_wire_prefix(command: &str) -> Option<[u8; 3]> {
     })
 }
 
-fn strip_prompt_prefix(trimmed: &str) -> &str {
-    if let Some(rest) = trimmed.strip_prefix("> ") {
-        rest
-    } else if trimmed == ">" {
-        ""
+pub fn strip_prompt_prefix(text: &str) -> Option<&str> {
+    if let Some(rest) = text.strip_prefix("> ") {
+        Some(rest)
+    } else if text == ">" {
+        Some("")
     } else {
-        trimmed
+        None
     }
+}
+
+pub fn strip_cli_prompt(text: &str) -> &str {
+    let trimmed = text.trim();
+    strip_prompt_prefix(trimmed).unwrap_or(trimmed)
+}
+
+pub fn strip_cli_error_prefix(message: &str) -> &str {
+    let trimmed = message.trim();
+    for prefix in [
+        "err: ", "err:", "err - ", "err ", "error: ", "error, ", "error ",
+    ] {
+        if let Some(head) = trimmed.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            return trimmed[prefix.len()..].trim_start();
+        }
+    }
+    trimmed
 }
 
 fn is_ok_response(trimmed: &str) -> bool {
@@ -235,7 +258,7 @@ fn is_error_response(trimmed: &str) -> bool {
         })
 }
 
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+pub fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
     if n.is_empty() {

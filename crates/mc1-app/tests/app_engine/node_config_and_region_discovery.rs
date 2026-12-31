@@ -340,24 +340,10 @@ fn v13_uncached_region_discovery_queries_without_sqlite_rows() {
     let _ = rx(&mut e, g, disc_frame, clock(2_100, 20));
 
     let fx_due = tick(&mut e, clock(2_020 + REGION_DISCOVERY_LISTEN_MS + 10, 35));
-    let get_writes = ack_writes(
+    let anon_writes = ack_writes(
         &mut e,
         &fx_due,
         clock(2_020 + REGION_DISCOVERY_LISTEN_MS + 20, 35),
-    );
-    assert_eq!(get_writes.len(), 1);
-    assert_eq!(get_writes[0].2[0], CommandCode::GetContactByKey.as_byte());
-
-    let fx_anon = rx(
-        &mut e,
-        g,
-        err_frame(ErrorCode::NotFound.as_byte()),
-        clock(2_020 + REGION_DISCOVERY_LISTEN_MS + 30, 35),
-    );
-    let anon_writes = ack_writes(
-        &mut e,
-        &fx_anon,
-        clock(2_020 + REGION_DISCOVERY_LISTEN_MS + 40, 35),
     );
     assert_eq!(anon_writes.len(), 1);
     assert_eq!(anon_writes[0].2[0], CommandCode::SendAnonReq.as_byte());

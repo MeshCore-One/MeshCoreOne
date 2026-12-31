@@ -335,8 +335,8 @@ impl EstablishedRadioSession {
         self.settings.local_ops.values().any(|(_, op)| {
             matches!(
                 op,
-                crate::settings::LocalRadioOp::ContactMutation(_)
-                    | crate::settings::LocalRadioOp::AddContact { .. }
+                crate::local_radio_ops::LocalRadioOp::ContactMutation(_)
+                    | crate::local_radio_ops::LocalRadioOp::AddContact { .. }
             )
         })
     }
@@ -749,7 +749,7 @@ impl AppEngine {
             if !s.settings.pending_traces.values().any(|o| o.tag == t.tag) {
                 s.active_trace_tags.retain(|&x| x != t.tag);
             }
-            crate::settings::emit_trace_done(fx, op_id, Err(OpError::Cancelled));
+            crate::trace::emit_trace_done(fx, op_id, Err(OpError::Cancelled));
         }
         Ok(())
     }

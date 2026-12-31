@@ -34,8 +34,8 @@ use mc1_store::store::rooms::{
 use mc1_store::{log_redaction, mc1_log};
 use meshcore::protocol_limits::MAX_DIRECT_MESSAGE_LENGTH;
 use meshcore::{
-    CliResponse, Command, ContactType, InboundPacket, TextType, is_plausible_response,
-    is_read_only_query, split_echoed_prefix,
+    CliResponse, Command, ContactType, InboundPacket, TextType, contains_ascii_case_insensitive,
+    is_plausible_response, is_read_only_query, split_echoed_prefix,
 };
 use std::collections::{BTreeSet, VecDeque};
 use tracing::Level;
@@ -270,12 +270,6 @@ fn map_sensor_write_error(err: OpError, verifying: bool) -> OpError {
     }
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    !n.is_empty() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
-}
-
 fn step_sensor_settings_page(
     reply: &str,
     offset: u32,
@@ -407,11 +401,11 @@ fn step_region_remove(
                     )))
                 }
             }
-            _ if contains_ascii_ci(reply, "not empty") => finish_typed(Ok(
+            _ if contains_ascii_case_insensitive(reply, "not empty") => finish_typed(Ok(
                 RemoteCliOutput::RegionRemoved(RegionRemoveOutcome::NotEmpty),
             )),
-            _ if contains_ascii_ci(reply, "not found")
-                || contains_ascii_ci(reply, "unknown region") =>
+            _ if contains_ascii_case_insensitive(reply, "not found")
+                || contains_ascii_case_insensitive(reply, "unknown region") =>
             {
                 finish_typed(Ok(RemoteCliOutput::RegionRemoved(
                     RegionRemoveOutcome::UnknownRegion,
