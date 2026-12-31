@@ -1,4 +1,3 @@
-// MC1Services/Sources/MC1Services/Models/RxLogEntry.swift
 import Foundation
 
 /// Sendable DTO for cross-actor transfer of RxLogEntry data.

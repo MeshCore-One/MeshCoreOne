@@ -30,7 +30,7 @@ struct ChatListActions {
     }
   }
 
-  /// Direct conversations clear via a local SwiftData write only, so the row is hidden
+  /// Direct conversations clear via a local SQLite write only, so the row is hidden
   /// optimistically and restored if the write throws.
   func deleteDirectConversation(_ contact: ContactDTO) {
     guard !viewModel.isDeletePending(contact.id) else { return }

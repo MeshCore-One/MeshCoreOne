@@ -35,7 +35,7 @@ final class CachedDecodedPreview: @unchecked Sendable {
 /// Process-lifetime cache of decoded link-preview assets keyed by URL.
 /// Survives `ChatViewModel` teardown so exiting and re-entering the same chat
 /// repaints loaded cards without reshimmering or re-decoding. The raw preview
-/// bytes already survive via `LinkPreviewCache` (NSCache + SwiftData); this
+/// bytes already survive via `LinkPreviewCache` (NSCache + SQLite); this
 /// mirror closes the remaining gap — the decoded `UIImage`s and the `.loaded`
 /// render state — exactly as `InlineImageCache`'s decoded mirror does for
 /// inline images. Reads are wait-free through an `OSAllocatedUnfairLock` so a

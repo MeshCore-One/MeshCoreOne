@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// Drop-in replacement for Logger that uses the shared DebugLogBuffer.
-/// Writes to OSLog for every level; `.info` and above also persist to SwiftData.
+/// Writes to OSLog for every level; `.info` and above also persist to SQLite via `DebugLogBuffer`.
 public struct PersistentLogger: Sendable {
   private let osLog: OSLog
   private let logger: Logger

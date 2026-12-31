@@ -3,9 +3,8 @@ import SwiftUI
 /// The shared hero chrome for the rich-preview families. Reserves an
 /// aspect-ratio frame clamped to the rich-preview min/max hero height so the
 /// bubble does not jump when image bytes arrive after layout, then overlays the
-/// resolved content (an image, a skeleton, or a retry affordance). The reserved
-/// frame and corner radius previously lived in three separate fragment views;
-/// sharing them keeps the height-stability contract in one place.
+/// resolved content (an image, a skeleton, or a retry affordance), keeping the
+/// height-stability and corner-radius contract in one place.
 ///
 /// Opaque by design: per the project's Liquid Glass rule, preview cards never
 /// use glass because they must stay readable under outdoor glare and in

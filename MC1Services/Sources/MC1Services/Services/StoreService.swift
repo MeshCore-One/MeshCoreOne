@@ -2,8 +2,8 @@ import Foundation
 import StoreKit
 import Synchronization
 
-/// App-lifetime StoreKit 2 purchase engine. Radio-independent: owned directly by the app
-/// (wired in a later plan), not by the per-connection `ServiceContainer`.
+/// App-lifetime StoreKit 2 purchase engine. Radio-independent: owned directly by the app,
+/// not by the per-connection `ServiceContainer`.
 @Observable
 @MainActor
 public final class StoreService {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Channel-message envelope for `SendQueue<ChannelMessageEnvelope>`.
+/// Channel-message envelope submitted to `MessageService.enqueueChannel`.
 ///
 /// `isResend` is load-bearing: a resend calls `MessageService.resendChannelMessage`, which
 /// stamps a fresh timestamp so the mesh dedup ring (128 cyclic slots) does not silently drop

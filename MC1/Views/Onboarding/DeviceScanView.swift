@@ -273,7 +273,7 @@ struct DeviceScanView: View {
     }
   }
 
-  /// 3-tap easter egg for App Store reviewers — preserved per CLAUDE.md `demo-mode-is-for-app-store-reviewers`.
+  /// 3-tap gesture unlocking Demo Mode for App Store review without physical radio hardware.
   private func unlockDemoMode() {
     demoModeManager.unlock()
     demoModeUnlockTrigger.toggle()

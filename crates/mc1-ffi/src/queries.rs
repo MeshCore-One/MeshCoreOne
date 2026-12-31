@@ -886,7 +886,7 @@ impl Mc1Runtime {
     }
 
     // -----------------------------------------------------------------------
-    // Wave 5: Coarse Atomic 2.0 Snapshots, Structured Search & Window Paging
+    // Coarse Atomic 2.0 Snapshots, Structured Search & Window Paging
     // -----------------------------------------------------------------------
 
     #[uniffi::method(default(cancel = None))]

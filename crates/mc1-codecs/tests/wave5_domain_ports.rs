@@ -664,7 +664,7 @@ fn channel_message_format_preserves_newlines_with_horizontal_only_trimming() {
         })
     );
 
-    // Drift #3: Leading/trailing \n MUST be preserved while ' ' and '\t' are trimmed!
+    // Leading and trailing '\n' are preserved while ' ' and '\t' are trimmed.
     assert_eq!(
         parse_channel_message("  Alice \t : \t \nline 1\nline 2\n  "),
         Some(ChannelMessageParts {

@@ -894,7 +894,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), StorageError> {
 }
 
 // ---------------------------------------------------------------------------
-// Wave 5: Full Rust-side structured search filtering & keyset cursor paging
+// Rust-side structured search filtering & keyset cursor paging
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

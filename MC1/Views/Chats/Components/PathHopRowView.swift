@@ -1,4 +1,3 @@
-// MC1/Views/Chats/Components/PathHopRowView.swift
 import MC1Services
 import SwiftUI
 

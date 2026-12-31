@@ -1,4 +1,3 @@
-// BLEStateMachine+CBDelegate.swift
 @preconcurrency import CoreBluetooth
 import Foundation
 import os

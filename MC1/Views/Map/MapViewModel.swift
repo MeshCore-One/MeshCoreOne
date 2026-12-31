@@ -193,7 +193,7 @@ final class MapViewModel {
     }
   }
 
-  /// Re-filter unfiltered caches without a SwiftData fetch.
+  /// Re-filter unfiltered caches without a store fetch.
   func applyFilter(_ filter: MapFilterState) {
     outlierNotice = nil
     let sanitized = filter.sanitized(for: .mainMap)

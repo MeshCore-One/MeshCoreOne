@@ -5,9 +5,9 @@ import Foundation
 /// Connection-infrastructure keys (reverse-DNS `com.pocketmesh.*`) and the
 /// theme keys live in `PersistenceKeys`; the two namespaces never share a key.
 ///
-/// Raw values are pinned to the exact on-disk key each callsite previously
-/// used as a literal, so a case rename can't silently mint a new key and
-/// orphan existing user data. Keep them pinned when adding cases.
+/// Raw values are pinned to stable on-disk `UserDefaults` key strings so a
+/// case rename cannot silently mint a new key and orphan existing user data.
+/// Keep them pinned when adding cases.
 ///
 /// A key added here does not survive backup/restore automatically: register
 /// it in `BackupUserDefaults` (a mapping row or a special-cased branch)

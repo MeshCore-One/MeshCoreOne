@@ -1,4 +1,3 @@
-// MC1/Views/Chats/Components/FallbackMatchIndicatorView.swift
 import SwiftUI
 
 /// Tappable indicator showing a node name was resolved from a short prefix with multiple matches.

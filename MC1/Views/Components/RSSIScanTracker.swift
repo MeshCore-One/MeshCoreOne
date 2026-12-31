@@ -3,12 +3,11 @@ import SwiftUI
 
 /// Shared BLE scan-orchestration model for the device pickers.
 ///
-/// Owns the one piece both pickers previously duplicated: consuming a `startBLEScanning()`
-/// discovery stream, smoothing each peripheral's RSSI, recomputing its `RSSITuning.SignalTier`
-/// with hysteresis, and expiring peripherals that stop advertising. The macOS scan picker
-/// (`DeviceScannerSheet`) reads `devices` to build its list; the iOS picker
-/// (`DeviceSelectionSheet`) reads `signalTier(for:)`/`isAdvertising(_:)` to annotate and gate
-/// already-saved rows. Both become thin observers so the scan and expiry logic cannot drift apart.
+/// Consumes a `startBLEScanning()` discovery stream, smooths each peripheral's RSSI,
+/// recomputes its `RSSITuning.SignalTier` with hysteresis, and expires peripherals that
+/// stop advertising. The macOS scan picker (`DeviceScannerSheet`) reads `devices` to build
+/// its list; the iOS picker (`DeviceSelectionSheet`) reads `signalTier(for:)`/`isAdvertising(_:)`
+/// to annotate and gate already-saved rows so scan and expiry logic stay unified.
 @Observable
 @MainActor
 final class RSSIScanTracker {

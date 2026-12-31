@@ -150,7 +150,7 @@ struct SendMessageIntent: AppIntent {
     // The recipient was resolved against one radio before the confirmation
     // await; a switch to another radio during it leaves services non-nil for
     // the new radio. Enqueuing here would scope the message row to the old
-    // radio and the PendingSend to the new one, mis-routing the send, so a
+    // radio and the queued send to the new one, mis-routing the send, so a
     // radio change foreground-escalates exactly like a dropped connection.
     guard appState.currentRadioID == recipient.radioID else { return .mustForeground }
     // Re-validate against the node name the envelope is about to capture. The

@@ -14,9 +14,9 @@ import Foundation
 /// when a channel slot is vacated (channel delete, sync prune, backup-import
 /// relocation) so a reused slot can't surface the prior channel's draft.
 ///
-/// Draft content inherits the app container's default data-protection class —
-/// neither this store nor the SwiftData message store sets an explicit class, so
-/// on iOS both default to until-first-unlock.
+/// Draft content inherits the app container's default data-protection class
+/// (until-first-unlock on iOS), matching the SQLite message store's explicit
+/// `NSFileProtectionCompleteUntilFirstUserAuthentication` directory policy.
 ///
 /// Drafts are device-local and intentionally excluded from the backup envelope.
 /// Do not add a `BackupUserDefaults` mapping for ``storageKey``.

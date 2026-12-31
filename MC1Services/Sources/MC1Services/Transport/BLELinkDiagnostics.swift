@@ -1,4 +1,3 @@
-// BLELinkDiagnostics.swift
 import Foundation
 
 /// One consistent snapshot of the transport's observable state, read in a

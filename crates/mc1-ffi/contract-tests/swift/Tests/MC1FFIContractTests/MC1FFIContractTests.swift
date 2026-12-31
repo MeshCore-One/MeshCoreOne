@@ -720,8 +720,8 @@ struct MC1FFIContractTests {
       } catch FfiError.Cancelled {}
       #expect(ContinuousClock.now - cancelStart < .milliseconds(100))
 
-      // Under Wave 4 (`e0d1ead6a`), cancelling an in-flight SendLogin holds its 4-byte prefix
-      // until the wire hold expires; a login to a distinct peer proves the gate itself is freed immediately.
+      // Cancelling an in-flight SendLogin holds its 4-byte prefix until the wire hold expires;
+      // a login to a distinct peer proves the gate itself is freed immediately.
       let retryTarget = try FfiRemoteLoginTarget.node(
         publicKey: PublicKey(data: Data(repeating: 0x78, count: 32)), role: 2, name: "StalledRepeaterRetry",
         password: .explicit(Data("admin".utf8)),

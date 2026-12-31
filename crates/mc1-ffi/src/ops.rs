@@ -1494,7 +1494,7 @@ impl Mc1Runtime {
     }
 
     // -----------------------------------------------------------------------
-    // Wave 5: Committed-DTO Returning Outbound Sends & Contact Mutations
+    // Committed-DTO Returning Outbound Sends & Contact Mutations
     // -----------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]

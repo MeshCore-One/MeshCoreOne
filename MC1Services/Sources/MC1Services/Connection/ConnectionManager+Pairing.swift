@@ -268,7 +268,7 @@ public extension ConnectionManager {
   }
 
   /// Returns devices registered with the system pairing registry (AccessorySetupKit on iOS).
-  /// Use as fallback when SwiftData has no device records. Empty on macOS.
+  /// Use as fallback when the store has no device records. Empty on macOS.
   var pairedAccessoryInfos: [(id: UUID, name: String)] {
     pairing.registeredDeviceInfos()
   }

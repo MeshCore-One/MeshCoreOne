@@ -1,4 +1,3 @@
-// MC1/Views/Chats/Reactions/ReactionDetailsSheet.swift
 import MC1Services
 import OSLog
 import SwiftUI

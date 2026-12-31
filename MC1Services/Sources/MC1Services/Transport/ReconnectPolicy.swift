@@ -1,4 +1,3 @@
-// ReconnectPolicy.swift
 @preconcurrency import CoreBluetooth
 import Foundation
 

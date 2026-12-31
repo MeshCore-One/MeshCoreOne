@@ -985,7 +985,7 @@ impl Mc1Runtime {
     }
 
     // -----------------------------------------------------------------------
-    // Wave 5: Batch remove_contacts, Atomic clear_conversation & Returning DTOs
+    // Batch remove_contacts, Atomic clear_conversation & Returning DTOs
     // -----------------------------------------------------------------------
 
     pub fn remove_contacts(

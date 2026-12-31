@@ -3707,7 +3707,7 @@ struct LegacySwiftDataMigratorTests {
     ]))
   }
 
-  // MARK: - Wave 3 Regression Tests
+  // MARK: - Canonicalization & Migration Regression Tests
 
   @Test
   @MainActor

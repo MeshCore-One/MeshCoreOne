@@ -1,4 +1,4 @@
-//! Wave 5 2.0 FFI domain records with integer `_ms` timestamps, atomic snapshots,
+//! 2.0 FFI domain records with integer `_ms` timestamps, atomic snapshots,
 //! batch mutation results, and structured cursor-paged search/window types.
 
 use crate::custom_types::UuidBytes;

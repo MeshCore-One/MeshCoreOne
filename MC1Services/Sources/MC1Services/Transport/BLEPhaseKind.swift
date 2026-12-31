@@ -1,4 +1,3 @@
-// BLEPhaseKind.swift
 import Foundation
 
 /// `BLEPhase` without its CoreBluetooth payload: the projection callers

@@ -323,7 +323,7 @@ fn decoupled_secret_store_stall_does_not_block_engine_worker() {
     // Block until foreign save_secret is actively stalled on the secret worker thread.
     secrets.wait_entered();
 
-    // Engine worker and read queries MUST proceed without blocking while save_secret is stalled!
+    // Engine worker and read queries proceed without blocking while save_secret is stalled.
     let start = Instant::now();
     rt.tick(clk(5_100, UNIX + 11)).expect("tick while stalled");
     let snap = rt
