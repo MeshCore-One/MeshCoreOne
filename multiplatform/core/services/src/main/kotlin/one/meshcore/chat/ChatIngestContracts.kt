@@ -76,10 +76,9 @@ interface IngestNotifier {
 }
 
 fun parseChannelMessage(text: String): Pair<String?, String> {
-    val colon = text.indexOf(':')
-    val after = if (colon > 0) text.substring(colon + 1) else ""
-    return if (colon > 0 && after.isNotEmpty()) {
-        text.substring(0, colon).trim() to after.trim()
+    val parts = one.meshcore.chat.pathdetail.ChannelMessageFormat.parse(text)
+    return if (parts != null && parts.messageText.isNotEmpty()) {
+        parts.senderName to parts.messageText
     } else {
         null to text
     }

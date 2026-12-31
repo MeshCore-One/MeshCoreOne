@@ -24,6 +24,7 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import java.io.IOException
 import kotlin.test.Test
@@ -547,7 +548,7 @@ class TracePathWaiterTest {
             flags = 0,
             pathLength = 1,
             path = listOf(
-                TraceNode(hashBytes = byteArrayOf(REPEATER_HASH), snr = REPEATER_SNR),
+                TraceNode(hashBytes = byteArrayOf(REPEATER_HASH).toImmutableBytes(), snr = REPEATER_SNR),
                 TraceNode(hashBytes = null, snr = END_NODE_SNR),
             ),
         ),
@@ -565,6 +566,6 @@ class TracePathWaiterTest {
         val RADIO = Uuid.random()
         val PENDING_RADIO = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
         val DIFFERENT_RADIO = Uuid.normalized("B0000000-0000-0000-0000-000000000002")
-        val ACK = TraceSentInfo(ByteArray(0), 0L)
+        val ACK = TraceSentInfo(ByteArray(0).toImmutableBytes(), 0L)
     }
 }

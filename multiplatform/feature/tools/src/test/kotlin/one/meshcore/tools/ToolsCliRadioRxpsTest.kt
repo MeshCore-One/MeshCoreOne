@@ -7,6 +7,7 @@ import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.DeviceCapabilities
 import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.meshcore.SelfInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.CLIOutputType
@@ -310,18 +311,18 @@ class ToolsCliRadioRxpsTest {
         val bridge = RxpsBridge(
             supported = true,
             replies = mapOf(
-                "get radio.rxps" to "> balanced",
-                "set radio.rxps balanced" to "OK - on,level=2",
+                "get radio.rxgain" to "> on",
+                "set radio.rxgain on" to "OK - on",
             ),
         )
         val session = session(bridge)
 
-        session.executeCommand("get radio.rxps")
-        assertEquals("> balanced", last(session, CLIOutputType.RESPONSE))
-        session.executeCommand("set radio.rxps balanced")
-        assertEquals("OK - on,level=2", last(session, CLIOutputType.RESPONSE))
+        session.executeCommand("get radio.rxgain")
+        assertEquals("> on", last(session, CLIOutputType.RESPONSE))
+        session.executeCommand("set radio.rxgain on")
+        assertEquals("OK - on", last(session, CLIOutputType.RESPONSE))
 
-        assertEquals(listOf("get radio.rxps", "set radio.rxps balanced"), bridge.radioCommands)
+        assertEquals(listOf("get radio.rxgain", "set radio.rxgain on"), bridge.radioCommands)
         assertEquals(0, bridge.customReads)
         assertTrue(bridge.customWrites.isEmpty())
         assertFalse(session.isWaitingForResponse)
@@ -424,11 +425,11 @@ class ToolsCliRadioRxpsTest {
             "The radio rejected the request."
         }
 
-        session.executeCommand("get radio.rxps")
+        session.executeCommand("get radio.rxgain")
 
         assertSame(failure, seen)
         assertEquals("The radio rejected the request.", last(session, CLIOutputType.ERROR))
-        assertEquals(listOf("get radio.rxps"), bridge.radioCommands)
+        assertEquals(listOf("get radio.rxgain"), bridge.radioCommands)
         assertFalse(session.isWaitingForResponse)
     }
 
@@ -474,14 +475,16 @@ class ToolsCliRadioRxpsTest {
         )) {
             assertTrue(RadioCliPassthrough.shouldSend("gps $subcommand"), "gps $subcommand")
         }
-        assertTrue(RadioCliPassthrough.shouldSend("GET RADIO.RXPS"))
-        assertTrue(RadioCliPassthrough.shouldSend("get  radio.rxps"))
-        assertTrue(RadioCliPassthrough.shouldSend("set radio.rxps balanced"))
+        assertTrue(RadioCliPassthrough.shouldSend("GET RADIO.RXGAIN"))
+        assertTrue(RadioCliPassthrough.shouldSend("get  radio.rxgain"))
+        assertTrue(RadioCliPassthrough.shouldSend("set radio.rxgain on"))
+        assertFalse(RadioCliPassthrough.shouldSend("get radio.rxps"))
+        assertFalse(RadioCliPassthrough.shouldSend("set radio.rxps balanced"))
         assertTrue(RadioCliPassthrough.shouldSend("get af"))
         assertTrue(RadioCliPassthrough.shouldSend("get wifi.status"))
         assertTrue(RadioCliPassthrough.shouldSend("set pin 1"))
-        assertFalse(RadioCliPassthrough.shouldSend("get _radio.rxps"))
-        assertFalse(RadioCliPassthrough.shouldSend("set _radio.rxps kept"))
+        assertFalse(RadioCliPassthrough.shouldSend("get _radio.rxgain"))
+        assertFalse(RadioCliPassthrough.shouldSend("set _radio.rxgain kept"))
         assertFalse(RadioCliPassthrough.shouldSend("get name"))
         assertFalse(RadioCliPassthrough.shouldSend("set wifi.status 1"))
         assertFalse(RadioCliPassthrough.shouldSend("get pin"))
@@ -541,7 +544,7 @@ private class RxpsBridge(
         advertisementType = 1,
         txPower = 22,
         maxTxPower = 30,
-        publicKey = ByteArray(PUBLIC_KEY_BYTES),
+        publicKey = ByteArray(PUBLIC_KEY_BYTES).toImmutableBytes(),
         latitude = 0.0,
         longitude = 0.0,
         multiAcks = 0,

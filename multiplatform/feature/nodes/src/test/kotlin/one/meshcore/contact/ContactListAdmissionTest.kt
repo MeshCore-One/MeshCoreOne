@@ -217,8 +217,12 @@ class ContactListBlockFaultTest {
             val failingBackend = object : ContactRadioBackend {
                 override suspend fun activeRadioId(): Uuid? = admissionRadio
                 override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
-                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) {
+                override suspend fun mutateContactReturning(
+                    contactId: ByteArray,
+                    action: ContactMutationAction,
+                ): ContactDto? {
                     if (action is ContactMutationAction.SetBlocked && action.isBlocked) throw cancelled
+                    return null
                 }
                 override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
                     error("unexpected")
@@ -250,8 +254,12 @@ class ContactListBlockFaultTest {
             val failingBackend = object : ContactRadioBackend {
                 override suspend fun activeRadioId(): Uuid? = admissionRadio
                 override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
-                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) {
+                override suspend fun mutateContactReturning(
+                    contactId: ByteArray,
+                    action: ContactMutationAction,
+                ): ContactDto? {
                     if (action is ContactMutationAction.SetBlocked && action.isBlocked) error("room down")
+                    return null
                 }
                 override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
                     error("unexpected")

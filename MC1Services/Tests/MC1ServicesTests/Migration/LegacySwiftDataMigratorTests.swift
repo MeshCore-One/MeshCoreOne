@@ -726,7 +726,7 @@ struct LegacySwiftDataMigratorTests {
     let migratedMessage = try #require(contactMessages.first)
     #expect(migratedMessage.radioId == expectedRadioID.ffiBytes)
     #expect(migratedMessage.text == "Preserved sortDate")
-    #expect(abs(migratedMessage.sortDate - customSortDate.timeIntervalSince1970) < 0.001)
+    #expect(abs(Double(migratedMessage.sortDateMs) / 1000.0 - customSortDate.timeIntervalSince1970) < 0.001)
   }
 
   @Test
@@ -2873,7 +2873,7 @@ struct LegacySwiftDataMigratorTests {
     #expect(dmRow.radioId == radioBytes)
     #expect(dmRow.contactId == expectedAliceID.ffiBytes)
     #expect(dmRow.text == "Hello Alice!")
-    #expect(abs(dmRow.sortDate - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
+    #expect(abs(Double(dmRow.sortDateMs) / 1000.0 - fixture.dmCreatedAt.timeIntervalSince1970) < 0.001)
     #expect(dmRow.deduplicationKey?.isEmpty == false)
     #expect(dmRow.linkPreviewImageData == nil)
     #expect(dmRow.linkPreviewIconData == nil)
@@ -2883,7 +2883,7 @@ struct LegacySwiftDataMigratorTests {
       anchorSortDate: nil,
       limit: 10
     ).messages.first?.message)
-    #expect(abs(chMsgRow.sortDate - chMsgRow.createdAt) < 0.001)
+    #expect(abs(chMsgRow.sortDateMs - chMsgRow.createdAtMs) <= 1)
     #expect(chMsgRow.deduplicationKey != nil)
     #expect(chMsgRow.deduplicationKey?.isEmpty == false)
 

@@ -1161,6 +1161,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Nie udało się pobrać hasła (błąd %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Nie udało się usunąć hasła (błąd %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Nie udało się wygenerować klucza z tym prefiksem. Spróbuj innego.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">Ten prefiks jest zarezerwowany i nie może być używany.</string>
     <string name="localizable_error_key_generation_random_generation_failed">Bezpieczne generowanie liczb losowych nie powiodło się. Spróbuj ponownie.</string>
     <string name="localizable_error_key_generation_invalid_key">Klucz nie jest prawidłowym kluczem prywatnym Ed25519.</string>
@@ -3098,7 +3099,7 @@
     <string name="android_chats_thread_back_accessibility">Wstecz</string>
     <string name="android_chats_timestamp_yesterday">Wczoraj</string>
     <string name="android_localizable_common_close">Zamknij</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">Nie udało się otworzyć tego linku.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$dd temu</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Hasło zostało pomyślnie zmienione</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Zezwalaj na ruch flood</string>
@@ -3173,7 +3174,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">Otwórz ustawienia optymalizacji baterii</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">Nie ustawiono</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">Niedostępne</string>
     <string name="android_unit_kilometer">km</string>
     <string name="android_unit_meter">m</string>
     <string name="android_unit_mile">mi</string>

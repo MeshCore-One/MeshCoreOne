@@ -5,6 +5,7 @@ import one.meshcore.crypto.sha256
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.Uuid
 import one.meshcore.navigation.MeshCoreUrlParser
+import uniffi.mc1_ffi.hashtagChannelSecret as ffiHashtagChannelSecret
 
 const val UNSCOPED_FLOOD_SEND_MIN_FIRMWARE_VERSION: Int = 12
 
@@ -95,7 +96,7 @@ object ChannelSecret {
     // Keep the leading # before hashing to match MeshCore clients.
     fun hashtagChannelString(cleanName: String): String = "#$cleanName"
 
-    fun hashtagChannelSecret(cleanName: String): ByteArray = hashSecret(hashtagChannelString(cleanName))
+    fun hashtagChannelSecret(cleanName: String): ByteArray = ffiHashtagChannelSecret(hashtagChannelString(cleanName))
 
     private fun isZeroSecret(secret: ByteArray): Boolean = secret.all { it == ZERO_BYTE }
 

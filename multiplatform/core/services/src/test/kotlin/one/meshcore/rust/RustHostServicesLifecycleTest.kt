@@ -42,8 +42,7 @@ import uniffi.mc1_app.PushEvent
 import uniffi.mc1_app.RadioField
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.SyncResult
-import uniffi.mc1_ffi.DirectOrChannelTarget
-import uniffi.mc1_ffi.EngineStoreMutation
+import uniffi.mc1_ffi.FfiConversationTarget
 import uniffi.mc1_ffi.FfiException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -94,11 +93,13 @@ class RustHostServicesLifecycleTest {
 
                 val radioId = Uuid.random()
                 val channelId = Uuid.random()
-                rt.host.applyEngineMutation(
-                    EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
-                    ),
-                )
+                rt.host.runBlockingWrite {
+                    it.clearConversation(
+                        radioId.toFfiRadioId(),
+                        FfiConversationTarget.Channel(channelId.toFfiChannelId()),
+                        rt.host.currentClock(),
+                    )
+                }
                 waitUntil { conversationInvalidations.get() >= 1 && badgeQueries.get() >= 1 }
                 val invBeforeConnect = conversationInvalidations.get()
                 val badgesBeforeConnect = badgeQueries.get()
@@ -114,11 +115,13 @@ class RustHostServicesLifecycleTest {
                 )
                 services.deactivateSession()
 
-                rt.host.applyEngineMutation(
-                    EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
-                    ),
-                )
+                rt.host.runBlockingWrite {
+                    it.clearConversation(
+                        radioId.toFfiRadioId(),
+                        FfiConversationTarget.Channel(channelId.toFfiChannelId()),
+                        rt.host.currentClock(),
+                    )
+                }
                 waitUntil {
                     conversationInvalidations.get() > invBeforeConnect &&
                         badgeQueries.get() > badgesBeforeConnect
@@ -453,19 +456,23 @@ class RustHostServicesLifecycleTest {
                 }
                 val radioId = Uuid.random()
                 val channelId = Uuid.random()
-                rt.host.applyEngineMutation(
-                    EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
-                    ),
-                )
+                rt.host.runBlockingWrite {
+                    it.clearConversation(
+                        radioId.toFfiRadioId(),
+                        FfiConversationTarget.Channel(channelId.toFfiChannelId()),
+                        rt.host.currentClock(),
+                    )
+                }
                 waitUntil { badgeAttempts.get() >= 1 && conversationInvalidations.get() >= 1 }
                 assertEquals(0, badgeSuccesses.get(), "Positive witness: first badge update must fail")
 
-                rt.host.applyEngineMutation(
-                    EngineStoreMutation.DeleteConversationMessages(
-                        DirectOrChannelTarget.Channel(radioId.toFfiRadioId(), channelId.toFfiChannelId()),
-                    ),
-                )
+                rt.host.runBlockingWrite {
+                    it.clearConversation(
+                        radioId.toFfiRadioId(),
+                        FfiConversationTarget.Channel(channelId.toFfiChannelId()),
+                        rt.host.currentClock(),
+                    )
+                }
                 waitUntil { badgeSuccesses.get() >= 1 && conversationInvalidations.get() >= 2 }
                 assertEquals(2, badgeAttempts.get())
                 assertEquals(1, badgeSuccesses.get())

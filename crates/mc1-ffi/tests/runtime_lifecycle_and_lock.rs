@@ -261,12 +261,16 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
                     let _ = rt.fetch_contacts(rid, FfiContactListFilter::All).unwrap();
                 } else {
                     let _ = rt
-                        .search_global_messages(
-                            rid,
-                            "hello".into(),
-                            scope,
+                        .search_global_messages_page(
+                            Some(rid),
+                            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                                raw_query: "hello".into(),
+                                scope: Some(scope),
+                                ..Default::default()
+                            },
+                            None,
                             50,
-                            FfiCancelToken::new(),
+                            Some(FfiCancelToken::new()),
                         )
                         .unwrap();
                 }
@@ -288,8 +292,17 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
     let c = FfiCancelToken::new();
     c.cancel();
     assert!(matches!(
-        env.rt
-            .search_global_messages(r.radio_id, "hello".into(), scope, 50, c),
+        env.rt.search_global_messages_page(
+            Some(r.radio_id),
+            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                raw_query: "hello".into(),
+                scope: Some(scope),
+                ..Default::default()
+            },
+            None,
+            50,
+            Some(c),
+        ),
         Err(FfiError::Cancelled)
     ));
     env.rt.shutdown();
@@ -303,7 +316,7 @@ fn observer_panic_is_caught_and_dispatcher_keeps_delivering() {
             if self.0.fetch_add(1, Ordering::AcqRel) == 0 {
                 panic!("simulated fault");
             }
-            self.1.lock().unwrap().push(b.dirty_scopes_bits);
+            self.1.lock().unwrap().push(b.union_dirty_scopes_bits());
             self.2.notify_all();
         }
     }
@@ -362,7 +375,10 @@ fn event_batch_isolates_transport_control_and_computes_dirty_scopes() {
             .any(|e| matches!(e, PushEvent::SyncCompleted { .. }))
     );
     let want = DIRTY_DEV | DIRTY_MSG | DIRTY_CONTACT;
-    assert!(bs.iter().any(|b| b.dirty_scopes_bits & want == want));
+    assert!(
+        bs.iter()
+            .any(|b| b.union_dirty_scopes_bits() & want == want)
+    );
     env.rt.shutdown();
 }
 
@@ -502,7 +518,7 @@ fn op_future_resolves_strictly_after_observer_dirty_scopes_and_progress_callback
     let batches = env.obs.batches();
     assert!(
         batches.iter().any(|b| {
-            (b.dirty_scopes_bits & DIRTY_ROOM) != 0
+            (b.union_dirty_scopes_bits() & DIRTY_ROOM) != 0
                 && b.events.iter().any(|e| {
                     matches!(
                         e,
@@ -697,16 +713,20 @@ fn closed_runtime_rejects_queries_and_backup_operations() {
         Err(FfiError::Closed)
     ));
     assert!(matches!(
-        env.rt.search_global_messages(
-            rid,
-            "hi".into(),
-            FfiGlobalSearchScope {
-                include_direct: true,
-                include_channels: true,
-                include_rooms: true,
+        env.rt.search_global_messages_page(
+            Some(rid),
+            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                raw_query: "hi".into(),
+                scope: Some(FfiGlobalSearchScope {
+                    include_direct: true,
+                    include_channels: true,
+                    include_rooms: true,
+                }),
+                ..Default::default()
             },
+            None,
             10,
-            Arc::clone(&cancel),
+            Some(Arc::clone(&cancel)),
         ),
         Err(FfiError::Closed)
     ));
@@ -1498,7 +1518,7 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
         i64::from(UNIX + 100) * 1_000
     );
     assert!(b1.rx_log_entries.is_empty());
-    assert_eq!(b1.dirty_scopes_bits & DIRTY_RX, 0);
+    assert_eq!(b1.union_dirty_scopes_bits() & DIRTY_RX, 0);
     assert!(
         !b1.events
             .iter()
@@ -1520,7 +1540,7 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
     assert_eq!(b2.rx_pulses.len(), 1);
     assert_eq!(b2.rx_log_entries.len(), 1);
     assert_eq!(b2.rx_pulses[0].entry_id, b2.rx_log_entries[0].id);
-    assert_eq!(b2.dirty_scopes_bits & DIRTY_RX, 0);
+    assert_eq!(b2.union_dirty_scopes_bits() & DIRTY_RX, 0);
 
     // Disable streaming again: subsequent packet emits pulse only.
     env.clear();
@@ -1536,7 +1556,7 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
         .expect("pulse batch after disabling streaming");
     assert_eq!(b3.rx_pulses.len(), 1);
     assert!(b3.rx_log_entries.is_empty());
-    assert_eq!(b3.dirty_scopes_bits & DIRTY_RX, 0);
+    assert_eq!(b3.union_dirty_scopes_bits() & DIRTY_RX, 0);
 
     env.rt.shutdown();
 }

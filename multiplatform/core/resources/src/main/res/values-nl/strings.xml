@@ -1157,6 +1157,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Ophalen van het wachtwoord mislukt (fout %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Verwijderen van het wachtwoord mislukt (fout %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Kon geen sleutel met dat voorvoegsel genereren. Probeer een ander.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">Dat voorvoegsel is gereserveerd en kan niet worden gebruikt.</string>
     <string name="localizable_error_key_generation_random_generation_failed">Veilige generatie van willekeurige getallen is mislukt. Probeer het opnieuw.</string>
     <string name="localizable_error_key_generation_invalid_key">De sleutel is geen geldige Ed25519-privésleutel.</string>
@@ -3076,7 +3077,7 @@
     <string name="android_chats_thread_back_accessibility">Terug</string>
     <string name="android_chats_timestamp_yesterday">Gisteren</string>
     <string name="android_localizable_common_close">Sluiten</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">Kan deze link niet openen.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$dd geleden</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Wachtwoord succesvol gewijzigd</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Flood-verkeer toestaan</string>
@@ -3151,7 +3152,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">Instellingen voor batterijoptimalisatie openen</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">Niet ingesteld</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">Niet beschikbaar</string>
     <string name="android_unit_kilometer">km</string>
     <string name="android_unit_meter">m</string>
     <string name="android_unit_mile">mi</string>

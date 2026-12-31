@@ -56,14 +56,14 @@ object MCOImageCodec {
             image = image.toFfi(),
             transport = ffiTransport,
             senderNameByteCount = maxOf(0, senderNameByteCount).toUInt(),
-            nonce = (nonce and BYTE_MASK).toUByte(),
+            nonce = (nonce and BYTE_MASK).toUInt(),
         )
         MCOImageEncodedRaster(text = encoded.text, wireByteCount = encoded.wireByteCount.toInt())
     }
 
     fun refreshNonce(inText: String, randomByte: () -> Int = { Random.nextInt(BYTE_SPACE) }): String =
         mapMcoImageError {
-            mcoImageRefreshNonce(inText, (randomByte() and BYTE_MASK).toUByte())
+            mcoImageRefreshNonce(inText, (randomByte() and BYTE_MASK).toUInt())
         }
 
     fun hasMCOImagePrefix(text: String): Boolean {

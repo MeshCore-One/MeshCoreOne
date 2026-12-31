@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +30,7 @@ import one.meshcore.rust.stores.toFfiEndpoint
 import one.meshcore.rust.toMeshBridgeException
 import one.meshcore.rustffi.RadioId
 import one.meshcore.settings.PersistentLogger
+import one.meshcore.transport.BleLinkDefaults
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.FrameTooLargeException
 import one.meshcore.transport.LinkDropReason
@@ -95,12 +97,16 @@ class RustEngineBridge(
     private val closed = AtomicBoolean(false)
     private val activeLink = AtomicReference<ActiveLink?>(null)
     private val cancelledWrites = ConcurrentHashMap.newKeySet<Pair<ULong, ULong>>()
-    private val outboundQueue = Channel<TransportDirective.SendFrame>(Channel.UNLIMITED)
-    private val inboundQueue = Channel<InboundSignal>(Channel.UNLIMITED)
+    private val outboundQueue = Channel<TransportDirective.SendFrame>(BleLinkDefaults.MAX_INBOUND_QUEUE)
+    private val inboundQueue = Channel<InboundSignal>(BleLinkDefaults.MAX_INBOUND_QUEUE)
     private val teardownScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val closeLock = Any()
 
-    private val mutablePairingRemovalSettled = MutableSharedFlow<Uuid>(extraBufferCapacity = 16)
+    private val mutablePairingRemovalSettled = MutableSharedFlow<Uuid>(
+        replay = PAIRING_REMOVAL_REPLAY,
+        extraBufferCapacity = PAIRING_REMOVAL_BUFFER,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val pairingRemovalSettled: SharedFlow<Uuid> = mutablePairingRemovalSettled.asSharedFlow()
     val hasPairingRemovalHandler: Boolean get() = onRemovePairing != null
     val connectionState: StateFlow<EngineConnectionState> = host.connectionState
@@ -141,7 +147,9 @@ class RustEngineBridge(
         activeLink.set(holder)
         link.setListener(object : MeshLinkListener {
             override fun onReceived(bytes: ByteArray) {
-                inboundQueue.trySend(InboundSignal.Frame(holder, bytes))
+                if (inboundQueue.trySend(InboundSignal.Frame(holder, bytes)).isFailure && !closed.get()) {
+                    logWarning("RustEngineBridge inbound queue full; dropping frame (${bytes.size} bytes)")
+                }
             }
 
             override fun onDisconnected(reason: LinkDropReason) {
@@ -152,7 +160,12 @@ class RustEngineBridge(
                     return
                 }
                 if (holder.state.get() == ActiveLink.STATE_ATTACHED) {
-                    inboundQueue.trySend(InboundSignal.Dropped(holder, reason))
+                    val signal = InboundSignal.Dropped(holder, reason)
+                    if (inboundQueue.trySend(signal).isFailure && !closed.get()) {
+                        scope.launch(ioDispatcher) {
+                            runCatching { inboundQueue.send(signal) }
+                        }
+                    }
                 }
             }
         })
@@ -320,7 +333,16 @@ class RustEngineBridge(
     private fun handleControlDirective(directive: TransportDirective) {
         when (directive) {
             is TransportDirective.SendFrame -> {
-                outboundQueue.trySend(directive)
+                if (outboundQueue.trySend(directive).isFailure && !closed.get()) {
+                    logWarning("RustEngineBridge outbound queue full; rejecting write ${directive.writeId}")
+                    scope.launch(ioDispatcher) {
+                        reportWriteCompleted(
+                            directive.generation,
+                            directive.writeId,
+                            WriteOutcome.LINK_REJECTED_BEFORE_SUBMIT,
+                        )
+                    }
+                }
             }
             is TransportDirective.CancelWrite -> cancelledWrites.add(directive.generation to directive.writeId)
             is TransportDirective.TransportClose -> closeMatchingGenerationAsync(directive.generation)
@@ -510,6 +532,8 @@ class RustEngineBridge(
 
     private companion object {
         const val DEFAULT_CHECKPOINT_BUDGET_MS = 500u
+        const val PAIRING_REMOVAL_REPLAY = 16
+        const val PAIRING_REMOVAL_BUFFER = 16
         const val TIMER_TICK_WAKE_LOCK_TAG = "meshcore:rust-timer-tick"
         val TIMER_TICK_WAKE_LOCK_TIMEOUT = 10_000.milliseconds
     }

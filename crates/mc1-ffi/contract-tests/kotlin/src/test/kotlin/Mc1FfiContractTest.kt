@@ -79,7 +79,10 @@ private class RecordingObserver : Mc1EventObserver {
             events.addAll(batch.events)
             rxPulses.addAll(batch.rxPulses)
             rxLogEntries.addAll(batch.rxLogEntries)
-            if (batch.dirtyScopesBits != 0u.toUByte()) dirtyScopes.addLast(batch.dirtyScopesBits)
+            val unionDirty = batch.scopedInvalidations.fold(batch.droppedDirtyScopesBits.toInt()) { acc, s ->
+                acc or s.dirtyScopesBits.toInt()
+            }.toUByte()
+            if (unionDirty != 0u.toUByte()) dirtyScopes.addLast(unionDirty)
             batches.addLast(batch)
             cond.signalAll()
         }
@@ -529,13 +532,16 @@ class Mc1FfiContractTest {
                 assertTrue(roomMsgs[0].admittedSeq > 0L)
                 assertEquals(
                     2,
-                    runtime.searchGlobalMessages(
+                    runtime.searchGlobalMessagesPage(
                         radioId,
-                        "beacon",
-                        FfiGlobalSearchScope(includeDirect = true, includeChannels = true, includeRooms = true),
+                        FfiMessageSearchFilter(
+                            rawQuery = "beacon",
+                            scope = FfiGlobalSearchScope(includeDirect = true, includeChannels = true, includeRooms = true),
+                        ),
+                        null,
                         50u,
                         cancel,
-                    ).size,
+                    ).hits.size,
                 )
 
                 runtime.applyPureStoreMutation(
@@ -549,22 +555,22 @@ class Mc1FfiContractTest {
                 assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x02) != 0 })
                 val readContact = runtime.fetchContact(FfiContactQuery.ById(radioId, contactId))!!
                 assertFalse(readContact.hasUnreadReminder)
-                assertEquals(dmSeq, readContact.lastReadWatermark)
+                assertArrayEquals(dmWindow.messages[0].message.id, readContact.lastReadMessageId)
 
-                // ClearRoomConversation clears room messages and resets room watermark/reminder state.
+                // clearConversation clears room messages and resets room watermark/reminder state.
                 runtime.applyPureStoreMutation(
                     PureStoreMutation.SetConversationReadState(SearchConversationKind.ROOM, roomId, false),
                 )
                 assertTrue(runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomId)).single().membership.hasUnreadReminder)
-                runtime.applyEngineMutation(
-                    EngineStoreMutation.ClearRoomConversation(roomId),
-                    550UL,
-                    1_700_000_350u,
+                runtime.clearConversation(
+                    radioId,
+                    FfiConversationTarget.Room(roomId),
+                    EngineClock(550UL, 1_700_000_350u),
                 )
                 assertTrue(runtime.fetchRoomMessages(radioId, roomId, null, null).isEmpty())
                 val clearedRoom = runtime.fetchRoomMemberships(FfiRoomMembershipQuery.ById(roomId)).single()
                 assertEquals(0L, clearedRoom.membership.unreadCount)
-                assertNull(clearedRoom.membership.lastReadWatermark)
+                assertNull(clearedRoom.membership.lastReadMessageId)
                 assertFalse(clearedRoom.membership.hasUnreadReminder)
 
                 // Single-rule ChannelSenderDisplayName normalization & matching.
@@ -742,10 +748,27 @@ class Mc1FfiContractTest {
                 assertEquals(16, canonicalRoomId.size)
                 val allRoomMessages = runtime.fetchRoomMessages(canonicalRadioId, canonicalRoomId, null, null)
                 assertEquals(listOf("m1", "m2", "m3", "m4"), allRoomMessages.map { it.text })
-                val newestRoomMessages = runtime.fetchRoomMessagesNewest(canonicalRadioId, canonicalRoomId, 3u)
-                assertEquals(listOf("m4", "m3", "m2"), newestRoomMessages.map { it.text })
-                val beforeCursor = MessagePageCursor(40.0, 1_700_000_300u, 40.0, newestRoomMessages.first().id)
-                assertEquals(listOf("m3", "m2"), runtime.fetchRoomMessagesBefore(canonicalRadioId, canonicalRoomId, beforeCursor, 2u).map { it.text })
+                val newestRoomPage = runtime.fetchRoomMessageWindowPage(
+                    canonicalRadioId,
+                    canonicalRoomId,
+                    FfiMessagePageDirection.BEFORE,
+                    null,
+                    0u,
+                    3u,
+                    null,
+                )
+                assertEquals(listOf("m2", "m3", "m4"), newestRoomPage.messages.map { it.text })
+                assertTrue(newestRoomPage.hasMore)
+                val beforeM4Page = runtime.fetchRoomMessageWindowPage(
+                    canonicalRadioId,
+                    canonicalRoomId,
+                    FfiMessagePageDirection.BEFORE,
+                    newestRoomPage.newestCursor!!,
+                    0u,
+                    2u,
+                    null,
+                )
+                assertEquals(listOf("m2", "m3"), beforeM4Page.messages.map { it.text })
             } finally {
                 runtime.shutdown()
                 runtime.close()
@@ -1265,8 +1288,13 @@ class Mc1FfiContractTest {
                     FfiSessionAction.SetActiveConversation(null, alphaId),
                     EngineClock(6_100UL, 1_700_002_010u),
                 )
-                runtime.dispatchSessionAction(
-                    FfiSessionAction.EnqueueChannelMessage(alphaMsgId, alphaId, "alpha msg", 0u, false, false),
+                runtime.sendChannelMessageReturning(
+                    alphaMsgId,
+                    alphaId,
+                    "alpha msg",
+                    0u,
+                    false,
+                    false,
                     EngineClock(6_110UL, 1_700_002_010u),
                 )
                 val sendMsg = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
@@ -1296,15 +1324,13 @@ class Mc1FfiContractTest {
                 assertEquals(1, runtime.fetchLastMessages(radioId, emptyList(), listOf(alphaId), 5u).size)
 
                 val err = assertThrows(FfiException.Op::class.java) {
-                    runtime.dispatchSessionAction(
-                        FfiSessionAction.EnqueueChannelMessage(
-                            ByteArray(16) { 0x6B },
-                            alphaId,
-                            "unslotted fail",
-                            0u,
-                            false,
-                            false,
-                        ),
+                    runtime.sendChannelMessageReturning(
+                        ByteArray(16) { 0x6B },
+                        alphaId,
+                        "unslotted fail",
+                        0u,
+                        false,
+                        false,
                         EngineClock(6_300UL, 1_700_002_030u),
                     )
                 }
@@ -1380,12 +1406,14 @@ class Mc1FfiContractTest {
                 assertTrue(roomRows[0].hasInlineMedia)
                 assertFalse(roomRows[1].hasInlineMedia)
 
-                val mecpHits = runtime.searchConversationMessages(
-                    FfiConversationKey.Room(canonicalRadioId, canonicalRoomId),
-                    "injury",
+                val mecpHits = runtime.searchConversationPage(
+                    canonicalRadioId,
+                    FfiConversationTarget.Room(canonicalRoomId),
+                    FfiMessageSearchFilter(rawQuery = "injury"),
+                    null,
                     20u,
                     cancel,
-                )
+                ).hits
                 assertEquals(1, mecpHits.size)
                 assertEquals("MECP/0/M01 T01 ridge", mecpHits[0].text)
 
@@ -1423,8 +1451,12 @@ class Mc1FfiContractTest {
                 val encodedImg = mcoImageEncodeRaster(raster, McoRasterTransport.CHANNEL_DATA, 11u, 42u)
                 val imgBlob = mcoImageDataField(encodedImg.text, "Wave3Kotlin")!!
                 val imgMsgId = ByteArray(16) { 0x7A }
-                runtime.dispatchSessionAction(
-                    FfiSessionAction.EnqueueChannelDatagram(imgMsgId, pubChId, MessagePayloadKind.MCO_IMAGE, imgBlob, false),
+                runtime.sendChannelDatagramReturning(
+                    imgMsgId,
+                    pubChId,
+                    MessagePayloadKind.MCO_IMAGE,
+                    imgBlob,
+                    false,
                     EngineClock(5_000UL, 1_700_002_000u),
                 )
                 val s1 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
@@ -1451,8 +1483,12 @@ class Mc1FfiContractTest {
                 val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
                 val seqBlob = meshSeqDataField(ringtone, "Wave3Kotlin", 1_700_002_001u)!!
                 val seqMsgId = ByteArray(16) { 0x7B }
-                runtime.dispatchSessionAction(
-                    FfiSessionAction.EnqueueChannelDatagram(seqMsgId, pubChId, MessagePayloadKind.MESH_SEQ, seqBlob, false),
+                runtime.sendChannelDatagramReturning(
+                    seqMsgId,
+                    pubChId,
+                    MessagePayloadKind.MESH_SEQ,
+                    seqBlob,
+                    false,
                     EngineClock(5_020UL, 1_700_002_001u),
                 )
                 val s2 = observer.waitTransport { it is TransportDirective.SendFrame } as TransportDirective.SendFrame
@@ -1585,59 +1621,48 @@ class Mc1FfiContractTest {
 
                 // FieldPatch: Set -> Unchanged -> Clear
                 val alpha = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, pkA))!!
-                runtime.applyEngineMutation(
-                    EngineStoreMutation.UpdateContactLocalFields(
-                        contactId = alpha.id,
-                        nickname = FfiStringPatch.Set("AlphaNick"),
-                        isBlocked = null,
-                        isFavorite = null,
-                        clearRemoteCli = false,
-                        isPinned = true,
-                        isMuted = null,
-                        ocv = FfiOcvPatch.Set(preset = "liIon", customArray = "[4200,3700]"),
-                    ),
-                    2_400UL,
-                    1_700_000_015u,
-                )
-                val afterSet = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                val alphaCid = one.meshcore.rustffi.ContactId.fromBytes(alpha.id)
+                val afterSet = runtime.updateContactLocalFieldsReturning(
+                    contactId = alphaCid,
+                    nickname = FfiStringPatch.Set("AlphaNick"),
+                    isBlocked = null,
+                    isFavorite = null,
+                    clearRemoteCli = false,
+                    isPinned = true,
+                    isMuted = null,
+                    ocv = FfiOcvPatch.Set(preset = "liIon", customArray = "[4200,3700]"),
+                    clock = EngineClock(2_400UL, 1_700_000_015u),
+                )!!
                 assertEquals("AlphaNick", afterSet.nickname)
                 assertEquals("liIon", afterSet.ocvPreset)
                 assertEquals("[4200,3700]", afterSet.customOcvArrayString)
 
-                runtime.applyEngineMutation(
-                    EngineStoreMutation.UpdateContactLocalFields(
-                        contactId = alpha.id,
-                        nickname = FfiStringPatch.Unchanged,
-                        isBlocked = null,
-                        isFavorite = null,
-                        clearRemoteCli = false,
-                        isPinned = null,
-                        isMuted = true,
-                        ocv = FfiOcvPatch.Unchanged,
-                    ),
-                    2_410UL,
-                    1_700_000_016u,
-                )
-                val afterUnchanged = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                val afterUnchanged = runtime.updateContactLocalFieldsReturning(
+                    contactId = alphaCid,
+                    nickname = FfiStringPatch.Unchanged,
+                    isBlocked = null,
+                    isFavorite = null,
+                    clearRemoteCli = false,
+                    isPinned = null,
+                    isMuted = true,
+                    ocv = FfiOcvPatch.Unchanged,
+                    clock = EngineClock(2_410UL, 1_700_000_016u),
+                )!!
                 assertEquals("AlphaNick", afterUnchanged.nickname)
                 assertEquals("liIon", afterUnchanged.ocvPreset)
                 assertTrue(afterUnchanged.isMuted)
 
-                runtime.applyEngineMutation(
-                    EngineStoreMutation.UpdateContactLocalFields(
-                        contactId = alpha.id,
-                        nickname = FfiStringPatch.Clear,
-                        isBlocked = null,
-                        isFavorite = null,
-                        clearRemoteCli = false,
-                        isPinned = null,
-                        isMuted = null,
-                        ocv = FfiOcvPatch.Clear,
-                    ),
-                    2_420UL,
-                    1_700_000_017u,
-                )
-                val afterClear = runtime.fetchContact(FfiContactQuery.ById(radioId, alpha.id))!!
+                val afterClear = runtime.updateContactLocalFieldsReturning(
+                    contactId = alphaCid,
+                    nickname = FfiStringPatch.Clear,
+                    isBlocked = null,
+                    isFavorite = null,
+                    clearRemoteCli = false,
+                    isPinned = null,
+                    isMuted = null,
+                    ocv = FfiOcvPatch.Clear,
+                    clock = EngineClock(2_420UL, 1_700_000_017u),
+                )!!
                 assertNull(afterClear.nickname)
                 assertNull(afterClear.ocvPreset)
                 assertNull(afterClear.customOcvArrayString)
@@ -1976,13 +2001,12 @@ class Mc1FfiContractTest {
                 // FloodScope on ChannelDto + SetChannelFloodScope
                 val publicCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 0u))!!
                 assertEquals(FloodScope.Inherit, publicCh.floodScope)
-                runtime.applyPureStoreMutation(
-                    PureStoreMutation.SetChannelFloodScope(
-                        ChannelId.fromBytes(publicCh.id),
-                        FloodScope.Named("bay-area"),
-                    ),
-                )
-                val scopedCh = runtime.fetchChannel(FfiChannelQuery.ById(ChannelId.fromBytes(publicCh.id)))!!
+                val scopedCh = runtime.updateChannelPreferencesReturning(
+                    ChannelId.fromBytes(publicCh.id),
+                    null,
+                    null,
+                    FloodScope.Named("bay-area"),
+                )!!
                 assertEquals(FloodScope.Named("bay-area"), scopedCh.floodScope)
                 runtime.applyEngineMutation(
                     EngineStoreMutation.AddKnownRegion(radioId, "bay-area"),
@@ -2308,6 +2332,17 @@ class Mc1FfiContractTest {
         assertEquals(QuickReplyResolution.Resolved("+0.1 dB"), resolveQuickReplyDetailed(snrTpl, roundCtx, fmt))
 
         assertEquals(0x95u.toUByte(), encodePathLen(3u, 30u))
+        // Regression witness for high-bit byte scalars (>= 0x80) across Darwin arm64 JNA ABI.
+        assertEquals(PathLenDecoded(hashSize = 3u, hopCount = 0u, byteLength = 0u), decodePathLen(0x80u))
+        assertEquals(PathLenDecoded(hashSize = 3u, hopCount = 2u, byteLength = 6u), decodePathLen(0x82u))
+        assertNull(decodePathLen(0xC0u))
+        assertNull(decodePathLen(0xFFu))
+        assertEquals(2u.toUByte(), pathHashMode(0x80u))
+        assertEquals(2u.toUByte(), pathHashMode(0x82u))
+        assertEquals(3u.toUByte(), pathHashMode(0xC0u))
+        assertEquals(3u.toUByte(), pathHashMode(0xFFu))
+        val threeByteRoute = decodeOutboundRoute(0x82u, byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06))
+        assertTrue(threeByteRoute is OutboundRoute.Direct && threeByteRoute.hashWidth == RoutingHashWidth.THREE_BYTE)
         val parsedMsg = parseChannelMessage("Alice:  \nhello\n  \t")!!
         assertEquals("Alice", parsedMsg.senderName)
         assertEquals("\nhello\n", parsedMsg.messageText)

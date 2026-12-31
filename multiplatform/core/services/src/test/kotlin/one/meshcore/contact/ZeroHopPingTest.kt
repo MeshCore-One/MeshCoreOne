@@ -16,13 +16,13 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
-import one.meshcore.model.Uuid
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.prefs.InMemoryPreferencesStore
+import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.toDomain
 import one.meshcore.rust.stores.toFfi
 import one.meshcore.settings.ActiveDeviceSettings
-import one.meshcore.testing.testDeviceDto
 import one.meshcore.trace.TraceHashWidth
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -50,13 +50,13 @@ class ZeroHopPingTest {
                             flags = 0,
                             pathLength = 2,
                             path = listOf(
-                                TraceNode(hashBytes = byteArrayOf(0x01), snr = 5.5),
+                                TraceNode(hashBytes = byteArrayOf(0x01).toImmutableBytes(), snr = 5.5),
                                 TraceNode(hashBytes = null, snr = 3.0),
                             ),
                         ),
                     ),
                 )
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
             },
             clock = ZeroHopPingClock(nowMs = { 1_000L }, randomTag = { tag }),
         )
@@ -83,13 +83,13 @@ class ZeroHopPingTest {
                             flags = 0,
                             pathLength = 2,
                             path = listOf(
-                                TraceNode(hashBytes = byteArrayOf(0x01), snr = 5.5),
+                                TraceNode(hashBytes = byteArrayOf(0x01).toImmutableBytes(), snr = 5.5),
                                 TraceNode(hashBytes = null, snr = 3.0),
                             ),
                         ),
                     ),
                 )
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
             },
             clock = ZeroHopPingClock(nowMs = { 1_000L }, randomTag = { 42L }, onHeard = { heard += 1 }),
         )
@@ -107,7 +107,7 @@ class ZeroHopPingTest {
             events = events,
             sendTrace = { _, _, _ ->
                 events.tryEmit(TraceObservation.Snr(tag = tag, localSnr = 3.0, remoteSnr = 5.5))
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
             },
             clock = ZeroHopPingClock(nowMs = { 1_000L }, randomTag = { tag }),
         )
@@ -127,7 +127,7 @@ class ZeroHopPingTest {
                 events = MutableSharedFlow(),
                 sendTrace = { _, flags, path ->
                     sent += flags to path
-                    TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 1_000)
+                    TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 1_000)
                 },
                 clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 7L }),
             )
@@ -144,18 +144,17 @@ class ZeroHopPingTest {
     fun threeByteAndReservedRoutingModesComputeOneByteZeroHopTraceWidth() = runTest {
         val targetKey = ByteArray(32) { (0x40 + it).toByte() }
         for (rawPathHashMode in listOf(2, 3)) {
-            val radioId = Uuid.random()
             val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             TestRustRuntime("mc1-active-trace-width-").use { runtime ->
-                val device = testDeviceDto(
-                    radioID = radioId,
-                    publicKey = ByteArray(32) { 0x21 },
-                    pathHashMode = rawPathHashMode,
+                val connectedRadioId = runtime.connectLink(
+                    TestMeshLink(
+                        publicKey = ByteArray(32) { 0x21 },
+                        pathHashMode = rawPathHashMode,
+                    ),
                 )
-                runtime.seedBackup(devices = listOf(device))
                 val session = MutableActiveSessionProvider()
                 session.mutableConnectionState.value = RadioConnectionState.Ready("AA:BB:CC:DD:EE:01")
-                session.mutableActiveRadioId.value = radioId
+                session.mutableActiveRadioId.value = connectedRadioId
                 val activeSettings = ActiveDeviceSettings(
                     scope = settingsScope,
                     deviceStore = runtime.deviceStore,
@@ -180,7 +179,7 @@ class ZeroHopPingTest {
                         sendTrace = { _, flags, path ->
                             capturedFlags = flags
                             capturedPath = path
-                            TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 1_000)
+                            TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 1_000)
                         },
                         clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 17L }),
                     )
@@ -206,7 +205,7 @@ class ZeroHopPingTest {
             traceHashWidth = TraceHashWidth.ONE_BYTE,
             events = MutableSharedFlow(),
             sendTrace = { _, _, _ ->
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 1_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 1_000)
             },
             clock = ZeroHopPingClock(nowMs = { 0L }, randomTag = { 1L }),
         )
@@ -243,13 +242,13 @@ class ZeroHopPingTest {
                             flags = 0,
                             pathLength = 2,
                             path = listOf(
-                                TraceNode(hashBytes = byteArrayOf(0x01), snr = 6.5),
+                                TraceNode(hashBytes = byteArrayOf(0x01).toImmutableBytes(), snr = 6.5),
                                 TraceNode(hashBytes = null, snr = 4.0),
                             ),
                         ),
                     ),
                 )
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
             },
             clock = ZeroHopPingClock(nowMs = { 2_000L }, randomTag = { tag }),
         )
@@ -291,7 +290,7 @@ class ZeroHopPingTest {
             events = events,
             sendTrace = { sentTag, _, _ ->
                 events.tryEmit(oneHopTraceReply(sentTag))
-                TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
             },
             clock = ZeroHopPingClock(nowMs = { 1_000L }, randomTag = { 42L }, onHeard = { error("stamp failed") }),
         )
@@ -308,7 +307,7 @@ class ZeroHopPingTest {
                 events = events,
                 sendTrace = { sentTag, _, _ ->
                     events.tryEmit(oneHopTraceReply(sentTag))
-                    TraceSentInfo(expectedAck = ByteArray(4), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(4).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 clock = ZeroHopPingClock(
                     nowMs = { 1_000L },
@@ -326,7 +325,7 @@ class ZeroHopPingTest {
             authCode = 0,
             flags = 0,
             pathLength = 1,
-            path = listOf(TraceNode(hashBytes = byteArrayOf(0x01), snr = 1.0)),
+            path = listOf(TraceNode(hashBytes = byteArrayOf(0x01).toImmutableBytes(), snr = 1.0)),
         ),
     )
 }

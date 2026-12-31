@@ -34,8 +34,10 @@ class BackupKotlinExportFixtureTest {
             },
             "expected self-radio telemetry snapshot",
         )
+        val canonicalRadioId = exported.getValue("devices").jsonArray.single().jsonObject
+            .getValue("radioID").jsonPrimitive.content
         assertEquals(
-            "A0000000-0000-0000-0000-000000000001",
+            canonicalRadioId,
             selfTelemetrySnapshot.getValue("selfRadioID").jsonPrimitive.content,
         )
         val entries = selfTelemetrySnapshot.getValue("telemetryEntries").jsonArray

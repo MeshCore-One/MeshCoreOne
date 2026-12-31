@@ -5,13 +5,10 @@ import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.mcoimg.MCOImageCodec
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
-import one.meshcore.rust.ffi.toFfiBytes
-import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.toException
 import uniffi.mc1_codecs.PreparedChannelMessage
 import uniffi.mc1_ffi.FfiException
-import uniffi.mc1_ffi.FfiSessionAction
 
 private data class OutgoingChannelDraft(
     val id: Uuid,
@@ -44,20 +41,17 @@ suspend fun MessageService.sendChannelMessage(
 ): Pair<Uuid, Long> {
     val prepared = prepareChannelMessageViaRust(text, radioID)
     val messageID = newMessageId()
-    val timestamp = now().toLong()
-    callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueChannelMessage(
-                messageId = messageID.toFfiBytes(),
-                channelId = channelID.toFfiChannelId(),
-                text = prepared.canonicalText,
-                textType = textType.raw.toUByte(),
-                isResend = false,
-                forceGroupText = prepared.forceGroupText,
-            ),
+    val committed = callRustSendAction {
+        sendChannelMessageAction(
+            messageID,
+            channelID,
+            prepared.canonicalText,
+            textType,
+            false,
+            prepared.forceGroupText,
         )
     }
-    return messageID to timestamp
+    return committed.id to committed.timestamp
 }
 
 suspend fun MessageService.sendChannelDatagram(
@@ -69,15 +63,14 @@ suspend fun MessageService.sendChannelDatagram(
     if (activeRadioId() == null) throw MessageServiceException.NotConnected()
     require(payloadKind != MessagePayloadKind.TEXT) { "Channel datagram requires MCO_IMAGE or MESH_SEQ payloadKind" }
     val messageID = newMessageId()
-    val timestamp = now().toLong()
-    enqueueChannelDatagram(
+    val committed = enqueueChannelDatagramReturning(
         messageID = messageID,
         channelID = channelID,
         payloadKind = payloadKind,
         mediaBlob = mediaBlob,
         isResend = isResend,
     )
-    return messageID to timestamp
+    return committed.id to committed.timestamp
 }
 
 suspend fun MessageService.enqueueChannelDatagram(
@@ -87,21 +80,35 @@ suspend fun MessageService.enqueueChannelDatagram(
     mediaBlob: ByteArray,
     isResend: Boolean = false,
 ) {
+    enqueueChannelDatagramReturning(
+        messageID = messageID,
+        channelID = channelID,
+        payloadKind = payloadKind,
+        mediaBlob = mediaBlob,
+        isResend = isResend,
+    )
+}
+
+private suspend fun MessageService.enqueueChannelDatagramReturning(
+    messageID: Uuid,
+    channelID: Uuid,
+    payloadKind: MessagePayloadKind,
+    mediaBlob: ByteArray,
+    isResend: Boolean = false,
+): MessageDto {
     if (activeRadioId() == null) throw MessageServiceException.NotConnected()
     val ffiKind = when (payloadKind) {
         MessagePayloadKind.MCO_IMAGE -> uniffi.mc1_store.MessagePayloadKind.MCO_IMAGE
         MessagePayloadKind.MESH_SEQ -> uniffi.mc1_store.MessagePayloadKind.MESH_SEQ
         MessagePayloadKind.TEXT -> throw MessageServiceException.SendFailed("Unsupported datagram payload kind: TEXT")
     }
-    callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueChannelDatagram(
-                messageId = messageID.toFfiBytes(),
-                channelId = channelID.toFfiChannelId(),
-                payloadKind = ffiKind,
-                mediaBlob = mediaBlob,
-                isResend = isResend,
-            ),
+    return callRustSendAction {
+        sendChannelDatagramAction(
+            messageID,
+            channelID,
+            ffiKind,
+            mediaBlob,
+            isResend,
         )
     }
 }
@@ -119,15 +126,13 @@ suspend fun MessageService.enqueueChannel(envelope: ChannelMessageEnvelope) {
     }
     if (activeRadioId() == null) throw MessageServiceException.NotConnected()
     callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueChannelMessage(
-                messageId = envelope.messageID.toFfiBytes(),
-                channelId = envelope.channelID.toFfiChannelId(),
-                text = envelope.messageText,
-                textType = envelope.textType.raw.toUByte(),
-                isResend = envelope.isResend,
-                forceGroupText = envelope.forceGroupText,
-            ),
+        sendChannelMessageAction(
+            envelope.messageID,
+            envelope.channelID,
+            envelope.messageText,
+            envelope.textType,
+            envelope.isResend,
+            envelope.forceGroupText,
         )
     }
 }
@@ -145,15 +150,13 @@ suspend fun MessageService.retryChannel(envelope: ChannelMessageEnvelope) {
     }
     if (activeRadioId() == null) throw MessageServiceException.NotConnected()
     callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueChannelMessage(
-                messageId = envelope.messageID.toFfiBytes(),
-                channelId = envelope.channelID.toFfiChannelId(),
-                text = envelope.messageText,
-                textType = envelope.textType.raw.toUByte(),
-                isResend = true,
-                forceGroupText = envelope.forceGroupText,
-            ),
+        sendChannelMessageAction(
+            envelope.messageID,
+            envelope.channelID,
+            envelope.messageText,
+            envelope.textType,
+            true,
+            envelope.forceGroupText,
         )
     }
 }

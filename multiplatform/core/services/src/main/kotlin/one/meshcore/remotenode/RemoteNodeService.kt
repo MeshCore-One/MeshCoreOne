@@ -19,6 +19,8 @@ import one.meshcore.meshcore.Neighbour
 import one.meshcore.meshcore.OwnerInfoResponse
 import one.meshcore.meshcore.StatusResponse
 import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.meshcore.toImmutableBytes
+import one.meshcore.meshcore.toImmutableBytesOrNull
 import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
@@ -40,14 +42,14 @@ import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
 import uniffi.mc1_app.OpError
 import uniffi.mc1_app.RemoteLoginOutcome
+import uniffi.mc1_codecs.LppDataPoint
+import uniffi.mc1_codecs.LppSensorType
+import uniffi.mc1_codecs.LppValue
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiRemoteLoginTarget
 import uniffi.mc1_ffi.FfiRemoteTarget
 import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.Mc1Runtime
-import uniffi.mc1_codecs.LppDataPoint
-import uniffi.mc1_codecs.LppSensorType
-import uniffi.mc1_codecs.LppValue
 import uniffi.mc1_ffi.StatusTail
 import one.meshcore.meshcore.StatusTail as DomainStatusTail
 import uniffi.mc1_app.ClockSyncOutcome as FfiClockSyncOutcome
@@ -249,7 +251,7 @@ internal fun LppDataPoint.toDomainLpp(): LPPDataPoint? {
 }
 
 internal fun RustNeighbour.toDomainNeighbour(): Neighbour =
-    Neighbour(publicKeyPrefix, secondsAgo.toLong(), snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+    Neighbour(publicKeyPrefix.toImmutableBytes(), secondsAgo.toLong(), snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
 
 internal suspend fun RustRuntimeHost.requestRemoteStatus(
     publicKey: ByteArray,
@@ -270,14 +272,15 @@ internal suspend fun RustRuntimeHost.requestRemoteStatus(
     val t = s.tail
     val domainTail = when (t) {
         StatusTail.Legacy48 -> DomainStatusTail.Legacy48
-        is StatusTail.Unresolved -> DomainStatusTail.Unresolved(t.v1)
+        is StatusTail.Unresolved -> DomainStatusTail.Unresolved(t.v1.toImmutableBytes())
         is StatusTail.Room52 -> DomainStatusTail.Room52(t.postedCount.toInt(), t.postPushCount.toInt())
         is StatusTail.Repeater56 -> DomainStatusTail.Repeater56(t.rxAirtime.toLong(), t.receiveErrors.toLong())
     }
     val isRoom = t is StatusTail.Room52
     return StatusResponse(
         if (isRoom) "roomServer" else "repeater",
-        s.publicKeyPrefix, s.batteryMv.toInt(), s.txQueueLength.toInt(), s.noiseFloor.toInt(), s.lastRssi.toInt(),
+        s.publicKeyPrefix.toImmutableBytes(), s.batteryMv.toInt(), s.txQueueLength.toInt(), s.noiseFloor.toInt(),
+        s.lastRssi.toInt(),
         s.packetsReceived.toLong(), s.packetsSent.toLong(), s.airtime.toLong(), s.uptime.toLong(), s.sentFlood.toLong(),
         s.sentDirect.toLong(), s.receivedFlood.toLong(), s.receivedDirect.toLong(), s.fullEvents.toInt(),
         s.lastSnrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE, s.directDuplicates.toInt(), s.floodDuplicates.toInt(),
@@ -303,7 +306,12 @@ internal suspend fun RustRuntimeHost.requestRemoteTelemetry(
             c,
         )
     }
-    return TelemetryResponse(t.raw.publicKeyPrefix, t.raw.tag, t.raw.rawData, t.points.mapNotNull { it.toDomainLpp() })
+    return TelemetryResponse(
+        t.raw.publicKeyPrefix.toImmutableBytes(),
+        t.raw.tag.toImmutableBytesOrNull(),
+        t.raw.rawData.toImmutableBytes(),
+        t.points.mapNotNull { it.toDomainLpp() },
+    )
 }
 
 internal suspend fun RustRuntimeHost.requestRemoteOwnerInfo(

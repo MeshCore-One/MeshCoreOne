@@ -4,7 +4,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.clearLastConnection
 import one.meshcore.connection.persistLastConnection
@@ -234,6 +236,28 @@ class ActivePartitionTrackerTest {
         partition.refresh()
         assertEquals(otherRadio, partition.currentRadioId())
         assertNotSame(first, partition.threadCoordinatorRegistry(otherRadio))
+    }
+
+    @Test
+    fun switchingActiveRadioDropsPriorThreadRegistryAndDoesNotSnapBackOnDisconnect() = runBlocking<Unit> {
+        persistLastConnection(radio)
+        val activeFlow = MutableStateFlow<Uuid?>(null)
+        val partition = tracker(activeRadioIdFlow = activeFlow)
+        partition.refresh()
+        assertEquals(radio, partition.currentRadioId())
+        val firstRegistry = partition.threadCoordinatorRegistry(radio)
+
+        liveRadio = otherRadio
+        activeFlow.value = otherRadio
+        withTimeout(5_000L) { partition.currentRadioId.first { it == otherRadio } }
+        assertNotSame(firstRegistry, partition.threadCoordinatorRegistry(radio))
+        val secondRegistry = partition.threadCoordinatorRegistry(otherRadio)
+
+        liveRadio = null
+        activeFlow.value = null
+        assertEquals(otherRadio, partition.currentRadioId())
+        assertEquals(otherRadio, partition.currentRadioId.value)
+        assertSame(secondRegistry, partition.threadCoordinatorRegistry(otherRadio))
     }
 
     @Test

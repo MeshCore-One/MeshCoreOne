@@ -514,12 +514,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     try await applyEngineMutation(.deleteContact(contactId: id.ffiBytes))
   }
 
-  public func deleteMessagesForContact(contactID: UUID) async throws {
-    try await applyEngineMutation(
-      .deleteConversationMessages(target: .direct(contactId: contactID.ffiBytes))
-    )
-  }
-
   public func removeContactFromWatchlist(radioID: UUID, contactID: UUID) async throws {
     try await applyEngineMutation(
       .removeContactFromWatchlist(radioId: RadioId(radioID), contactId: contactID.ffiBytes)
@@ -685,14 +679,6 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
     } catch {
       throw RustErrorBridge.mapChannelError(error)
     }
-  }
-
-  public func deleteMessagesForChannel(radioID: UUID, channelID: UUID) async throws {
-    try await applyEngineMutation(
-      .deleteConversationMessages(
-        target: .channel(radioId: RadioId(radioID), channelId: ChannelId(channelID))
-      )
-    )
   }
 
   public func deleteChannelMessages(fromSender senderName: String, radioID: UUID) async throws {

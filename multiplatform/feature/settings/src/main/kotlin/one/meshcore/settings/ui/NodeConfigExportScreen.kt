@@ -15,9 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import one.meshcore.core.resources.R
 import one.meshcore.settings.ConfigSections
-import one.meshcore.settings.NodeConfigJson
 import one.meshcore.settings.NodeConfigService
 import one.meshcore.settings.nodeConfigExportBasename
+import one.meshcore.settings.parseNodeConfigPreview
 import one.meshcore.ui.ConfirmAlertDialog
 import one.meshcore.ui.FilledButtonProgress
 import one.meshcore.ui.PreferenceHubHorizontalPadding
@@ -55,11 +55,11 @@ fun NodeConfigExportScreen(
                 inFlight = isExporting,
                 hasSelection = selected.anySectionSelected,
                 onExport = {
-                    val config = service.exportConfig(selected)
-                    val json = NodeConfigJson.encode(config)
+                    val json = service.exportConfigJson(selected)
+                    val configName = runCatching { parseNodeConfigPreview(json).name }.getOrNull()
                     val basename = nodeConfigExportBasename(
                         deviceNodeName = deviceNodeName(),
-                        configName = config.name,
+                        configName = configName,
                         timestamp = exportTimestamp(),
                     )
                     onShareJson(json, "$basename.json")

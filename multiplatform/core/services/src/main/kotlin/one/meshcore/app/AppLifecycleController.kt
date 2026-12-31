@@ -23,7 +23,12 @@ class AppLifecycleController(
     @kotlin.concurrent.Volatile
     private var activation: Deferred<AutoReconnectDecision>? = null
     private var foregroundGeneration = 0L
+
+    @kotlin.concurrent.Volatile
     private var isForeground = false
+
+    val isInForeground: Boolean
+        get() = isForeground
 
     val hasCompletedActivation: Boolean
         get() = activation?.isCompleted == true
@@ -31,13 +36,16 @@ class AppLifecycleController(
     fun activateHeadless(): Deferred<AutoReconnectDecision> = ensureActivated()
 
     fun onEnterForeground() {
-        isForeground = true
-        val generation = ++foregroundGeneration
+        val generation = activationLock.withLock {
+            isForeground = true
+            ++foregroundGeneration
+        }
         onForegroundChanged(true)
         val readiness = ensureActivated()
         scope.launch {
             readiness.await()
-            if (!isForeground || generation != foregroundGeneration) return@launch
+            val stillLive = activationLock.withLock { isForeground && generation == foregroundGeneration }
+            if (!stillLive) return@launch
             onForeground()
         }
     }
@@ -69,8 +77,10 @@ class AppLifecycleController(
     }
 
     fun onEnterBackground() {
-        isForeground = false
-        foregroundGeneration++
+        activationLock.withLock {
+            isForeground = false
+            foregroundGeneration++
+        }
         onForegroundChanged(false)
         onBackground()
     }

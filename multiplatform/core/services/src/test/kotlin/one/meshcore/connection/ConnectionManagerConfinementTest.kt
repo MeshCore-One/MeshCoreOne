@@ -11,6 +11,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import one.meshcore.channel.ChannelSlotOccupantChanged
@@ -32,6 +33,10 @@ import one.meshcore.transport.MeshLinkConnectException
 import one.meshcore.transport.MeshLinkListener
 import one.meshcore.transport.TcpProbeResult
 import one.meshcore.transport.WakefulScheduler
+import uniffi.mc1_app.EngineConnectionState
+import uniffi.mc1_app.PushEvent
+import uniffi.mc1_ffi.FfiDeadlineUpdate
+import uniffi.mc1_ffi.FfiEventBatch
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -935,6 +940,61 @@ class ConnectionManagerConfinementTest {
                 scope.cancel()
                 runtime.close()
             }
+        }
+    }
+
+    @Test
+    fun readyTransitionSurvivesOver512EventBurstWhilePublishRadioSessionIsSuspended(): Unit = runBlocking {
+        val runtime = TestRustRuntime("conn-ready-burst-")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val enteredPublish = CompletableDeferred<Unit>()
+        val releasePublish = CompletableDeferred<Unit>()
+        val backingPrefs = InMemoryPreferencesStore()
+        val gatedPrefs = object : PreferencesStore by backingPrefs {
+            override suspend fun putString(key: String, value: String) {
+                if (key == PersistenceKeys.LAST_CONNECTED_RADIO_ID && enteredPublish.complete(Unit)) {
+                    releasePublish.await()
+                }
+                backingPrefs.putString(key, value)
+            }
+        }
+        try {
+            val transport = AndroidRadioTransport(
+                scope = scope,
+                links = meshLinkFactory(
+                    ble = { TestMeshLink(publicKey = ByteArray(32) { 0x62 }, nodeName = "BurstRadio") },
+                ),
+                nowEpochSeconds = { 1_700_000_000.0 },
+                preferences = gatedPrefs,
+                rustHostProvider = runtime.hostProvider,
+                rustBridgeProvider = runtime.bridgeProvider,
+            )
+
+            val connectJob = async(Dispatchers.IO) {
+                transport.connectBle(BleMac.parse("AA:BB:CC:DD:EE:62"))
+            }
+            withTimeout(5_000L) { enteredPublish.await() }
+            withTimeout(5_000L) {
+                runtime.host.connectionState.first { it is EngineConnectionState.Ready }
+            }
+            // Exceed the 512-event SubscriberHub queue capacity while publishRadioSession is suspended.
+            runtime.host.eventObserver.onEvents(
+                FfiEventBatch(
+                    transportControl = emptyList(),
+                    deadlineUpdate = FfiDeadlineUpdate.Unchanged,
+                    events = List(600) { PushEvent.SyncActivityEnded },
+                    rxPulses = emptyList(),
+                    rxLogEntries = emptyList(),
+                ),
+            )
+            releasePublish.complete(Unit)
+
+            withTimeout(5_000L) { connectJob.await() }
+            assertIs<RadioConnectionState.Ready>(transport.state.value)
+        } finally {
+            releasePublish.complete(Unit)
+            scope.cancel()
+            runtime.close()
         }
     }
 }

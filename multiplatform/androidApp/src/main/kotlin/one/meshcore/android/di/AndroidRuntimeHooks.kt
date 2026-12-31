@@ -10,7 +10,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,6 +32,7 @@ import one.meshcore.connection.ActiveSessionProvider
 import one.meshcore.connection.AndroidRadioTransport
 import one.meshcore.connection.BleScanController
 import one.meshcore.connection.DeviceSyncListener
+import one.meshcore.connection.RadioConnectionState
 import one.meshcore.connection.bleBluetoothStateChangedLine
 import one.meshcore.connection.blePoweredOnAttemptingLine
 import one.meshcore.connection.isBluetoothPowerOnEdge
@@ -84,6 +90,23 @@ internal suspend fun handleBluetoothAdapterPowerOn(
     }
 }
 
+internal suspend fun collectPacketsPerMinuteWhileActive(
+    isForeground: StateFlow<Boolean>,
+    connectionState: StateFlow<RadioConnectionState>,
+    observePacketsPerMinute: () -> Flow<Int>,
+    onPacketsPerMinute: (Int) -> Unit,
+) {
+    combine(isForeground, connectionState) { foreground, state ->
+        foreground && state.isConnected
+    }.distinctUntilChanged().collectLatest { active ->
+        if (active) {
+            observePacketsPerMinute().collect(onPacketsPerMinute)
+        } else {
+            onPacketsPerMinute(0)
+        }
+    }
+}
+
 @Inject
 @ContributesIntoSet(AppScope::class)
 @SingleIn(AppScope::class)
@@ -132,6 +155,7 @@ class AndroidRuntimeHooks(
     private val transportPorts: AndroidTransportPorts,
 ) : AppLifecycleHooks {
     private val runtimeStarted = AtomicBoolean(false)
+    private val isForegroundFlow = MutableStateFlow(false)
 
     override fun platformDiagnostics(): PlatformDiagnostics = platformDiagnostics.platformDiagnostics()
 
@@ -225,9 +249,12 @@ class AndroidRuntimeHooks(
             }
         }
         appScope.launch(defaultDispatcher) {
-            rxLogStore.observePacketsPerMinute(clock::nowEpochMillis).collect { ppm ->
-                channels.packetsPerMinute.value = ppm
-            }
+            collectPacketsPerMinuteWhileActive(
+                isForeground = isForegroundFlow,
+                connectionState = activeSession.connectionState,
+                observePacketsPerMinute = { rxLogStore.observePacketsPerMinute(clock::nowEpochMillis) },
+                onPacketsPerMinute = { channels.packetsPerMinute.value = it },
+            )
         }
     }
 
@@ -246,6 +273,7 @@ class AndroidRuntimeHooks(
     }
 
     override fun onPlatformForegroundChanged(isForeground: Boolean) {
+        isForegroundFlow.value = isForeground
         bleScanController.setForeground(isForeground)
     }
 

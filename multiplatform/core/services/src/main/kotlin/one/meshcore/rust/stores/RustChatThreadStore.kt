@@ -2,9 +2,10 @@
 
 package one.meshcore.rust.stores
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import one.meshcore.avatar.avatarMemoryCacheKey
 import one.meshcore.avatar.rustAvatarCacheKey
 import one.meshcore.backup.ChannelDto
@@ -19,6 +20,7 @@ import one.meshcore.backup.ReactionDto
 import one.meshcore.backup.ReactionStatus
 import one.meshcore.backup.ReactionSummary
 import one.meshcore.backup.RoomMembershipDto
+import one.meshcore.backup.RoomMessageDto
 import one.meshcore.channel.ChannelStore
 import one.meshcore.channel.RadioChannelSlot
 import one.meshcore.chat.CenteredMessageWindow
@@ -28,6 +30,7 @@ import one.meshcore.chat.ChatFilter
 import one.meshcore.chat.ChatSearchQuery
 import one.meshcore.chat.ChatThreadStore
 import one.meshcore.chat.Conversation
+import one.meshcore.chat.ConversationListSnapshot
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.chat.ConversationListWrites
 import one.meshcore.chat.ConversationReadState
@@ -39,8 +42,6 @@ import one.meshcore.chat.MessagePageCursor
 import one.meshcore.chat.MessageStore
 import one.meshcore.chat.MessageWindow
 import one.meshcore.chat.SearchConversationKind
-import one.meshcore.chat.postFilterGlobalSearchHits
-import one.meshcore.chat.postFilterSearchHits
 import one.meshcore.chat.reactions.ReactionStore
 import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactOcvPatchValue
@@ -48,6 +49,7 @@ import one.meshcore.contact.ContactStore
 import one.meshcore.contact.ContactStoreError
 import one.meshcore.contact.FieldPatch
 import one.meshcore.contact.PrefixMatch
+import one.meshcore.mecp.deviceMecpLanguage
 import one.meshcore.model.BroadcastDeliveryStatus
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ChannelFloodScopeStorage
@@ -60,41 +62,60 @@ import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RoomMessageStatus
+import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
+import one.meshcore.model.toUppercaseHex
+import one.meshcore.notification.UnreadCounts
 import one.meshcore.remotenode.execRemoteOp
+import one.meshcore.room.RoomMessageDedup
+import one.meshcore.rust.DirtyScopeEpochs
 import one.meshcore.rust.RustRuntimeHostProvider
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.ffi.toFfiChannelSecret16
+import one.meshcore.rust.ffi.toFfiContactId
 import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.ffi.toMc1Uuid
-import one.meshcore.rust.observeDistinct
+import one.meshcore.rustffi.RadioId
 import uniffi.mc1_ffi.DirectOrChannelTarget
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiChannelQuery
+import uniffi.mc1_ffi.FfiChannelRecordV2
 import uniffi.mc1_ffi.FfiContactListFilter
 import uniffi.mc1_ffi.FfiContactQuery
+import uniffi.mc1_ffi.FfiContactRecordV2
 import uniffi.mc1_ffi.FfiConversationKey
+import uniffi.mc1_ffi.FfiConversationListSnapshot
 import uniffi.mc1_ffi.FfiConversationMutationKey
+import uniffi.mc1_ffi.FfiConversationSearchHitV2
+import uniffi.mc1_ffi.FfiConversationTarget
 import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiGlobalMessageSearchHitV2
 import uniffi.mc1_ffi.FfiGlobalSearchScope
 import uniffi.mc1_ffi.FfiMessageContent
-import uniffi.mc1_ffi.FfiMessageCursorPage
+import uniffi.mc1_ffi.FfiMessagePageCursorV2
+import uniffi.mc1_ffi.FfiMessagePageDirection
+import uniffi.mc1_ffi.FfiMessageRecordV2
+import uniffi.mc1_ffi.FfiMessageSearchFilter
 import uniffi.mc1_ffi.FfiMessageView
+import uniffi.mc1_ffi.FfiMessageWindowPageV2
 import uniffi.mc1_ffi.FfiOcvPatch
 import uniffi.mc1_ffi.FfiReactionSummary
 import uniffi.mc1_ffi.FfiRoomMembershipQuery
+import uniffi.mc1_ffi.FfiRoomMembershipRecordV2
+import uniffi.mc1_ffi.FfiRoomMessageRecordV2
 import uniffi.mc1_ffi.FfiStringPatch
+import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
+import kotlin.math.roundToLong
 import uniffi.mc1_store.BroadcastDeliveryStatus as RustBroadcastDeliveryStatus
 import uniffi.mc1_store.ChannelDto as RustChannelRow
 import uniffi.mc1_store.ChannelKind as RustChannelKind
 import uniffi.mc1_store.ContactDto as RustContactRow
 import uniffi.mc1_store.ContactNodeType as RustContactNodeType
-import uniffi.mc1_store.ConversationSearchHit as RustConversationSearchHit
 import uniffi.mc1_store.DmDeliveryStatus as RustDmDeliveryStatus
 import uniffi.mc1_store.FloodScope as RustFloodScope
 import uniffi.mc1_store.MessageDto as RustMessageRow
@@ -105,6 +126,27 @@ import uniffi.mc1_store.ReactionDto as RustReactionRow
 import uniffi.mc1_store.ReactionStatus as RustReactionStatus
 import uniffi.mc1_store.RoomMessageStatus as RustRoomMessageStatus
 import uniffi.mc1_store.SearchConversationKind as RustSearchConversationKind
+
+private const val MILLIS_PER_SECOND = 1_000.0
+private const val MILLIS_PER_SECOND_LONG = 1_000L
+
+internal fun msToSecs(ms: Long): Double = ms.toDouble() / MILLIS_PER_SECOND
+
+internal fun secsToMs(secs: Double): Long = (secs * MILLIS_PER_SECOND).roundToLong()
+
+internal fun <T> RustRuntimeHostProvider.observeRadioDistinct(
+    radioId: RadioId,
+    epoch: (DirtyScopeEpochs) -> Long,
+    loader: (Mc1Runtime) -> T,
+): Flow<T> = flow { emitAll(awaitHost().observeRadioScope(radioId, epoch, loader).distinctUntilChanged()) }
+
+internal fun <T> RustRuntimeHostProvider.observeConversationDistinct(
+    radioId: RadioId,
+    conversationKey: FfiConversationKey,
+    loader: (Mc1Runtime) -> T,
+): Flow<T> = flow {
+    emitAll(awaitHost().observeConversationMessages(radioId, conversationKey, loader).distinctUntilChanged())
+}
 
 private val EMPTY_CURSOR_PAGE = MessageCursorPage(emptyList(), hasMore = false, boundaryCursor = null)
 
@@ -162,7 +204,7 @@ fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto =
     lastAdvertTimestamp = lastAdvertTimestamp.toLong(),
     latitude = latitude,
     longitude = longitude,
-    lastModified = lastModified.toLong(),
+    lastModified = rfLastModifiedSecs.toLong(),
     lastHeardTimestamp = lastHeardTimestamp?.toLong(),
     isBlocked = isBlocked,
     isMuted = isMuted,
@@ -170,10 +212,10 @@ fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto =
     isPinned = isPinned,
     unreadCount = unreadCount.toInt(),
     unreadMentionCount = unreadMentionCount.toInt(),
-    lastReadWatermark = lastReadWatermark,
+    lastReadWatermark = null,
     hasUnreadReminder = hasUnreadReminder,
     nickname = nickname,
-    lastMessageDate = lastMessageDate,
+    lastMessageDate = lastMessageDateMs?.let(::msToSecs),
     ocvPreset = ocvPreset,
     customOCVArrayString = customOcvArrayString,
     avatarImageData = avatarImageData,
@@ -182,7 +224,7 @@ fun RustContactRow.toDomainDto(avatarImageData: ByteArray? = null): ContactDto =
     isVirtualLocalCli = isVirtualLocalCli,
     textRulesId = id.toMc1Uuid(),
     avatarCacheKey = avatarImageData?.takeIf { it.isNotEmpty() }?.let(::avatarMemoryCacheKey)
-        ?: if (hasAvatar) rustAvatarCacheKey(publicKey, avatarUpdatedAt) else null,
+        ?: if (hasAvatar) rustAvatarCacheKey(publicKey, avatarUpdatedAtMs?.let(::msToSecs)) else null,
 )
 
 private fun RustChannelKind.toDomainKind(): ChannelKind = when (this) {
@@ -202,16 +244,16 @@ fun RustChannelRow.toDomainDto(): ChannelDto {
         radioID = radioId.toMc1Uuid(),
         name = name,
         secret = secret,
-        isEnabled = isEnabled,
+        isEnabled = slotIndex != null,
         unreadCount = unreadCount.toInt(),
         unreadMentionCount = unreadMentionCount.toInt(),
-        lastReadWatermark = lastReadWatermark,
+        lastReadWatermark = null,
         hasUnreadReminder = hasUnreadReminder,
         notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
         isPinned = isPinned,
         floodScopeModeRawValue = modeRaw,
         regionScope = region,
-        lastMessageDate = lastMessageDate,
+        lastMessageDate = lastMessageDateMs?.let(::msToSecs),
         textRulesId = id.toMc1Uuid(),
         slotIndex = slotIndex?.toInt(),
         kind = kind.toDomainKind(),
@@ -271,7 +313,7 @@ fun RustReactionRow.toDomainDto(): ReactionDto = ReactionDto(
     senderName = senderName,
     messageHash = messageHash,
     rawText = rawText,
-    receivedAt = receivedAt,
+    receivedAt = msToSecs(receivedAtMs),
     radioID = radioId.toMc1Uuid(),
     contactID = contactId?.toMc1Uuid(),
     status = status.toDomain(),
@@ -291,7 +333,7 @@ fun RustMessageRow.toDomainDto(
     radioID = radioId.toMc1Uuid(),
     text = text,
     timestamp = timestamp.toLong(),
-    createdAt = createdAt,
+    createdAt = msToSecs(createdAtMs),
     direction = MessageDirection.fromRaw(direction.toInt()) ?: MessageDirection.OUTGOING,
     status = status.toDomain(),
     textType = TextType.fromRaw(textType.toInt()) ?: TextType.PLAIN,
@@ -308,7 +350,7 @@ fun RustMessageRow.toDomainDto(
     timestampCorrected = timestampCorrected,
     contactID = contactId?.toMc1Uuid(),
     channelID = channelId?.toMc1Uuid(),
-    sortDateRaw = sortDate,
+    sortDateRaw = msToSecs(sortDateMs),
     ackCode = ackCode?.toLong(),
     snr = snr,
     pathNodes = pathNodes,
@@ -353,40 +395,281 @@ private fun ChannelFloodScope.toFfiScope(): RustFloodScope = when (this) {
     is ChannelFloodScope.Region -> RustFloodScope.Named(name)
 }
 
-private fun MessagePageCursor.toFfiCursor() =
-    RustMessagePageCursor(sortDate, timestamp.coerceAtLeast(0L).toUInt(), createdAt, id.toFfiBytes())
+fun FfiContactRecordV2.toDomainDto(avatarImageData: ByteArray? = null): ContactDto {
+    val contactUuid = id.toMc1Uuid()
+    val avatarUpdatedAt = avatarUpdatedAtMs?.let(::msToSecs)
+    return ContactDto(
+        id = contactUuid,
+        radioID = radioId.toMc1Uuid(),
+        publicKey = publicKey,
+        name = name,
+        typeRawValue = nodeType.toRawInt(),
+        flags = flags.toInt(),
+        outPathLength = outPathLength.toInt(),
+        outPath = outPath,
+        lastAdvertTimestamp = lastAdvertTimestamp.toLong(),
+        latitude = latitude,
+        longitude = longitude,
+        lastModified = rfLastModifiedSecs.toLong(),
+        lastHeardTimestamp = lastHeardTimestamp?.toLong(),
+        isBlocked = isBlocked,
+        isMuted = isMuted,
+        isFavorite = isFavorite,
+        isPinned = isPinned,
+        unreadCount = unreadCount.toInt(),
+        unreadMentionCount = unreadMentionCount.toInt(),
+        lastReadWatermark = null,
+        hasUnreadReminder = hasUnreadReminder,
+        nickname = nickname,
+        lastMessageDate = lastMessageDateMs?.let(::msToSecs),
+        ocvPreset = ocvPreset,
+        customOCVArrayString = customOcvArrayString,
+        avatarImageData = avatarImageData,
+        isMyNode = isMyNode,
+        myNodeFirmwareVersion = myNodeFirmwareVersion,
+        isVirtualLocalCli = isVirtualLocalCli,
+        textRulesId = contactUuid,
+        avatarCacheKey = avatarImageData?.takeIf { it.isNotEmpty() }?.let(::avatarMemoryCacheKey)
+            ?: if (hasAvatar) rustAvatarCacheKey(publicKey, avatarUpdatedAt) else null,
+    )
+}
 
-private fun RustMessagePageCursor.toDomain() =
-    MessagePageCursor(sortDate, timestamp.toLong(), createdAt, id.toMc1Uuid())
+fun FfiChannelRecordV2.toDomainDto(): ChannelDto {
+    val (modeRaw, region) = when (val scope = floodScope) {
+        RustFloodScope.Inherit -> ChannelFloodScopeStorage.MODE_INHERIT to null
+        RustFloodScope.Unscoped -> ChannelFloodScopeStorage.MODE_ALL_REGIONS to null
+        is RustFloodScope.Named -> ChannelFloodScopeStorage.MODE_SPECIFIC to scope.v1
+    }
+    val channelUuid = id.toMc1Uuid()
+    return ChannelDto(
+        id = channelUuid,
+        radioID = radioId.toMc1Uuid(),
+        name = name,
+        secret = secret,
+        isEnabled = slotIndex != null || slotIndices.isNotEmpty(),
+        unreadCount = unreadCount.toInt(),
+        unreadMentionCount = unreadMentionCount.toInt(),
+        lastReadWatermark = null,
+        hasUnreadReminder = hasUnreadReminder,
+        notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
+        isPinned = isPinned,
+        floodScopeModeRawValue = modeRaw,
+        regionScope = region,
+        lastMessageDate = lastMessageDateMs?.let(::msToSecs),
+        textRulesId = channelUuid,
+        slotIndex = slotIndex?.toInt(),
+        kind = kind.toDomainKind(),
+    )
+}
 
-private fun FfiMessageCursorPage.toDomainCursorPage() = MessageCursorPage(
-    messages = messages.map { it.toDomainDto() },
-    hasMore = hasMore,
-    boundaryCursor = boundaryCursor?.toDomain(),
+fun FfiRoomMembershipRecordV2.toDomainDto(): RoomMembershipDto {
+    val membershipUuid = id.toMc1Uuid()
+    val fallbackLastMessageDate = lastSyncTimestamp.takeIf { it > 0u }?.toDouble()
+    return RoomMembershipDto(
+        id = membershipUuid,
+        radioID = radioId.toMc1Uuid(),
+        publicKey = publicKey,
+        name = name,
+        latitude = latitude,
+        longitude = longitude,
+        isConnected = isConnected,
+        permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
+        unreadCount = unreadCount.toInt(),
+        lastReadWatermark = null,
+        hasUnreadReminder = hasUnreadReminder,
+        notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
+        isPinned = isPinned,
+        lastSyncTimestamp = lastSyncTimestamp.toLong(),
+        lastConnectedDate = lastConnectedMs?.let(::msToSecs),
+        lastMessageDate = lastMessageDateMs?.let(::msToSecs) ?: fallbackLastMessageDate,
+        textRulesId = membershipUuid,
+    )
+}
+
+fun FfiMessageRecordV2.toDomainDto(): MessageDto = MessageDto(
+    id = id.toMc1Uuid(),
+    radioID = radioId.toMc1Uuid(),
+    text = text,
+    timestamp = timestamp.toLong(),
+    createdAt = msToSecs(createdAtMs),
+    direction = MessageDirection.fromRaw(direction.toInt()) ?: MessageDirection.OUTGOING,
+    status = status.toDomain(),
+    textType = TextType.fromRaw(textType.toInt()) ?: TextType.PLAIN,
+    pathLength = pathLength.toInt(),
+    admittedSeq = admittedSeq,
+    heardRepeats = heardRepeats.toInt(),
+    sendCount = sendCount.toInt(),
+    retryAttempt = retryAttempt.toInt(),
+    maxRetryAttempts = maxRetryAttempts.toInt(),
+    linkPreviewFetched = linkPreviewFetched,
+    containsSelfMention = containsSelfMention,
+    mentionSeen = mentionSeen,
+    failureSeen = failureSeen,
+    timestampCorrected = timestampCorrected,
+    contactID = contactId?.toMc1Uuid(),
+    channelID = channelId?.toMc1Uuid(),
+    sortDateRaw = msToSecs(sortDateMs),
+    ackCode = ackCode?.toLong(),
+    snr = snr,
+    pathNodes = pathNodes,
+    senderKeyPrefix = senderKeyPrefix,
+    senderNodeName = senderNodeName,
+    replyToID = replyToId?.toMc1Uuid(),
+    roundTripTime = roundTripTime?.toLong(),
+    deduplicationKey = null,
+    linkPreviewURL = linkPreviewUrl,
+    linkPreviewTitle = linkPreviewTitle,
+    linkPreviewImageData = null,
+    linkPreviewIconData = null,
+    senderTimestamp = senderTimestamp?.toLong(),
+    reactionSummary = reactionSummaryRaw,
+    routeType = routeType?.let { RouteType.fromRaw(it.toInt()) },
+    regionScope = regionScope,
+    regionScopeMatches = regionScopeMatches,
+    rssi = rssi?.toInt(),
+    payloadKind = payloadKind.toDomain(),
+    mediaBlob = null,
+    hasWireSendTime = hasWireSendTime,
+    hasInlineMedia = hasInlineMedia,
+    content = content.toDomain(),
+    reactionSummaries = reactionSummary.map { it.toDomain() },
 )
 
+fun FfiRoomMessageRecordV2.toDomainDto(): RoomMessageDto {
+    val domainAuthor = author.toDomain()
+    return RoomMessageDto(
+        id = id.toMc1Uuid(),
+        roomMembershipID = roomMembershipId.toMc1Uuid(),
+        author = domainAuthor,
+        text = text,
+        timestamp = timestamp.toLong(),
+        createdAt = msToSecs(createdAtMs),
+        deduplicationKey = RoomMessageDedup.generateDeduplicationKey(
+            timestamp = timestamp,
+            authorKeyPrefix = domainAuthor.remotePrefix ?: ByteArray(0),
+            text = text,
+        ),
+        status = status.toDomain(),
+        admittedSeq = admittedSeq,
+        retryAttempt = retryAttempt.toInt(),
+        maxRetryAttempts = maxRetryAttempts.toInt(),
+        failureSeen = failureSeen,
+        authorName = authorName,
+        ackCode = ackCode?.toLong(),
+        roundTripTime = roundTripTime?.toLong(),
+        hasInlineMedia = hasInlineMedia,
+    )
+}
+
+fun FfiConversationListSnapshot.toDomainSnapshot(): ConversationListSnapshot {
+    val lastMessages = HashMap<Uuid, MessageDto>(previews.size)
+    val lastRoomMessages = HashMap<Uuid, RoomMessageDto>(rooms.size)
+    for (preview in previews) {
+        when (val key = preview.conversation) {
+            is FfiConversationKey.Direct ->
+                preview.message?.let { lastMessages[key.contactId.toMc1Uuid()] = it.toDomainDto() }
+            is FfiConversationKey.Channel ->
+                preview.message?.let { lastMessages[key.channelId.toMc1Uuid()] = it.toDomainDto() }
+            is FfiConversationKey.Room ->
+                preview.roomMessage?.let { lastRoomMessages[key.roomMembershipId.toMc1Uuid()] = it.toDomainDto() }
+        }
+    }
+    return ConversationListSnapshot(
+        contacts = contacts.map { it.toDomainDto() },
+        channels = channels.map { it.toDomainDto() },
+        rooms = rooms.map { it.toDomainDto() },
+        lastMessages = lastMessages,
+        lastRoomMessages = lastRoomMessages,
+        failedSendKeys = FailedSendConversationKeys(
+            contactIDs = failedSendKeys.contactIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+            channelIDs = failedSendKeys.channelIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+            roomMembershipIDs = failedSendKeys.roomMembershipIds.mapTo(mutableSetOf()) { it.toMc1Uuid() },
+            unseenFailedDMCount = failedSendKeys.unseenFailedDmCount.toInt(),
+            newestFailedDMRepeatsHeard = failedSendKeys.newestFailedDmRepeatsHeard.toInt(),
+            newestFailedDMContactID = failedSendKeys.newestFailedDmContactId?.toMc1Uuid(),
+        ),
+        totalUnreadCounts = UnreadCounts(
+            contacts = totalUnreadCounts.contacts.toInt(),
+            channels = totalUnreadCounts.channels.toInt(),
+            rooms = totalUnreadCounts.rooms.toInt(),
+        ),
+    )
+}
+
+private fun MessagePageCursor.toFfiCursorV2() = FfiMessagePageCursorV2(
+    sortDateMs = secsToMs(sortDate),
+    timestamp = timestamp.coerceAtLeast(0L).toUInt(),
+    createdAtMs = secsToMs(createdAt),
+    id = id.toFfiBytes(),
+)
+
+private fun FfiMessagePageCursorV2.toDomain() = MessagePageCursor(
+    sortDate = msToSecs(sortDateMs),
+    timestamp = timestamp.toLong(),
+    createdAt = msToSecs(createdAtMs),
+    id = id.toMc1Uuid(),
+)
+
+private fun RustMessagePageCursor.toDomain() =
+    MessagePageCursor(msToSecs(sortDateMs), timestamp.toLong(), msToSecs(createdAtMs), id.toMc1Uuid())
+
+private fun FfiMessageWindowPageV2.toDomainCursorPage(newer: Boolean) = MessageCursorPage(
+    messages = messages.map { it.toDomainDto() },
+    hasMore = hasMore,
+    boundaryCursor = if (newer) newestCursor?.toDomain() else oldestCursor?.toDomain(),
+)
+
+private fun FfiConversationSearchHitV2.toDomainHit() = ConversationSearchHit(
+    id = id.toMc1Uuid(),
+    sortDate = msToSecs(sortDateMs),
+    timestamp = timestamp.toLong(),
+    text = text,
+    senderName = senderName,
+    authorKeyPrefix = authorKeyPrefix,
+    isOutgoing = isOutgoing,
+)
+
+private fun FfiGlobalMessageSearchHitV2.toDomainHit(): GlobalMessageSearchHit {
+    val kind = when (conversationKind) {
+        RustSearchConversationKind.DIRECT -> SearchConversationKind.DIRECT
+        RustSearchConversationKind.CHANNEL -> SearchConversationKind.CHANNEL
+        RustSearchConversationKind.ROOM -> SearchConversationKind.ROOM
+    }
+    return GlobalMessageSearchHit(
+        id = id.toMc1Uuid(),
+        conversationID = conversationId.toMc1Uuid(),
+        conversationKind = kind,
+        conversationTitle = conversationTitle,
+        senderName = senderName,
+        authorKeyPrefix = authorKeyPrefix,
+        isOutgoing = isOutgoing,
+        text = text,
+        sortDate = msToSecs(sortDateMs),
+        timestamp = timestamp.toLong(),
+    )
+}
+
 internal suspend fun RustRuntimeHostProvider.searchConversation(
-    target: FfiConversationKey,
+    radioId: Uuid,
+    target: FfiConversationTarget,
     query: ChatSearchQuery,
     limit: Int,
 ): List<ConversationSearchHit> {
     if (query.isEmpty || limit <= 0) return emptyList()
-    val raw: List<RustConversationSearchHit> = awaitHost().runCancellableIo { rt, cancel ->
-        rt.searchConversationMessages(target, query.rawQuery, limit.toUInt(), cancel)
+    val page = awaitHost().runCancellableIo { rt, cancel ->
+        rt.searchConversationPage(
+            radioId = radioId.toFfiRadioId(),
+            target = target,
+            query = FfiMessageSearchFilter(
+                rawQuery = query.rawQuery,
+                locale = deviceMecpLanguage(),
+            ),
+            cursor = null,
+            limit = limit.toUInt(),
+            cancel = cancel,
+        )
     }
-    return withContext(Dispatchers.Default) {
-        raw.map {
-            ConversationSearchHit(
-                id = it.id.toMc1Uuid(),
-                sortDate = it.sortDate,
-                timestamp = it.timestamp.toLong(),
-                text = it.text,
-                senderName = it.senderName,
-                authorKeyPrefix = it.authorKeyPrefix,
-                isOutgoing = it.isOutgoing,
-            )
-        }.postFilterSearchHits(query).take(limit)
-    }
+    return page.hits.map { it.toDomainHit() }
 }
 
 @Suppress("TooManyFunctions")
@@ -397,16 +680,38 @@ class RustChatThreadStore(
     override suspend fun fetchMessage(id: Uuid): MessageDto? =
         hostProvider.io { it.fetchMessageById(id.toFfiBytes())?.toDomainDto() }
 
+    fun observeMessages(conversation: ChatConversationID, limit: Int): Flow<List<MessageDto>> {
+        val rid = conversation.radioID.toFfiRadioId()
+        val key = conversation.toFfiConversationKey()
+        return hostProvider.observeConversationDistinct(rid, key) { rt ->
+            if (limit <= 0) {
+                emptyList()
+            } else {
+                rt.fetchMessageWindowPage(
+                    target = key,
+                    direction = FfiMessagePageDirection.BEFORE,
+                    cursor = null,
+                    offset = 0u,
+                    limit = limit.toUInt(),
+                    cancel = null,
+                ).messages.map { it.toDomainDto() }
+            }
+        }
+    }
+
     private suspend fun offsetPage(target: FfiConversationKey, limit: Int, offset: Int): List<MessageDto> {
         if (limit <= 0) return emptyList()
         val safeOffset = offset.coerceAtLeast(0)
-        val window = hostProvider.io {
-            it.fetchMessageWindow(target, null, (safeOffset + limit).toUInt())
-        }
-        if (safeOffset == 0) return window.messages.map { it.toDomainDto() }
-        val end = (window.messages.size - safeOffset).coerceAtLeast(0)
-        val start = (end - limit).coerceAtLeast(0)
-        return window.messages.subList(start, end).map { it.toDomainDto() }
+        return hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.fetchMessageWindowPage(
+                target = target,
+                direction = FfiMessagePageDirection.BEFORE,
+                cursor = null,
+                offset = safeOffset.toUInt(),
+                limit = limit.toUInt(),
+                cancel = cancel,
+            )
+        }.messages.map { it.toDomainDto() }
     }
 
     private suspend fun cursorPage(
@@ -417,9 +722,17 @@ class RustChatThreadStore(
     ): MessageCursorPage = if (limit <= 0) {
         EMPTY_CURSOR_PAGE
     } else {
-        hostProvider.io {
-            it.fetchMessageCursorPage(target, cursor.toFfiCursor(), newer, limit.toUInt())
-        }.toDomainCursorPage()
+        val direction = if (newer) FfiMessagePageDirection.AFTER else FfiMessagePageDirection.BEFORE
+        hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.fetchMessageWindowPage(
+                target = target,
+                direction = direction,
+                cursor = cursor.toFfiCursorV2(),
+                offset = 0u,
+                limit = limit.toUInt(),
+                cancel = cancel,
+            )
+        }.toDomainCursorPage(newer = newer)
     }
 
     override suspend fun fetchDirectMessages(contactID: Uuid, limit: Int, offset: Int): List<MessageDto> {
@@ -511,7 +824,7 @@ class RustChatThreadStore(
             MessageRepeatDto(
                 r.id.toMc1Uuid(),
                 r.messageId.toMc1Uuid(),
-                r.receivedAt,
+                msToSecs(r.receivedAtMs),
                 r.pathNodes,
                 r.pathLength.toInt(),
                 r.snr,
@@ -542,7 +855,7 @@ class RustChatThreadStore(
                     rt.fetchContact(FfiContactQuery.ById(rid, key.contactID.toFfiBytes()))?.let {
                         ConversationReadState(
                             unreadCount = it.unreadCount.toInt(),
-                            lastReadWatermark = it.lastReadWatermark,
+                            lastReadWatermark = null,
                             hasUnreadReminder = it.hasUnreadReminder,
                         )
                     }
@@ -550,7 +863,7 @@ class RustChatThreadStore(
                     rt.fetchChannel(FfiChannelQuery.ById(key.channelID.toFfiChannelId()))?.let {
                         ConversationReadState(
                             unreadCount = it.unreadCount.toInt(),
-                            lastReadWatermark = it.lastReadWatermark,
+                            lastReadWatermark = null,
                             hasUnreadReminder = it.hasUnreadReminder,
                         )
                     }
@@ -579,10 +892,20 @@ class RustChatThreadStore(
     }
 
     override suspend fun searchDirectMessages(radioID: Uuid, contactID: Uuid, query: ChatSearchQuery, limit: Int) =
-        hostProvider.searchConversation(dmConversationKey(radioID, contactID), query, limit)
+        hostProvider.searchConversation(
+            radioID,
+            FfiConversationTarget.Direct(contactID.toFfiContactId()),
+            query,
+            limit,
+        )
 
     override suspend fun searchChannelMessages(radioID: Uuid, channelID: Uuid, query: ChatSearchQuery, limit: Int) =
-        hostProvider.searchConversation(channelConversationKey(radioID, channelID), query, limit)
+        hostProvider.searchConversation(
+            radioID,
+            FfiConversationTarget.Channel(channelID.toFfiChannelId()),
+            query,
+            limit,
+        )
 }
 
 internal class RustMessageStore(
@@ -619,7 +942,7 @@ class RustReactionStore(private val hostProvider: RustRuntimeHostProvider) : Rea
 @Suppress("TooManyFunctions")
 class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : ContactStore {
     override fun observeContacts(radioID: Uuid): Flow<List<ContactDto>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.contacts }) { rt ->
+        hostProvider.observeRadioDistinct(rid, { it.contacts }) { rt ->
             rt.fetchContacts(rid, FfiContactListFilter.ALL).map { it.toDomainDto() }
         }
     }
@@ -656,16 +979,17 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
     override suspend fun updateContactAvatar(contactID: Uuid, imageData: ByteArray?): ContactDto? {
         val host = hostProvider.awaitHost()
         val bytes = imageData?.takeIf { it.isNotEmpty() }
-        host.applyPureStoreMutation(
-            PureStoreMutation.UpdateContactAvatar(contactID.toFfiBytes(), bytes, host.nowUnixSecs().toDouble()),
-        )
-        return fetchContact(contactID)
+        val updatedAtMs = host.nowUnixSecs().toLong() * MILLIS_PER_SECOND_LONG
+        return host.runBlockingWrite { rt ->
+            rt.updateContactAvatarReturning(contactID.toFfiContactId(), bytes, updatedAtMs)
+        }?.toDomainDto(avatarImageData = bytes)
     }
 
     override suspend fun updateContactLocalFields(id: Uuid, patch: ContactLocalFieldsPatch): Boolean = try {
-        hostProvider.engineMutate(
-            EngineStoreMutation.UpdateContactLocalFields(
-                contactId = id.toFfiBytes(),
+        val host = hostProvider.awaitHost()
+        val updated = host.runBlockingWrite { rt ->
+            rt.updateContactLocalFieldsReturning(
+                contactId = id.toFfiContactId(),
                 nickname = patch.nickname.toFfiStringPatch(),
                 isBlocked = patch.isBlocked,
                 isFavorite = patch.isFavorite,
@@ -673,16 +997,53 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
                 isPinned = patch.isPinned,
                 isMuted = patch.isMuted,
                 ocv = patch.ocv.toFfiOcvPatch(),
-            ),
-        )
-        true
+                clock = host.currentClock(),
+            )
+        }
+        updated != null
     } catch (_: FfiException.NotFound) {
         false
     }
 
     override suspend fun deleteContact(id: Uuid) =
         hostProvider.engineMutate(EngineStoreMutation.DeleteContact(id.toFfiBytes()))
-    override suspend fun deleteMessagesForContact(contactID: Uuid) = hostProvider.deleteDirectConversation(contactID)
+
+    override suspend fun deleteContacts(
+        radioID: Uuid,
+        publicKeys: Collection<ByteArray>,
+        skippingPublicKeys: suspend () -> Set<String>,
+    ): List<Uuid> {
+        if (publicKeys.isEmpty()) return emptyList()
+        val requestedHex = publicKeys.mapTo(HashSet(publicKeys.size)) { it.toUppercaseHex() }
+        val skipped = skippingPublicKeys()
+        val candidates = fetchContacts(radioID).filter { contact ->
+            val hex = contact.publicKey.toUppercaseHex()
+            hex in requestedHex && hex !in skipped
+        }
+        if (candidates.isEmpty()) return emptyList()
+        val finalSkipped = skippingPublicKeys()
+        val contactIds = candidates
+            .filter { it.publicKey.toUppercaseHex() !in finalSkipped }
+            .map { it.id.toFfiContactId() }
+        if (contactIds.isEmpty()) return emptyList()
+        val result = hostProvider.write { rt ->
+            rt.removeContacts(radioID.toFfiRadioId(), contactIds)
+        }
+        return result.removedIds.map { it.toMc1Uuid() }
+    }
+
+    override suspend fun deleteMessagesForContact(contactID: Uuid) = hostProvider.clearDirectConversation(contactID)
+
+    override suspend fun clearDirectConversation(radioID: Uuid, contactID: Uuid) {
+        val host = hostProvider.awaitHost()
+        host.runBlockingWrite { rt ->
+            rt.clearConversation(
+                radioId = radioID.toFfiRadioId(),
+                target = FfiConversationTarget.Direct(contactID.toFfiContactId()),
+                clock = host.currentClock(),
+            )
+        }
+    }
     override suspend fun clearUnreadCount(contactID: Uuid) = hostProvider.pureMutate(
         PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.DIRECT, contactID.toFfiBytes()),
     )
@@ -715,28 +1076,56 @@ class RustContactStore(private val hostProvider: RustRuntimeHostProvider) : Cont
     }
 }
 
-private suspend fun RustRuntimeHostProvider.deleteDirectConversation(contactID: Uuid) =
-    engineMutate(EngineStoreMutation.DeleteConversationMessages(DirectOrChannelTarget.Direct(contactID.toFfiBytes())))
+private suspend fun RustRuntimeHostProvider.clearDirectConversation(contactID: Uuid) {
+    val host = awaitHost()
+    val contact = host.runBlockingIo { rt ->
+        rt.fetchContact(FfiContactQuery.ById(null, contactID.toFfiBytes()))
+    } ?: return
+    host.runBlockingWrite { rt ->
+        rt.clearConversation(
+            radioId = contact.radioId.toMc1Uuid().toFfiRadioId(),
+            target = FfiConversationTarget.Direct(contactID.toFfiContactId()),
+            clock = host.currentClock(),
+        )
+    }
+}
 
 @Suppress("TooManyFunctions")
 class RustConversationListStore(private val hostProvider: RustRuntimeHostProvider) :
     ConversationListStore,
     ConversationListWrites,
     ChannelStore {
+    override fun observeConversationListSnapshot(radioID: Uuid): Flow<ConversationListSnapshot> =
+        radioID.toFfiRadioId().let { rid ->
+            hostProvider.observeRadioDistinct(
+                rid,
+                { it.contacts + it.channels + it.rooms + it.messages },
+            ) { rt ->
+                rt.fetchConversationListSnapshot(rid, null).toDomainSnapshot()
+            }
+        }
+
+    override suspend fun fetchConversationListSnapshot(radioID: Uuid): ConversationListSnapshot =
+        hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.fetchConversationListSnapshot(radioID.toFfiRadioId(), cancel)
+        }.toDomainSnapshot()
+
     override fun observeConversationContacts(radioID: Uuid): Flow<List<ContactDto>> =
         radioID.toFfiRadioId().let { rid ->
-            hostProvider.observeDistinct({ it.contacts }) { rt ->
+            hostProvider.observeRadioDistinct(rid, { it.contacts }) { rt ->
                 rt.fetchContacts(rid, FfiContactListFilter.CONVERSATIONS).map { it.toDomainDto() }
             }
         }
 
     override fun observeChannels(radioID: Uuid): Flow<List<ChannelDto>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.channels }) { rt -> rt.fetchChannels(rid).map { it.toDomainDto() } }
+        hostProvider.observeRadioDistinct(rid, { it.channels }) { rt ->
+            rt.fetchChannels(rid).map { it.toDomainDto() }
+        }
     }
 
     override fun observeRoomMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> =
         radioID.toFfiRadioId().let { rid ->
-            hostProvider.observeDistinct({ it.rooms }) { rt ->
+            hostProvider.observeRadioDistinct(rid, { it.rooms }) { rt ->
                 rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(rid, connectedOnly = false))
                     .map { it.toDomainDto() }
             }
@@ -767,11 +1156,19 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         }
     }
 
-    override suspend fun deleteMessagesForChannel(radioID: Uuid, channelID: Uuid) = hostProvider.engineMutate(
-        EngineStoreMutation.DeleteConversationMessages(
-            DirectOrChannelTarget.Channel(radioID.toFfiRadioId(), channelID.toFfiChannelId()),
-        ),
-    )
+    override suspend fun deleteMessagesForChannel(radioID: Uuid, channelID: Uuid) =
+        clearChannelConversation(radioID, channelID)
+
+    override suspend fun clearChannelConversation(radioID: Uuid, channelID: Uuid) {
+        val host = hostProvider.awaitHost()
+        host.runBlockingWrite { rt ->
+            rt.clearConversation(
+                radioId = radioID.toFfiRadioId(),
+                target = FfiConversationTarget.Channel(channelID.toFfiChannelId()),
+                clock = host.currentClock(),
+            )
+        }
+    }
 
     override suspend fun updateChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) =
         setChannelFloodScope(channelID, scope)
@@ -792,40 +1189,24 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         limit: Int,
     ): List<GlobalMessageSearchHit> {
         if (query.isEmpty || limit <= 0) return emptyList()
-        val rawHits = hostProvider.awaitHost().runCancellableIo { rt, cancel ->
-            rt.searchGlobalMessages(
-                radioID.toFfiRadioId(),
-                query.rawQuery,
-                FfiGlobalSearchScope(
-                    includeDirect = filter.includesDirectMessages,
-                    includeChannels = filter.includesChannels,
-                    includeRooms = filter.includesRooms,
+        val page = hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.searchGlobalMessagesPage(
+                radioId = radioID.toFfiRadioId(),
+                query = FfiMessageSearchFilter(
+                    rawQuery = query.rawQuery,
+                    locale = deviceMecpLanguage(),
+                    scope = FfiGlobalSearchScope(
+                        includeDirect = filter.includesDirectMessages,
+                        includeChannels = filter.includesChannels,
+                        includeRooms = filter.includesRooms,
+                    ),
                 ),
-                limit.toUInt(),
-                cancel,
+                cursor = null,
+                limit = limit.toUInt(),
+                cancel = cancel,
             )
         }
-        return withContext(Dispatchers.Default) {
-            rawHits.map { h ->
-                val kind = when (h.conversationKind) {
-                    RustSearchConversationKind.DIRECT -> SearchConversationKind.DIRECT
-                    RustSearchConversationKind.CHANNEL -> SearchConversationKind.CHANNEL
-                    RustSearchConversationKind.ROOM -> SearchConversationKind.ROOM
-                }
-                GlobalMessageSearchHit(
-                    id = h.id.toMc1Uuid(),
-                    conversationID = h.conversationId.toMc1Uuid(),
-                    conversationKind = kind,
-                    conversationTitle = h.conversationTitle,
-                    senderName = h.senderName,
-                    authorKeyPrefix = h.authorKeyPrefix,
-                    isOutgoing = h.isOutgoing,
-                    text = h.text,
-                    sortDate = h.sortDate,
-                    timestamp = h.timestamp.toLong(),
-                )
-            }.postFilterGlobalSearchHits(query).take(limit)
-        }
+        return page.hits.map { it.toDomainHit() }
     }
 
     override suspend fun fetchFailedSendConversationKeys(radioID: Uuid): FailedSendConversationKeys =
@@ -861,11 +1242,23 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
     override suspend fun fetchChannelById(id: Uuid): ChannelDto? =
         hostProvider.io { it.fetchChannel(FfiChannelQuery.ById(id.toFfiChannelId()))?.toDomainDto() }
 
-    suspend fun setChannelFloodScope(channelID: Uuid, scope: FloodScope) =
-        hostProvider.pureMutate(PureStoreMutation.SetChannelFloodScope(channelID.toFfiChannelId(), scope.toFfi()))
+    suspend fun setChannelFloodScope(channelID: Uuid, scope: FloodScope) {
+        hostProvider.write { rt ->
+            rt.updateChannelPreferencesReturning(
+                channelId = channelID.toFfiChannelId(),
+                floodScope = scope.toFfi(),
+            )
+        }
+    }
 
-    override suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) =
-        hostProvider.pureMutate(PureStoreMutation.SetChannelFloodScope(channelID.toFfiChannelId(), scope.toFfiScope()))
+    override suspend fun setChannelFloodScope(channelID: Uuid, scope: ChannelFloodScope) {
+        hostProvider.write { rt ->
+            rt.updateChannelPreferencesReturning(
+                channelId = channelID.toFfiChannelId(),
+                floodScope = scope.toFfiScope(),
+            )
+        }
+    }
 
     override suspend fun fetchLastChannelMessages(
         channels: List<ChannelPreviewKey>,
@@ -888,40 +1281,64 @@ class RustConversationListStore(private val hostProvider: RustRuntimeHostProvide
         return channels.associate { it.id to byId[it.id].orEmpty() }
     }
 
-    override suspend fun setContactMuted(contactID: Uuid, isMuted: Boolean) = hostProvider.engineMutate(
-        EngineStoreMutation.UpdateContactLocalFields(
-            contactId = contactID.toFfiBytes(),
-            nickname = FfiStringPatch.Unchanged,
-            isBlocked = null,
-            isFavorite = null,
-            clearRemoteCli = false,
-            isPinned = null,
-            isMuted = isMuted,
-            ocv = FfiOcvPatch.Unchanged,
-        ),
-    )
+    override suspend fun setContactMuted(contactID: Uuid, isMuted: Boolean) {
+        val host = hostProvider.awaitHost()
+        host.runBlockingWrite { rt ->
+            rt.updateContactLocalFieldsReturning(
+                contactId = contactID.toFfiContactId(),
+                nickname = FfiStringPatch.Unchanged,
+                isBlocked = null,
+                isFavorite = null,
+                clearRemoteCli = false,
+                isPinned = null,
+                isMuted = isMuted,
+                ocv = FfiOcvPatch.Unchanged,
+                clock = host.currentClock(),
+            )
+        }
+    }
 
-    override suspend fun setChannelNotificationLevel(channelID: Uuid, level: NotificationLevel) =
-        hostProvider.pureMutate(
-            PureStoreMutation.SetChannelNotificationLevel(channelID.toFfiChannelId(), level.raw.toUByte()),
-        )
+    override suspend fun setChannelNotificationLevel(channelID: Uuid, level: NotificationLevel) {
+        hostProvider.write { rt ->
+            rt.updateChannelPreferencesReturning(
+                channelId = channelID.toFfiChannelId(),
+                notificationLevel = level.raw.toUByte(),
+            )
+        }
+    }
 
-    override suspend fun setSessionNotificationLevel(sessionID: Uuid, level: NotificationLevel) =
-        hostProvider.pureMutate(PureStoreMutation.SetRoomNotificationLevel(sessionID.toFfiBytes(), level.raw.toUByte()))
+    override suspend fun setSessionNotificationLevel(sessionID: Uuid, level: NotificationLevel) {
+        hostProvider.write { rt ->
+            rt.updateRoomMembershipPreferencesReturning(
+                roomMembershipId = sessionID.toFfiBytes(),
+                notificationLevel = level.raw.toUByte(),
+            )
+        }
+    }
 
     override suspend fun setContactPinned(contactID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
         PureStoreMutation.SetConversationPinned(RustSearchConversationKind.DIRECT, contactID.toFfiBytes(), isPinned),
     )
 
-    override suspend fun setChannelPinned(channelID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
-        PureStoreMutation.SetConversationPinned(RustSearchConversationKind.CHANNEL, channelID.toFfiBytes(), isPinned),
-    )
+    override suspend fun setChannelPinned(channelID: Uuid, isPinned: Boolean) {
+        hostProvider.write { rt ->
+            rt.updateChannelPreferencesReturning(
+                channelId = channelID.toFfiChannelId(),
+                isPinned = isPinned,
+            )
+        }
+    }
 
-    override suspend fun setSessionPinned(sessionID: Uuid, isPinned: Boolean) = hostProvider.pureMutate(
-        PureStoreMutation.SetConversationPinned(RustSearchConversationKind.ROOM, sessionID.toFfiBytes(), isPinned),
-    )
+    override suspend fun setSessionPinned(sessionID: Uuid, isPinned: Boolean) {
+        hostProvider.write { rt ->
+            rt.updateRoomMembershipPreferencesReturning(
+                roomMembershipId = sessionID.toFfiBytes(),
+                isPinned = isPinned,
+            )
+        }
+    }
 
-    override suspend fun clearDirectConversation(contactID: Uuid) = hostProvider.deleteDirectConversation(contactID)
+    override suspend fun clearDirectConversation(contactID: Uuid) = hostProvider.clearDirectConversation(contactID)
 
     override suspend fun leaveRoom(room: RoomMembershipDto) =
         hostProvider.awaitHost().execRemoteOp { rt, c -> rt.leaveRoom(room.id.toFfiBytes(), c) }

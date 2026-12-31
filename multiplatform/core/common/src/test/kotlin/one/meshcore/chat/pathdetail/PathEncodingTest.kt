@@ -61,8 +61,12 @@ class PathEncodingTest {
     fun pathEncodingEnforcesSixtyFourByteCap() {
         val accepted = PathEncoding.encodePathLen(hashSize = 3, hopCount = 21)
         assertEquals(PathLenDecoded(hashSize = 3, hopCount = 21, byteLength = 63), PathEncoding.decodePathLen(accepted))
-        assertFailsWith<IllegalArgumentException> {
-            PathEncoding.encodePathLen(hashSize = 3, hopCount = 22)
+        assertEquals(
+            PathLenDecoded(hashSize = 3, hopCount = 21, byteLength = 63),
+            PathEncoding.decodePathLen(PathEncoding.encodePathLen(hashSize = 3, hopCount = 22)),
+        )
+        assertFailsWith<uniffi.mc1_codecs.PathEncodingException.TooManyHops> {
+            PathEncoding.tryEncodePathLen(hashSize = 3, hopCount = 22)
         }
         assertNull(PathEncoding.decodePathLen((2 shl 6) or 22))
         assertEquals(2, PathEncoding.pathHashMode((2 shl 6) or 22))
@@ -137,9 +141,17 @@ class PathEncodingTest {
             val rawHops = obj.getValue("hopCount").jsonPrimitive.int
             val hopCount = minOf(rawHops, PathEncoding.MAX_HOP_COUNT)
             if (hashSize * hopCount > PathEncoding.MAX_PATH_BYTES) {
-                assertFailsWith<IllegalArgumentException>("expected reject for ${obj["label"]}") {
-                    PathEncoding.encodePathLen(hashSize = hashSize, hopCount = rawHops)
+                assertFailsWith<uniffi.mc1_codecs.PathEncodingException.TooManyHops>(
+                    "expected reject for ${obj["label"]}",
+                ) {
+                    PathEncoding.tryEncodePathLen(hashSize = hashSize, hopCount = rawHops)
                 }
+                val expectedClamped = ((hashSize - 1) shl 6) or (PathEncoding.MAX_PATH_BYTES / hashSize)
+                assertEquals(
+                    expectedClamped,
+                    PathEncoding.encodePathLen(hashSize = hashSize, hopCount = rawHops),
+                    "clamped mismatch for ${obj["label"]}",
+                )
             } else {
                 val actual = PathEncoding.encodePathLen(
                     hashSize = hashSize,
@@ -183,9 +195,14 @@ class PathEncodingTest {
             val rawHops = obj.getValue("hopCount").jsonPrimitive.int
             val hopCount = minOf(rawHops, PathEncoding.MAX_HOP_COUNT)
             if (hashSize * hopCount > PathEncoding.MAX_PATH_BYTES) {
-                assertFailsWith<IllegalArgumentException> {
-                    PathEncoding.encodePathLen(hashSize = hashSize, hopCount = rawHops)
+                assertFailsWith<uniffi.mc1_codecs.PathEncodingException.TooManyHops> {
+                    PathEncoding.tryEncodePathLen(hashSize = hashSize, hopCount = rawHops)
                 }
+                val expectedClamped = ((hashSize - 1) shl 6) or (PathEncoding.MAX_PATH_BYTES / hashSize)
+                assertEquals(
+                    expectedClamped,
+                    PathEncoding.encodePathLen(hashSize = hashSize, hopCount = rawHops),
+                )
             } else {
                 val actual = PathEncoding.encodePathLen(
                     hashSize = hashSize,

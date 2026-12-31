@@ -102,21 +102,20 @@ impl FfiStreamFramer {
 }
 
 #[uniffi::export]
-pub fn decode_outbound_route(out_path_length: u8, out_path: Vec<u8>) -> OutboundRoute {
-    OutboundRoute::from_wire_lossy(out_path_length, &out_path)
+pub fn decode_outbound_route(out_path_length: u32, out_path: Vec<u8>) -> OutboundRoute {
+    u8::try_from(out_path_length)
+        .map(|len| OutboundRoute::from_wire_lossy(len, &out_path))
+        .unwrap_or(OutboundRoute::Flood)
 }
 
 #[uniffi::export]
 pub fn decode_message_packet_path(
-    path_length: u8,
+    path_length: u32,
     path_nodes: Vec<u8>,
     route_type: Option<u8>,
 ) -> Option<PacketPath> {
-    PacketPath::from_message_wire(
-        path_length,
-        &path_nodes,
-        route_type.and_then(RouteType::from_byte),
-    )
+    let len = u8::try_from(path_length).ok()?;
+    PacketPath::from_message_wire(len, &path_nodes, route_type.and_then(RouteType::from_byte))
 }
 
 #[uniffi::export]
@@ -322,9 +321,9 @@ pub fn mco_image_decode_bytes(bytes: Vec<u8>) -> mcoimg::McoImageContent {
 #[uniffi::export]
 pub fn mco_image_refresh_nonce(
     text: String,
-    candidate_nonce: u8,
+    candidate_nonce: u32,
 ) -> Result<String, mcoimg::McoImageError> {
-    mcoimg::refresh_nonce(&text, candidate_nonce)
+    mcoimg::refresh_nonce(&text, (candidate_nonce & 0xFF) as u8)
 }
 
 #[uniffi::export]
@@ -332,9 +331,14 @@ pub fn mco_image_encode_raster(
     image: mcoimg::McoImageRaster,
     transport: mcoimg::McoRasterTransport,
     sender_name_byte_count: u32,
-    nonce: u8,
+    nonce: u32,
 ) -> Result<mcoimg::EncodedMcoRaster, mcoimg::McoImageError> {
-    mcoimg::encode_raster(&image, transport, sender_name_byte_count, nonce)
+    mcoimg::encode_raster(
+        &image,
+        transport,
+        sender_name_byte_count,
+        (nonce & 0xFF) as u8,
+    )
 }
 
 #[uniffi::export]

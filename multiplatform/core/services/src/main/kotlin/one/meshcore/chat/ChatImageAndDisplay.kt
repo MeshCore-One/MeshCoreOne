@@ -9,6 +9,7 @@ import one.meshcore.backup.ContactDto
 import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RoomMembershipDto
+import one.meshcore.backup.RoomMessageDto
 import one.meshcore.chat.text.MessageTextLinkifier
 import one.meshcore.chat.text.channelSenderNamesMatch
 import one.meshcore.mcoimg.MCOImageCodec
@@ -18,6 +19,7 @@ import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
+import one.meshcore.notification.UnreadCounts
 import java.io.File
 import kotlin.math.abs
 
@@ -328,7 +330,21 @@ data class ChannelDeleteFailure(
     val error: ConversationListError? = null,
 )
 
+data class ConversationListSnapshot(
+    val contacts: List<ContactDto>,
+    val channels: List<ChannelDto>,
+    val rooms: List<RoomMembershipDto>,
+    val lastMessages: Map<Uuid, MessageDto>,
+    val lastRoomMessages: Map<Uuid, RoomMessageDto>,
+    val failedSendKeys: FailedSendConversationKeys,
+    val totalUnreadCounts: UnreadCounts,
+)
+
 interface ConversationListStore : ConversationListWrites {
+    fun observeConversationListSnapshot(radioID: Uuid): Flow<ConversationListSnapshot>? = null
+
+    suspend fun fetchConversationListSnapshot(radioID: Uuid): ConversationListSnapshot? = null
+
     fun observeConversationContacts(radioID: Uuid): Flow<List<ContactDto>> = emptyFlow()
 
     fun observeChannels(radioID: Uuid): Flow<List<ChannelDto>> = emptyFlow()

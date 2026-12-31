@@ -10,6 +10,7 @@ import one.meshcore.map.MapFilterState
 import one.meshcore.map.PinStyle
 import one.meshcore.map.lineStyleForSnr
 import one.meshcore.meshcore.Neighbour
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.remotenode.ui.NeighborPrefixResolver
 import kotlin.test.Test
@@ -28,7 +29,7 @@ class NeighborSnrMapBuilderTest {
             latitude = 37.1,
             longitude = -122.1,
         )
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)
 
         val plot = NeighborSnrMapBuilder.build(
             target = session,
@@ -62,7 +63,8 @@ class NeighborSnrMapBuilderTest {
             latitude = neighborLatitude,
             longitude = neighborLongitude,
         )
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = HEARD_SECONDS_AGO, snr = mediumSnr)
+        val neighbor =
+            Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = HEARD_SECONDS_AGO, snr = mediumSnr)
         val plot = NeighborSnrMapBuilder.build(
             target = session,
             neighbors = listOf(neighbor),
@@ -109,8 +111,8 @@ class NeighborSnrMapBuilderTest {
         val plot = NeighborSnrMapBuilder.build(
             target = session,
             neighbors = listOf(
-                Neighbour(publicKeyPrefix = ridgePrefix, secondsAgo = 30, snr = 9.0),
-                Neighbour(publicKeyPrefix = valleyPrefix, secondsAgo = 30, snr = 9.0),
+                Neighbour(publicKeyPrefix = ridgePrefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0),
+                Neighbour(publicKeyPrefix = valleyPrefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0),
             ),
             contacts = listOf(ridge, valley),
         )
@@ -142,7 +144,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
         )
 
@@ -176,7 +178,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = listOf(saved),
             options = NeighborSnrMapBuilder.Options(
                 discovered = listOf(advert),
@@ -207,7 +209,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
                 discovered = listOf(heard),
@@ -230,8 +232,8 @@ class NeighborSnrMapBuilderTest {
         val plot = NeighborSnrMapBuilder.build(
             target = session,
             neighbors = listOf(
-                Neighbour(publicKeyPrefix = first, secondsAgo = 30, snr = 9.0),
-                Neighbour(publicKeyPrefix = second, secondsAgo = 30, snr = 9.0),
+                Neighbour(publicKeyPrefix = first.toImmutableBytes(), secondsAgo = 30, snr = 9.0),
+                Neighbour(publicKeyPrefix = second.toImmutableBytes(), secondsAgo = 30, snr = 9.0),
             ),
             contacts = emptyList(),
         )
@@ -249,7 +251,7 @@ class NeighborSnrMapBuilderTest {
         val prefix = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x01)
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = emptyList(),
         )
 
@@ -268,7 +270,7 @@ class NeighborSnrMapBuilderTest {
             latitude = 37.1,
             longitude = -122.1,
         )
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)
         val first = NeighborSnrMapBuilder.build(session, listOf(neighbor), contacts = listOf(contact))
         val second = NeighborSnrMapBuilder.build(session, listOf(neighbor), contacts = listOf(contact))
 
@@ -288,7 +290,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
         )
         val center = plot.points.first { it.pinStyle == PinStyle.REPEATER_RING_WHITE }.id
@@ -301,7 +303,7 @@ class NeighborSnrMapBuilderTest {
     @Test
     fun unresolvedNeighborIsUnplottable() {
         val session = testSession().copy(latitude = 37.0, longitude = -122.0)
-        val neighbor = Neighbour(publicKeyPrefix = ByteArray(6) { 0x01 }, secondsAgo = 10, snr = 1.0)
+        val neighbor = Neighbour(publicKeyPrefix = ByteArray(6) { 0x01 }.toImmutableBytes(), secondsAgo = 10, snr = 1.0)
 
         val plot = NeighborSnrMapBuilder.build(session, listOf(neighbor), contacts = emptyList())
 
@@ -326,7 +328,8 @@ class NeighborSnrMapBuilderTest {
             UNRESOLVED_ONE.toByte(),
         )
         val byteCount = NeighborPrefixResolver.MIN_KEY_DISPLAY_BYTE_COUNT
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = HEARD_SECONDS_AGO, snr = unresolvedSnr)
+        val neighbor =
+            Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = HEARD_SECONDS_AGO, snr = unresolvedSnr)
         val plot = NeighborSnrMapBuilder.build(
             target = session,
             neighbors = listOf(neighbor),
@@ -348,7 +351,7 @@ class NeighborSnrMapBuilderTest {
         val prefix = ByteArray(6) { 0x11 }
         val far = testContact(publicKey = prefix + ByteArray(26) { 0x01 }, latitude = 40.0, longitude = -122.0)
         val near = testContact(publicKey = prefix + ByteArray(26) { 0x02 }, latitude = 37.1, longitude = -122.0)
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 2.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 10, snr = 2.0)
 
         val plot = NeighborSnrMapBuilder.build(
             target = session,
@@ -377,7 +380,7 @@ class NeighborSnrMapBuilderTest {
             latitude = 37.3,
             longitude = -122.3,
         )
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 10, snr = 5.0)
 
         val plot = NeighborSnrMapBuilder.build(
             target = session,
@@ -399,7 +402,7 @@ class NeighborSnrMapBuilderTest {
         val session = testSession().copy(latitude = 37.0, longitude = -122.0)
         val prefix = ByteArray(6) { 0x31 }
         val contact = testContact(publicKey = prefix + ByteArray(26) { 0x03 }, name = "No Fix")
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 2.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 10, snr = 2.0)
 
         val plot = NeighborSnrMapBuilder.build(session, listOf(neighbor), contacts = listOf(contact))
 
@@ -431,8 +434,8 @@ class NeighborSnrMapBuilderTest {
         val plot = NeighborSnrMapBuilder.build(
             target = session,
             neighbors = listOf(
-                Neighbour(publicKeyPrefix = favoritePrefix, secondsAgo = 10, snr = 4.0),
-                Neighbour(publicKeyPrefix = otherPrefix, secondsAgo = 10, snr = 3.0),
+                Neighbour(publicKeyPrefix = favoritePrefix.toImmutableBytes(), secondsAgo = 10, snr = 4.0),
+                Neighbour(publicKeyPrefix = otherPrefix.toImmutableBytes(), secondsAgo = 10, snr = 3.0),
             ),
             contacts = listOf(favorite, other),
             options = NeighborSnrMapBuilder.Options(filter = MapFilterState(favoritesOnly = true)),
@@ -460,7 +463,7 @@ class NeighborSnrMapBuilderTest {
             latitude = 37.1,
             longitude = -122.1,
         )
-        val neighbor = Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)
+        val neighbor = Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 10, snr = 5.0)
 
         val withDiscovered = NeighborSnrMapBuilder.build(
             target = session,
@@ -503,7 +506,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 10, snr = 5.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 10, snr = 5.0)),
             contacts = emptyList(),
             options = NeighborSnrMapBuilder.Options(
                 discovered = listOf(heard),
@@ -527,7 +530,7 @@ class NeighborSnrMapBuilderTest {
         )
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(publicKeyPrefix = prefix, secondsAgo = 30, snr = 9.0)),
+            neighbors = listOf(Neighbour(publicKeyPrefix = prefix.toImmutableBytes(), secondsAgo = 30, snr = 9.0)),
             contacts = listOf(contact),
             options = NeighborSnrMapBuilder.Options(filter = MapFilterState(showRepeater = false)),
         )
@@ -540,7 +543,12 @@ class NeighborSnrMapBuilderTest {
     fun unresolvedTitleUsesClampedKeyBytes() {
         val session = testSession().copy(latitude = 37.0, longitude = -122.0)
         val neighbor = Neighbour(
-            publicKeyPrefix = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte()),
+            publicKeyPrefix = byteArrayOf(
+                0xDE.toByte(),
+                0xAD.toByte(),
+                0xBE.toByte(),
+                0xEF.toByte(),
+            ).toImmutableBytes(),
             secondsAgo = 10,
             snr = 1.0,
         )
@@ -564,12 +572,26 @@ class NeighborSnrMapBuilderTest {
     fun collidingUnresolvedTitlesWidenToTheFullPrefix() {
         val session = testSession().copy(latitude = 37.0, longitude = -122.0)
         val first = Neighbour(
-            publicKeyPrefix = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte(), 0x00, 0x01),
+            publicKeyPrefix = byteArrayOf(
+                0xDE.toByte(),
+                0xAD.toByte(),
+                0xBE.toByte(),
+                0xEF.toByte(),
+                0x00,
+                0x01,
+            ).toImmutableBytes(),
             secondsAgo = 10,
             snr = 1.0,
         )
         val second = Neighbour(
-            publicKeyPrefix = byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0x01, 0x02, 0x03, 0x04),
+            publicKeyPrefix = byteArrayOf(
+                0xDE.toByte(),
+                0xAD.toByte(),
+                0x01,
+                0x02,
+                0x03,
+                0x04,
+            ).toImmutableBytes(),
             secondsAgo = 10,
             snr = 1.0,
         )
@@ -581,7 +603,7 @@ class NeighborSnrMapBuilderTest {
                 0xDD.toByte(),
                 0xEE.toByte(),
                 0xFF.toByte(),
-            ),
+            ).toImmutableBytes(),
             secondsAgo = 10,
             snr = 1.0,
         )
@@ -623,9 +645,9 @@ class NeighborSnrMapBuilderTest {
             longitude = centerLon,
         )
         val neighbors = listOf(
-            Neighbour(localPrefix, 10, 8.0),
-            Neighbour(regionalPrefix, 20, 4.0),
-            Neighbour(outlierPrefix, 30, -2.0),
+            Neighbour(localPrefix.toImmutableBytes(), 10, 8.0),
+            Neighbour(regionalPrefix.toImmutableBytes(), 20, 4.0),
+            Neighbour(outlierPrefix.toImmutableBytes(), 30, -2.0),
         )
 
         val plot = NeighborSnrMapBuilder.build(
@@ -664,7 +686,10 @@ class NeighborSnrMapBuilderTest {
 
         val plot = NeighborSnrMapBuilder.build(
             target = session,
-            neighbors = listOf(Neighbour(nearPrefix, 10, 5.0), Neighbour(farPrefix, 20, 1.0)),
+            neighbors = listOf(
+                Neighbour(nearPrefix.toImmutableBytes(), 10, 5.0),
+                Neighbour(farPrefix.toImmutableBytes(), 20, 1.0),
+            ),
             contacts = listOf(near, far600Km),
         )
 

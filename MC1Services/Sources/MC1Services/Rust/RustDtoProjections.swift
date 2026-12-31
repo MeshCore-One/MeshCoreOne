@@ -332,7 +332,7 @@ extension DeviceDTO {
       telemetryModeLoc: ffi.telemetryModeLoc,
       telemetryModeEnv: ffi.telemetryModeEnv,
       advertLocationPolicy: ffi.advertLocationPolicy,
-      lastConnected: Date(timeIntervalSince1970: ffi.lastConnected),
+      lastConnected: decodeMsDate(ffi.lastConnectedMs),
       lastContactSync: ffi.lastContactSync,
       pairingState: MC1Services.PairingState(ffi: ffi.pairingState),
       ocvPreset: ffi.ocvPreset,
@@ -571,7 +571,7 @@ extension RecentlyBlockedMessageDTO {
     self.init(
       id: id,
       identity: identity,
-      arrivedAt: Date(timeIntervalSince1970: ffi.arrivedAt),
+      arrivedAt: decodeMsDate(ffi.arrivedAtMs),
       body: ffi.body,
       sender: ffi.sender,
       conversationName: ffi.conversationName,
@@ -590,7 +590,7 @@ extension RecentlyBlockedMessageDTO {
       senderTimestamp: identity.senderTimestamp,
       textTypeRawValue: identity.textType,
       wireText: identity.wireText,
-      arrivedAt: arrivedAt.timeIntervalSince1970,
+      arrivedAtMs: encodeMsDate(arrivedAt),
       body: body,
       sender: sender,
       conversationName: conversationName,
@@ -792,17 +792,19 @@ extension ContactDTO {
       lastAdvertTimestamp: c.lastAdvertTimestamp,
       latitude: c.latitude,
       longitude: c.longitude,
-      lastModified: c.lastModified,
+      lastModified: c.rfLastModifiedSecs,
       lastHeardTimestamp: c.lastHeardTimestamp,
       nickname: c.nickname,
       isBlocked: c.isBlocked,
       isMuted: c.isMuted,
       isFavorite: c.isFavorite,
       isPinned: c.isPinned,
-      lastMessageDate: c.lastMessageDate.map(Date.init(timeIntervalSince1970:)),
+      lastMessageDate: c.lastMessageDateMs.map(decodeMsDate),
       unreadCount: Int(c.unreadCount),
       unreadMentionCount: Int(c.unreadMentionCount),
-      lastReadWatermark: c.lastReadWatermark,
+      lastReadWatermark: nil,
+      lastReadSortDate: c.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: c.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
       hasUnreadReminder: c.hasUnreadReminder,
       ocvPreset: c.ocvPreset,
       customOCVArrayString: c.customOcvArrayString,
@@ -811,7 +813,7 @@ extension ContactDTO {
       isVirtualLocalCli: c.isVirtualLocalCli,
       myNodeFirmwareVersion: c.myNodeFirmwareVersion,
       hasAvatar: c.hasAvatar || c.avatarImageData != nil,
-      avatarUpdatedAt: c.avatarUpdatedAt.map(Date.init(timeIntervalSince1970:))
+      avatarUpdatedAt: c.avatarUpdatedAtMs.map(decodeMsDate)
     )
   }
 }
@@ -876,11 +878,13 @@ extension ChannelDTO {
       kind: MC1Services.ChannelKind(ffi: c.kind),
       name: c.name,
       secret: c.secret,
-      isEnabled: c.isEnabled,
-      lastMessageDate: c.lastMessageDate.map(Date.init(timeIntervalSince1970:)),
+      isEnabled: c.slotIndex != nil,
+      lastMessageDate: c.lastMessageDateMs.map(decodeMsDate),
       unreadCount: Int(c.unreadCount),
       unreadMentionCount: Int(c.unreadMentionCount),
-      lastReadWatermark: c.lastReadWatermark,
+      lastReadWatermark: nil,
+      lastReadSortDate: c.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: c.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
       hasUnreadReminder: c.hasUnreadReminder,
       notificationLevel: NotificationLevel(rawValue: Int(c.notificationLevel)) ?? .all,
       isPinned: c.isPinned,
@@ -1107,8 +1111,8 @@ extension MessageDTO {
       channelID: m.channelId.flatMap(UUID.init(ffiBytes:)),
       text: m.text,
       timestamp: m.timestamp,
-      createdAt: Date(timeIntervalSince1970: m.createdAt),
-      sortDate: Date(timeIntervalSince1970: m.sortDate),
+      createdAt: decodeMsDate(m.createdAtMs),
+      sortDate: decodeMsDate(m.sortDateMs),
       direction: MessageDirection(rawValue: Int(m.direction)) ?? .outgoing,
       status: MessageStatus(ffi: m.status),
       textType: TextType(rawValue: m.textType) ?? .plain,
@@ -1156,9 +1160,9 @@ extension MessageDTO {
 extension MessagePageCursor {
   init(ffi: MC1FFIBindings.MessagePageCursor) throws {
     try self.init(
-      sortDate: Date(timeIntervalSince1970: ffi.sortDate),
+      sortDate: decodeMsDate(ffi.sortDateMs),
       timestamp: ffi.timestamp,
-      createdAt: Date(timeIntervalSince1970: ffi.createdAt),
+      createdAt: decodeMsDate(ffi.createdAtMs),
       id: decodeRequiredUUID(ffi.id)
     )
   }
@@ -1174,9 +1178,9 @@ extension MessagePageCursor {
 
   var ffiValue: MC1FFIBindings.MessagePageCursor {
     MC1FFIBindings.MessagePageCursor(
-      sortDate: sortDate.timeIntervalSince1970,
+      sortDateMs: encodeMsDate(sortDate),
       timestamp: timestamp,
-      createdAt: createdAt.timeIntervalSince1970,
+      createdAtMs: encodeMsDate(createdAt),
       id: id.ffiBytes
     )
   }
@@ -1187,16 +1191,6 @@ extension MessagePageCursor {
       timestamp: timestamp,
       createdAtMs: encodeMsDate(createdAt),
       id: id.ffiBytes
-    )
-  }
-}
-
-extension MessageCursorPage {
-  init(ffi: MC1FFIBindings.FfiMessageCursorPage) throws {
-    try self.init(
-      messages: ffi.messages.map(MessageDTO.init(ffi:)),
-      hasMore: ffi.hasMore,
-      boundaryCursor: ffi.boundaryCursor.map(MessagePageCursor.init(ffi:))
     )
   }
 }
@@ -1218,7 +1212,7 @@ extension MessageRepeatDTO {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
       messageID: decodeRequiredUUID(ffi.messageId),
-      receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
+      receivedAt: decodeMsDate(ffi.receivedAtMs),
       pathNodes: ffi.pathNodes,
       pathLength: ffi.pathLength,
       snr: ffi.snr,
@@ -1237,7 +1231,7 @@ extension ReactionDTO {
       senderName: ffi.senderName,
       messageHash: ffi.messageHash,
       rawText: ffi.rawText,
-      receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
+      receivedAt: decodeMsDate(ffi.receivedAtMs),
       contactID: ffi.contactId.flatMap(UUID.init(ffiBytes:)),
       radioID: decodeRequiredUUID(ffi.radioId),
       status: ReactionStatus(ffi: ffi.status),
@@ -1338,14 +1332,16 @@ extension RoomMembershipDTO {
       longitude: m.longitude,
       isConnected: view.isConnected,
       permissionLevel: RoomPermissionLevel(rawValue: m.permissionLevel) ?? .guest,
-      lastConnectedDate: m.lastConnectedDate.map(Date.init(timeIntervalSince1970:)),
+      lastConnectedDate: m.lastConnectedMs.map(decodeMsDate),
       unreadCount: Int(m.unreadCount),
-      lastReadWatermark: m.lastReadWatermark,
+      lastReadWatermark: nil,
+      lastReadSortDate: m.lastReadSortDateMs.map(decodeMsDate),
+      lastReadMessageID: m.lastReadMessageId.flatMap(UUID.init(ffiBytes:)),
       hasUnreadReminder: m.hasUnreadReminder,
       notificationLevel: NotificationLevel(rawValue: Int(m.notificationLevel)) ?? .all,
       isPinned: m.isPinned,
       lastSyncTimestamp: m.lastSyncTimestamp,
-      lastMessageDate: m.lastMessageDate.map(Date.init(timeIntervalSince1970:)) ?? fallbackLastMessageDate
+      lastMessageDate: m.lastMessageDateMs.map(decodeMsDate) ?? fallbackLastMessageDate
     )
   }
 }
@@ -1363,7 +1359,7 @@ extension RemoteAdminTargetDTO {
       longitude: t.longitude,
       isConnected: view.isConnected,
       permissionLevel: RoomPermissionLevel(rawValue: t.permissionLevel) ?? .guest,
-      lastConnectedDate: t.lastConnectedDate.map(Date.init(timeIntervalSince1970:))
+      lastConnectedDate: t.lastConnectedMs.map(decodeMsDate)
     )
   }
 }
@@ -1415,7 +1411,7 @@ extension RoomMessageDTO {
       authorName: ffi.authorName,
       text: ffi.text,
       timestamp: ffi.timestamp,
-      createdAt: Date(timeIntervalSince1970: ffi.createdAt),
+      createdAt: decodeMsDate(ffi.createdAtMs),
       deduplicationKey: ffi.deduplicationKey,
       status: RoomMessageStatus(ffi: ffi.status),
       ackCode: ffi.ackCode,
@@ -1433,7 +1429,7 @@ extension RxLogEntryDTO {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
       radioID: decodeRequiredUUID(ffi.radioId),
-      receivedAt: Date(timeIntervalSince1970: ffi.receivedAt),
+      receivedAt: decodeMsDate(ffi.receivedAtMs),
       snr: ffi.snr,
       rssi: ffi.rssi.map(Int.init),
       routeType: UInt8(exactly: ffi.routeType).flatMap(RouteType.init(rawValue:)) ?? .flood,
@@ -1527,7 +1523,7 @@ extension NodeStatusSnapshotDTO {
   init(ffi: MC1FFIBindings.NodeStatusSnapshotDto) throws {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
-      timestamp: Date(timeIntervalSince1970: ffi.timestamp),
+      timestamp: decodeMsDate(ffi.timestampMs),
       nodePublicKey: ffi.nodePublicKey,
       selfRadioID: ffi.selfRadioId.flatMap(UUID.init(ffiBytes:)),
       sampleKind: SnapshotSampleKind(ffi: ffi.sampleKind),
@@ -1561,7 +1557,7 @@ extension TracePathRunDTO {
   init(ffi: MC1FFIBindings.TracePathRunDto) throws {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
-      date: Date(timeIntervalSince1970: ffi.date),
+      date: decodeMsDate(ffi.runAtMs),
       success: ffi.success,
       roundTripMs: Int(ffi.roundTripMs),
       hopsSNR: ffi.hopsSnr
@@ -1570,7 +1566,7 @@ extension TracePathRunDTO {
 
   var ffiValue: MC1FFIBindings.TracePathRunDto {
     MC1FFIBindings.TracePathRunDto(
-      date: date.timeIntervalSince1970,
+      runAtMs: encodeMsDate(date),
       endSnr: hopsSNR.last,
       hopsSnr: hopsSNR,
       id: id.ffiBytes,
@@ -1589,7 +1585,7 @@ extension SavedTracePathDTO {
       pathBytes: ffi.pathBytes,
       hashWidth: TraceHashWidth(ffi: ffi.hashWidth),
       isAutoReturn: ffi.isAutoReturn,
-      createdDate: Date(timeIntervalSince1970: ffi.createdDate),
+      createdDate: decodeMsDate(ffi.createdAtMs),
       runs: ffi.runs.map(TracePathRunDTO.init(ffi:))
     )
   }
@@ -1601,7 +1597,7 @@ extension BlockedChannelSenderDTO {
       id: decodeRequiredUUID(ffi.id),
       name: ffi.name,
       radioID: decodeRequiredUUID(ffi.radioId),
-      dateBlocked: Date(timeIntervalSince1970: ffi.dateBlocked)
+      dateBlocked: decodeMsDate(ffi.blockedAtMs)
     )
   }
 }
@@ -1614,7 +1610,7 @@ extension DiscoveredNodeDTO {
       publicKey: ffi.publicKey,
       name: ffi.name,
       nodeType: ContactNodeType(ffi: ffi.nodeType),
-      lastHeard: Date(timeIntervalSince1970: ffi.lastHeard),
+      lastHeard: decodeMsDate(ffi.lastHeardMs),
       lastAdvertTimestamp: ffi.lastAdvertTimestamp,
       latitude: ffi.latitude,
       longitude: ffi.longitude,
@@ -1630,7 +1626,7 @@ extension DebugLogEntryDTO {
   init(ffi: MC1FFIBindings.DebugLogEntryDto) throws {
     try self.init(
       id: decodeRequiredUUID(ffi.id),
-      timestamp: Date(timeIntervalSince1970: ffi.timestamp),
+      timestamp: decodeMsDate(ffi.timestampMs),
       level: DebugLogLevel(rawValue: Int(ffi.level)) ?? .info,
       subsystem: ffi.subsystem,
       category: ffi.category,
@@ -1641,7 +1637,7 @@ extension DebugLogEntryDTO {
   var ffiValue: MC1FFIBindings.DebugLogEntryDto {
     MC1FFIBindings.DebugLogEntryDto(
       id: id.ffiBytes,
-      timestamp: timestamp.timeIntervalSince1970,
+      timestampMs: encodeMsDate(timestamp),
       level: Int64(level.rawValue),
       subsystem: subsystem,
       category: category,
@@ -1659,7 +1655,7 @@ extension LinkPreviewDataDTO {
       iconData: ffi.iconData,
       imageWidth: ffi.imageWidth.map(Int.init),
       imageHeight: ffi.imageHeight.map(Int.init),
-      fetchedAt: Date(timeIntervalSince1970: ffi.fetchedAt)
+      fetchedAt: decodeMsDate(ffi.fetchedAtMs)
     )
   }
 
@@ -1671,7 +1667,7 @@ extension LinkPreviewDataDTO {
       iconData: iconData,
       imageWidth: imageWidth.map(Int64.init),
       imageHeight: imageHeight.map(Int64.init),
-      fetchedAt: fetchedAt.timeIntervalSince1970
+      fetchedAtMs: encodeMsDate(fetchedAt)
     )
   }
 }
@@ -1880,97 +1876,8 @@ extension GlobalMessageSearchHit.ConversationKind {
   }
 }
 
-private protocol RawSearchHit {
-  var id: Data { get }
-  var text: String { get }
-  var senderName: String? { get }
-  var authorKeyPrefix: Data? { get }
-  var isOutgoing: Bool { get }
-  var sortDate: Double { get }
-  var timestamp: UInt32 { get }
-}
-
-extension MC1FFIBindings.ConversationSearchHit: RawSearchHit {}
-extension MC1FFIBindings.GlobalMessageSearchHit: RawSearchHit {}
-
 enum RustSearchProjections {
   private static let cancellationStride = 500
-
-  private static func projectHits<Raw: RawSearchHit, Extra, Output>(
-    rawHits: [Raw],
-    limit: Int,
-    extractExtra: (Raw) -> Extra?,
-    project: (Raw, UUID, Extra, String) -> Output
-  ) throws -> [Output] {
-    guard limit > 0 else { return [] }
-    var seenIDs: Set<UUID> = []
-    var projected: [Output] = []
-    projected.reserveCapacity(min(rawHits.count, limit))
-
-    for (index, raw) in rawHits.enumerated() {
-      if index.isMultiple(of: cancellationStride) {
-        try Task.checkCancellation()
-      }
-      guard let id = UUID(ffiBytes: raw.id),
-            let extra = extractExtra(raw),
-            seenIDs.insert(id).inserted else {
-        continue
-      }
-      projected.append(
-        project(raw, id, extra, ChatSearchQuery.normalizeSearchableText(raw.text))
-      )
-      if projected.count == limit {
-        break
-      }
-    }
-
-    return projected
-  }
-
-  static func projectConversationHits(
-    rawHits: [MC1FFIBindings.ConversationSearchHit],
-    limit: Int
-  ) throws -> [ConversationSearchHit] {
-    try projectHits(
-      rawHits: rawHits,
-      limit: limit,
-      extractExtra: { _ in () },
-      project: { raw, id, _, displayText in
-        ConversationSearchHit(
-          id: id,
-          sortDate: Date(timeIntervalSince1970: raw.sortDate),
-          timestamp: raw.timestamp,
-          displayText: displayText,
-          senderName: raw.senderName,
-          isOutgoing: raw.isOutgoing
-        )
-      }
-    )
-  }
-
-  static func projectGlobalHits(
-    rawHits: [MC1FFIBindings.GlobalMessageSearchHit],
-    limit: Int
-  ) throws -> [GlobalMessageSearchHit] {
-    try projectHits(
-      rawHits: rawHits,
-      limit: limit,
-      extractExtra: { UUID(ffiBytes: $0.conversationId) },
-      project: { raw, id, conversationID, displayText in
-        GlobalMessageSearchHit(
-          id: id,
-          conversationID: conversationID,
-          conversationKind: GlobalMessageSearchHit.ConversationKind(ffi: raw.conversationKind),
-          conversationTitle: raw.conversationTitle,
-          senderName: raw.senderName,
-          isOutgoing: raw.isOutgoing,
-          displayText: displayText,
-          sortDate: Date(timeIntervalSince1970: raw.sortDate),
-          timestamp: raw.timestamp
-        )
-      }
-    )
-  }
 
   static func projectConversationPage(
     ffi page: MC1FFIBindings.FfiMessageSearchPage,

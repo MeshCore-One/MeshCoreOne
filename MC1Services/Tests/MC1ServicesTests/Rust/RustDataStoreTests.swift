@@ -1103,7 +1103,7 @@ struct RustDataStoreTests {
     try await store.clearUnreadCount(contactID: contactID)
     let readContact = try #require(try await store.fetchContact(id: contactID))
     #expect(!readContact.hasUnreadReminder)
-    #expect(readContact.lastReadWatermark == dmSecond.admittedSeq)
+    #expect(readContact.lastReadMessageID == dmSecond.id)
 
     try await store.setChannelReadState(channelID, isRead: false)
     let unreadChannel = try #require(try await store.fetchChannel(id: channelID))
@@ -1126,7 +1126,7 @@ struct RustDataStoreTests {
     try await store.resetRoomUnreadCount(sessionID)
     let readSession = try #require(try await store.fetchRoomMembership(id: sessionID))
     #expect(!readSession.hasUnreadReminder)
-    #expect(readSession.lastReadWatermark == roomOutgoing.admittedSeq)
+    #expect(readSession.lastReadMessageID == roomOutgoing.id)
 
     try await store.clearRoomConversation(sessionID: sessionID)
     let afterClear = try await store.fetchRoomMessages(radioID: radioID, roomMembershipID: sessionID)

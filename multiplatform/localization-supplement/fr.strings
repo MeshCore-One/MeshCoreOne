@@ -12,8 +12,7 @@
 "android_chats_timestamp_yesterday" = "Hier";
 "android_localizable_common_close" = "Fermer";
 // Opening an external link failed; the release remains pending.
-// TODO(translate)
-"android_whats_new_open_link_failed" = "Couldn't open this link.";
+"android_whats_new_open_link_failed" = "Impossible d'ouvrir ce lien.";
 "android_remotenodes_remote_nodes_history_days_ago" = "il y a %d j";
 "android_remotenodes_remote_nodes_settings_password_changed_success" = "Mot de passe changé avec succès";
 "android_remotenodes_remote_nodes_settings_regions_allow_flood" = "Autoriser le trafic de diffusion";
@@ -109,8 +108,7 @@
 "android_value_not_set" = "Non défini";
 
 // Unsupported date/time outside the platform calendar range; the imported date is unchanged.
-// TODO(translate)
-"android_timestamp_unavailable" = "Unavailable";
+"android_timestamp_unavailable" = "Indisponible";
 
 // Abbreviated length units (iOS Measurement .abbreviated). Latin locales keep SI tokens.
 "android_unit_kilometer" = "km";

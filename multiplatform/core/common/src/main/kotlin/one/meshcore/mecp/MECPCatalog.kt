@@ -1,323 +1,143 @@
 package one.meshcore.mecp
 
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import one.meshcore.map.containsIgnoringCaseAndDiacritics
 import uniffi.mc1_codecs.MecpMessage
 import uniffi.mc1_codecs.MecpSeverity
 import uniffi.mc1_ffi.decodeMecpMessage
 import uniffi.mc1_ffi.matchesMecpEnvelope
+import uniffi.mc1_ffi.mecpAllCategories
+import uniffi.mc1_ffi.mecpAllCodes
+import uniffi.mc1_ffi.mecpCanRead
+import uniffi.mc1_ffi.mecpCategoryInfo
+import uniffi.mc1_ffi.mecpCodeText
+import uniffi.mc1_ffi.mecpContainsMatchingPhrase
+import uniffi.mc1_ffi.mecpDisplayText
+import uniffi.mc1_ffi.mecpFirstPreferredLocalization
+import uniffi.mc1_ffi.mecpLicenseText
+import uniffi.mc1_ffi.mecpLocalizationTag
+import uniffi.mc1_ffi.mecpNormalizeLocale
+import uniffi.mc1_ffi.mecpPresentedReading
+import uniffi.mc1_ffi.mecpQuantityLine
+import uniffi.mc1_ffi.mecpReading
+import uniffi.mc1_ffi.mecpRenderLines
+import uniffi.mc1_ffi.mecpRenderMessageLines
+import uniffi.mc1_ffi.mecpSearchableText
+import uniffi.mc1_ffi.mecpSearchableTextAllLocales
+import uniffi.mc1_ffi.mecpSearchableTextLocalized
+import uniffi.mc1_ffi.mecpSeverityInfo
+import uniffi.mc1_ffi.mecpSupportedLocales
+import uniffi.mc1_ffi.mecpUiString
 import java.util.Locale
-import java.util.ServiceLoader
+import uniffi.mc1_ffi.mecpEtaText as ffiMecpEtaText
+import uniffi.mc1_ffi.mecpPreferredLocalization as ffiMecpPreferredLocalization
 
-object MECPCatalog {
-    class LanguagePack(
-        val severityLocal: Map<String, String>,
-        val codes: Map<String, String>,
-        val unknownCode: String?,
-    ) {
-        companion object {
-            fun fromJson(text: String): LanguagePack? {
-                val file = runCatching { packJson.decodeFromString<MecpPackFile>(text) }.getOrNull() ?: return null
-                return LanguagePack(
-                    severityLocal = file.severities.mapValues { it.value.local },
-                    codes = file.codes,
-                    unknownCode = file.ui[UNKNOWN_CODE_KEY],
-                )
-            }
-        }
-    }
+data class MECPLocaleMetadata(
+    val stem: String,
+    val language: String,
+    val languageName: String,
+    val languageNameEn: String,
+    val languageNameLatin: String,
+    val flagEmoji: String,
+    val textDirection: String,
+)
 
-    fun reading(text: String, preferredLocalization: String = ENGLISH_STEM): String? =
-        renderedLines(text, preferredLocalization, packsByStem)?.joinToString("\n")
+data class MECPCategoryInfo(val id: String, val name: String, val icon: String)
 
-    fun displayText(text: String, preferredLocalization: String = ENGLISH_STEM): String =
-        displayText(text, preferredLocalization, packsByStem)
+data class MECPCodeEntry(val code: String, val categoryId: String, val text: String)
 
-    fun presentedReading(text: String, preferredLocalization: String = ENGLISH_STEM): PresentedReading {
-        val lines = renderedLines(text, preferredLocalization, packsByStem)
-            ?: return PresentedReading(reading = null, display = text)
-        return PresentedReading(reading = lines.joinToString("\n"), display = lines.joinToString(" "))
-    }
-
-    fun licenseText(): String? = readMecpLicense()
-
-    fun canRead(text: String): Boolean =
-        text.startsWith(WIRE_PREFIX) && matchesMecpEnvelope(text) && packsByStem[ENGLISH_STEM] != null
-
-    fun displayText(text: String, preferredLocalization: String, packs: Map<String, LanguagePack>): String =
-        renderedLines(text, preferredLocalization, packs)?.joinToString(" ") ?: text
-
-    fun languagePack(stem: String): LanguagePack? = packsByStem[stem]
-
-    fun containsMatchingPhrase(tokens: List<String>, preferredLocalization: String = deviceMecpLanguage()): Boolean {
-        if (tokens.isEmpty()) return false
-        val english = packsByStem[ENGLISH_STEM] ?: return false
-        val pack = packsByStem[packStem(preferredLocalization)] ?: english
-        return tokens.any { token ->
-            pack.severityLocal.values.any { it.containsIgnoringCaseAndDiacritics(token) } ||
-                pack.codes.values.any { it.containsIgnoringCaseAndDiacritics(token) } ||
-                english.severityLocal.values.any { it.containsIgnoringCaseAndDiacritics(token) } ||
-                english.codes.values.any { it.containsIgnoringCaseAndDiacritics(token) }
-        }
-    }
-
-    private fun phrase(
-        code: String,
-        message: MecpMessage,
-        pack: LanguagePack,
-        english: LanguagePack,
-        localization: String,
-    ): String {
-        val template = pack.codes[code] ?: english.codes[code]
-        if (template != null) return fillingSlots(template, code, message, localization)
-        return "$code: ${pack.unknownCode ?: ABSENT_UNKNOWN_CODE}"
-    }
-
-    fun firstPreferredLocalization(preferred: List<String>): String = preferred.firstOrNull() ?: ENGLISH_STEM
-
-    private val packsByStem: Map<String, LanguagePack> by lazy { loadPacks() }
-
-    private fun renderedLines(
-        text: String,
-        preferredLocalization: String,
-        packs: Map<String, LanguagePack>,
-    ): List<String>? {
-        if (!text.startsWith(WIRE_PREFIX)) return null
-        val message = decodeMecpMessage(text) ?: return null
-        val english = packs[ENGLISH_STEM] ?: return null
-        val pack = packs[packStem(preferredLocalization)] ?: english
-        return lines(message, pack, english, preferredLocalization)
-    }
-
-    private fun lines(
-        message: MecpMessage,
-        pack: LanguagePack,
-        english: LanguagePack,
-        preferredLocalization: String,
-    ): List<String>? {
-        val parts = mutableListOf<String>()
-        val sevKey = severityKey(message.severity)
-        val label = pack.severityLocal[sevKey] ?: english.severityLocal[sevKey]
-        if (!label.isNullOrEmpty()) parts.add(label)
-        val localization = localizationTag(preferredLocalization)
-        for (code in message.codes) parts.add(phrase(code, message, pack, english, localization))
-        message.personCount?.let { parts.add(quantityLine(it, preferredLocalization)) }
-        message.timestampHhmm?.let { parts.add(clockLine(it)) }
-        message.displayTail?.let { parts.add(it) }
-        return parts.ifEmpty { null }
-    }
-
-    private fun severityKey(severity: MecpSeverity): String = when (severity) {
-        MecpSeverity.MAYDAY -> "0"
-        MecpSeverity.URGENT -> "1"
-        MecpSeverity.SAFETY -> "2"
-        MecpSeverity.ROUTINE -> "3"
-    }
-
-    private fun fillingSlots(template: String, code: String, message: MecpMessage, localization: String): String {
-        if (code == ETA_CODE) {
-            val eta = message.etaMinutes
-            if (eta != null) {
-                replacingBracket(template) { mecpEtaText(eta, localization) }?.let { return it }
-            }
-        }
-        if (code == SHELTER_CODE) {
-            val count = message.personCount
-            if (count != null) replacingBracket(template) { count.toString() }?.let { return it }
-        }
-        return template
-    }
-
-    private fun replacingBracket(template: String, replacement: (String) -> String): String? {
-        val open = template.indexOf('[')
-        if (open < 0) return null
-        val close = template.indexOf(']', startIndex = open + 1)
-        if (close < 0) return null
-        val inner = template.substring(open + 1, close)
-        return template.substring(0, open) + replacement(inner) + template.substring(close + 1)
-    }
-
-    private fun clockLine(hhmm: String): String = "${hhmm.take(HOUR_DIGITS)}:${hhmm.takeLast(HOUR_DIGITS)}"
-
-    private fun loadPacks(): Map<String, LanguagePack> = PACK_STEMS.mapNotNull { stem ->
-        val text = readMecpPack(stem) ?: return@mapNotNull null
-        val pack = LanguagePack.fromJson(text) ?: return@mapNotNull null
-        stem to pack
-    }.toMap()
-
-    private const val WIRE_PREFIX: String = "MECP/"
-    private const val ETA_CODE: String = "R03"
-    private const val SHELTER_CODE: String = "H07"
-    private const val UNKNOWN_CODE_KEY: String = "unknown_code"
-    private const val HOUR_DIGITS: Int = 2
-}
+data class MECPSeverityInfo(val key: String, val local: String, val label: String)
 
 data class PresentedReading(val reading: String?, val display: String)
 
 const val ENGLISH_STEM: String = "en"
-internal const val SIMPLIFIED_CHINESE_STEM: String = "zh-cn"
-internal const val SIMPLIFIED_CHINESE: String = "zh-Hans"
-internal const val TRADITIONAL_CHINESE: String = "zh-Hant"
-private const val ABSENT_UNKNOWN_CODE: String = "Unknown code"
-private const val CHINESE_LANGUAGE: String = "zh"
 
-val PACK_STEMS: List<String> = listOf(
-    "en", "de", "es", "fr", "it", "nl", "pl", "pt", "ru", "uk", SIMPLIFIED_CHINESE_STEM,
-)
-
-private val knownLocalizationStems: Set<String> = setOf("de", "en", "es", "fr", "it", "nl", "pl", "pt", "ru", "uk")
-private val traditionalChineseRegions: Set<String> = setOf("TW", "HK", "MO")
-
-internal fun packStem(preferredLocalization: String): String {
-    val normalized = preferredLocalization.replace('_', '-')
-    if (normalized == SIMPLIFIED_CHINESE || normalized.startsWith("$SIMPLIFIED_CHINESE-")) {
-        return SIMPLIFIED_CHINESE_STEM
+object MECPCatalog {
+    fun supportedLocales(): List<MECPLocaleMetadata> = mecpSupportedLocales().map {
+        MECPLocaleMetadata(
+            stem = it.stem,
+            language = it.language,
+            languageName = it.languageName,
+            languageNameEn = it.languageNameEn,
+            languageNameLatin = it.languageNameLatin,
+            flagEmoji = it.flagEmoji,
+            textDirection = it.textDirection,
+        )
     }
-    val stem = normalized.substringBefore('-').ifEmpty { normalized }
-    return if (stem in knownLocalizationStems) stem else ENGLISH_STEM
-}
 
-internal fun localizationTag(preferredLocalization: String): String {
-    val stem = packStem(preferredLocalization)
-    return if (stem == SIMPLIFIED_CHINESE_STEM) SIMPLIFIED_CHINESE else stem
-}
+    fun reading(text: String, preferredLocalization: String = ENGLISH_STEM): String? =
+        mecpReading(input = text, locale = mecpNormalizeLocale(preferredLocalization))
 
-fun mecpPreferredLocalization(language: String, region: String): String {
-    val lang = language.trim().lowercase()
-    if (lang == CHINESE_LANGUAGE) {
-        val upper = region.trim().uppercase()
-        if (upper in traditionalChineseRegions) return TRADITIONAL_CHINESE
-        return SIMPLIFIED_CHINESE
+    fun displayText(text: String, preferredLocalization: String = ENGLISH_STEM): String =
+        mecpDisplayText(input = text, locale = mecpNormalizeLocale(preferredLocalization))
+
+    fun presentedReading(text: String, preferredLocalization: String = ENGLISH_STEM): PresentedReading {
+        val result = mecpPresentedReading(input = text, locale = mecpNormalizeLocale(preferredLocalization))
+        return PresentedReading(reading = result.reading, display = result.display)
     }
-    return lang.ifEmpty { ENGLISH_STEM }
-}
 
-private val packJson = Json { ignoreUnknownKeys = true }
+    fun renderedLines(text: String, preferredLocalization: String = ENGLISH_STEM): List<String>? =
+        mecpRenderLines(input = text, locale = mecpNormalizeLocale(preferredLocalization))
 
-@Serializable
-private data class MecpPackFile(
-    val severities: Map<String, MecpSeverityLabel> = emptyMap(),
-    val codes: Map<String, String> = emptyMap(),
-    val ui: Map<String, String> = emptyMap(),
-)
+    fun renderMessageLines(message: MecpMessage, locale: String): List<String>? =
+        mecpRenderMessageLines(message = message, locale = mecpNormalizeLocale(locale))
 
-@Serializable
-private data class MecpSeverityLabel(val local: String = "")
+    fun categoryInfo(id: String, locale: String): MECPCategoryInfo? =
+        mecpCategoryInfo(categoryId = id, locale = mecpNormalizeLocale(locale))?.let {
+            MECPCategoryInfo(id = it.id, name = it.name, icon = it.icon)
+        }
 
-fun quantityLine(count: Long, preferredLocalization: String): String {
-    val localization = localizationTag(preferredLocalization)
-    val line = formattedQuantity(count, localization)
-    if (line != null) return line
-    if (localization != ENGLISH_STEM) {
-        formattedQuantity(count, ENGLISH_STEM)?.let { return it }
+    fun allCategories(locale: String): List<MECPCategoryInfo> =
+        mecpAllCategories(locale = mecpNormalizeLocale(locale)).map {
+            MECPCategoryInfo(id = it.id, name = it.name, icon = it.icon)
+        }
+
+    fun codeText(code: String, locale: String): String? =
+        mecpCodeText(code = code, locale = mecpNormalizeLocale(locale))
+
+    fun allCodes(locale: String): List<MECPCodeEntry> = mecpAllCodes(locale = mecpNormalizeLocale(locale)).map {
+        MECPCodeEntry(code = it.code, categoryId = it.categoryId, text = it.text)
     }
-    return count.toString()
-}
 
-private data class QuantityForms(
-    val one: String? = null,
-    val few: String? = null,
-    val many: String? = null,
-    val other: String,
-)
+    fun uiString(key: String, locale: String): String? = mecpUiString(key = key, locale = mecpNormalizeLocale(locale))
 
-private val quantityForms: Map<String, QuantityForms> = mapOf(
-    "en" to QuantityForms(one = "%d person", other = "%d people"),
-    "de" to QuantityForms(one = "%d Person", other = "%d Personen"),
-    "es" to QuantityForms(one = "%d persona", other = "%d personas"),
-    "fr" to QuantityForms(one = "%d personne", other = "%d personnes"),
-    "it" to QuantityForms(one = "%d persona", other = "%d persone"),
-    "nl" to QuantityForms(one = "%d persoon", other = "%d personen"),
-    "pt" to QuantityForms(one = "%d pessoa", other = "%d pessoas"),
-    "zh-Hans" to QuantityForms(other = "%d 人"),
-    "pl" to QuantityForms(one = "%d osoba", few = "%d osoby", many = "%d osób", other = "%d osoby"),
-    "ru" to QuantityForms(one = "%d человек", few = "%d человека", many = "%d человек", other = "%d человека"),
-    "uk" to QuantityForms(one = "%d людина", few = "%d людини", many = "%d людей", other = "%d людини"),
-)
-
-private fun formattedQuantity(count: Long, localization: String): String? {
-    val forms = quantityForms[localization] ?: return null
-    val template = when (pluralCategory(count, localization)) {
-        ONE -> forms.one ?: forms.other
-        FEW -> forms.few ?: forms.other
-        MANY -> forms.many ?: forms.other
-        else -> forms.other
+    fun severityInfo(severity: MecpSeverity, locale: String): MECPSeverityInfo {
+        val info = mecpSeverityInfo(severity = severity, locale = mecpNormalizeLocale(locale))
+        return MECPSeverityInfo(key = info.key, local = info.local, label = info.label)
     }
-    return template.replace("%d", count.toString())
+
+    fun licenseText(): String = mecpLicenseText()
+
+    fun canRead(text: String): Boolean = mecpCanRead(text)
+
+    fun matchesEnvelope(text: String): Boolean = matchesMecpEnvelope(text)
+
+    fun decodeMessage(text: String): MecpMessage? = decodeMecpMessage(text)
+
+    fun normalizeLocale(preferredLocalization: String): String = mecpNormalizeLocale(preferredLocalization)
+
+    fun localizationTag(preferredLocalization: String): String = mecpLocalizationTag(preferredLocalization)
+
+    fun firstPreferredLocalization(preferred: List<String>): String = mecpFirstPreferredLocalization(preferred)
+
+    fun etaText(minutes: Long, locale: String): String = ffiMecpEtaText(minutes = minutes, locale = locale)
+
+    fun searchableText(input: String): String? = mecpSearchableText(input)
+
+    fun searchableTextLocalized(input: String, preferredLocalization: String = deviceMecpLanguage()): String? =
+        mecpSearchableTextLocalized(input = input, locale = mecpNormalizeLocale(preferredLocalization))
+
+    fun searchableTextAllLocales(input: String): String? = mecpSearchableTextAllLocales(input)
+
+    fun containsMatchingPhrase(tokens: List<String>, preferredLocalization: String = deviceMecpLanguage()): Boolean =
+        mecpContainsMatchingPhrase(tokens = tokens, locale = mecpNormalizeLocale(preferredLocalization))
 }
 
-private const val ONE: String = "one"
-private const val FEW: String = "few"
-private const val MANY: String = "many"
-private const val POLISH: String = "pl"
-private const val RUSSIAN: String = "ru"
-private const val UKRAINIAN: String = "uk"
-private const val FRENCH: String = "fr"
-private const val CHINESE: String = "zh"
-private const val KOREAN: String = "ko"
-private const val TEN: Int = 10
-private const val HUNDRED: Int = 100
-private const val SLAVIC_FEW_START: Int = 2
-private const val SLAVIC_FEW_END: Int = 4
-private const val TEEN_START: Int = 12
-private const val TEEN_END: Int = 14
+fun mecpPreferredLocalization(language: String, region: String): String =
+    ffiMecpPreferredLocalization(language = language, region = region)
 
-private fun pluralCategory(count: Long, localization: String): String {
-    val language = localization.substringBefore('-')
-    return when (language) {
-        POLISH -> polishCategory(count)
-        RUSSIAN, UKRAINIAN -> eastSlavicCategory(count)
-        FRENCH -> if (count == 0L || count == 1L) ONE else OTHER
-        CHINESE, KOREAN -> OTHER
-        else -> if (count == 1L) ONE else OTHER
-    }
-}
-
-private const val OTHER: String = "other"
-
-private fun polishCategory(count: Long): String {
-    if (count == 1L) return ONE
-    val mod10 = (count % TEN).toInt()
-    val mod100 = (count % HUNDRED).toInt()
-    if (mod10 in SLAVIC_FEW_START..SLAVIC_FEW_END && mod100 !in TEEN_START..TEEN_END) return FEW
-    return MANY
-}
-
-private fun eastSlavicCategory(count: Long): String {
-    val absolute = kotlin.math.abs(count)
-    val mod10 = (absolute % TEN).toInt()
-    val mod100 = (absolute % HUNDRED).toInt()
-    if (mod10 == 1 && mod100 != TEEN_START - 1) return ONE
-    if (mod10 in SLAVIC_FEW_START..SLAVIC_FEW_END && mod100 !in TEEN_START..TEEN_END) return FEW
-    return MANY
-}
-
-interface MecpEtaFormatter {
-    fun format(minutes: Long, localization: String): String
-}
-
-private val etaFormatter: MecpEtaFormatter by lazy {
-    ServiceLoader.load(MecpEtaFormatter::class.java).firstOrNull()
-        ?: MecpEtaFormatter { minutes, _ -> minutes.toString() }
-}
-
-private fun MecpEtaFormatter(block: (Long, String) -> String): MecpEtaFormatter = object : MecpEtaFormatter {
-    override fun format(minutes: Long, localization: String): String = block(minutes, localization)
-}
-
-internal fun readMecpPack(stem: String): String? = readResource("/mecp/$stem.json")
-
-internal fun readMecpLicense(): String? = readResource("/mecp/LICENSE-LANGUAGES")
-
-internal fun mecpEtaText(minutes: Long, localization: String): String = etaFormatter.format(minutes, localization)
+fun quantityLine(count: Long, preferredLocalization: String): String =
+    mecpQuantityLine(count = count, locale = mecpNormalizeLocale(preferredLocalization))
 
 fun deviceMecpLanguage(): String {
     val locale = Locale.getDefault()
     return mecpPreferredLocalization(locale.language, locale.country)
 }
-
-private fun readResource(path: String): String? =
-    MecpResourceAnchor::class.java.getResourceAsStream(path)?.bufferedReader()?.use { it.readText() }
-
-private object MecpResourceAnchor

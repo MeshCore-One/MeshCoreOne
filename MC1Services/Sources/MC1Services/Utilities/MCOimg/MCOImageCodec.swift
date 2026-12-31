@@ -22,7 +22,7 @@ public enum MCOImageCodec {
 
   public static func refreshNonce(in text: String) throws -> String {
     do {
-      return try mcoImageRefreshNonce(text: text, candidateNonce: UInt8.random(in: .min ... .max))
+      return try mcoImageRefreshNonce(text: text, candidateNonce: UInt32(UInt8.random(in: .min ... .max)))
     } catch let error as McoImageError {
       throw MCOImageCodecError(error)
     }
@@ -46,7 +46,7 @@ public enum MCOImageCodec {
         image: image.toFFI(),
         transport: transport.ffi,
         senderNameByteCount: UInt32(clamping: max(0, senderNameByteCount)),
-        nonce: nonce
+        nonce: UInt32(nonce)
       )
       return MCOImageEncodedRaster(
         text: encoded.text,

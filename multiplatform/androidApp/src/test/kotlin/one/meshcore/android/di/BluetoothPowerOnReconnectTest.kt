@@ -2,10 +2,14 @@ package one.meshcore.android.di
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import one.meshcore.connection.AndroidRadioTransport
@@ -229,6 +233,56 @@ class BluetoothPowerOnReconnectTest {
         } finally {
             scope.cancel()
             runtime.close()
+        }
+    }
+
+    @Test
+    fun packetsPerMinuteCollectorOnlyRunsWhenForegroundAndConnected() = runBlocking {
+        val isForeground = MutableStateFlow(false)
+        val connectionState = MutableStateFlow<RadioConnectionState>(RadioConnectionState.Disconnected.Idle)
+        val activeCollectors = AtomicInteger(0)
+        val latestPpm = MutableStateFlow(-1)
+        val emitted = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            collectPacketsPerMinuteWhileActive(
+                isForeground = isForeground,
+                connectionState = connectionState,
+                observePacketsPerMinute = {
+                    flow {
+                        activeCollectors.incrementAndGet()
+                        try {
+                            emit(12)
+                            emitted.complete(Unit)
+                            kotlinx.coroutines.awaitCancellation()
+                        } finally {
+                            activeCollectors.decrementAndGet()
+                        }
+                    }
+                },
+                onPacketsPerMinute = { latestPpm.value = it },
+            )
+        }
+        try {
+            withTimeout(5_000L) { latestPpm.first { it == 0 } }
+            assertEquals(0, activeCollectors.get())
+
+            connectionState.value = RadioConnectionState.Ready("AA:BB:CC:DD:EE:01")
+            assertEquals(0, activeCollectors.get())
+
+            isForeground.value = true
+            withTimeout(5_000L) {
+                emitted.await()
+                latestPpm.first { it == 12 }
+            }
+            assertEquals(1, activeCollectors.get())
+
+            isForeground.value = false
+            withTimeout(5_000L) { latestPpm.first { it == 0 } }
+            assertEquals(0, activeCollectors.get())
+        } finally {
+            job.cancel()
+            scope.cancel()
         }
     }
 }

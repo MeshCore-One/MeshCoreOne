@@ -416,7 +416,7 @@ fun buildTraceResultHops(
     entries = path.map { node ->
         val hash = node.hashBytes
         if (hash != null) {
-            TraceHopEntry.Intermediate(hash, node.snr)
+            TraceHopEntry.Intermediate(hash.toByteArray(), node.snr)
         } else {
             TraceHopEntry.LocalReceiverSnr(node.snr)
         }

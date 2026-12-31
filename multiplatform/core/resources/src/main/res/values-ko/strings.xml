@@ -1155,6 +1155,7 @@
     <string name="localizable_error_keychain_retrieval_failed">암호를 가져오지 못함(오류 %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">암호를 삭제하지 못함(오류 %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">해당 접두사로 키를 생성할 수 없습니다. 다른 접두사를 사용해 보십시오.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">예약된 접두사이므로 사용할 수 없습니다.</string>
     <string name="localizable_error_key_generation_random_generation_failed">보안 난수 생성에 실패했습니다. 다시 시도하십시오.</string>
     <string name="localizable_error_key_generation_invalid_key">유효한 Ed25519 개인 키가 아닙니다.</string>
@@ -3065,7 +3066,7 @@
     <string name="android_chats_thread_back_accessibility">Back</string>
     <string name="android_chats_timestamp_yesterday">Yesterday</string>
     <string name="android_localizable_common_close">Close</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">이 링크를 열 수 없습니다.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$dd ago</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Password changed successfully</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Allow Flood Traffic</string>
@@ -3140,7 +3141,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">배터리 최적화 설정 열기</string>
     <string name="android_duration_ms">%1$d밀리초</string>
     <string name="android_value_not_set">설정되지 않음</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">사용 불가</string>
     <string name="android_unit_kilometer">km</string>
     <string name="android_unit_meter">m</string>
     <string name="android_unit_mile">mi</string>
@@ -3172,12 +3173,12 @@
     <string name="android_settings_device_info_connection_status">상태</string>
     <string name="android_settings_wifi_footer">기기의 로컬 네트워크 주소</string>
     <string name="android_settings_wifi_header">Wi-Fi</string>
-    <string name="android_whatsnew_whats_new_failed_sends_description">The Chats list marks a conversation when a message fails to send.</string>
-    <string name="android_whatsnew_whats_new_failed_sends_title">Failed sends in Chats</string>
+    <string name="android_whatsnew_whats_new_failed_sends_description">메시지 전송에 실패하면 채팅 목록에 해당 대화가 표시됩니다.</string>
+    <string name="android_whatsnew_whats_new_failed_sends_title">채팅의 전송 실패 표시</string>
     <string name="android_whatsnew_whats_new_message_translation_description">기기의 번역 앱을 사용하여 수신 메시지를 기기 언어로 번역합니다.</string>
-    <string name="android_whatsnew_whats_new_message_translation_title">Incoming message translation</string>
-    <string name="android_whatsnew_whats_new_sender_avatars_description">Incoming messages in channels and rooms show the sender\'s avatar.</string>
-    <string name="android_whatsnew_whats_new_sender_avatars_title">Channel &amp; room avatars</string>
+    <string name="android_whatsnew_whats_new_message_translation_title">수신 메시지 번역</string>
+    <string name="android_whatsnew_whats_new_sender_avatars_description">채널 및 룸의 수신 메시지에 발신자의 아바타가 표시됩니다.</string>
+    <string name="android_whatsnew_whats_new_sender_avatars_title">채널 및 룸 아바타</string>
     <string name="android_about_mecp_credit">MECP language packs, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/</string>
     <string name="android_about_uniffi_credit">UniFFI, MPL-2.0, https://mozilla.org/MPL/2.0/</string>
     <string name="android_qr_torch_turn_on">손전등 켜기</string>

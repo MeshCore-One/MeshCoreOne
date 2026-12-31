@@ -182,8 +182,8 @@ impl TestObserver {
         let dl = Instant::now() + Duration::from_secs(5);
         let mut g = self.state.lock().unwrap();
         loop {
-            if let Some(b) = g.batches.iter().find(|b| pred(b.dirty_scopes_bits)) {
-                return Some(b.dirty_scopes_bits);
+            if let Some(b) = g.batches.iter().find(|b| pred(b.union_dirty_scopes_bits())) {
+                return Some(b.union_dirty_scopes_bits());
             }
             let rem = dl.checked_duration_since(Instant::now())?;
             g = self.cv.wait_timeout(g, rem).unwrap().0;

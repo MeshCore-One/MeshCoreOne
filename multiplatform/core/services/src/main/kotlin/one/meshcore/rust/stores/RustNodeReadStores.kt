@@ -108,11 +108,14 @@ import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiContactQuery
 import uniffi.mc1_ffi.FfiConversationMutationKey
+import uniffi.mc1_ffi.FfiConversationTarget
 import uniffi.mc1_ffi.FfiDeviceQuery
 import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiMessagePageDirection
 import uniffi.mc1_ffi.FfiNodeSnapshotQuery
 import uniffi.mc1_ffi.FfiRemoteAdminTargetQuery
 import uniffi.mc1_ffi.FfiRoomMembershipQuery
+import uniffi.mc1_ffi.FfiRoomMessageCursorV2
 import uniffi.mc1_ffi.FfiSavedTracePathQuery
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
@@ -121,9 +124,12 @@ import uniffi.mc1_ffi.RoomMembershipView
 import uniffi.mc1_ffi.decodeMessagePacketPath
 import uniffi.mc1_ffi.decodeOutboundRoute
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import uniffi.mc1_codecs.OutboundRoute as RustOutboundRoute
+import uniffi.mc1_codecs.PacketPath as RustPacketPath
+import uniffi.mc1_codecs.RoutingHashWidth as RustRoutingHashWidth
+import uniffi.mc1_codecs.TraceHashWidth as RustTraceHashWidth
 import uniffi.mc1_store.BluetoothAddress as RustBluetoothAddress
 import uniffi.mc1_store.DebugLogEntryDto as RustDebugLogRow
 import uniffi.mc1_store.DeviceDto as RustDeviceRow
@@ -133,7 +139,6 @@ import uniffi.mc1_store.MeshNodeDirectory as RustMeshNodeDirectory
 import uniffi.mc1_store.MeshNodeEntry as RustMeshNodeEntry
 import uniffi.mc1_store.MeshNodePrefixMatch as RustMeshNodePrefixMatch
 import uniffi.mc1_store.MeshNodeSource as RustMeshNodeSource
-import uniffi.mc1_store.MessagePageCursor as RustMessagePageCursor
 import uniffi.mc1_store.NodeStatusSnapshotDto as RustNodeSnapshotRow
 import uniffi.mc1_store.PairingState as RustPairingState
 import uniffi.mc1_store.PrefixMatch as RustPrefixMatch
@@ -148,10 +153,6 @@ import uniffi.mc1_store.SnapshotSampleKind as RustSnapshotSampleKind
 import uniffi.mc1_store.TelemetrySnapshotEntryDto as RustTelemetrySnapshotEntry
 import uniffi.mc1_store.TracePathRunDto as RustTracePathRunRow
 import uniffi.mc1_store.WifiEndpoint as RustWifiEndpoint
-import uniffi.mc1_codecs.OutboundRoute as RustOutboundRoute
-import uniffi.mc1_codecs.PacketPath as RustPacketPath
-import uniffi.mc1_codecs.RoutingHashWidth as RustRoutingHashWidth
-import uniffi.mc1_codecs.TraceHashWidth as RustTraceHashWidth
 
 private const val MILLIS_PER_SECOND = 1_000.0
 private const val FLOOD_PATH_LENGTH = 0xFF
@@ -211,7 +212,7 @@ fun RustDeviceRow.toDomainDto(): DeviceDto = DeviceDto(
     telemetryModeLoc = telemetryModeLoc.toInt(),
     telemetryModeEnv = telemetryModeEnv.toInt(),
     advertLocationPolicy = advertLocationPolicy.toInt(),
-    lastConnected = lastConnected,
+    lastConnected = msToSecs(lastConnectedMs),
     lastContactSync = lastContactSync.toLong(),
     pairingState = pairingState.toDomain(),
     endpoints = endpoints.map(RustRadioEndpoint::toDomain),
@@ -238,13 +239,13 @@ fun RustRoomMembershipRow.toDomainDto(isConnected: Boolean = false): RoomMembers
     isConnected = isConnected,
     permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
     unreadCount = unreadCount.toInt(),
-    lastReadWatermark = lastReadWatermark,
+    lastReadWatermark = null,
     hasUnreadReminder = hasUnreadReminder,
     notificationLevel = NotificationLevel.fromRaw(notificationLevel.toInt()) ?: NotificationLevel.ALL,
     isPinned = isPinned,
     lastSyncTimestamp = lastSyncTimestamp.toLong(),
-    lastConnectedDate = lastConnectedDate,
-    lastMessageDate = lastMessageDate,
+    lastConnectedDate = lastConnectedMs?.let(::msToSecs),
+    lastMessageDate = lastMessageDateMs?.let(::msToSecs),
     textRulesId = id.toMc1Uuid(),
 )
 
@@ -260,7 +261,7 @@ fun RustRemoteAdminTargetRow.toDomainDto(isConnected: Boolean = false): RemoteAd
     longitude = longitude,
     isConnected = isConnected,
     permissionLevel = RoomPermissionLevel.fromRaw(permissionLevel.toInt()) ?: RoomPermissionLevel.GUEST,
-    lastConnectedDate = lastConnectedDate,
+    lastConnectedDate = lastConnectedMs?.let(::msToSecs),
 )
 
 fun RustRoomPostAuthor.toDomain(): RoomPostAuthor = when (this) {
@@ -294,7 +295,7 @@ fun RustRoomMessageRow.toDomainDto(): RoomMessageDto = RoomMessageDto(
     author = author.toDomain(),
     text = text,
     timestamp = timestamp.toLong(),
-    createdAt = createdAt,
+    createdAt = msToSecs(createdAtMs),
     deduplicationKey = deduplicationKey,
     status = status.toDomain(),
     admittedSeq = admittedSeq,
@@ -347,11 +348,11 @@ fun RustPacketPath.toDomain(): PacketPath = when (this) {
 }
 
 fun decodeOutboundRouteDomain(outPathLength: Int, outPath: ByteArray): OutboundRoute =
-    decodeOutboundRoute(outPathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUByte(), outPath).toDomain()
+    decodeOutboundRoute(outPathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUInt(), outPath).toDomain()
 
 fun decodeMessagePacketPathDomain(pathLength: Int, pathNodes: ByteArray, routeType: Int?): PacketPath? =
     decodeMessagePacketPath(
-        pathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUByte(),
+        pathLength.coerceIn(0, UByte.MAX_VALUE.toInt()).toUInt(),
         pathNodes,
         routeType?.takeIf { it in 0..UByte.MAX_VALUE.toInt() }?.toUByte(),
     )?.toDomain()
@@ -415,7 +416,7 @@ class RustMeshNodeDirectoryStore(private val hostProvider: RustRuntimeHostProvid
 fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
-    receivedAtEpochMs = (receivedAt * MILLIS_PER_SECOND).roundToLong(),
+    receivedAtEpochMs = receivedAtMs,
     snr = snr,
     rssi = rssi?.toInt(),
     routeType = routeType.toInt(),
@@ -452,7 +453,7 @@ fun RustRxLogRow.toDomainEntry(): RxLogEntry = RxLogEntry(
 
 private fun RustNodeSnapshotRow.toDomainDto(): NodeStatusSnapshotDto = NodeStatusSnapshotDto(
     id = id.toMc1Uuid(),
-    timestamp = timestamp,
+    timestamp = msToSecs(timestampMs),
     nodePublicKey = nodePublicKey,
     batteryMillivolts = batteryMillivolts?.toInt(),
     lastSNR = lastSnr,
@@ -491,17 +492,19 @@ private fun RustNodeSnapshotRow.toDomainDto(): NodeStatusSnapshotDto = NodeStatu
 )
 
 private fun TracePathRunDto.toFfiRow() =
-    RustTracePathRunRow(date, endSnr, hopsSNR, id.toFfiBytes(), roundTripMs.toLong(), success)
+    RustTracePathRunRow(secsToMs(date), endSnr, hopsSNR, id.toFfiBytes(), roundTripMs.toLong(), success)
 
 class RustDiscoveredNodeStore(private val hostProvider: RustRuntimeHostProvider) : DiscoveredNodeStore {
     private fun uniffi.mc1_store.DiscoveredNodeDto.toRecord() = DiscoveredNodeRecord(
-        id.toMc1Uuid(), radioId.toMc1Uuid(), publicKey, name, nodeType.toRawInt(), lastHeard.toLong(),
+        id.toMc1Uuid(), radioId.toMc1Uuid(), publicKey, name, nodeType.toRawInt(), msToSecs(lastHeardMs).toLong(),
         lastAdvertTimestamp.toLong(), latitude, longitude, outPathLength.toInt(), outPath,
         inboundHopCount?.toInt(), inboundHopAdvertTimestamp?.toLong(),
     )
 
     override fun observeByRadio(radioID: Uuid): Flow<List<DiscoveredNodeRecord>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.contacts }) { rt -> rt.fetchDiscoveredNodes(rid).map { it.toRecord() } }
+        hostProvider.observeRadioDistinct(rid, { it.contacts }) { rt ->
+            rt.fetchDiscoveredNodes(rid).map { it.toRecord() }
+        }
     }
 
     override suspend fun list(radioID: Uuid): List<DiscoveredNodeRecord> = hostProvider.io { rt ->
@@ -614,7 +617,7 @@ class RustRxLogStore(
             while (hasMore) {
                 val page = rt.fetchRxLogEntries(rid, pageSize.toUInt(), offset.toUInt())
                 val withinWindow = page
-                    .map { row -> row.id.toMc1Uuid() to (row.receivedAt * MILLIS_PER_SECOND).roundToLong() }
+                    .map { row -> row.id.toMc1Uuid() to row.receivedAtMs }
                     .takeWhile { (_, ts) -> ts >= cutoff }
                 collected.addAll(withinWindow)
                 offset += page.size
@@ -896,9 +899,30 @@ class RustNodeSnapshotStore(private val hostProvider: RustRuntimeHostProvider) :
 @Suppress("TooManyFunctions")
 class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider) : RoomMembershipStore {
     override fun observeMemberships(radioID: Uuid): Flow<List<RoomMembershipDto>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.rooms }) { rt ->
+        hostProvider.observeRadioDistinct(rid, { it.rooms }) { rt ->
             rt.fetchRoomMemberships(FfiRoomMembershipQuery.ByRadio(rid, connectedOnly = false))
                 .map { it.toDomainDto() }
+        }
+    }
+
+    fun observeRoomMessages(radioID: Uuid, roomMembershipID: Uuid, limit: Int): Flow<List<RoomMessageDto>> {
+        val rid = radioID.toFfiRadioId()
+        val roomKey = roomConversationKey(radioID, roomMembershipID)
+        val membershipBytes = roomMembershipID.toFfiBytes()
+        return hostProvider.observeConversationDistinct(rid, roomKey) { rt ->
+            if (limit <= 0) {
+                emptyList()
+            } else {
+                rt.fetchRoomMessageWindowPage(
+                    radioId = rid,
+                    roomMembershipId = membershipBytes,
+                    direction = FfiMessagePageDirection.BEFORE,
+                    cursor = null,
+                    offset = 0u,
+                    limit = limit.toUInt(),
+                    cancel = null,
+                ).messages.map { it.toDomainDto() }
+            }
         }
     }
 
@@ -953,13 +977,17 @@ class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider)
     ): List<RoomMessageDto> = if (limit <= 0) {
         emptyList()
     } else {
-        hostProvider.io { rt ->
-            rt.fetchRoomMessagesNewest(
-                radioID.toFfiRadioId(),
-                roomMembershipID.toFfiBytes(),
-                limit.toUInt(),
-            ).map { it.toDomainDto() }.asReversed()
-        }
+        hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.fetchRoomMessageWindowPage(
+                radioId = radioID.toFfiRadioId(),
+                roomMembershipId = roomMembershipID.toFfiBytes(),
+                direction = FfiMessagePageDirection.BEFORE,
+                cursor = null,
+                offset = 0u,
+                limit = limit.toUInt(),
+                cancel = cancel,
+            )
+        }.messages.map { it.toDomainDto() }
     }
 
     override suspend fun fetchRoomMessagesOlderThan(
@@ -986,20 +1014,22 @@ class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider)
     ): List<RoomMessageDto> = if (limit <= 0) {
         emptyList()
     } else {
-        hostProvider.io { rt ->
-            val cursor = RustMessagePageCursor(
-                beforeCreatedAt,
-                beforeTimestamp.coerceAtLeast(0L).toUInt(),
-                beforeCreatedAt,
-                beforeId.toFfiBytes(),
+        val cursor = FfiRoomMessageCursorV2(
+            timestamp = beforeTimestamp.coerceAtLeast(0L).toUInt(),
+            createdAtMs = secsToMs(beforeCreatedAt),
+            id = beforeId.toFfiBytes(),
+        )
+        hostProvider.awaitHost().runCancellableIo { rt, cancel ->
+            rt.fetchRoomMessageWindowPage(
+                radioId = radioID.toFfiRadioId(),
+                roomMembershipId = roomMembershipID.toFfiBytes(),
+                direction = FfiMessagePageDirection.BEFORE,
+                cursor = cursor,
+                offset = 0u,
+                limit = limit.toUInt(),
+                cancel = cancel,
             )
-            rt.fetchRoomMessagesBefore(
-                radioID.toFfiRadioId(),
-                roomMembershipID.toFfiBytes(),
-                cursor,
-                limit.toUInt(),
-            ).map { it.toDomainDto() }.asReversed()
-        }
+        }.messages.map { it.toDomainDto() }
     }
 
     override suspend fun searchRoomMessages(
@@ -1007,16 +1037,28 @@ class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider)
         roomMembershipID: Uuid,
         query: ChatSearchQuery,
         limit: Int,
-    ): List<ConversationSearchHit> =
-        hostProvider.searchConversation(roomConversationKey(radioID, roomMembershipID), query, limit)
+    ): List<ConversationSearchHit> = hostProvider.searchConversation(
+        radioId = radioID,
+        target = FfiConversationTarget.Room(roomMembershipID.toFfiBytes()),
+        query = query,
+        limit = limit,
+    )
 
     override suspend fun resetRoomUnreadCount(roomMembershipID: Uuid) = hostProvider.pureMutate(
         PureStoreMutation.ClearConversationUnread(RustSearchConversationKind.ROOM, roomMembershipID.toFfiBytes()),
     )
 
-    override suspend fun clearRoomConversation(roomMembershipID: Uuid) = hostProvider.engineMutate(
-        EngineStoreMutation.ClearRoomConversation(roomMembershipID.toFfiBytes()),
-    )
+    override suspend fun clearRoomConversation(roomMembershipID: Uuid) {
+        val radioId = fetchMembershipById(roomMembershipID)?.radioID ?: return
+        val host = hostProvider.awaitHost()
+        host.runBlockingWrite { rt ->
+            rt.clearConversation(
+                radioId = radioId.toFfiRadioId(),
+                target = FfiConversationTarget.Room(roomMembershipID.toFfiBytes()),
+                clock = host.currentClock(),
+            )
+        }
+    }
 
     override suspend fun markFailedSendsSeen(roomMembershipID: Uuid) = hostProvider.pureMutate(
         PureStoreMutation.MarkFailedSendsSeen(FfiConversationMutationKey.Room(roomMembershipID.toFfiBytes())),
@@ -1034,7 +1076,7 @@ class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider)
 
 class RustRemoteAdminTargetStore(private val hostProvider: RustRuntimeHostProvider) : RemoteAdminTargetStore {
     override fun observeTargets(radioID: Uuid): Flow<List<RemoteAdminTargetDto>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeDistinct({ it.rooms }) { rt ->
+        hostProvider.observeRadioDistinct(rid, { it.rooms }) { rt ->
             rt.fetchRemoteAdminTargets(FfiRemoteAdminTargetQuery.ByRadio(rid, connectedOnly = false))
                 .map { it.toDomainDto() }
         }
@@ -1159,7 +1201,13 @@ class RustTextRulesRepository(private val hostProvider: RustRuntimeHostProvider)
                         r.textTypeRawValue?.toInt(),
                         r.wireText,
                     ),
-                    r.arrivedAt, r.body, r.sender, r.conversationName, r.radioName, match, r.contactId?.toMc1Uuid(),
+                    msToSecs(r.arrivedAtMs),
+                    r.body,
+                    r.sender,
+                    r.conversationName,
+                    r.radioName,
+                    match,
+                    r.contactId?.toMc1Uuid(),
                 )
             }
         }
@@ -1224,7 +1272,7 @@ class RustDebugLogStore(private val hostProvider: RustRuntimeHostProvider) : Deb
                 entries.map {
                     RustDebugLogRow(
                         it.id.toFfiBytes(),
-                        it.timestamp / MILLIS_PER_SECOND,
+                        it.timestamp,
                         it.level.raw.toLong(),
                         it.subsystem,
                         it.category,
@@ -1242,7 +1290,7 @@ class RustDebugLogStore(private val hostProvider: RustRuntimeHostProvider) : Deb
                 rt.fetchDebugLogEntries(since / MILLIS_PER_SECOND, limit.toUInt()).map { e ->
                     DebugLogEntryDto(
                         e.id.toMc1Uuid(),
-                        (e.timestamp * MILLIS_PER_SECOND).roundToLong(),
+                        e.timestampMs,
                         DebugLogLevel.fromRaw(e.level.toInt()),
                         e.subsystem,
                         e.category,
@@ -1282,7 +1330,7 @@ class RustLinkPreviewStore(private val hostProvider: RustRuntimeHostProvider) : 
                     p.iconData,
                     p.imageWidth?.toInt(),
                     p.imageHeight?.toInt(),
-                    p.fetchedAt,
+                    msToSecs(p.fetchedAtMs),
                 )
             }
         }
@@ -1299,7 +1347,7 @@ class RustLinkPreviewStore(private val hostProvider: RustRuntimeHostProvider) : 
                 data.iconBytes,
                 data.imageWidth?.toLong(),
                 data.imageHeight?.toLong(),
-                data.fetchedAtEpochSeconds,
+                secsToMs(data.fetchedAtEpochSeconds),
             ),
         ),
     )
@@ -1323,9 +1371,16 @@ class RustSavedTracePathStore(
         name,
         pathBytes,
         hashWidth.value.toInt(),
-        createdDate,
+        msToSecs(createdAtMs),
         runs.map {
-            TracePathRunDto(it.id.toMc1Uuid(), it.date, it.success, it.roundTripMs.toInt(), it.hopsSnr, it.endSnr)
+            TracePathRunDto(
+                it.id.toMc1Uuid(),
+                msToSecs(it.runAtMs),
+                it.success,
+                it.roundTripMs.toInt(),
+                it.hopsSnr,
+                it.endSnr,
+            )
         },
         isAutoReturn = isAutoReturn,
     )
@@ -1410,7 +1465,7 @@ class RustBlockedChannelSenderStore(private val hostProvider: RustRuntimeHostPro
 
     override suspend fun list(radioID: Uuid): List<BlockedChannelSenderDto> = hostProvider.io { rt ->
         rt.fetchBlockedChannelSenders(radioID.toFfiRadioId()).map {
-            BlockedChannelSenderDto(it.id.toMc1Uuid(), it.name, it.radioId.toMc1Uuid(), it.dateBlocked)
+            BlockedChannelSenderDto(it.id.toMc1Uuid(), it.name, it.radioId.toMc1Uuid(), msToSecs(it.blockedAtMs))
         }
     }
 
@@ -1428,6 +1483,8 @@ class RustUnreadCountsStore(private val hostProvider: RustRuntimeHostProvider) {
 }
 
 internal suspend fun <T> RustRuntimeHostProvider.io(block: (Mc1Runtime) -> T): T = awaitHost().runBlockingIo(block)
+internal suspend fun <T> RustRuntimeHostProvider.write(block: (Mc1Runtime) -> T): T =
+    awaitHost().runBlockingWrite(block)
 internal suspend fun RustRuntimeHostProvider.pureMutate(mutation: PureStoreMutation) =
     awaitHost().applyPureStoreMutation(mutation)
 internal suspend fun RustRuntimeHostProvider.engineMutate(mutation: EngineStoreMutation) =

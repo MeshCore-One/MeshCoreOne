@@ -20,7 +20,12 @@ import one.meshcore.prefs.PreferenceWrite
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.suspendRunCatching
 import one.meshcore.text.prefixExtendedGraphemes
+import uniffi.mc1_ffi.formatLoraBandwidthKhz
+import uniffi.mc1_ffi.nearestLoraBandwidthHz
+import uniffi.mc1_ffi.standardLoraBandwidthsHz
+import uniffi.mc1_ffi.validateExpandedPrivateKey
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 data class BatteryDiagnostics(val percentage: Int, val voltage: Double, val millivolts: Int)
 
@@ -251,12 +256,6 @@ object KeyGenerationService {
     const val PUBLIC_KEY_SIZE = 32
     const val EXPANDED_PRIVATE_KEY_SIZE = 64
 
-    private const val BYTE_MASK = 0xFF
-    private const val SCALAR_LAST_INDEX = 31
-    private const val CLAMP_LOW_MASK = 0x07
-    private const val CLAMP_HIGH_CLEAR_MASK = 0x80
-    private const val CLAMP_HIGH_SET_MASK = 0x40
-
     data class GeneratedIdentity(val expandedPrivateKey: ByteArray, val publicKey: ByteArray) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -276,14 +275,7 @@ object KeyGenerationService {
         data object ReservedPrefix : Error()
     }
 
-    fun validateExpandedKey(data: ByteArray): Boolean {
-        if (data.size != EXPANDED_PRIVATE_KEY_SIZE) return false
-        val scalarFirst = data[0].toInt() and BYTE_MASK
-        val scalarLast = data[SCALAR_LAST_INDEX].toInt() and BYTE_MASK
-        return scalarFirst and CLAMP_LOW_MASK == 0 &&
-            scalarLast and CLAMP_HIGH_CLEAR_MASK == 0 &&
-            scalarLast and CLAMP_HIGH_SET_MASK == CLAMP_HIGH_SET_MASK
-    }
+    fun validateExpandedKey(data: ByteArray): Boolean = validateExpandedPrivateKey(data)
 }
 
 object RegionSelectionStore {
@@ -655,37 +647,26 @@ sealed interface RadioCliReply {
 }
 
 object RadioOptions {
-    val bandwidthsHz: List<Long> = listOf(
-        7_800L,
-        10_400L,
-        15_600L,
-        20_800L,
-        31_250L,
-        41_700L,
-        62_500L,
-        125_000L,
-        250_000L,
-        500_000L,
-    )
+    val bandwidthsHz: List<Long>
+        get() = standardLoraBandwidthsHz().map(UInt::toLong)
 
-    val bandwidthsKHz: List<Double> = bandwidthsHz.map { it / HZ_PER_KHZ }
+    val bandwidthsKHz: List<Double>
+        get() = bandwidthsHz.map { it / HZ_PER_KHZ }
 
     val spreadingFactors: IntRange = 5..12
 
     val codingRates: IntRange = 5..8
 
-    fun formatBandwidthKHz(kHz: Double): String = if (kHz % 1.0 == 0.0) kHz.toLong().toString() else kHz.toString()
+    fun formatBandwidthKHz(kHz: Double): String =
+        formatLoraBandwidthKhz((kHz * HZ_PER_KHZ).roundToLong().coerceAtLeast(0L).toUInt())
 
     fun nearestBandwidthHz(hz: Long): Long =
-        bandwidthsHz.minByOrNull { abs(it - hz) }?.takeIf { abs(it - hz) <= SNAP_TOLERANCE_HZ } ?: hz
+        nearestLoraBandwidthHz(hz.coerceIn(0L, UInt.MAX_VALUE.toLong()).toUInt()).toLong()
 
-    fun nearestBandwidthKHz(kHz: Double): Double =
-        bandwidthsKHz.minByOrNull { abs(it - kHz) }?.takeIf { abs(it - kHz) <= SNAP_TOLERANCE_KHZ } ?: kHz
+    fun nearestBandwidthKHz(kHz: Double): Double = nearestBandwidthHz((kHz * HZ_PER_KHZ).roundToLong()) / HZ_PER_KHZ
 
     fun isStandardBandwidthKHz(kHz: Double): Boolean = bandwidthsKHz.any { abs(it - kHz) < TOLERANCE_KHZ }
 
     private const val HZ_PER_KHZ = 1000.0
     private const val TOLERANCE_KHZ = 0.001
-    private const val SNAP_TOLERANCE_HZ = 50L
-    private const val SNAP_TOLERANCE_KHZ = 0.05
 }

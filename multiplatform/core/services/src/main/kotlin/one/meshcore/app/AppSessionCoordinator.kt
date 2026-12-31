@@ -34,7 +34,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import one.meshcore.backup.DeviceDto
 import one.meshcore.battery.BatteryDisplay
-import one.meshcore.battery.BatteryOcv
 import one.meshcore.battery.BatteryRefreshCadence
 import one.meshcore.battery.OCVPreset
 import one.meshcore.channel.ChannelFloodScopeDeviceInputs
@@ -130,6 +129,7 @@ import one.meshcore.transport.MeshLinkConnectException
 import one.meshcore.transport.NotificationsNotEnabledException
 import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiSessionAction
+import uniffi.mc1_ffi.activeOcvArray
 import uniffi.mc1_store.PendingRadioEraseDto
 import kotlin.concurrent.Volatile
 import kotlin.time.Duration.Companion.seconds
@@ -159,7 +159,7 @@ class AppSessionCoordinator(
     internal val roomMembershipStore: RoomMembershipStore? = null,
     private val companionDevices: CompanionDeviceRegistry? = null,
     private val activePartition: Lazy<ActivePartitionTracker>? = null,
-    private val serviceBridge: ConnectionServiceBridge = ConnectionServiceBridge.NoOp,
+    internal val serviceBridge: ConnectionServiceBridge = ConnectionServiceBridge.NoOp,
     private val shortcuts: PlatformShortcutsBridge = PlatformShortcutsBridge.NoOp,
     private val radioSettings: Lazy<RadioSettingsCommandController>? = null,
     private val deviceLifecycle: Lazy<DeviceLifecycleAndDiagnosticsController>? = null,
@@ -292,7 +292,7 @@ class AppSessionCoordinator(
     fun consumeConnectPicker() = connectionUi.consumeConnectPicker()
     fun consumeCompanionPairingOnPicker() = connectionUi.consumeCompanionPairingOnPicker()
 
-    private var hostCollectorsBound = false
+    private var boundHostServices: RustHostServices? = null
     private var lastLinked: Boolean = false
     private var servicesSeen = false
     private var navigatedRadioId: Uuid? = null
@@ -328,12 +328,13 @@ class AppSessionCoordinator(
             prefs.lastConnectedDeviceName()?.let { channels?.localNodeName?.value = it }
         }
         val isLinked = services != null
-        val membershipChanged = !servicesSeen || lastLinked != isLinked || (isLinked && !hostCollectorsBound)
+        val needsCollectorBind = services != null && boundHostServices !== services
+        val membershipChanged = !servicesSeen || lastLinked != isLinked || needsCollectorBind
         servicesSeen = true
         lastLinked = isLinked
         updateNavigationForTransition(state, services)
-        if (services != null && !hostCollectorsBound) {
-            hostCollectorsBound = true
+        if (needsCollectorBind) {
+            boundHostServices = services
             contactEventsCollector?.cancel()
             contactEventsCollector = scope.launch {
                 services.contactService.isNodeStorageFull.collect { connectionUi.isNodeStorageFull = it }
@@ -573,7 +574,7 @@ class AppSessionCoordinator(
             val d = (radioTransport.radioId ?: prefs.lastConnectedRadioId())
                 ?.let { effectiveDeviceStore.fetchDeviceByRadioId(it) }
                 ?: return@runExceptionFallback OCVPreset.LI_ION.ocvArray
-            BatteryOcv.activeArray(d.ocvPreset, d.customOCVArrayString)
+            activeOcvArray(d.ocvPreset, d.customOCVArrayString).map(UInt::toInt)
         }
         batteryOcvReading.value = ocv
         val radioID = prefs.lastConnectedRadioId() ?: return
@@ -594,7 +595,14 @@ class AppSessionCoordinator(
     fun setAppActive(active: Boolean) {
         isForeground = active
         radioTransport.setAppActive(active)
+        if (active && radioTransport.shouldMaintainConnectionService && !isActiveConnectionSimulator()) {
+            serviceBridge.startConnectionService()
+        }
     }
+
+    private fun isActiveConnectionSimulator(): Boolean =
+        radioTransport.currentHandle?.let(radioTransport.links::isSimulatorHandle) == true ||
+            radioTransport.radioId?.let(radioTransport::isSimulatorDeviceId) == true
 
     internal suspend fun reconcileForeground(skipBatteryRefresh: Boolean = false) {
         radioTransport.checkWifiConnectionHealth()
@@ -1071,7 +1079,7 @@ class AppSessionCoordinator(
 
     override fun canDropOsBond(): Boolean = companionDevices?.canDropOsBond ?: false
 
-    private fun stopServiceIfIdle() {
+    internal fun stopServiceIfIdle() {
         if (!radioTransport.shouldMaintainConnectionService) {
             serviceBridge.stopConnectionService()
         }
@@ -1228,30 +1236,38 @@ private suspend fun AppSessionCoordinator.activateSavedRadio(lastRadioId: Uuid):
     }
     val endpoints = deviceStore?.fetchDeviceByRadioId(lastRadioId)?.endpoints ?: emptyList()
     val wifi = DeviceSelectionFilter.primaryWifi(endpoints)
-    val wifiOk = wifi != null &&
-        runExceptionFallback({ false }) {
-            radioTransport.connectWifi(wifi.host, wifi.port)
-            true
-        }
-    val bleMac = if (wifiOk) {
-        null
-    } else {
-        DeviceSelectionFilter.bleMac(endpoints) ?: prefs.lastConnectedDeviceHandle()?.let(BleMac::parseOrNull)
+    val bleFallback = DeviceSelectionFilter.bleMac(endpoints)
+        ?: prefs.lastConnectedDeviceHandle()?.let(BleMac::parseOrNull)
+    val startedService = isForeground && (wifi != null || bleFallback != null)
+    if (startedService) {
+        serviceBridge.startConnectionService()
     }
-    return when {
-        wifiOk -> AutoReconnectDecision.RECONNECT_WIFI
-        bleMac != null -> {
-            suspendRunCatchingException { radioTransport.activateLastBle(bleMac) }.onFailure { error ->
-                radioTransport.persistActivateReconnectFailure(bleMac.formatted, error)
-                radioTransport.armBleReconnectIfWanted()
+    return try {
+        val wifiOk = wifi != null &&
+            runExceptionFallback({ false }) {
+                radioTransport.connectWifi(wifi.host, wifi.port)
+                true
             }
-            AutoReconnectDecision.RECONNECT_BLE
+        val bleMac = if (wifiOk) null else bleFallback
+        when {
+            wifiOk -> AutoReconnectDecision.RECONNECT_WIFI
+            bleMac != null -> {
+                suspendRunCatchingException { radioTransport.activateLastBle(bleMac) }.onFailure { error ->
+                    radioTransport.persistActivateReconnectFailure(bleMac.formatted, error)
+                    radioTransport.armBleReconnectIfWanted()
+                }
+                AutoReconnectDecision.RECONNECT_BLE
+            }
+            wifi != null -> {
+                radioTransport.armWifiReconnectIfWanted()
+                AutoReconnectDecision.RECONNECT_WIFI
+            }
+            else -> AutoReconnectDecision.NOTHING_TO_RECONNECT
         }
-        wifi != null -> {
-            radioTransport.armWifiReconnectIfWanted()
-            AutoReconnectDecision.RECONNECT_WIFI
+    } finally {
+        if (startedService) {
+            stopServiceIfIdle()
         }
-        else -> AutoReconnectDecision.NOTHING_TO_RECONNECT
     }
 }
 

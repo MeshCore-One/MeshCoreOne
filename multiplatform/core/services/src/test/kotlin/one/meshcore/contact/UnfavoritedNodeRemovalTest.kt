@@ -3,6 +3,7 @@ package one.meshcore.contact
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import one.meshcore.backup.ContactDto
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
@@ -192,8 +193,10 @@ class UnfavoritedNodeRemovalTest {
             val notFoundBackend = object : ContactRadioBackend {
                 override suspend fun activeRadioId(): Uuid = activeRadio
                 override suspend fun applyRadioWrite(write: FfiRadioWrite) = Unit
-                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction): Unit =
-                    throw FfiException.Op(OpError.ContactNotFound)
+                override suspend fun mutateContactReturning(
+                    contactId: ByteArray,
+                    action: ContactMutationAction,
+                ): ContactDto? = throw FfiException.Op(OpError.ContactNotFound)
                 override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
                     error("unused")
                 override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit
@@ -230,8 +233,10 @@ class UnfavoritedNodeRemovalTest {
                 backend = object : ContactRadioBackend {
                     override suspend fun activeRadioId(): Uuid = activeRadio
                     override suspend fun applyRadioWrite(write: FfiRadioWrite) = Unit
-                    override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction): Unit =
-                        throw cancelled
+                    override suspend fun mutateContactReturning(
+                        contactId: ByteArray,
+                        action: ContactMutationAction,
+                    ): ContactDto? = throw cancelled
                     override suspend fun discoverContactPath(
                         contactId: ByteArray,
                         isBackground: Boolean,

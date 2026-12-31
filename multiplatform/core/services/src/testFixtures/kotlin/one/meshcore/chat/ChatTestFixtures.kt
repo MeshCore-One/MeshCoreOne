@@ -240,26 +240,12 @@ class RecordingRustEngineStepper(
         beforeSend?.invoke()
         sendError?.invoke()?.let { throw it }
         sends += when (action) {
-            is uniffi.mc1_ffi.FfiSessionAction.EnqueueDirectMessage -> RecordedRustSend.Dm(
-                messageId = action.messageId.toMc1Uuid(),
-                contactId = action.contactId.toMc1Uuid(),
-                text = action.text,
-                isResend = action.isResend,
-                isSingleAttempt = action.isSingleAttempt,
-            )
             is uniffi.mc1_ffi.FfiSessionAction.StageDirectMessageRetry -> RecordedRustSend.Dm(
                 messageId = action.messageId.toMc1Uuid(),
                 contactId = action.contactId.toMc1Uuid(),
                 text = action.refreshedText.orEmpty(),
                 isResend = action.isResend,
                 isSingleAttempt = action.isSingleAttempt,
-            )
-            is uniffi.mc1_ffi.FfiSessionAction.EnqueueChannelMessage -> RecordedRustSend.Channel(
-                messageId = action.messageId.toMc1Uuid(),
-                channelId = action.channelId.toMc1Uuid(),
-                text = action.text,
-                isResend = action.isResend,
-                forceGroupText = action.forceGroupText,
             )
             is uniffi.mc1_ffi.FfiSessionAction.EnqueueReaction -> RecordedRustSend.Reaction(
                 messageId = action.reactionId?.toMc1Uuid(),
@@ -275,6 +261,130 @@ class RecordingRustEngineStepper(
             )
             else -> RecordedRustSend.Other
         }
+    }
+
+    internal suspend fun sendDirectMessage(
+        radioID: Uuid,
+        now: () -> Double,
+        messageId: Uuid,
+        contactId: Uuid,
+        text: String,
+        textType: one.meshcore.model.TextType,
+        replyToId: Uuid?,
+        isResend: Boolean,
+        isSingleAttempt: Boolean,
+    ): MessageDto {
+        beforeSend?.invoke()
+        sendError?.invoke()?.let { throw it }
+        sends += RecordedRustSend.Dm(
+            messageId = messageId,
+            contactId = contactId,
+            text = text,
+            isResend = isResend,
+            isSingleAttempt = isSingleAttempt,
+        )
+        return MessageDto(
+            id = messageId,
+            radioID = radioID,
+            text = text,
+            timestamp = now().toLong(),
+            createdAt = now(),
+            direction = one.meshcore.model.MessageDirection.OUTGOING,
+            status = one.meshcore.model.MessageStatus.pendingFor(isChannelMessage = false),
+            textType = textType,
+            pathLength = 0,
+            heardRepeats = 0,
+            sendCount = 1,
+            retryAttempt = 0,
+            maxRetryAttempts = 0,
+            linkPreviewFetched = false,
+            containsSelfMention = false,
+            mentionSeen = false,
+            timestampCorrected = false,
+            contactID = contactId,
+            replyToID = replyToId,
+        )
+    }
+
+    internal suspend fun sendChannelMessage(
+        radioID: Uuid,
+        now: () -> Double,
+        messageId: Uuid,
+        channelId: Uuid,
+        text: String,
+        textType: one.meshcore.model.TextType,
+        isResend: Boolean,
+        forceGroupText: Boolean,
+    ): MessageDto {
+        beforeSend?.invoke()
+        sendError?.invoke()?.let { throw it }
+        sends += RecordedRustSend.Channel(
+            messageId = messageId,
+            channelId = channelId,
+            text = text,
+            isResend = isResend,
+            forceGroupText = forceGroupText,
+        )
+        return MessageDto(
+            id = messageId,
+            radioID = radioID,
+            text = text,
+            timestamp = now().toLong(),
+            createdAt = now(),
+            direction = one.meshcore.model.MessageDirection.OUTGOING,
+            status = one.meshcore.model.MessageStatus.pendingFor(isChannelMessage = true),
+            textType = textType,
+            pathLength = 0,
+            heardRepeats = 0,
+            sendCount = 1,
+            retryAttempt = 0,
+            maxRetryAttempts = 0,
+            linkPreviewFetched = false,
+            containsSelfMention = false,
+            mentionSeen = false,
+            timestampCorrected = false,
+            channelID = channelId,
+        )
+    }
+
+    internal suspend fun sendChannelDatagram(
+        radioID: Uuid,
+        now: () -> Double,
+        messageId: Uuid,
+        channelId: Uuid,
+        payloadKind: uniffi.mc1_store.MessagePayloadKind,
+        mediaBlob: ByteArray,
+        isResend: Boolean,
+    ): MessageDto {
+        beforeSend?.invoke()
+        sendError?.invoke()?.let { throw it }
+        sends += RecordedRustSend.Other
+        return MessageDto(
+            id = messageId,
+            radioID = radioID,
+            text = "",
+            timestamp = now().toLong(),
+            createdAt = now(),
+            direction = one.meshcore.model.MessageDirection.OUTGOING,
+            status = one.meshcore.model.MessageStatus.pendingFor(isChannelMessage = true),
+            textType = one.meshcore.model.TextType.PLAIN,
+            pathLength = 0,
+            heardRepeats = 0,
+            sendCount = 1,
+            retryAttempt = 0,
+            maxRetryAttempts = 0,
+            linkPreviewFetched = false,
+            containsSelfMention = false,
+            mentionSeen = false,
+            timestampCorrected = false,
+            channelID = channelId,
+            payloadKind = when (payloadKind) {
+                uniffi.mc1_store.MessagePayloadKind.MCO_IMAGE -> one.meshcore.backup.MessagePayloadKind.MCO_IMAGE
+                uniffi.mc1_store.MessagePayloadKind.MESH_SEQ -> one.meshcore.backup.MessagePayloadKind.MESH_SEQ
+                uniffi.mc1_store.MessagePayloadKind.TEXT -> one.meshcore.backup.MessagePayloadKind.TEXT
+            },
+            mediaBlob = mediaBlob,
+        )
     }
 
     internal suspend fun prepareChannel(
@@ -340,6 +450,42 @@ fun testMessageService(
     store = store,
     dispatchSessionAction = stepper::dispatch,
     prepareChannelMessageAction = stepper::prepareChannel,
+    sendDirectMessageAction = { messageId, contactId, text, textType, replyToId, isResend, isSingleAttempt ->
+        stepper.sendDirectMessage(
+            radioID = activeRadioId() ?: radioID,
+            now = now,
+            messageId = messageId,
+            contactId = contactId,
+            text = text,
+            textType = textType,
+            replyToId = replyToId,
+            isResend = isResend,
+            isSingleAttempt = isSingleAttempt,
+        )
+    },
+    sendChannelMessageAction = { messageId, channelId, text, textType, isResend, forceGroupText ->
+        stepper.sendChannelMessage(
+            radioID = activeRadioId() ?: radioID,
+            now = now,
+            messageId = messageId,
+            channelId = channelId,
+            text = text,
+            textType = textType,
+            isResend = isResend,
+            forceGroupText = forceGroupText,
+        )
+    },
+    sendChannelDatagramAction = { messageId, channelId, payloadKind, mediaBlob, isResend ->
+        stepper.sendChannelDatagram(
+            radioID = activeRadioId() ?: radioID,
+            now = now,
+            messageId = messageId,
+            channelId = channelId,
+            payloadKind = payloadKind,
+            mediaBlob = mediaBlob,
+            isResend = isResend,
+        )
+    },
     activeRadioId = activeRadioId,
     identity = MessageServiceIdentity(now = now, newMessageId = newMessageId),
 )

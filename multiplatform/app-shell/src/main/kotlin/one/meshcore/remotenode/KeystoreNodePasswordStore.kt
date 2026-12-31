@@ -1,5 +1,6 @@
 package one.meshcore.remotenode
 
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -7,6 +8,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import one.meshcore.prefs.PreferencesStore
+import one.meshcore.rust.BinaryNodePasswordStore
+import one.meshcore.rust.BinarySecretLoadOutcome
 import one.meshcore.security.AndroidKeystoreAead
 import one.meshcore.security.KeystoreSecretKeyProvider
 import java.security.InvalidAlgorithmParameterException
@@ -22,7 +25,8 @@ class KeystoreNodePasswordStore internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     private val keyProvider: KeystoreSecretKeyProvider,
     private val onKeyDestroyed: () -> Unit = {},
-) : NodePasswordStore {
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+) : BinaryNodePasswordStore {
     private val prefsMutex = Mutex()
     private val keyDestroyedDuringOp = AtomicBoolean(false)
 
@@ -33,6 +37,7 @@ class KeystoreNodePasswordStore internal constructor(
             Log.w(LOG_TAG, "node password keystore key invalidated; previously saved passwords cannot be decrypted")
             onKeyDestroyed()
         },
+        sdkInt = sdkInt,
     )
 
     constructor(prefs: PreferencesStore, ioDispatcher: CoroutineDispatcher) : this(
@@ -54,26 +59,28 @@ class KeystoreNodePasswordStore internal constructor(
     )
 
     override suspend fun storePassword(scope: NodePasswordScope, publicKey: ByteArray, password: String) {
+        val plaintext = password.encodeToByteArray()
+        try {
+            storeSecretUtf8(scope, publicKey, plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    override suspend fun storeSecretUtf8(scope: NodePasswordScope, publicKey: ByteArray, secretUtf8: ByteArray) {
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
         prefsMutex.withLock {
-            ScopedNodePasswordMigration.saveScoped(
-                scope = scope,
-                password = password,
-                hasSlot = { slot -> prefs.getString(NodePasswordStorageKeys.scopedKey(slot, publicKey)) != null },
-                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
-                saveSlot = { slot, secret ->
-                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
-                    putEncryptedLocked(key = slotKey, aad = slotKey.encodeToByteArray(), password = secret)
-                },
-                deleteLegacy = { prefs.remove(legacyKey) },
-            )
+            migrateLegacyToSiblingLocked(scope, publicKey, legacyKey)
+            val slotKey = NodePasswordStorageKeys.scopedKey(scope, publicKey)
+            putEncryptedBytesLocked(key = slotKey, aad = slotKey.encodeToByteArray(), plaintext = secretUtf8)
+            prefs.remove(legacyKey)
         }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun putEncryptedLocked(key: String, aad: ByteArray, password: String) {
+    private suspend fun putEncryptedBytesLocked(key: String, aad: ByteArray, plaintext: ByteArray) {
         keyDestroyedDuringOp.set(false)
-        val encoded = withContext(ioDispatcher) { encryptPasswordRecord(aad, password) }
+        val encoded = withContext(ioDispatcher) { encryptPlaintextRecord(aad, plaintext) }
         if (keyDestroyedDuringOp.getAndSet(false)) {
             clearAllEntriesLocked()
         }
@@ -88,54 +95,60 @@ class KeystoreNodePasswordStore internal constructor(
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun encryptPasswordRecord(aad: ByteArray, password: String): String {
-        val plaintext = password.encodeToByteArray()
-        return try {
-            Base64.encode(aead.encrypt(plaintext, aad = aad))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Log.w(LOG_TAG, "node password not stored (keystore error): ${error::class.simpleName}")
-            throw error
-        } finally {
-            plaintext.fill(0)
-        }
+    private fun encryptPlaintextRecord(aad: ByteArray, plaintext: ByteArray): String = try {
+        Base64.encode(aead.encrypt(plaintext, aad = aad))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w(LOG_TAG, "node password not stored (keystore error): ${error::class.simpleName}")
+        throw error
     }
 
     override suspend fun retrievePasswordOutcome(
         scope: NodePasswordScope,
         publicKey: ByteArray,
-    ): NodePasswordLoadOutcome {
+    ): NodePasswordLoadOutcome = when (val outcome = retrieveSecretUtf8Outcome(scope, publicKey)) {
+        is BinarySecretLoadOutcome.Found -> try {
+            NodePasswordLoadOutcome.Found(outcome.secretUtf8.decodeToString())
+        } finally {
+            outcome.secretUtf8.fill(0)
+        }
+        BinarySecretLoadOutcome.NotFound -> NodePasswordLoadOutcome.NotFound
+        BinarySecretLoadOutcome.DeviceLocked -> NodePasswordLoadOutcome.DeviceLocked
+        is BinarySecretLoadOutcome.IoError -> NodePasswordLoadOutcome.IoError(outcome.reason)
+    }
+
+    override suspend fun retrieveSecretUtf8Outcome(
+        scope: NodePasswordScope,
+        publicKey: ByteArray,
+    ): BinarySecretLoadOutcome {
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
         return prefsMutex.withLock {
-            ScopedNodePasswordMigration.loadScoped(
-                scope = scope,
-                loadSlot = { slot ->
-                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
-                    retrieveEntryLocked(slotKey, aad = slotKey.encodeToByteArray())
-                },
-                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
-            )
+            val slotKey = NodePasswordStorageKeys.scopedKey(scope, publicKey)
+            when (val scoped = retrieveEntryBytesLocked(slotKey, aad = slotKey.encodeToByteArray())) {
+                BinarySecretLoadOutcome.NotFound -> retrieveEntryBytesLocked(legacyKey, aad = publicKey)
+                else -> scoped
+            }
         }
     }
 
-    private suspend fun retrieveEntryLocked(key: String, aad: ByteArray): NodePasswordLoadOutcome {
-        val stored = prefs.getString(key) ?: return NodePasswordLoadOutcome.NotFound
+    private suspend fun retrieveEntryBytesLocked(key: String, aad: ByteArray): BinarySecretLoadOutcome {
+        val stored = prefs.getString(key) ?: return BinarySecretLoadOutcome.NotFound
         keyDestroyedDuringOp.set(false)
-        return when (val outcome = withContext(ioDispatcher) { decryptStored(aad, stored) }) {
-            is RetrieveOutcome.Success -> NodePasswordLoadOutcome.Found(outcome.password)
-            RetrieveOutcome.PermanentInvalid -> {
+        return when (val outcome = withContext(ioDispatcher) { decryptStoredBytes(aad, stored) }) {
+            is RetrieveBytesOutcome.Success -> BinarySecretLoadOutcome.Found(outcome.plaintext)
+            RetrieveBytesOutcome.PermanentInvalid -> {
                 Log.w(LOG_TAG, "node password entry undecryptable; discarding")
                 if (keyDestroyedDuringOp.getAndSet(false)) {
                     clearAllEntriesLocked()
                 } else {
                     prefs.remove(key)
                 }
-                NodePasswordLoadOutcome.NotFound
+                BinarySecretLoadOutcome.NotFound
             }
-            is RetrieveOutcome.TransientError -> {
+            is RetrieveBytesOutcome.TransientError -> {
                 Log.w(LOG_TAG, "transient keystore error reading node password: ${outcome.reason}")
-                NodePasswordLoadOutcome.IoError(outcome.reason)
+                BinarySecretLoadOutcome.IoError(outcome.reason)
             }
         }
     }
@@ -143,17 +156,33 @@ class KeystoreNodePasswordStore internal constructor(
     override suspend fun deletePassword(scope: NodePasswordScope, publicKey: ByteArray) {
         val legacyKey = NodePasswordStorageKeys.legacyKey(publicKey)
         prefsMutex.withLock {
-            ScopedNodePasswordMigration.deleteScoped(
-                scope = scope,
-                hasSlot = { slot -> prefs.getString(NodePasswordStorageKeys.scopedKey(slot, publicKey)) != null },
-                loadLegacy = { retrieveEntryLocked(legacyKey, aad = publicKey) },
-                saveSlot = { slot, secret ->
-                    val slotKey = NodePasswordStorageKeys.scopedKey(slot, publicKey)
-                    putEncryptedLocked(key = slotKey, aad = slotKey.encodeToByteArray(), password = secret)
-                },
-                deleteSlot = { slot -> prefs.remove(NodePasswordStorageKeys.scopedKey(slot, publicKey)) },
-                deleteLegacy = { prefs.remove(legacyKey) },
-            )
+            migrateLegacyToSiblingLocked(scope, publicKey, legacyKey)
+            prefs.remove(NodePasswordStorageKeys.scopedKey(scope, publicKey))
+            prefs.remove(legacyKey)
+        }
+    }
+
+    private suspend fun migrateLegacyToSiblingLocked(
+        scope: NodePasswordScope,
+        publicKey: ByteArray,
+        legacyKey: String,
+    ) {
+        val sibling = scope.sibling()
+        val siblingKey = NodePasswordStorageKeys.scopedKey(sibling, publicKey)
+        if (prefs.getString(siblingKey) != null) return
+        when (val legacy = retrieveEntryBytesLocked(legacyKey, aad = publicKey)) {
+            is BinarySecretLoadOutcome.Found -> try {
+                putEncryptedBytesLocked(
+                    key = siblingKey,
+                    aad = siblingKey.encodeToByteArray(),
+                    plaintext = legacy.secretUtf8,
+                )
+            } finally {
+                legacy.secretUtf8.fill(0)
+            }
+            BinarySecretLoadOutcome.NotFound -> Unit
+            BinarySecretLoadOutcome.DeviceLocked -> throw RemoteNodeError.DeviceLocked
+            is BinarySecretLoadOutcome.IoError -> throw IllegalStateException(legacy.reason)
         }
     }
 
@@ -170,42 +199,44 @@ class KeystoreNodePasswordStore internal constructor(
     }
 
     @Suppress("TooGenericExceptionCaught", "ReturnCount")
-    private fun decryptStored(aad: ByteArray, stored: String): RetrieveOutcome {
+    private fun decryptStoredBytes(aad: ByteArray, stored: String): RetrieveBytesOutcome {
         val record = try {
             Base64.decode(stored)
         } catch (_: IllegalArgumentException) {
-            return RetrieveOutcome.PermanentInvalid
+            return RetrieveBytesOutcome.PermanentInvalid
         }
         if (record.size < AndroidKeystoreAead.IV_BYTES + AndroidKeystoreAead.GCM_TAG_BYTES) {
-            return RetrieveOutcome.PermanentInvalid
+            return RetrieveBytesOutcome.PermanentInvalid
         }
 
         return try {
-            RetrieveOutcome.Success(decryptWithAead(record, aad = aad))
+            RetrieveBytesOutcome.Success(aead.decrypt(record, aad = aad))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: AEADBadTagException) {
-            RetrieveOutcome.PermanentInvalid
+            RetrieveBytesOutcome.PermanentInvalid
         } catch (error: Exception) {
             classifyDecryptFailure(error)
         }
     }
 
-    private fun decryptWithAead(record: ByteArray, aad: ByteArray?): String {
-        val plaintext = aead.decrypt(record, aad = aad)
-        return try {
-            plaintext.decodeToString()
-        } finally {
-            plaintext.fill(0)
-        }
+    private fun classifyDecryptFailure(error: Throwable): RetrieveBytesOutcome = when {
+        AndroidKeystoreAead.isPermanentKeyInvalidation(error, sdkInt) ||
+            AndroidKeystoreAead.isMissingKeyError(error, sdkInt) -> RetrieveBytesOutcome.PermanentInvalid
+        error is AEADBadTagException || error is InvalidAlgorithmParameterException ->
+            RetrieveBytesOutcome.PermanentInvalid
+        error is InvalidKeyException ->
+            RetrieveBytesOutcome.TransientError(error::class.simpleName ?: "InvalidKeyError")
+        else -> RetrieveBytesOutcome.TransientError(error::class.simpleName ?: "DecryptError")
     }
 
-    private fun classifyDecryptFailure(error: Throwable): RetrieveOutcome = when {
-        AndroidKeystoreAead.isPermanentKeyInvalidation(error) ||
-            AndroidKeystoreAead.isMissingKeyError(error) -> RetrieveOutcome.PermanentInvalid
-        error is AEADBadTagException || error is InvalidAlgorithmParameterException -> RetrieveOutcome.PermanentInvalid
-        error is InvalidKeyException -> RetrieveOutcome.TransientError(error::class.simpleName ?: "InvalidKeyError")
-        else -> RetrieveOutcome.TransientError(error::class.simpleName ?: "DecryptError")
+    private sealed interface RetrieveBytesOutcome {
+        class Success(val plaintext: ByteArray) : RetrieveBytesOutcome {
+            override fun toString(): String = "Success(plaintext=[REDACTED])"
+        }
+
+        data object PermanentInvalid : RetrieveBytesOutcome
+        data class TransientError(val reason: String) : RetrieveBytesOutcome
     }
 
     internal sealed interface RetrieveOutcome {

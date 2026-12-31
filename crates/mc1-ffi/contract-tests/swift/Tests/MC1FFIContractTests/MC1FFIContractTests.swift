@@ -61,7 +61,10 @@ private final class RecordingObserver: Mc1EventObserver, @unchecked Sendable {
     events.append(contentsOf: batch.events)
     rxPulses.append(contentsOf: batch.rxPulses)
     rxLogEntries.append(contentsOf: batch.rxLogEntries)
-    if batch.dirtyScopesBits != 0 { dirtyScopes.append(batch.dirtyScopesBits) }
+    let unionDirty = batch.scopedInvalidations.reduce(batch.droppedDirtyScopesBits) {
+      $0 | $1.dirtyScopesBits
+    }
+    if unionDirty != 0 { dirtyScopes.append(unionDirty) }
     batches.append(batch)
     condition.broadcast()
     condition.unlock()
@@ -430,18 +433,22 @@ struct MC1FFIContractTests {
       #expect(dmWindow.messages.count == 1)
       #expect(dmWindow.messages[0].message.status == .received)
       #expect(dmWindow.messages[0].message.admittedSeq > 0)
-      let dmSeq = dmWindow.messages[0].message.admittedSeq
+      let dmId = dmWindow.messages[0].message.id
       let roomMsgs = try runtime.fetchRoomMessages(radioId: radioId, roomMembershipId: roomId, limit: nil, offset: nil)
       #expect(roomMsgs.count == 1)
       #expect(roomMsgs[0].roomMembershipId == roomId)
       #expect(roomMsgs[0].author == .remote(prefix: Data([0xDE, 0xAD, 0xBE, 0xEF])))
       #expect(roomMsgs[0].status == .received)
       #expect(roomMsgs[0].admittedSeq > 0)
-      #expect(try runtime.searchGlobalMessages(
-        radioId: radioId, query: "beacon",
-        scope: FfiGlobalSearchScope(includeDirect: true, includeChannels: true, includeRooms: true),
-        limit: 50, cancel: cancel
-      ).count == 2)
+      #expect(try runtime.searchGlobalMessagesPage(
+        radioId: radioId,
+        query: FfiMessageSearchFilter(
+          rawQuery: "beacon",
+          scope: FfiGlobalSearchScope(includeDirect: true, includeChannels: true, includeRooms: true)
+        ),
+        limit: 50,
+        cancel: cancel
+      ).hits.count == 2)
 
       try runtime.applyPureStoreMutation(
         mutation: .setConversationReadState(kind: .direct, id: contactId, isRead: false)
@@ -454,20 +461,21 @@ struct MC1FFIContractTests {
       #expect(observer.waitDirtyScopes { ($0 & 0x02) != 0 } != nil)
       let readContact = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: contactId)))
       #expect(!readContact.hasUnreadReminder)
-      #expect(readContact.lastReadWatermark == dmSeq)
+      #expect(readContact.lastReadMessageId == dmId)
 
-      // ClearRoomConversation clears room messages and resets room watermark/reminder state.
+      // clearConversation clears room messages and resets room watermark/reminder state.
       try runtime.applyPureStoreMutation(
         mutation: .setConversationReadState(kind: .room, id: roomId, isRead: false)
       )
       #expect(try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: roomId)).first?.membership.hasUnreadReminder == true)
-      try runtime.applyEngineMutation(
-        mutation: .clearRoomConversation(roomMembershipId: roomId),
-        monotonicMs: 550, unixSecs: 1_700_000_350
+      try runtime.clearConversation(
+        radioId: radioId,
+        target: .room(roomMembershipId: roomId),
+        clock: EngineClock(monotonic: 550, unix: 1_700_000_350)
       )
       #expect(try runtime.fetchRoomMessages(radioId: radioId, roomMembershipId: roomId, limit: nil, offset: nil).isEmpty)
       let clearedRoom = try #require(try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: roomId)).first)
-      #expect(clearedRoom.membership.unreadCount == 0 && clearedRoom.membership.lastReadWatermark == nil && !clearedRoom.membership.hasUnreadReminder)
+      #expect(clearedRoom.membership.unreadCount == 0 && clearedRoom.membership.lastReadMessageId == nil && !clearedRoom.membership.hasUnreadReminder)
 
       // Single-rule ChannelSenderDisplayName normalization & matching.
       let normSender = try #require(normalizeChannelSenderDisplayName(raw: "  Älice \n"))
@@ -622,11 +630,23 @@ struct MC1FFIContractTests {
       let canonicalRoomId = try #require(try runtime.fetchRoomMemberships(query: .byRadio(radioId: canonicalRadioId, connectedOnly: false)).first?.membership.id)
       let allRoomMessages = try runtime.fetchRoomMessages(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, limit: nil, offset: nil)
       #expect(allRoomMessages.map(\.text) == ["m1", "m2", "m3", "m4"])
-      let newestRoomMessages = try runtime.fetchRoomMessagesNewest(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, limit: 3)
-      #expect(newestRoomMessages.map(\.text) == ["m4", "m3", "m2"])
-      let m4 = try #require(newestRoomMessages.first)
-      let beforeCursor = MessagePageCursor(sortDate: 40, timestamp: 1_700_000_300, createdAt: 40, id: m4.id)
-      #expect(try runtime.fetchRoomMessagesBefore(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId, before: beforeCursor, limit: 2).map(\.text) == ["m3", "m2"])
+      let newestRoomPage = try runtime.fetchRoomMessageWindowPage(
+        radioId: canonicalRadioId,
+        roomMembershipId: canonicalRoomId,
+        direction: .before,
+        limit: 3
+      )
+      #expect(newestRoomPage.messages.map(\.text) == ["m2", "m3", "m4"])
+      #expect(newestRoomPage.hasMore)
+      let m4Cursor = try #require(newestRoomPage.newestCursor)
+      let beforeM4Page = try runtime.fetchRoomMessageWindowPage(
+        radioId: canonicalRadioId,
+        roomMembershipId: canonicalRoomId,
+        direction: .before,
+        cursor: m4Cursor,
+        limit: 2
+      )
+      #expect(beforeM4Page.messages.map(\.text) == ["m2", "m3"])
     }
   }
 
@@ -1338,15 +1358,13 @@ struct MC1FFIContractTests {
         action: .setActiveConversation(contactId: nil, channelId: alphaId),
         clock: EngineClock(monotonic: 6100, unix: 1_700_002_010)
       )
-      try runtime.dispatchSessionAction(
-        action: .enqueueChannelMessage(
-          messageId: alphaMsgId,
-          channelId: alphaId,
-          text: "alpha msg",
-          textType: 0,
-          isResend: false,
-          forceGroupText: false
-        ),
+      _ = try runtime.sendChannelMessageReturning(
+        messageId: alphaMsgId,
+        channelId: alphaId,
+        text: "alpha msg",
+        textType: 0,
+        isResend: false,
+        forceGroupText: false,
         clock: EngineClock(monotonic: 6110, unix: 1_700_002_010)
       )
       guard case let .sendFrame(_, sendWriteId, _) = try #require(
@@ -1379,15 +1397,13 @@ struct MC1FFIContractTests {
       #expect(try runtime.fetchLastMessages(radioId: radioId, contactIds: [], channelIds: [alphaId], limit: 5).count == 1)
 
       expectFfiError("ChannelNotSlotted", { $0 == .Op(error: .channelNotSlotted) }) {
-        try runtime.dispatchSessionAction(
-          action: .enqueueChannelMessage(
-            messageId: Data(repeating: 0x6B, count: 16),
-            channelId: alphaId,
-            text: "unslotted fail",
-            textType: 0,
-            isResend: false,
-            forceGroupText: false
-          ),
+        _ = try runtime.sendChannelMessageReturning(
+          messageId: Data(repeating: 0x6B, count: 16),
+          channelId: alphaId,
+          text: "unslotted fail",
+          textType: 0,
+          isResend: false,
+          forceGroupText: false,
           clock: EngineClock(monotonic: 6300, unix: 1_700_002_030)
         )
       }
@@ -1460,12 +1476,13 @@ struct MC1FFIContractTests {
       #expect(roomRows[0].hasInlineMedia)
       #expect(!roomRows[1].hasInlineMedia)
 
-      let mecpHits = try runtime.searchConversationMessages(
-        target: .room(radioId: canonicalRadioId, roomMembershipId: canonicalRoomId),
-        query: "injury",
+      let mecpHits = try runtime.searchConversationPage(
+        radioId: canonicalRadioId,
+        target: .room(roomMembershipId: canonicalRoomId),
+        query: FfiMessageSearchFilter(rawQuery: "injury"),
         limit: 20,
         cancel: cancel
-      )
+      ).hits
       #expect(mecpHits.count == 1 && mecpHits[0].text == "MECP/0/M01 T01 ridge")
 
       // SQLite TextRules CRUD
@@ -1498,8 +1515,12 @@ struct MC1FFIContractTests {
       let encodedImg = try mcoImageEncodeRaster(image: raster, transport: .channelData, senderNameByteCount: 10, nonce: 42)
       let imgBlob = try #require(mcoImageDataField(text: encodedImg.text, senderName: "Wave3Swift"))
       let imgMsgId = Data(repeating: 0x7A, count: 16)
-      try runtime.dispatchSessionAction(
-        action: .enqueueChannelDatagram(messageId: imgMsgId, channelId: pubChId, payloadKind: .mcoImage, mediaBlob: imgBlob, isResend: false),
+      _ = try runtime.sendChannelDatagramReturning(
+        messageId: imgMsgId,
+        channelId: pubChId,
+        payloadKind: .mcoImage,
+        mediaBlob: imgBlob,
+        isResend: false,
         clock: EngineClock(monotonic: 5000, unix: 1_700_002_000)
       )
       guard case let .sendFrame(_, w1, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
@@ -1529,8 +1550,12 @@ struct MC1FFIContractTests {
       let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
       let seqBlob = try #require(meshSeqDataField(text: ringtone, senderName: "Wave3Swift", sendTime: 1_700_002_001))
       let seqMsgId = Data(repeating: 0x7B, count: 16)
-      try runtime.dispatchSessionAction(
-        action: .enqueueChannelDatagram(messageId: seqMsgId, channelId: pubChId, payloadKind: .meshSeq, mediaBlob: seqBlob, isResend: false),
+      _ = try runtime.sendChannelDatagramReturning(
+        messageId: seqMsgId,
+        channelId: pubChId,
+        payloadKind: .meshSeq,
+        mediaBlob: seqBlob,
+        isResend: false,
         clock: EngineClock(monotonic: 5020, unix: 1_700_002_001)
       )
       guard case let .sendFrame(_, w2, _) = try #require(observer.waitTransport { if case .sendFrame = $0 { true } else { false } }) else {
@@ -1679,55 +1704,44 @@ struct MC1FFIContractTests {
 
       // FieldPatch: Set -> Unchanged -> Clear
       let alpha = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: pkA)))
-      try runtime.applyEngineMutation(
-        mutation: .updateContactLocalFields(
-          contactId: alpha.id,
-          nickname: .set(value: "AlphaNick"),
-          isBlocked: nil,
-          isFavorite: nil,
-          clearRemoteCli: false,
-          isPinned: true,
-          isMuted: nil,
-          ocv: .set(preset: "liIon", customArray: "[4200,3700]")
-        ),
-        monotonicMs: 2400,
-        unixSecs: 1_700_000_015
-      )
-      let afterSet = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: alpha.id)))
+      let alphaCid = try ContactId(data: alpha.id)
+      let afterSet = try #require(try runtime.updateContactLocalFieldsReturning(
+        contactId: alphaCid,
+        nickname: .set(value: "AlphaNick"),
+        isBlocked: nil,
+        isFavorite: nil,
+        clearRemoteCli: false,
+        isPinned: true,
+        isMuted: nil,
+        ocv: .set(preset: "liIon", customArray: "[4200,3700]"),
+        clock: EngineClock(monotonic: 2400, unix: 1_700_000_015)
+      ))
       #expect(afterSet.nickname == "AlphaNick" && afterSet.ocvPreset == "liIon" && afterSet.customOcvArrayString == "[4200,3700]")
 
-      try runtime.applyEngineMutation(
-        mutation: .updateContactLocalFields(
-          contactId: alpha.id,
-          nickname: .unchanged,
-          isBlocked: nil,
-          isFavorite: nil,
-          clearRemoteCli: false,
-          isPinned: nil,
-          isMuted: true,
-          ocv: .unchanged
-        ),
-        monotonicMs: 2410,
-        unixSecs: 1_700_000_016
-      )
-      let afterUnchanged = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: alpha.id)))
+      let afterUnchanged = try #require(try runtime.updateContactLocalFieldsReturning(
+        contactId: alphaCid,
+        nickname: .unchanged,
+        isBlocked: nil,
+        isFavorite: nil,
+        clearRemoteCli: false,
+        isPinned: nil,
+        isMuted: true,
+        ocv: .unchanged,
+        clock: EngineClock(monotonic: 2410, unix: 1_700_000_016)
+      ))
       #expect(afterUnchanged.nickname == "AlphaNick" && afterUnchanged.ocvPreset == "liIon" && afterUnchanged.isMuted)
 
-      try runtime.applyEngineMutation(
-        mutation: .updateContactLocalFields(
-          contactId: alpha.id,
-          nickname: .clear,
-          isBlocked: nil,
-          isFavorite: nil,
-          clearRemoteCli: false,
-          isPinned: nil,
-          isMuted: nil,
-          ocv: .clear
-        ),
-        monotonicMs: 2420,
-        unixSecs: 1_700_000_017
-      )
-      let afterClear = try #require(try runtime.fetchContact(query: .byId(radioId: radioId, contactId: alpha.id)))
+      let afterClear = try #require(try runtime.updateContactLocalFieldsReturning(
+        contactId: alphaCid,
+        nickname: .clear,
+        isBlocked: nil,
+        isFavorite: nil,
+        clearRemoteCli: false,
+        isPinned: nil,
+        isMuted: nil,
+        ocv: .clear,
+        clock: EngineClock(monotonic: 2420, unix: 1_700_000_017)
+      ))
       #expect(afterClear.nickname == nil && afterClear.ocvPreset == nil && afterClear.customOcvArrayString == nil)
 
       // Modality-isolated snapshots + LppSensorType + hasAnyHistory
@@ -2051,10 +2065,12 @@ struct MC1FFIContractTests {
       // FloodScope on ChannelDto + SetChannelFloodScope
       let publicCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
       #expect(publicCh.floodScope == .inherit)
-      try runtime.applyPureStoreMutation(mutation: .setChannelFloodScope(
-        channelId: ChannelId(data: publicCh.id), scope: .named("bay-area")
+      let scopedCh = try #require(try runtime.updateChannelPreferencesReturning(
+        channelId: ChannelId(data: publicCh.id),
+        isPinned: nil,
+        notificationLevel: nil,
+        floodScope: .named("bay-area")
       ))
-      let scopedCh = try #require(try runtime.fetchChannel(query: .byId(channelId: ChannelId(data: publicCh.id))))
       #expect(scopedCh.floodScope == .named("bay-area"))
       try runtime.applyEngineMutation(
         mutation: .addKnownRegion(radioId: radioId, region: "bay-area"),
@@ -2340,6 +2356,18 @@ struct MC1FFIContractTests {
     #expect(resolveQuickReplyDetailed(template: snrTemplate, context: roundCtx, format: fmt) == .resolved(text: "+0.1 dB"))
 
     #expect(encodePathLen(hashSize: 3, hopCount: 30) == 0x95)
+    #expect(decodePathLen(encoded: 0x80) == PathLenDecoded(hashSize: 3, hopCount: 0, byteLength: 0))
+    #expect(decodePathLen(encoded: 0x82) == PathLenDecoded(hashSize: 3, hopCount: 2, byteLength: 6))
+    #expect(decodePathLen(encoded: 0xC0) == nil)
+    #expect(decodePathLen(encoded: 0xFF) == nil)
+    #expect(pathHashMode(encoded: 0x80) == 2)
+    #expect(pathHashMode(encoded: 0x82) == 2)
+    #expect(pathHashMode(encoded: 0xC0) == 3)
+    #expect(pathHashMode(encoded: 0xFF) == 3)
+    #expect(
+      decodeOutboundRoute(outPathLength: 0x82, outPath: Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06])) ==
+        .direct(hashWidth: .threeByte, hops: [Data([0x01, 0x02, 0x03]), Data([0x04, 0x05, 0x06])])
+    )
     let parsedMsg = try #require(parseChannelMessage(text: "Alice:  \nhello\n  \t"))
     #expect(parsedMsg.senderName == "Alice" && parsedMsg.messageText == "\nhello\n")
 

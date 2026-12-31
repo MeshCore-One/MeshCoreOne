@@ -227,7 +227,7 @@ object NeighborSnrMapBuilder {
         }
         neighbors.forEachIndexed { index, neighbor ->
             val resolved = NeighborPrefixResolver.resolveLocated(
-                prefix = neighbor.publicKeyPrefix,
+                prefix = neighbor.publicKeyPrefix.toByteArray(),
                 contacts = effectiveContacts,
                 discovered = effectiveDiscovered,
                 userLocation = options.userLocation,
@@ -267,7 +267,7 @@ object NeighborSnrMapBuilder {
                 unplottable += UnplottableNeighbor(
                     neighbor = plot.neighbor,
                     displayName = NeighborPrefixResolver.fallbackName(
-                        plot.neighbor.publicKeyPrefix,
+                        plot.neighbor.publicKeyPrefix.toByteArray(),
                         plot.keyDisplayByteCount,
                     ),
                     reason = UnplottableReason.UNRESOLVED,

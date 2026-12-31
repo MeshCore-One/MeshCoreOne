@@ -17,6 +17,7 @@ import one.meshcore.meshcore.PathInfo
 import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
 import one.meshcore.remotenode.RemoteAdminTargetStore
@@ -29,8 +30,8 @@ import one.meshcore.rust.toException
 import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiRadioWrite
-import uniffi.mc1_ffi.zcVcontactPublicKey
 import uniffi.mc1_ffi.MeshPath
+import uniffi.mc1_ffi.zcVcontactPublicKey
 import kotlin.random.Random
 
 private const val FLOOD_PATH_LEN = 0xFF
@@ -54,9 +55,8 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
         val contact = dependencies.store.fetchContact(radioID, publicKey)
             ?: throw ContactServiceError.ContactNotFound()
         dependencies.backend.execContactOp(errorMapper = ::mapContactRemoteError) {
-            mutateContact(contact.id.toFfiBytes(), ContactMutationAction.ResetPath)
+            mutateContactReturning(contact.id.toFfiBytes(), ContactMutationAction.ResetPath)
         }
-        dependencies.syncCoordinator?.notifyContactsChanged()
     }
 
     suspend fun discoverPath(
@@ -69,13 +69,12 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
         val discovered = dependencies.backend.execContactOp(errorMapper = ::mapContactRemoteError) {
             discoverContactPath(contact.id.toFfiBytes(), priority == MeshRequestPriority.BACKGROUND)
         }
-        dependencies.syncCoordinator?.notifyContactsChanged()
         return PathInfo(
-            discovered.publicKeyPrefix,
+            discovered.publicKeyPrefix.toImmutableBytes(),
             discovered.outPath.encodedLengthInt(),
-            discovered.outPath.bytes,
+            discovered.outPath.bytes.toImmutableBytes(),
             discovered.inPath.encodedLengthInt(),
-            discovered.inPath.bytes,
+            discovered.inPath.bytes.toImmutableBytes(),
         )
     }
 
@@ -91,12 +90,11 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
         val existing = dependencies.store.fetchContact(radioID, publicKey)
             ?: throw ContactServiceError.ContactNotFound()
         dependencies.backend.execContactOp(errorMapper = ::mapContactRemoteError) {
-            mutateContact(
+            mutateContactReturning(
                 existing.id.toFfiBytes(),
                 ContactMutationAction.SetPath(outPathLength = pathLength.toUByte(), outPath = path),
             )
         }
-        dependencies.syncCoordinator?.notifyContactsChanged()
     }
 }
 

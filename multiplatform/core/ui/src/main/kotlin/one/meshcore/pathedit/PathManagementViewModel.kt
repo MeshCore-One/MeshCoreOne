@@ -172,7 +172,7 @@ class PathManagementViewModel(
 
 internal fun PathInfo.matches(publicKey: ByteArray): Boolean = publicKeyPrefix.isNotEmpty() &&
     publicKey.size >= publicKeyPrefix.size &&
-    publicKey.copyOfRange(0, publicKeyPrefix.size).contentEquals(publicKeyPrefix)
+    publicKeyPrefix.contentEquals(publicKey.copyOfRange(0, publicKeyPrefix.size))
 
 internal fun PathInfo.outHopCount(): Int? = PathEncoding.decodePathLen(outPathLength)?.hopCount
 

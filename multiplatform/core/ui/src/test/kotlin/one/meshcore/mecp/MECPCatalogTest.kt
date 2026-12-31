@@ -64,46 +64,27 @@ class MECPCatalogTest {
         assertFalse(simplified.contains("Injury"))
         assertTrue(display("MECP/0/M01", "de").contains("Verletzung"))
         val korean = display("MECP/0/M01 1pax", "ko")
-        assertTrue(korean.contains("Injury"))
-        assertTrue(korean.contains("1 person"))
+        assertTrue(korean.contains("부상"))
+        assertTrue(korean.contains("1명"))
         val koreanMany = display("MECP/0/M01 3pax", "ko")
-        assertTrue(koreanMany.contains("3 people"))
+        assertTrue(koreanMany.contains("3명"))
     }
 
     @Test
     fun aCodeMissingFromEnglishUsesTheActivePackUnknownLabel() {
-        val english = requireNotNull(MECPCatalog.languagePack("en"))
-        assertEquals("Unknown code", english.unknownCode)
+        assertEquals("Unknown code", MECPCatalog.uiString("unknown_code", "en"))
         assertTrue(display("MECP/0/Z99", "en").endsWith("Z99: Unknown code"))
         assertTrue(display("MECP/0/Z99", "de").endsWith("Unbekannter Code"))
     }
 
     @Test
-    fun aPackWithNoUnknownLabelUsesTheLiteralFallback() {
-        val pack = requireNotNull(
-            MECPCatalog.LanguagePack.fromJson("""{"severities":{"0":{"local":"MAYDAY"}},"codes":{},"ui":{}}"""),
-        )
-        assertEquals(
-            "MAYDAY Z99: Unknown code",
-            MECPCatalog.displayText("MECP/0/Z99", "en", mapOf(ENGLISH_STEM to pack)),
-        )
-    }
-
-    @Test
     fun everyEnglishCodeExistsInTheOtherPacks() {
-        val english = requireNotNull(MECPCatalog.languagePack("en"))
-        for (stem in PACK_STEMS.filter { it != "en" }) {
-            val pack = requireNotNull(MECPCatalog.languagePack(stem))
-            val missing = english.codes.keys.filter { pack.codes[it] == null }.sorted()
-            assertEquals(emptyList(), missing, stem)
+        val englishCodes = MECPCatalog.allCodes("en").map { it.code }.toSet()
+        for (locale in MECPCatalog.supportedLocales().filter { it.stem != "en" }) {
+            val packCodes = MECPCatalog.allCodes(locale.stem).map { it.code }.toSet()
+            val missing = (englishCodes - packCodes).sorted()
+            assertEquals(emptyList(), missing, locale.stem)
         }
-    }
-
-    @Test
-    fun aFailedPackLoadReturnsTheInputUnchanged() {
-        val input = "MECP/0/M01"
-        val display = MECPCatalog.displayText(input, "en", emptyMap())
-        assertEquals(input, display)
     }
 
     @Test
@@ -117,9 +98,9 @@ class MECPCatalogTest {
 
     @Test
     fun theBundledLicenseNamesAttribution() {
-        val license = requireNotNull(MECPCatalog.licenseText())
+        val license = MECPCatalog.licenseText()
         assertTrue(license.contains("Attribution 4.0 International"))
-        assertNotNull(MECPCatalog.languagePack("zh-cn"))
+        assertNotNull(MECPCatalog.codeText("M01", "zh-cn"))
     }
 
     @Test
@@ -156,8 +137,8 @@ class MECPCatalogTest {
             Triple(5L, "uk", "5 людей"),
             Triple(21L, "uk", "21 людина"),
             Triple(22L, "uk", "22 людини"),
-            Triple(1L, "ko", "1 person"),
-            Triple(3L, "ko", "3 people"),
+            Triple(1L, "ko", "1명"),
+            Triple(3L, "ko", "3명"),
         )
         for ((count, localization, expected) in lines) {
             assertEquals(expected, quantityLine(count, localization), localization)

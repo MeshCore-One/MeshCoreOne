@@ -10,6 +10,3 @@
 # Keep Kotlin Serialization companion/serializer classes referenced reflectively.
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.AnnotationsKt
-
-# Keep ServiceLoader providers loaded reflectively from :core:common.
--keep class * implements one.meshcore.mecp.MecpEtaFormatter { <init>(); }

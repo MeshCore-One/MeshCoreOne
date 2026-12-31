@@ -10,6 +10,7 @@ use rusqlite::{Connection, params};
 pub const MAX_INITIAL_PAGE_SIZE: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessagePageCursor {
     pub sort_date_ms: i64,
     pub timestamp: u32,

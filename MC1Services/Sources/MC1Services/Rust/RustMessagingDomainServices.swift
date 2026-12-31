@@ -1148,16 +1148,22 @@ public actor MessageService {
     }
     if let datagramKind {
       let blob = envelope.mediaBlob ?? existing?.mediaBlob ?? Data()
+      let rawMessageID = envelope.messageID.ffiBytes
+      let ffiChannelID = ChannelId(envelope.channelID)
+      let ffiPayloadKind = datagramKind.ffiValue
+      let isResend = envelope.isResend
+      let engineClock = host.currentClock()
       do {
-        try await host.dispatch(
-          .enqueueChannelDatagram(
-            messageId: envelope.messageID.ffiBytes,
-            channelId: ChannelId(envelope.channelID),
-            payloadKind: datagramKind.ffiValue,
+        _ = try await host.runWrite { runtime in
+          try runtime.sendChannelDatagramReturning(
+            messageId: rawMessageID,
+            channelId: ffiChannelID,
+            payloadKind: ffiPayloadKind,
             mediaBlob: blob,
-            isResend: envelope.isResend
+            isResend: isResend,
+            clock: engineClock
           )
-        )
+        }
       } catch {
         throw RustErrorBridge.mapMessageError(error)
       }
@@ -1179,32 +1185,47 @@ public actor MessageService {
          from: prepared,
          sendTime: host.currentClock().unix
        ) {
+      let rawMessageID = envelope.messageID.ffiBytes
+      let ffiChannelID = ChannelId(envelope.channelID)
+      let ffiPayloadKind = datagram.payloadKind.ffiValue
+      let mediaBlob = datagram.mediaBlob
+      let isResend = envelope.isResend
+      let engineClock = host.currentClock()
       do {
-        try await host.dispatch(
-          .enqueueChannelDatagram(
-            messageId: envelope.messageID.ffiBytes,
-            channelId: ChannelId(envelope.channelID),
-            payloadKind: datagram.payloadKind.ffiValue,
-            mediaBlob: datagram.mediaBlob,
-            isResend: envelope.isResend
+        _ = try await host.runWrite { runtime in
+          try runtime.sendChannelDatagramReturning(
+            messageId: rawMessageID,
+            channelId: ffiChannelID,
+            payloadKind: ffiPayloadKind,
+            mediaBlob: mediaBlob,
+            isResend: isResend,
+            clock: engineClock
           )
-        )
+        }
       } catch {
         throw RustErrorBridge.mapMessageError(error)
       }
       return
     }
+    let rawMessageID = envelope.messageID.ffiBytes
+    let ffiChannelID = ChannelId(envelope.channelID)
+    let canonicalText = prepared.canonicalText
+    let textTypeRaw = TextType.plain.rawValue
+    let isResend = envelope.isResend
+    let forceGroupTextFinal = prepared.forceGroupText
+    let engineClock = host.currentClock()
     do {
-      try await host.dispatch(
-        .enqueueChannelMessage(
-          messageId: envelope.messageID.ffiBytes,
-          channelId: ChannelId(envelope.channelID),
-          text: prepared.canonicalText,
-          textType: TextType.plain.rawValue,
-          isResend: envelope.isResend,
-          forceGroupText: prepared.forceGroupText
+      _ = try await host.runWrite { runtime in
+        try runtime.sendChannelMessageReturning(
+          messageId: rawMessageID,
+          channelId: ffiChannelID,
+          text: canonicalText,
+          textType: textTypeRaw,
+          isResend: isResend,
+          forceGroupText: forceGroupTextFinal,
+          clock: engineClock
         )
-      )
+      }
     } catch {
       throw RustErrorBridge.mapMessageError(error)
     }

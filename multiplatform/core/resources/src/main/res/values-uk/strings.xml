@@ -1161,6 +1161,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Не вдалося отримати пароль (помилка %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Не вдалося видалити пароль (помилка %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Не вдалося згенерувати ключ із цим префіксом. Спробуйте інший.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">Цей префікс зарезервовано, його не можна використовувати.</string>
     <string name="localizable_error_key_generation_random_generation_failed">Збій безпечної генерації випадкових чисел. Повторіть спробу.</string>
     <string name="localizable_error_key_generation_invalid_key">Ключ не є дійсним приватним ключем Ed25519.</string>
@@ -3098,7 +3099,7 @@
     <string name="android_chats_thread_back_accessibility">Назад</string>
     <string name="android_chats_timestamp_yesterday">Вчора</string>
     <string name="android_localizable_common_close">Закрити</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">Не вдалося відкрити це посилання.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$d дн тому</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Пароль успішно змінено</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Дозволити флуд-трафік</string>
@@ -3173,7 +3174,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">Відкрити параметри оптимізації батареї</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">Не задано</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">Недоступно</string>
     <string name="android_unit_kilometer">км</string>
     <string name="android_unit_meter">м</string>
     <string name="android_unit_mile">милі</string>

@@ -1157,6 +1157,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Échec de la récupération du mot de passe (erreur %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Échec de la suppression du mot de passe (erreur %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Impossible de générer une clé avec ce préfixe. Essayez-en un autre.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">Ce préfixe est réservé et ne peut pas être utilisé.</string>
     <string name="localizable_error_key_generation_random_generation_failed">La génération sécurisée de nombres aléatoires a échoué. Veuillez réessayer.</string>
     <string name="localizable_error_key_generation_invalid_key">La clé n\'est pas une clé privée Ed25519 valide.</string>
@@ -3076,7 +3077,7 @@
     <string name="android_chats_thread_back_accessibility">Retour</string>
     <string name="android_chats_timestamp_yesterday">Hier</string>
     <string name="android_localizable_common_close">Fermer</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">Impossible d\'ouvrir ce lien.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">il y a %1$d j</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Mot de passe changé avec succès</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Autoriser le trafic de diffusion</string>
@@ -3151,7 +3152,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">Ouvrir les paramètres d’optimisation de la batterie</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">Non défini</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">Indisponible</string>
     <string name="android_unit_kilometer">km</string>
     <string name="android_unit_meter">m</string>
     <string name="android_unit_mile">mi</string>

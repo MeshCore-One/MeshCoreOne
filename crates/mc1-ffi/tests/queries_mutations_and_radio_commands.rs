@@ -261,11 +261,9 @@ fn remove_bluetooth_method_keeps_active_wifi_and_ignores_ble_only_devices() {
             .iter()
             .any(|e| matches!(e, TransportDirective::TransportClose { .. }))
     );
-    assert!(
-        obs.batches()
-            .iter()
-            .any(|b| b.dirty_scopes_bits & (DIRTY_DEV | DIRTY_SET) == (DIRTY_DEV | DIRTY_SET))
-    );
+    assert!(obs.batches().iter().any(|b| {
+        b.union_dirty_scopes_bits() & (DIRTY_DEV | DIRTY_SET) == (DIRTY_DEV | DIRTY_SET)
+    }));
     assert_eq!(rt.remove_bluetooth_method(ble_addr).unwrap(), None);
     assert_eq!(
         rt.fetch_devices()
@@ -435,16 +433,14 @@ fn delete_message_and_conversation_purge_active_send_queue_and_block_active_ble_
 
     let msg_id = id(0x43);
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueDirectMessage {
-                message_id: msg_id,
-                contact_id: contact.id,
-                text: "do not retransmit".into(),
-                text_type: 0,
-                reply_to_id: None,
-                is_resend: false,
-                is_single_attempt: false,
-            },
+        .send_direct_message_returning(
+            msg_id,
+            mc1_codecs::ContactId(contact.id),
+            "do not retransmit".into(),
+            0,
+            None,
+            false,
+            false,
             clk(3_000, UNIX + 30),
         )
         .unwrap();
@@ -475,16 +471,14 @@ fn delete_message_and_conversation_purge_active_send_queue_and_block_active_ble_
 
     let msg_id2 = id(0x44);
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueDirectMessage {
-                message_id: msg_id2,
-                contact_id: contact.id,
-                text: "clear conversation".into(),
-                text_type: 0,
-                reply_to_id: None,
-                is_resend: false,
-                is_single_attempt: false,
-            },
+        .send_direct_message_returning(
+            msg_id2,
+            mc1_codecs::ContactId(contact.id),
+            "clear conversation".into(),
+            0,
+            None,
+            false,
+            false,
             clk(21_000, UNIX + 51),
         )
         .unwrap();
@@ -496,14 +490,12 @@ fn delete_message_and_conversation_purge_active_send_queue_and_block_active_ble_
     );
     env.clear();
     env.rt
-        .apply_engine_mutation(
-            EngineStoreMutation::DeleteConversationMessages {
-                target: DirectOrChannelTarget::Direct {
-                    contact_id: contact.id,
-                },
+        .clear_conversation(
+            r.radio_id,
+            mc1_ffi::v2_types::FfiConversationTarget::Direct {
+                contact_id: mc1_codecs::ContactId(contact.id),
             },
-            21_050,
-            UNIX + 52,
+            Some(clk(21_050, UNIX + 52)),
         )
         .unwrap();
     env.rt.tick(clk(40_000, UNIX + 72)).unwrap();
@@ -669,15 +661,13 @@ fn channel_id_queries_unslotted_rejection_and_delete_channel() {
         )
         .unwrap();
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueChannelMessage {
-                message_id: ops_msg_id,
-                channel_id: ops_id,
-                text: "ops check-in".into(),
-                text_type: 0,
-                is_resend: false,
-                force_group_text: false,
-            },
+        .send_channel_message_returning(
+            ops_msg_id,
+            ops_id,
+            "ops check-in".into(),
+            0,
+            false,
+            false,
             clk(2_110, UNIX + 21),
         )
         .unwrap();
@@ -750,25 +740,29 @@ fn channel_id_queries_unslotted_rejection_and_delete_channel() {
     assert_eq!(last_entries[0].messages.len(), 1);
     let hits = env
         .rt
-        .search_conversation_messages(
-            conv_ch(r.radio_id, ops_id),
-            "check-in".into(),
+        .search_conversation_page(
+            r.radio_id,
+            mc1_ffi::v2_types::FfiConversationTarget::Channel { channel_id: ops_id },
+            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                raw_query: "check-in".into(),
+                ..Default::default()
+            },
+            None,
             20,
-            FfiCancelToken::new(),
+            Some(FfiCancelToken::new()),
         )
-        .unwrap();
+        .unwrap()
+        .hits;
     assert_eq!(hits.len(), 1);
 
     assert!(matches!(
-        env.rt.dispatch_session_action(
-            FfiSessionAction::EnqueueChannelMessage {
-                message_id: id(0x63),
-                channel_id: ops_id,
-                text: "blocked unslotted".into(),
-                text_type: 0,
-                is_resend: false,
-                force_group_text: false,
-            },
+        env.rt.send_channel_message_returning(
+            id(0x63),
+            ops_id,
+            "blocked unslotted".into(),
+            0,
+            false,
+            false,
             clk(2_300, UNIX + 23),
         ),
         Err(FfiError::Op {
@@ -922,14 +916,12 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         mc1_ffi::mco_image_data_field(encoded_img.text, "Wave3Radio".into()).expect("img blob");
     let img_msg_id = id(0x72);
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueChannelDatagram {
-                message_id: img_msg_id,
-                channel_id: pub_ch_id,
-                payload_kind: MessagePayloadKind::McoImage,
-                media_blob: img_blob.clone(),
-                is_resend: false,
-            },
+        .send_channel_datagram_returning(
+            img_msg_id,
+            pub_ch_id,
+            MessagePayloadKind::McoImage,
+            img_blob.clone(),
+            false,
             clk(3_000, UNIX + 30),
         )
         .unwrap();
@@ -964,14 +956,12 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
             .unwrap();
     let seq_msg_id = id(0x73);
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueChannelDatagram {
-                message_id: seq_msg_id,
-                channel_id: pub_ch_id,
-                payload_kind: MessagePayloadKind::MeshSeq,
-                media_blob: seq_blob,
-                is_resend: false,
-            },
+        .send_channel_datagram_returning(
+            seq_msg_id,
+            pub_ch_id,
+            MessagePayloadKind::MeshSeq,
+            seq_blob,
+            false,
             clk(3_020, UNIX + 31),
         )
         .unwrap();
@@ -1037,16 +1027,14 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .expect("peer contact");
     let dm_msg_id = id(0x75);
     env.rt
-        .dispatch_session_action(
-            FfiSessionAction::EnqueueDirectMessage {
-                message_id: dm_msg_id,
-                contact_id: peer.id,
-                text: "MECP/0/M01 T01 ridge".into(),
-                text_type: 0,
-                reply_to_id: None,
-                is_resend: false,
-                is_single_attempt: true,
-            },
+        .send_direct_message_returning(
+            dm_msg_id,
+            mc1_codecs::ContactId(peer.id),
+            "MECP/0/M01 T01 ridge".into(),
+            0,
+            None,
+            false,
+            true,
             clk(3_120, UNIX + 36),
         )
         .unwrap();
@@ -1164,29 +1152,42 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     // 3. Single-pass MECP searchable_text FTS5 search without include_mecp_candidates.
     let conv_hits = env
         .rt
-        .search_conversation_messages(
-            conv_dm(r.radio_id, peer.id),
-            "injury".into(),
+        .search_conversation_page(
+            r.radio_id,
+            mc1_ffi::v2_types::FfiConversationTarget::Direct {
+                contact_id: mc1_codecs::ContactId(peer.id),
+            },
+            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                raw_query: "injury".into(),
+                ..Default::default()
+            },
+            None,
             20,
-            FfiCancelToken::new(),
+            Some(FfiCancelToken::new()),
         )
-        .unwrap();
+        .unwrap()
+        .hits;
     assert_eq!(conv_hits.len(), 1);
     assert_eq!(conv_hits[0].id, dm_msg_id);
     let global_hits = env
         .rt
-        .search_global_messages(
-            r.radio_id,
-            "injury".into(),
-            FfiGlobalSearchScope {
-                include_direct: true,
-                include_channels: true,
-                include_rooms: true,
+        .search_global_messages_page(
+            Some(r.radio_id),
+            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                raw_query: "injury".into(),
+                scope: Some(FfiGlobalSearchScope {
+                    include_direct: true,
+                    include_channels: true,
+                    include_rooms: true,
+                }),
+                ..Default::default()
             },
+            None,
             20,
-            FfiCancelToken::new(),
+            Some(FfiCancelToken::new()),
         )
-        .unwrap();
+        .unwrap()
+        .hits;
     assert_eq!(global_hits.len(), 1);
     assert_eq!(global_hits[0].id, dm_msg_id);
 
@@ -1298,10 +1299,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .unwrap()
         .unwrap();
     assert!(!cleared.has_unread_reminder);
-    assert_eq!(
-        cleared.last_read_watermark,
-        Some(dm_view.message.admitted_seq)
-    );
+    assert_eq!(cleared.last_read_message_id, Some(dm_view.message.id));
 
     let norm = mc1_ffi::normalize_channel_sender_display_name("  Älice \n".into(), false).unwrap();
     assert_eq!(norm.display, "Älice");
@@ -1408,12 +1406,12 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     );
     assert!(before[0].admitted_seq > 0);
     env.rt
-        .apply_engine_mutation(
-            EngineStoreMutation::ClearRoomConversation {
+        .clear_conversation(
+            r.radio_id,
+            mc1_ffi::v2_types::FfiConversationTarget::Room {
                 room_membership_id: room_mid,
             },
-            21_030,
-            UNIX + 72,
+            Some(clk(21_030, UNIX + 72)),
         )
         .unwrap();
     assert!(
@@ -1429,7 +1427,8 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         })
         .unwrap();
     assert_eq!(room_after[0].membership.unread_count, 0);
-    assert_eq!(room_after[0].membership.last_read_watermark, None);
+    assert_eq!(room_after[0].membership.last_read_message_id, None);
+    assert_eq!(room_after[0].membership.last_read_sort_date_ms, None);
     assert!(!room_after[0].membership.has_unread_reminder);
     assert!(room_after[0].is_connected);
     env.rt.shutdown();
@@ -1441,7 +1440,7 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     use mc1_codecs::PublicKey;
     use mc1_ffi::mutations::{FfiOcvPatch, FfiStringPatch};
     use mc1_store::backup::dto::{LppSensorType, SnapshotSampleKind, TelemetrySnapshotEntryDto};
-    use mc1_store::uniffi_legacy::PrefixMatch;
+    use mc1_store::store::contacts::PrefixMatch;
 
     let env = TestEnv::open();
     let r1 = env.connect([0xB1; 16], [0xB2; 32], "PrimaryRadio", 4);
@@ -1493,33 +1492,24 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
         })
         .unwrap()
         .unwrap();
-    env.rt
-        .apply_engine_mutation(
-            EngineStoreMutation::UpdateContactLocalFields {
-                contact_id: alpha.id,
-                nickname: FfiStringPatch::Set {
-                    value: "AlphaNick".into(),
-                },
-                is_blocked: None,
-                is_favorite: None,
-                clear_remote_cli: false,
-                is_pinned: Some(true),
-                is_muted: None,
-                ocv: FfiOcvPatch::Set {
-                    preset: Some("liIon".into()),
-                    custom_array: Some("[4200,3700]".into()),
-                },
-            },
-            2_400,
-            UNIX + 4,
-        )
-        .unwrap();
     let after_set = env
         .rt
-        .fetch_contact(FfiContactQuery::ById {
-            radio_id: Some(r1.radio_id),
-            contact_id: alpha.id,
-        })
+        .update_contact_local_fields_returning(
+            mc1_codecs::ContactId(alpha.id),
+            FfiStringPatch::Set {
+                value: "AlphaNick".into(),
+            },
+            None,
+            None,
+            false,
+            Some(true),
+            None,
+            FfiOcvPatch::Set {
+                preset: Some("liIon".into()),
+                custom_array: Some("[4200,3700]".into()),
+            },
+            clk(2_400, UNIX + 4),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(after_set.nickname.as_deref(), Some("AlphaNick"));
@@ -1530,28 +1520,19 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     );
     assert!(after_set.is_pinned);
 
-    env.rt
-        .apply_engine_mutation(
-            EngineStoreMutation::UpdateContactLocalFields {
-                contact_id: alpha.id,
-                nickname: FfiStringPatch::Unchanged,
-                is_blocked: None,
-                is_favorite: None,
-                clear_remote_cli: false,
-                is_pinned: None,
-                is_muted: Some(true),
-                ocv: FfiOcvPatch::Unchanged,
-            },
-            2_410,
-            UNIX + 5,
-        )
-        .unwrap();
     let after_unchanged = env
         .rt
-        .fetch_contact(FfiContactQuery::ById {
-            radio_id: Some(r1.radio_id),
-            contact_id: alpha.id,
-        })
+        .update_contact_local_fields_returning(
+            mc1_codecs::ContactId(alpha.id),
+            FfiStringPatch::Unchanged,
+            None,
+            None,
+            false,
+            None,
+            Some(true),
+            FfiOcvPatch::Unchanged,
+            clk(2_410, UNIX + 5),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(after_unchanged.nickname.as_deref(), Some("AlphaNick"));
@@ -1559,19 +1540,16 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     assert!(after_unchanged.is_muted);
 
     env.rt
-        .apply_engine_mutation(
-            EngineStoreMutation::UpdateContactLocalFields {
-                contact_id: alpha.id,
-                nickname: FfiStringPatch::Clear,
-                is_blocked: None,
-                is_favorite: None,
-                clear_remote_cli: false,
-                is_pinned: None,
-                is_muted: None,
-                ocv: FfiOcvPatch::Clear,
-            },
-            2_420,
-            UNIX + 6,
+        .update_contact_local_fields_returning(
+            mc1_codecs::ContactId(alpha.id),
+            FfiStringPatch::Clear,
+            None,
+            None,
+            false,
+            None,
+            None,
+            FfiOcvPatch::Clear,
+            clk(2_420, UNIX + 6),
         )
         .unwrap();
     let after_clear = env
@@ -2091,17 +2069,14 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         .unwrap()
         .expect("public channel");
     assert_eq!(public_ch.flood_scope, FloodScope::Inherit);
-    env.rt
-        .apply_pure_store_mutation(PureStoreMutation::SetChannelFloodScope {
-            channel_id: ChannelId(public_ch.id),
-            scope: FloodScope::Named("bay-area".into()),
-        })
-        .unwrap();
     let updated_ch = env
         .rt
-        .fetch_channel(FfiChannelQuery::ById {
-            channel_id: ChannelId(public_ch.id),
-        })
+        .update_channel_preferences_returning(
+            ChannelId(public_ch.id),
+            None,
+            None,
+            Some(FloodScope::Named("bay-area".into())),
+        )
         .unwrap()
         .expect("updated channel");
     assert_eq!(updated_ch.flood_scope, FloodScope::Named("bay-area".into()));

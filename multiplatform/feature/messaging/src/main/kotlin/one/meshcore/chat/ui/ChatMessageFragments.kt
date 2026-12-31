@@ -98,7 +98,7 @@ import one.meshcore.ui.icons.AppIconButton
 import one.meshcore.ui.icons.AppIcons
 import one.meshcore.ui.icons.CloseIconButton
 import one.meshcore.ui.rememberReduceMotion
-import one.meshcore.urlsafety.UrlComponents
+import one.meshcore.urlsafety.displayUrlHost
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -383,7 +383,7 @@ private fun LinkPreviewCard(
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val domain = UrlComponents.parse(url)?.host ?: url
+    val domain = displayUrlHost(url) ?: url
     val label = stringResource(R.string.chats_link_preview_accessibility_label, title ?: domain, domain)
     val hint = stringResource(R.string.chats_link_preview_accessibility_hint)
     val platformContext = LocalPlatformContext.current
@@ -448,8 +448,8 @@ private fun LinkPreviewLoadingCard(state: LinkPreviewFragmentState, modifier: Mo
     val mode = state.mode
     val loadingUrl = (mode as? LinkPreviewFragmentState.Mode.Loading)?.url
     val loaded = mode as? LinkPreviewFragmentState.Mode.Loaded
-    val host = loaded?.preview?.url?.let { UrlComponents.parse(it)?.host ?: it }
-        ?: loadingUrl?.let { UrlComponents.parse(it)?.host }
+    val host = loaded?.preview?.url?.let { displayUrlHost(it) ?: it }
+        ?: loadingUrl?.let { displayUrlHost(it) }
         ?: ""
     val label = stringResource(R.string.chats_preview_loading_accessibility, host)
     val hint = stringResource(R.string.chats_preview_loading_hint)
@@ -503,7 +503,7 @@ private fun LinkPreviewLoadingCard(state: LinkPreviewFragmentState, modifier: Mo
 
 @Composable
 internal fun TapToLoadPreview(url: String, onTap: () -> Unit, modifier: Modifier = Modifier) {
-    val host = UrlComponents.parse(url)?.host ?: url
+    val host = displayUrlHost(url) ?: url
     val label = stringResource(R.string.chats_preview_tap_accessibility, host)
     val hint = stringResource(R.string.chats_preview_tap_hint)
     Row(

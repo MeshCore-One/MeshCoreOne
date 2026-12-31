@@ -96,19 +96,22 @@ struct ConnectionManagerPreferencesTests {
       )
 
       let maxSingleAttemptBody = String(repeating: "x", count: Self.wireMaxDirectMessageBytes)
+      let ffiContactID = ContactId(contact.id)
 
       await #expect(throws: (any Error).self) {
-        try await harness.runtime.host.dispatch(
-          .enqueueDirectMessage(
+        let clock = harness.runtime.host.currentClock()
+        _ = try await harness.runtime.host.runWrite { runtime in
+          try runtime.sendDirectMessageReturning(
             messageId: UUID().ffiBytes,
-            contactId: contact.id.ffiBytes,
+            contactId: ffiContactID,
             text: maxSingleAttemptBody,
             textType: TextType.plain.rawValue,
             replyToId: nil,
             isResend: false,
-            isSingleAttempt: false
+            isSingleAttempt: false,
+            clock: clock
           )
-        )
+        }
       }
 
       harness.defaults.set(1, forKey: AppStorageKey.dmDirectAttempts.rawValue)
@@ -120,17 +123,19 @@ struct ConnectionManagerPreferencesTests {
       }
 
       let messageID = UUID()
-      try await harness.runtime.host.dispatch(
-        .enqueueDirectMessage(
+      let sendClock = harness.runtime.host.currentClock()
+      _ = try await harness.runtime.host.runWrite { runtime in
+        try runtime.sendDirectMessageReturning(
           messageId: messageID.ffiBytes,
-          contactId: contact.id.ffiBytes,
+          contactId: ffiContactID,
           text: maxSingleAttemptBody,
           textType: TextType.plain.rawValue,
           replyToId: nil,
           isResend: false,
-          isSingleAttempt: false
+          isSingleAttempt: false,
+          clock: sendClock
         )
-      )
+      }
       try await waitUntil("updated DM budget allows 160-byte DM to reach wire") {
         harness.bleResponder.sentFrames.contains {
           $0.first == CommandCode.sendMessage.rawValue

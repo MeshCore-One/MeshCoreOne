@@ -58,6 +58,7 @@ macro_rules! store_structs {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RxLogEntryDto {
     pub id: UuidBytes,
     pub radio_id: UuidBytes,
@@ -294,6 +295,7 @@ impl PendingSendTarget {
 
 store_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct DebugLogEntryDto {
         id: UuidBytes,
         #[serde(rename = "timestamp", alias = "timestamp_ms", with = "crate::backup::serde_codecs::ms_as_finite_sec")]
@@ -302,6 +304,7 @@ store_structs! {
         category: String, message: String,
     }
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct LinkPreviewDataDto {
         url: String, title: Option<String>,
         #[cfg_attr(feature = "apple-swiftdata-migration", serde(default, with = "crate::migration::serde_codecs::opt_base64_or_seq"))]
@@ -336,6 +339,7 @@ store_structs! {
         ack_sent_at_ms: Option<i64>, ack_deadline_ms: Option<i64>,
     }
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
     pub struct RecentlyBlockedMessageDto {
         id: UuidBytes,
         radio_id: UuidBytes,

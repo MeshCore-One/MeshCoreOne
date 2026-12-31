@@ -25,8 +25,6 @@ import one.meshcore.quickreplies.QuickReplySegment
 import one.meshcore.quickreplies.QuickReplyTemplateKind
 import one.meshcore.quickreplies.QuickReplyToken
 import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
 
 @StringRes
 fun QuickReplyToken.displayNameRes(): Int = when (this) {
@@ -56,83 +54,9 @@ fun QuickReplyToken.displayNameRes(): Int = when (this) {
 data class QuickReplyStripItem(val id: Uuid, val text: String)
 
 object QuickReplyDisplay {
-    private const val SAMPLE_LATITUDE = 37.7749
-    private const val SAMPLE_LONGITUDE = -122.4194
-    private const val SAMPLE_ALTITUDE_METERS = 420.0
-    private const val SAMPLE_SNR = 8.5
-    private const val SAMPLE_RSSI = -94
-    private const val SAMPLE_ARRIVAL_COUNT = 3
-    private const val SAMPLE_BATTERY_PERCENT = 84
-    private const val SAMPLE_BATTERY_VOLTAGE = 4.05
-    private const val SAMPLE_YEAR = 2026
-    private const val SAMPLE_MONTH = 6
-    private const val SAMPLE_DAY = 15
-    private const val SAMPLE_HOUR = 14
-    private const val SAMPLE_NOW_MINUTE = 30
-    private const val SAMPLE_RECEIVED_MINUTE = 28
     private const val MILLIVOLTS_PER_VOLT = 1000.0
 
-    private val sampleNow: Instant
-        get() = ZonedDateTime.of(
-            SAMPLE_YEAR,
-            SAMPLE_MONTH,
-            SAMPLE_DAY,
-            SAMPLE_HOUR,
-            SAMPLE_NOW_MINUTE,
-            0,
-            0,
-            ZoneId.systemDefault(),
-        ).toInstant()
-
-    private val sampleReceivedAt: Instant
-        get() = ZonedDateTime.of(
-            SAMPLE_YEAR,
-            SAMPLE_MONTH,
-            SAMPLE_DAY,
-            SAMPLE_HOUR,
-            SAMPLE_RECEIVED_MINUTE,
-            0,
-            0,
-            ZoneId.systemDefault(),
-        ).toInstant()
-
-    fun sampleContext(kind: QuickReplyTemplateKind): QuickReplyContext = when (kind) {
-        QuickReplyTemplateKind.QUICK_MESSAGE -> QuickReplyContext.standalone(
-            QuickReplyEnvironment(
-                hasConnectedRadio = true,
-                batteryPercent = SAMPLE_BATTERY_PERCENT,
-                batteryVoltage = SAMPLE_BATTERY_VOLTAGE,
-                region = "#us-west",
-                latitude = SAMPLE_LATITUDE,
-                longitude = SAMPLE_LONGITUDE,
-                altitudeMeters = SAMPLE_ALTITUDE_METERS,
-                now = sampleNow,
-            ),
-        )
-        QuickReplyTemplateKind.MESSAGE_REPLY -> QuickReplyContext(
-            hasMessageContext = true,
-            senderName = "Alex",
-            pathHops = listOf("2B", "2E", "8B", "A2"),
-            isZeroHop = false,
-            isPathUnavailable = false,
-            snr = SAMPLE_SNR,
-            rssi = SAMPLE_RSSI,
-            messageReceivedAt = sampleReceivedAt,
-            arrivalCount = SAMPLE_ARRIVAL_COUNT,
-            firstHopName = "Ridge",
-            lastHopName = "Summit",
-            environment = QuickReplyEnvironment(
-                hasConnectedRadio = true,
-                batteryPercent = SAMPLE_BATTERY_PERCENT,
-                batteryVoltage = SAMPLE_BATTERY_VOLTAGE,
-                region = "#us-west",
-                latitude = SAMPLE_LATITUDE,
-                longitude = SAMPLE_LONGITUDE,
-                altitudeMeters = SAMPLE_ALTITUDE_METERS,
-                now = sampleNow,
-            ),
-        )
-    }
+    fun sampleContext(kind: QuickReplyTemplateKind): QuickReplyContext = QuickReplyContext.sample(kind)
 
     fun tokenGroups(kind: QuickReplyTemplateKind): List<List<QuickReplyToken>> {
         val timeGroup = listOf(QuickReplyToken.TIME, QuickReplyToken.UTC, QuickReplyToken.DATE)

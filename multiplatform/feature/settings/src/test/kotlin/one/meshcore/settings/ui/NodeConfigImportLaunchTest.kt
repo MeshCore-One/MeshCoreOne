@@ -19,8 +19,9 @@ import one.meshcore.settings.ConfigSections
 import one.meshcore.settings.ImportPreview
 import one.meshcore.settings.ImportProgress
 import one.meshcore.settings.ImportStep
-import one.meshcore.settings.MeshCoreNodeConfig
 import one.meshcore.settings.NodeConfigDeviceDiff
+import one.meshcore.settings.NodeConfigPreview
+import one.meshcore.settings.NodeRadioSettings
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -35,7 +36,7 @@ class NodeConfigImportLaunchTest {
         val scope = importScope()
         val workspace = NodeConfigImportWorkspace(scope)
         val state = NodeConfigImportState().apply {
-            importedConfig = MeshCoreNodeConfig(name = "Relay")
+            importedConfig = NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
             sections = ConfigSections(nodeIdentity = true)
         }
         var refreshed = 0
@@ -77,7 +78,10 @@ class NodeConfigImportLaunchTest {
     fun aCompletedImportRejectsDuplicateApplyUntilReset() = runTest {
         val scope = importScope()
         val workspace = NodeConfigImportWorkspace(scope)
-        val state = NodeConfigImportState().apply { importedConfig = MeshCoreNodeConfig(name = "Relay") }
+        val state = NodeConfigImportState().apply {
+            importedConfig =
+                NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
+        }
         var imported = 0
         val request = applyRequest(state = state, workspace = workspace, importConfig = { imported += 1 })
         launchConfigImportApply(scope, request)
@@ -96,7 +100,7 @@ class NodeConfigImportLaunchTest {
         assertEquals("Relay", state.importedConfig?.name)
 
         state.resetToFileSelection(workspace)
-        state.importedConfig = MeshCoreNodeConfig(name = "Second")
+        state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Second"}""", name = "Second")
         launchConfigImportApply(scope, request)
         advanceUntilIdle()
         assertEquals(2, imported)
@@ -106,7 +110,10 @@ class NodeConfigImportLaunchTest {
 
     @Test
     fun anotherApplyCannotStartWhileTheFirstImporterIsPending() = runTest {
-        val state = NodeConfigImportState().apply { importedConfig = MeshCoreNodeConfig(name = "Relay") }
+        val state = NodeConfigImportState().apply {
+            importedConfig =
+                NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
+        }
         val scope = importScope()
         val finished = CompletableDeferred<Unit>()
         var imports = 0
@@ -138,7 +145,10 @@ class NodeConfigImportLaunchTest {
 
     @Test
     fun immediateCompletionInstallsItsJobAndPersistsCompletionState() = runTest {
-        val state = NodeConfigImportState().apply { importedConfig = MeshCoreNodeConfig(name = "Relay") }
+        val state = NodeConfigImportState().apply {
+            importedConfig =
+                NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
+        }
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         var imports = 0
         launchConfigImportApply(scope, applyRequest(state = state, importConfig = { imports += 1 }))
@@ -211,7 +221,10 @@ class NodeConfigImportLaunchTest {
 
     @Test
     fun cancellingACompletedImportJobKeepsTheFinishedImport() = runTest {
-        val state = NodeConfigImportState().apply { importedConfig = MeshCoreNodeConfig(name = "Relay") }
+        val state = NodeConfigImportState().apply {
+            importedConfig =
+                NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
+        }
         launchConfigImportApply(
             importScope(),
             applyRequest(
@@ -233,33 +246,20 @@ class NodeConfigImportLaunchTest {
 
     @Test
     fun appliedSectionSummariesIncludeOnlySelectedPresentSections() {
-        val config = MeshCoreNodeConfig(
+        val config = NodeConfigPreview(
+            rawJson = "{}",
             name = "Relay",
-            radioSettings = MeshCoreNodeConfig.RadioSettings(
+            hasIdentity = true,
+            radioSettings = NodeRadioSettings(
                 frequency = 915_000u,
                 bandwidth = 250_000u,
                 spreadingFactor = 11u,
                 codingRate = 5u,
                 txPower = 22,
             ),
-            positionSettings = MeshCoreNodeConfig.PositionSettings(latitude = "37.7749", longitude = "-122.4194"),
-            otherSettings = MeshCoreNodeConfig.OtherSettings(manualAddContacts = 1u),
-            channels = listOf(
-                MeshCoreNodeConfig.ChannelConfig(name = "Primary", secret = "00".repeat(16)),
-                MeshCoreNodeConfig.ChannelConfig(name = "Ops", secret = "11".repeat(16)),
-            ),
-            contacts = listOf(
-                MeshCoreNodeConfig.ContactConfig(
-                    type = 1u,
-                    name = "Alice",
-                    publicKey = "aa".repeat(32),
-                    flags = 0u,
-                    latitude = "0",
-                    longitude = "0",
-                    lastAdvert = 0u,
-                    lastModified = 0u,
-                ),
-            ),
+            hasOtherSettings = true,
+            channelCount = 2,
+            contactCount = 1,
         )
         val sections = ConfigSections(
             nodeIdentity = true,

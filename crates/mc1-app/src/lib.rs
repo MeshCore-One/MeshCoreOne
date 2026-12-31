@@ -9,7 +9,7 @@ mod uniffi_types {
     use crate::types::{DirtyScopes, SecretString};
     use mc1_codecs::ChannelSlotIndex;
     use mc1_codecs::uniffi_meshcore::MeshAckCode4;
-    use mc1_store::uniffi_legacy::RxLogEntryDto;
+    use mc1_store::store::RxLogEntryDto;
     use meshcore::{
         BatteryInfo, BatteryStorage, ContactType, DiscoverResponse, Neighbour, RoutingHashWidth,
         TelemetryResponse, TraceHopEntry, TraceInfo,
@@ -95,40 +95,8 @@ mod uniffi_types {
     });
     uniffi::custom_type!(BoxedRxLogEntry, RxLogEntryDto, {
         remote,
-        lower: |b| RxLogEntryDto::from(*b),
-        try_lift: |e| {
-            let received_at_ms =
-                mc1_store::codec::uuid_v5::secs_f64_to_ms(e.received_at, "received_at")?;
-            Ok(Box::new(mc1_store::store::RxLogEntryDto {
-                id: e.id,
-                radio_id: e.radio_id,
-                received_at_ms,
-                snr: e.snr,
-                rssi: e.rssi,
-                route_type: e.route_type,
-                payload_type: e.payload_type,
-                payload_version: e.payload_version,
-                transport_code: e.transport_code,
-                path_length: e.path_length,
-                path_nodes: e.path_nodes,
-                packet_payload: e.packet_payload,
-                raw_payload: e.raw_payload,
-                packet_hash: e.packet_hash,
-                channel_id: e.channel_id,
-                channel_name: e.channel_name,
-                decrypt_status: e.decrypt_status,
-                from_contact_name: e.from_contact_name,
-                to_contact_name: e.to_contact_name,
-                sender_timestamp: e.sender_timestamp,
-                region_scope: e.region_scope,
-                region_scope_matches: e.region_scope_matches,
-                payload_type_bits: e.payload_type_bits,
-                decoded_text: e.decoded_text,
-                datagram_data_type: e.datagram_data_type,
-                datagram_data: e.datagram_data,
-                summary: e.summary,
-            }))
-        },
+        lower: |b| *b,
+        try_lift: |e| Ok(Box::new(e)),
     });
 }
 

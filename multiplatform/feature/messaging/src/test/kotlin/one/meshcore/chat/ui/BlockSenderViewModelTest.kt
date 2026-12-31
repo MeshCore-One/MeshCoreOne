@@ -245,8 +245,10 @@ class BlockSenderViewModelTest {
             val cancelContactBackend = object : ContactRadioBackend {
                 override suspend fun activeRadioId(): Uuid? = ChatFixtures.RADIO
                 override suspend fun applyRadioWrite(write: FfiRadioWrite) = error("unexpected")
-                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction): Unit =
-                    throw CancellationException("stopped")
+                override suspend fun mutateContactReturning(
+                    contactId: ByteArray,
+                    action: ContactMutationAction,
+                ): ContactDto? = throw CancellationException("stopped")
                 override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
                     error("unexpected")
                 override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit

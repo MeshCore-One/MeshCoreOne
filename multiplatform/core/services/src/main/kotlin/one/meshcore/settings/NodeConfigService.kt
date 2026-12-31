@@ -1,26 +1,10 @@
 package one.meshcore.settings
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.descriptors.buildClassSerialDescriptor
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.JsonDecoder
-import kotlinx.serialization.json.JsonEncoder
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.meshcore.SelfInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toMc1Uuid
@@ -45,7 +29,7 @@ fun interface IdentityKeyGenerator {
 }
 
 internal fun RustSelfInfo.toDomainSelfInfo(): SelfInfo = SelfInfo(
-    advertisementType.toRawInt(), txPower.toInt(), maxTxPower.toInt(), publicKey,
+    advertisementType.toRawInt(), txPower.toInt(), maxTxPower.toInt(), publicKey.toImmutableBytes(),
     latitudeE6.toDouble() / MICRODEGREES_PER_DEGREE, longitudeE6.toDouble() / MICRODEGREES_PER_DEGREE,
     otherParams.multiAcks.toInt(), otherParams.advertisementLocationPolicy.toInt(),
     otherParams.telemetryModeEnvironment.toInt(), otherParams.telemetryModeLocation.toInt(),
@@ -96,19 +80,17 @@ class NodeConfigService(val engine: RustRuntimeHost) {
 
     var isCurrentRuntime: () -> Boolean = { true }
 
-    suspend fun exportConfig(sections: ConfigSections): MeshCoreNodeConfig = NodeConfigJson.decode(
+    suspend fun exportConfigJson(sections: ConfigSections): String =
         host.execOp(errorMapper = { it.toNodeConfigException() }) { rt, c ->
             rt.exportNodeConfig(sections.toFfi(), c)
-        },
-    )
+        }
 
     suspend fun importConfig(
-        config: MeshCoreNodeConfig,
+        rawJson: String,
         sections: ConfigSections,
         radioID: Uuid,
         onProgress: ((ImportProgress) -> Unit)? = null,
     ): NodeConfigImportRuntime {
-        val encoded = NodeConfigJson.encode(config)
         val progressObserver = onProgress?.let { cb ->
             object : FfiConfigImportProgressObserver {
                 override fun onProgress(step: RustConfigImportStep, current: UInt, total: UInt) {
@@ -117,7 +99,7 @@ class NodeConfigService(val engine: RustRuntimeHost) {
             }
         }
         host.execOp(errorMapper = { it.toNodeConfigException() }) { rt, c ->
-            rt.importNodeConfig(encoded, sections.toFfi(), progressObserver, c)
+            rt.importNodeConfig(rawJson, sections.toFfi(), progressObserver, c)
         }
         val effectiveRadioId = host.connectionState.value.radioIdOrNull?.toMc1Uuid() ?: radioID
         val runtime = NodeConfigImportRuntime(this, effectiveRadioId, isCurrentRuntime)
@@ -125,10 +107,9 @@ class NodeConfigService(val engine: RustRuntimeHost) {
         return runtime
     }
 
-    suspend fun previewImport(config: MeshCoreNodeConfig, sections: ConfigSections): ImportPreview {
-        val encoded = NodeConfigJson.encode(config)
+    suspend fun previewImport(rawJson: String, sections: ConfigSections): ImportPreview {
         val overwrites = host.execOp(errorMapper = { it.toNodeConfigException() }) { rt, c ->
-            rt.previewNodeConfigImport(encoded, sections.toFfi(), c)
+            rt.previewNodeConfigImport(rawJson, sections.toFfi(), c)
         }
         return ImportPreview(channelsOverwriteExisting = overwrites)
     }
@@ -138,7 +119,7 @@ class NodeConfigService(val engine: RustRuntimeHost) {
         return NodeConfigDeviceDiff(
             name = selfInfo.name,
             radio = buildRadioSettings(selfInfo),
-            position = MeshCoreNodeConfig.PositionSettings(
+            position = NodePositionSettings(
                 latitude = selfInfo.latitude.toString(),
                 longitude = selfInfo.longitude.toString(),
             ),
@@ -164,111 +145,4 @@ private fun RustConfigImportStep.toDomain(): ImportStep = when (this) {
     is RustConfigImportStep.Contact -> ImportStep.Contact(name)
     is RustConfigImportStep.RadioParameters -> ImportStep.RadioParameters
     is RustConfigImportStep.TxPower -> ImportStep.TxPower
-}
-
-// Companion-app JSON wire format (distinct from app backup); explicitNulls = false omits absent
-// fields except ContactConfig custom_name/out_path which must serialize as null.
-@Serializable
-data class MeshCoreNodeConfig(
-    val name: String? = null,
-    @SerialName("public_key") val publicKey: String? = null,
-    @SerialName("private_key") val privateKey: String? = null,
-    @SerialName("radio_settings") val radioSettings: RadioSettings? = null,
-    @SerialName("position_settings") val positionSettings: PositionSettings? = null,
-    @SerialName("other_settings") val otherSettings: OtherSettings? = null,
-    val channels: List<ChannelConfig>? = null,
-    val contacts: List<ContactConfig>? = null,
-) {
-    override fun toString(): String {
-        val redactedKey = if (privateKey != null) "[REDACTED]" else "null"
-        return "MeshCoreNodeConfig(name=$name, publicKey=$publicKey, privateKey=$redactedKey, " +
-            "radioSettings=$radioSettings, positionSettings=$positionSettings, otherSettings=$otherSettings, " +
-            "channels=$channels, contacts=$contacts)"
-    }
-
-    @Serializable
-    data class RadioSettings(
-        val frequency: UInt,
-        val bandwidth: UInt,
-        @SerialName("spreading_factor") val spreadingFactor: UByte,
-        @SerialName("coding_rate") val codingRate: UByte,
-        @SerialName("tx_power") val txPower: Byte,
-    )
-
-    @Serializable
-    data class PositionSettings(val latitude: String, val longitude: String) {
-        val isZero: Boolean
-            get() = (latitude.toDoubleOrNull() ?: 0.0) == 0.0 && (longitude.toDoubleOrNull() ?: 0.0) == 0.0
-    }
-
-    @Serializable
-    data class OtherSettings(
-        @SerialName("manual_add_contacts") val manualAddContacts: UByte? = null,
-        @SerialName("advert_location_policy") val advertLocationPolicy: UByte? = null,
-        @SerialName("telemetry_mode_base") val telemetryModeBase: UByte? = null,
-        @SerialName("telemetry_mode_location") val telemetryModeLocation: UByte? = null,
-        @SerialName("telemetry_mode_environment") val telemetryModeEnvironment: UByte? = null,
-        @SerialName("multi_acks") val multiAcks: UByte? = null,
-        @SerialName("advertisement_type") val advertisementType: UByte? = null,
-    )
-
-    @Serializable
-    data class ChannelConfig(val name: String, val secret: String) {
-        override fun toString(): String = "ChannelConfig(name=$name, secret=[REDACTED])"
-    }
-
-    @Serializable(with = ContactConfigSerializer::class)
-    data class ContactConfig(
-        val type: UByte,
-        val name: String,
-        val customName: String? = null,
-        val publicKey: String,
-        val flags: UByte,
-        val latitude: String,
-        val longitude: String,
-        val lastAdvert: UInt,
-        val lastModified: UInt,
-        val outPath: String? = null,
-        val pathHashMode: UByte? = null,
-    )
-}
-
-object ContactConfigSerializer : KSerializer<MeshCoreNodeConfig.ContactConfig> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("ContactConfig")
-
-    override fun serialize(encoder: Encoder, value: MeshCoreNodeConfig.ContactConfig) {
-        val jsonEncoder = encoder as? JsonEncoder ?: error("ContactConfig is JSON-only")
-        val obj = buildJsonObject {
-            put("type", JsonPrimitive(value.type.toInt()))
-            put("name", JsonPrimitive(value.name))
-            put("custom_name", value.customName?.let { JsonPrimitive(it) } ?: JsonNull)
-            put("public_key", JsonPrimitive(value.publicKey))
-            put("flags", JsonPrimitive(value.flags.toInt()))
-            put("latitude", JsonPrimitive(value.latitude))
-            put("longitude", JsonPrimitive(value.longitude))
-            put("last_advert", JsonPrimitive(value.lastAdvert.toLong()))
-            put("last_modified", JsonPrimitive(value.lastModified.toLong()))
-            put("out_path", value.outPath?.let { JsonPrimitive(it) } ?: JsonNull)
-            value.pathHashMode?.let { put("path_hash_mode", JsonPrimitive(it.toInt())) }
-        }
-        jsonEncoder.encodeJsonElement(obj)
-    }
-
-    override fun deserialize(decoder: Decoder): MeshCoreNodeConfig.ContactConfig {
-        val jsonDecoder = decoder as? JsonDecoder ?: error("ContactConfig is JSON-only")
-        val obj: JsonObject = jsonDecoder.decodeJsonElement().jsonObject
-        return MeshCoreNodeConfig.ContactConfig(
-            type = obj.getValue("type").jsonPrimitive.int.toUByte(),
-            name = obj.getValue("name").jsonPrimitive.content,
-            customName = obj["custom_name"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
-            publicKey = obj.getValue("public_key").jsonPrimitive.content,
-            flags = obj.getValue("flags").jsonPrimitive.int.toUByte(),
-            latitude = obj.getValue("latitude").jsonPrimitive.content,
-            longitude = obj.getValue("longitude").jsonPrimitive.content,
-            lastAdvert = obj.getValue("last_advert").jsonPrimitive.long.toUInt(),
-            lastModified = obj.getValue("last_modified").jsonPrimitive.long.toUInt(),
-            outPath = obj["out_path"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
-            pathHashMode = obj["path_hash_mode"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.int?.toUByte(),
-        )
-    }
 }

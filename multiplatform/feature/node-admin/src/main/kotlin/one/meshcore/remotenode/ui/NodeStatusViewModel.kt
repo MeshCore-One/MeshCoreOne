@@ -212,7 +212,7 @@ object NodeStatusDeltas {
     fun isVisible(delta: Double): Boolean = abs(delta) >= NEAR_ZERO
 
     fun neighborSnrDelta(current: Neighbour, previousEntries: List<NeighborSnapshotEntry>?): Double? {
-        val previous = previousEntries?.firstOrNull { it.publicKeyPrefix.contentEquals(current.publicKeyPrefix) }
+        val previous = previousEntries?.firstOrNull { current.publicKeyPrefix.contentEquals(it.publicKeyPrefix) }
             ?: return null
         val delta = current.snr - previous.snr
         return if (abs(delta) >= SNR_DELTA_MIN) delta else null

@@ -8,6 +8,7 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.pathedit.DiscoveredNode
 import one.meshcore.pathedit.PathEditFixtures
 import one.meshcore.pathedit.PathHop
@@ -403,11 +404,11 @@ class TraceHopResolutionTest {
                                 authCode = 0,
                                 flags = 0,
                                 pathLength = hashes.size,
-                                path = hashes.map { TraceNode(hashBytes = it, snr = 2.0) },
+                                path = hashes.map { TraceNode(hashBytes = it.toImmutableBytes(), snr = 2.0) },
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -442,13 +443,13 @@ class TraceHopResolutionTest {
                                 flags = 0,
                                 pathLength = 2,
                                 path = listOf(
-                                    TraceNode(hashBytes = byteArrayOf(0x11), snr = 4.0),
-                                    TraceNode(hashBytes = byteArrayOf(0x22), snr = -0.5),
+                                    TraceNode(hashBytes = byteArrayOf(0x11).toImmutableBytes(), snr = 4.0),
+                                    TraceNode(hashBytes = byteArrayOf(0x22).toImmutableBytes(), snr = -0.5),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),

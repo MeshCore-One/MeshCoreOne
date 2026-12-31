@@ -85,17 +85,19 @@ class NodeConfigUiLogicTest {
 
     @Test
     fun autoSelectSections_picksOnlyPresentNonZeroSections() {
-        val config = MeshCoreNodeConfig(
+        val config = NodeConfigPreview(
+            rawJson = "{}",
             name = "Alpha",
-            radioSettings = MeshCoreNodeConfig.RadioSettings(
+            hasIdentity = true,
+            radioSettings = NodeRadioSettings(
                 frequency = 910_525u,
                 bandwidth = 62_500u,
                 spreadingFactor = 7u,
                 codingRate = 5u,
                 txPower = 22,
             ),
-            positionSettings = MeshCoreNodeConfig.PositionSettings("0", "0"),
-            channels = listOf(MeshCoreNodeConfig.ChannelConfig(name = "public", secret = "ab".repeat(16))),
+            positionSettings = NodePositionSettings("0", "0"),
+            channelCount = 1,
         )
         val sections = autoSelectSections(config)
         assertTrue(sections.nodeIdentity)
@@ -167,7 +169,7 @@ class NodeConfigUiLogicTest {
 
     @Test
     fun formatRadioSettings_matchesCompanionShape() {
-        val radio = MeshCoreNodeConfig.RadioSettings(
+        val radio = NodeRadioSettings(
             frequency = 910_525u,
             bandwidth = 62_500u,
             spreadingFactor = 7u,

@@ -306,6 +306,7 @@ mod sort_date_ms_serde {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceDto {
     pub advert_location_policy: u8,
@@ -434,6 +435,7 @@ impl DeviceDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContactDto {
     pub avatar_image_data: Option<Vec<u8>>,
     pub avatar_sha256: Option<[u8; 32]>,
@@ -582,6 +584,7 @@ impl<'de> Deserialize<'de> for ContactDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelDto {
     pub flood_scope: FloodScope,
     pub has_unread_reminder: bool,
@@ -1046,6 +1049,7 @@ impl RoomMessageStatus {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MessageDto {
     pub ack_code: Option<u32>,
     pub admitted_seq: i64,
@@ -1362,6 +1366,7 @@ impl RoomPostAuthor {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomMessageDto {
     pub ack_code: Option<u32>,
     pub admitted_seq: i64,
@@ -1458,6 +1463,7 @@ impl<'de> Deserialize<'de> for RoomMessageDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRepeatDto {
     #[serde(with = "uuid_str")]
@@ -1493,6 +1499,7 @@ impl MessageRepeatDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionDto {
     #[serde(
@@ -1523,6 +1530,7 @@ pub struct ReactionDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct TracePathRunDto {
     #[serde(rename = "date", with = "ms_as_finite_sec")]
@@ -1543,6 +1551,7 @@ pub struct TracePathRunDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct SavedTracePathDto {
     #[serde(rename = "createdDate", with = "ms_as_finite_sec")]
@@ -1564,6 +1573,7 @@ pub struct SavedTracePathDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct BlockedChannelSenderDto {
     #[serde(rename = "dateBlocked", with = "ms_as_finite_sec")]
@@ -1716,6 +1726,7 @@ pub struct TelemetrySnapshotEntryDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct NodeStatusSnapshotDto {
     #[serde(
@@ -1797,6 +1808,7 @@ pub struct NodeStatusSnapshotDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredNodeDto {
     #[serde(with = "uuid_str")]
@@ -1835,6 +1847,7 @@ impl DiscoveredNodeDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomMembershipDto {
     pub has_unread_reminder: bool,
     pub id: UuidBytes,
@@ -1925,6 +1938,7 @@ impl<'de> Deserialize<'de> for RoomMembershipDto {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RemoteAdminTargetDto {
     pub id: UuidBytes,
     pub last_connected_ms: Option<i64>,

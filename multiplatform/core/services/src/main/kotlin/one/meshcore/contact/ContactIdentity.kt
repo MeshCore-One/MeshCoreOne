@@ -76,9 +76,7 @@ internal class ContactMessageClearer(
 ) {
     suspend fun clear(contactID: Uuid) {
         val contact = store.fetchContact(contactID) ?: throw ContactServiceError.ContactNotFound()
-        store.deleteMessagesForContact(contactID)
-        store.clearUnreadCount(contactID)
-        store.clearUnreadMentionCount(contactID)
+        store.clearDirectConversation(contact.radioID, contactID)
         cleanupCoordinator?.handleCleanup(contactID, ContactCleanupReason.CLEARED, contact.publicKey)
         syncCoordinator?.notifyConversationsChanged()
         eventsFlow.emit(ContactServiceEvent.MessagesCleared(contactID))

@@ -1,5 +1,6 @@
 package one.meshcore.contact
 
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import one.meshcore.backup.ContactDto
@@ -12,6 +13,8 @@ import one.meshcore.model.toUppercaseHex
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.radioIdOrNull
+import one.meshcore.rust.stores.toDomainDto
+import one.meshcore.rustffi.ContactId
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiException
@@ -24,7 +27,7 @@ import uniffi.mc1_ffi.PathInfo as RustPathInfo
 interface ContactRadioBackend {
     suspend fun activeRadioId(): Uuid?
     suspend fun applyRadioWrite(write: FfiRadioWrite)
-    suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction)
+    suspend fun mutateContactReturning(contactId: ByteArray, action: ContactMutationAction): ContactDto?
     suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo
     suspend fun triggerFullSync(forceFullSync: Boolean)
 }
@@ -45,8 +48,10 @@ internal class RustContactRadioBackend(private val host: RustRuntimeHost) : Cont
     override suspend fun applyRadioWrite(write: FfiRadioWrite) =
         host.runAsyncOp { rt, c -> rt.applyRadioWrite(write, c) }
 
-    override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) =
-        host.runAsyncOp { rt, c -> rt.mutateContact(contactId, action, c) }
+    override suspend fun mutateContactReturning(contactId: ByteArray, action: ContactMutationAction): ContactDto? =
+        host.runAsyncOp { rt, c ->
+            rt.mutateContactReturning(ContactId.fromBytes(contactId), action, c)?.toDomainDto()
+        }
 
     override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
         host.runAsyncOp { rt, c -> rt.discoverContactPath(contactId, isBackground, c) }
@@ -75,7 +80,10 @@ class ContactService constructor(
     private val selfPublicKey = edges.selfPublicKey
     internal val logger = edges.logger
 
-    internal val eventsFlow = MutableSharedFlow<ContactServiceEvent>(extraBufferCapacity = 64)
+    internal val eventsFlow = MutableSharedFlow<ContactServiceEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     internal val contactNodeStorage = ContactNodeStorage(eventsFlow, logger)
 
     val isNodeStorageFull: StateFlow<Boolean> = contactNodeStorage.isFull

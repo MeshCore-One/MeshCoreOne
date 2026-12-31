@@ -48,14 +48,14 @@ import one.meshcore.settings.ConfigSections
 import one.meshcore.settings.ImportPreview
 import one.meshcore.settings.ImportProgress
 import one.meshcore.settings.ImportStep
-import one.meshcore.settings.MeshCoreNodeConfig
 import one.meshcore.settings.NodeConfigDeviceDiff
 import one.meshcore.settings.NodeConfigImportRuntime
-import one.meshcore.settings.NodeConfigJson
+import one.meshcore.settings.NodeConfigPreview
 import one.meshcore.settings.NodeConfigService
 import one.meshcore.settings.autoSelectSections
 import one.meshcore.settings.configImportConfirmKind
 import one.meshcore.settings.formatRadioSettingsForDisplay
+import one.meshcore.settings.parseNodeConfigPreview
 import one.meshcore.ui.AnnounceOnAppear
 import one.meshcore.ui.FilledButtonProgress
 import one.meshcore.ui.PreferenceHubCardPadding
@@ -300,11 +300,10 @@ internal data class AppliedConfigSectionSummary(
 )
 
 internal fun appliedConfigSectionSummaries(
-    config: MeshCoreNodeConfig,
+    config: NodeConfigPreview,
     sections: ConfigSections,
 ): List<AppliedConfigSectionSummary> = buildList {
-    val hasIdentityData = config.name != null || config.privateKey != null || config.publicKey != null
-    if (sections.nodeIdentity && hasIdentityData) {
+    if (sections.nodeIdentity && config.hasIdentity) {
         add(
             AppliedConfigSectionSummary(
                 labelRes = R.string.settings_config_export_node_identity,
@@ -328,27 +327,27 @@ internal fun appliedConfigSectionSummaries(
             ),
         )
     }
-    if (sections.otherSettings && config.otherSettings != null) {
+    if (sections.otherSettings && config.hasOtherSettings) {
         add(
             AppliedConfigSectionSummary(
                 labelRes = R.string.settings_config_export_other_settings,
             ),
         )
     }
-    config.channels?.takeIf { sections.channels }?.let { channels ->
+    config.channelCount?.takeIf { sections.channels }?.let { count ->
         add(
             AppliedConfigSectionSummary(
                 labelRes = R.string.settings_config_export_channels,
-                detail = channels.size.toString(),
+                detail = count.toString(),
                 trailingValue = true,
             ),
         )
     }
-    config.contacts?.takeIf { sections.contacts }?.let { contacts ->
+    config.contactCount?.takeIf { sections.contacts }?.let { count ->
         add(
             AppliedConfigSectionSummary(
                 labelRes = R.string.settings_config_export_contacts,
-                detail = contacts.size.toString(),
+                detail = count.toString(),
                 trailingValue = true,
             ),
         )
@@ -358,7 +357,7 @@ internal fun appliedConfigSectionSummaries(
 @Composable
 internal fun NodeConfigImportCompletionPane(
     state: NodeConfigImportState,
-    config: MeshCoreNodeConfig?,
+    config: NodeConfigPreview?,
     onDone: () -> Unit,
     onSelectAnotherFile: () -> Unit,
     modifier: Modifier = Modifier,
@@ -563,7 +562,7 @@ internal fun launchConfigImportPick(scope: CoroutineScope, request: ConfigImport
                 if (text == null) {
                     state.isParsing = false
                 } else {
-                    val decoded = NodeConfigJson.decode(text)
+                    val decoded = parseNodeConfigPreview(text)
                     state.importedConfig = decoded
                     state.sections = autoSelectSections(decoded)
                     state.errorMessage = null
@@ -686,7 +685,7 @@ internal fun ConfigImportConfirmDialog(
                         importScope,
                         ConfigImportApplyRequest(
                             importConfig = { onProgress ->
-                                completedRuntime = service.importConfig(config, selected, id, onProgress)
+                                completedRuntime = service.importConfig(config.rawJson, selected, id, onProgress)
                             },
                             onImportApplied = {
                                 val runtime = requireNotNull(completedRuntime)
@@ -742,7 +741,7 @@ internal fun NodeConfigImportActions(
     state: NodeConfigImportState,
     nodeConfigService: () -> NodeConfigService?,
     radioId: () -> Uuid?,
-    config: MeshCoreNodeConfig,
+    config: NodeConfigPreview,
     deviceNodeName: () -> String?,
     thisDeviceLabel: String,
     scope: CoroutineScope,
@@ -783,7 +782,7 @@ internal fun NodeConfigImportActions(
                     scope,
                     ConfigImportPreviewRequest(
                         preview = {
-                            service.previewImport(config, selected).also {
+                            service.previewImport(config.rawJson, selected).also {
                                 if (!targetMatches()) throw CancellationException()
                             }
                         },
@@ -809,7 +808,7 @@ internal fun NodeConfigImportActions(
 private const val EM_DASH = "\u2014"
 
 internal fun PreferenceHubSegmentedScope.importPreviewBody(
-    config: MeshCoreNodeConfig,
+    config: NodeConfigPreview,
     sections: ConfigSections,
     deviceDiff: NodeConfigDeviceDiff?,
     enabled: Boolean,
@@ -835,7 +834,7 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
         }
     }
 
-    if (config.otherSettings != null) {
+    if (config.hasOtherSettings) {
         row {
             SectionToggle(
                 title = stringResource(R.string.settings_config_export_other_settings),
@@ -846,7 +845,7 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
         }
     }
 
-    config.channels?.let { channels ->
+    config.channelCount?.let { count ->
         row {
             SectionToggle(
                 title = stringResource(R.string.settings_config_export_channels),
@@ -857,7 +856,7 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
                 Text(
                     text = stringResource(
                         R.string.settings_config_import_channel_count,
-                        channels.size,
+                        count,
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = gatedContentColor(enabled, MaterialTheme.colorScheme.onSurfaceVariant),
@@ -866,7 +865,7 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
         }
     }
 
-    config.contacts?.let { contacts ->
+    config.contactCount?.let { count ->
         row {
             SectionToggle(
                 title = stringResource(R.string.settings_config_export_contacts),
@@ -877,7 +876,7 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
                 Text(
                     text = stringResource(
                         R.string.settings_config_import_contact_count,
-                        contacts.size,
+                        count,
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = gatedContentColor(enabled, MaterialTheme.colorScheme.onSurfaceVariant),
@@ -888,13 +887,13 @@ internal fun PreferenceHubSegmentedScope.importPreviewBody(
 }
 
 private fun PreferenceHubSegmentedScope.importPreviewIdentity(
-    config: MeshCoreNodeConfig,
+    config: NodeConfigPreview,
     sections: ConfigSections,
     deviceDiff: NodeConfigDeviceDiff?,
     enabled: Boolean,
     onSectionsChange: (ConfigSections) -> Unit,
 ) {
-    if (config.name != null || config.privateKey != null || config.publicKey != null) {
+    if (config.hasIdentity) {
         row {
             SectionToggle(
                 title = stringResource(R.string.settings_config_export_node_identity),
@@ -910,7 +909,7 @@ private fun PreferenceHubSegmentedScope.importPreviewIdentity(
                         enabled = enabled,
                     )
                 }
-                if (config.privateKey != null) {
+                if (config.hasPrivateKey) {
                     NodeConfigCaption(
                         icon = AppIcons.Shield,
                         text = stringResource(R.string.settings_config_import_private_key_warning),
@@ -923,7 +922,7 @@ private fun PreferenceHubSegmentedScope.importPreviewIdentity(
 }
 
 private fun PreferenceHubSegmentedScope.importPreviewRadio(
-    config: MeshCoreNodeConfig,
+    config: NodeConfigPreview,
     sections: ConfigSections,
     deviceDiff: NodeConfigDeviceDiff?,
     enabled: Boolean,

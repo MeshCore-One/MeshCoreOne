@@ -13,9 +13,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import one.meshcore.backup.BackupImportResult
 import one.meshcore.backup.PairingState
 import one.meshcore.backup.SavedBackupDocument
@@ -110,7 +110,7 @@ class DefaultBackupCoordinatorTest {
             val decoded = decodeCompressedBackupJsonForTest(exportFile.readBytes())
             assertEquals("2.4.0", decoded["appVersion"]?.jsonPrimitive?.content)
             assertEquals("420", decoded["appBuild"]?.jsonPrimitive?.content)
-            assertEquals(1_700_000_000.0, decoded["exportDate"]?.jsonPrimitive?.double)
+            assertEquals(1_700_000_000_000L, decoded["exportDateMs"]?.jsonPrimitive?.long)
             assertEquals(1, decoded["devices"]?.jsonArray?.size)
         } finally {
             scope.cancel()
@@ -452,6 +452,35 @@ class DefaultBackupCoordinatorTest {
         }
     }
 
+    @Test
+    fun importStagedBackupHoldsPairingSuspendedAcrossCommitAndPostCommit() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            var transportRef: AndroidRadioTransport? = null
+            var pairingSuspendedDuringRestore = false
+            val h = createHarness(
+                scope = scope,
+                onRefreshUnread = {
+                    pairingSuspendedDuringRestore = transportRef?.pairingInProgress == true
+                },
+            )
+            transportRef = h.transport
+            val radio = Uuid.normalized("C28B1B25-0000-4000-8000-000000000099")
+            val archive = writeBackupArchive(
+                devices = listOf(deviceDto(radio)),
+                userDefaults = null,
+            )
+            val staged = rustBackup.stageHandleFromPath(archive.absolutePath)
+
+            val result = h.coordinator.importStagedBackup(staged)
+            assertNotNull(result)
+            assertTrue(pairingSuspendedDuringRestore, "Positive witness: pairing must be suspended during restore")
+            assertEquals(false, h.transport.pairingInProgress)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun writeBackupArchive(
         devices: List<one.meshcore.backup.DeviceDto>,
         userDefaults: BackupUserDefaultsDto?,
@@ -465,7 +494,11 @@ class DefaultBackupCoordinatorTest {
         )
     }
 
-    private class Harness(val coordinator: DefaultBackupCoordinator, val activePartition: ActivePartitionTracker)
+    private class Harness(
+        val coordinator: DefaultBackupCoordinator,
+        val activePartition: ActivePartitionTracker,
+        val transport: AndroidRadioTransport,
+    )
 
     private fun createCoordinator(
         scope: CoroutineScope,
@@ -525,7 +558,7 @@ class DefaultBackupCoordinatorTest {
                 override suspend fun refreshSendMessageShortcuts() = onRefreshSendMessageShortcuts()
             },
         )
-        return Harness(coordinator, activePartition)
+        return Harness(coordinator, activePartition, manager)
     }
 
     private fun deviceDto(

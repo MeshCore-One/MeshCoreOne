@@ -1146,7 +1146,7 @@ public final class RustRuntimeHost: Sendable {
     do {
       return try await runCancellableAsyncOp { runtime, clock, cancel in
         try await runtime.sendNodeDiscoverRequest(
-          filter: filter,
+          filter: UInt32(filter),
           prefixOnly: prefixOnly,
           tag: tag,
           sinceSecs: nil,
@@ -2282,7 +2282,9 @@ private final class EventObserver: Mc1EventObserver, Sendable {
     // so waiters woken by a transition never receive events from that same FfiEventBatch.
     let pushTargets = pushEventHub.snapshotTargets()
     var activeRadioID = connectionStateHub.current.radioIDOrNil
-    var dirtyBits = batch.dirtyScopesBits | batch.droppedDirtyScopesBits
+    var dirtyBits = batch.scopedInvalidations.reduce(batch.droppedDirtyScopesBits) {
+      $0 | $1.dirtyScopesBits
+    }
     var droppedDirtyBits = batch.droppedDirtyScopesBits
     var extraDroppedByRadio: [UUID?: UInt8] = [:]
     var nonRxEvents: [PushEvent] = []

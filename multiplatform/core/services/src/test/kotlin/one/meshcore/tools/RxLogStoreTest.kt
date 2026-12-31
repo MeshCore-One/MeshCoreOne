@@ -23,6 +23,7 @@ import one.meshcore.rust.stores.RustRxLogStore
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiRxPacketPulse
+import uniffi.mc1_ffi.FfiScopedInvalidation
 import uniffi.mc1_ffi.PureStoreMutation
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -174,11 +175,10 @@ class RxLogStoreTest {
                             FfiRxPacketPulse(
                                 radioId = radioId.toFfiRadioId(),
                                 entryId = firstRaw.id,
-                                receivedAtMs = (firstRaw.receivedAt * 1_000.0).toLong(),
+                                receivedAtMs = firstRaw.receivedAtMs,
                             ),
                         ),
                         rxLogEntries = listOf(firstRaw),
-                        dirtyScopesBits = 0u,
                     ),
                 )
                 withContext(Dispatchers.Default) {
@@ -197,11 +197,13 @@ class RxLogStoreTest {
                             FfiRxPacketPulse(
                                 radioId = radioId.toFfiRadioId(),
                                 entryId = secondRaw.id,
-                                receivedAtMs = (secondRaw.receivedAt * 1_000.0).toLong(),
+                                receivedAtMs = secondRaw.receivedAtMs,
                             ),
                         ),
                         rxLogEntries = listOf(secondRaw),
-                        dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(null, DirtyScopeBits.RX_LOG.toUByte()),
+                        ),
                     ),
                 )
                 withContext(Dispatchers.Default) {
@@ -375,7 +377,9 @@ class RxLogStoreTest {
                             events = emptyList(),
                             rxPulses = emptyList(),
                             rxLogEntries = emptyList(),
-                            dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
+                            scopedInvalidations = listOf(
+                                FfiScopedInvalidation(null, DirtyScopeBits.RX_LOG.toUByte()),
+                            ),
                         ),
                     )
                     rt.host.runBlockingWrite { it.inboundFrame(gen, rxFrame(0x73), rt.host.currentClock()) }
@@ -436,7 +440,9 @@ class RxLogStoreTest {
                         events = emptyList(),
                         rxPulses = emptyList(),
                         rxLogEntries = emptyList(),
-                        dirtyScopesBits = DirtyScopeBits.RX_LOG.toUByte(),
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(null, DirtyScopeBits.RX_LOG.toUByte()),
+                        ),
                     ),
                 )
                 withContext(Dispatchers.Default) {

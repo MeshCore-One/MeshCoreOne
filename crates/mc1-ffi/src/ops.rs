@@ -81,36 +81,12 @@ pub enum FfiSessionAction {
         scope: WatchlistRefreshScope,
     },
     CancelWatchlistRefresh,
-    EnqueueDirectMessage {
-        message_id: UuidBytes,
-        contact_id: UuidBytes,
-        text: String,
-        text_type: u8,
-        reply_to_id: Option<UuidBytes>,
-        is_resend: bool,
-        is_single_attempt: bool,
-    },
     StageDirectMessageRetry {
         message_id: UuidBytes,
         contact_id: UuidBytes,
         is_resend: bool,
         is_single_attempt: bool,
         refreshed_text: Option<String>,
-    },
-    EnqueueChannelMessage {
-        message_id: UuidBytes,
-        channel_id: ChannelId,
-        text: String,
-        text_type: u8,
-        is_resend: bool,
-        force_group_text: bool,
-    },
-    EnqueueChannelDatagram {
-        message_id: UuidBytes,
-        channel_id: ChannelId,
-        payload_kind: MessagePayloadKind,
-        media_blob: Vec<u8>,
-        is_resend: bool,
     },
     EnqueueReaction {
         reaction_id: Option<UuidBytes>,
@@ -357,23 +333,6 @@ impl FfiSessionAction {
             },
             Self::StartWatchlistRefresh { scope } => Ei::StartWatchlistRefresh { scope },
             Self::CancelWatchlistRefresh => Ei::CancelWatchlistRefresh,
-            Self::EnqueueDirectMessage {
-                message_id,
-                contact_id,
-                text,
-                text_type,
-                reply_to_id,
-                is_resend,
-                is_single_attempt,
-            } => Ei::EnqueueDirectMessage {
-                message_id,
-                contact_id,
-                text,
-                text_type,
-                reply_to_id,
-                is_resend,
-                is_single_attempt,
-            },
             Self::StageDirectMessageRetry {
                 message_id,
                 contact_id,
@@ -386,34 +345,6 @@ impl FfiSessionAction {
                 is_resend,
                 is_single_attempt,
                 refreshed_text,
-            },
-            Self::EnqueueChannelMessage {
-                message_id,
-                channel_id,
-                text,
-                text_type,
-                is_resend,
-                force_group_text,
-            } => Ei::EnqueueChannelMessage {
-                message_id,
-                channel_id: channel_id.0,
-                text,
-                text_type,
-                is_resend,
-                force_group_text,
-            },
-            Self::EnqueueChannelDatagram {
-                message_id,
-                channel_id,
-                payload_kind,
-                media_blob,
-                is_resend,
-            } => Ei::EnqueueChannelDatagram {
-                message_id,
-                channel_id: channel_id.0,
-                payload_kind,
-                media_blob,
-                is_resend,
             },
             Self::EnqueueReaction {
                 reaction_id,
@@ -1062,13 +993,16 @@ impl Mc1Runtime {
     #[uniffi::method(default(cancel = None))]
     pub async fn send_node_discover_request(
         &self,
-        filter: u8,
+        filter: u32,
         prefix_only: bool,
         tag: u32,
         since_secs: Option<u32>,
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
     ) -> Result<u32, FfiError> {
+        let filter = u8::try_from(filter).map_err(|_| FfiError::InvalidArgument {
+            detail: "discover filter must fit in u8".into(),
+        })?;
         self.run_radio(
             clock,
             cancel,
@@ -1521,27 +1455,6 @@ impl Mc1Runtime {
         .await
     }
 
-    pub async fn send_room_message(
-        &self,
-        room_membership_id: UuidBytes,
-        message_id: UuidBytes,
-        text: String,
-        clock: EngineClock,
-    ) -> Result<(), FfiError> {
-        self.run_op(
-            clock,
-            None,
-            |op_id| Ei::SendRoomMessage {
-                op_id,
-                room_membership_id,
-                message_id,
-                text,
-            },
-            out_unit,
-        )
-        .await
-    }
-
     pub async fn retry_room_message(
         &self,
         message_id: UuidBytes,
@@ -1576,27 +1489,6 @@ impl Mc1Runtime {
                 Ao::PathDiscovered(p) => Ok(p.into()),
                 _ => Err(bad_resp()),
             },
-        )
-        .await
-    }
-
-    #[uniffi::method(default(cancel = None))]
-    pub async fn mutate_contact(
-        &self,
-        contact_id: UuidBytes,
-        action: ContactMutationAction,
-        clock: EngineClock,
-        cancel: Option<Arc<FfiCancelToken>>,
-    ) -> Result<(), FfiError> {
-        self.run_op(
-            clock,
-            cancel,
-            |op_id| Ei::ContactMutation {
-                op_id,
-                contact_id,
-                action,
-            },
-            out_unit,
         )
         .await
     }

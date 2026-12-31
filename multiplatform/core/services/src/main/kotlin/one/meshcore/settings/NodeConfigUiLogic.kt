@@ -4,7 +4,14 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import one.meshcore.backup.RegionSelection
 import one.meshcore.backup.RegionSource
 import one.meshcore.map.LocationAuthorizationStatus
@@ -14,10 +21,98 @@ import one.meshcore.model.Uuid
 import one.meshcore.prefs.PreferencesStore
 import kotlin.math.roundToLong
 
+data class NodeRadioSettings(
+    val frequency: UInt,
+    val bandwidth: UInt,
+    val spreadingFactor: UByte,
+    val codingRate: UByte,
+    val txPower: Byte,
+)
+
+data class NodePositionSettings(val latitude: String, val longitude: String) {
+    val isZero: Boolean
+        get() = (latitude.toDoubleOrNull() ?: 0.0) == 0.0 && (longitude.toDoubleOrNull() ?: 0.0) == 0.0
+}
+
+data class NodeConfigPreview(
+    val rawJson: String,
+    val name: String? = null,
+    val hasIdentity: Boolean = name != null,
+    val hasPrivateKey: Boolean = false,
+    val radioSettings: NodeRadioSettings? = null,
+    val positionSettings: NodePositionSettings? = null,
+    val hasOtherSettings: Boolean = false,
+    val channelCount: Int? = null,
+    val contactCount: Int? = null,
+)
+
+fun parseNodeConfigPreview(rawJson: String): NodeConfigPreview {
+    val obj = Json.parseToJsonElement(rawJson) as? JsonObject
+        ?: throw SerializationException("Node config JSON must be an object")
+    val name = obj.stringOrNull("name")
+    val hasIdentity = name != null || obj.hasNonNull("public_key") || obj.hasNonNull("private_key")
+    val hasPrivateKey = obj.hasNonNull("private_key")
+    val radioSettings = obj.objectOrNull("radio_settings")?.let { radio ->
+        val frequency = radio.longOrNull("frequency")?.takeIf { it in 0..UInt.MAX_VALUE.toLong() }?.toUInt()
+            ?: return@let null
+        val bandwidth = radio.longOrNull("bandwidth")?.takeIf { it in 0..UInt.MAX_VALUE.toLong() }?.toUInt()
+            ?: return@let null
+        val sf = radio.intOrNull("spreading_factor")?.takeIf { it in 0..UByte.MAX_VALUE.toInt() }?.toUByte()
+            ?: return@let null
+        val cr = radio.intOrNull("coding_rate")?.takeIf { it in 0..UByte.MAX_VALUE.toInt() }?.toUByte()
+            ?: return@let null
+        val txPower = radio.intOrNull("tx_power")?.takeIf { it in Byte.MIN_VALUE..Byte.MAX_VALUE }?.toByte()
+            ?: return@let null
+        NodeRadioSettings(
+            frequency = frequency,
+            bandwidth = bandwidth,
+            spreadingFactor = sf,
+            codingRate = cr,
+            txPower = txPower,
+        )
+    }
+    val positionSettings = obj.objectOrNull("position_settings")?.let { pos ->
+        val lat = pos.stringOrNull("latitude") ?: return@let null
+        val lon = pos.stringOrNull("longitude") ?: return@let null
+        NodePositionSettings(latitude = lat, longitude = lon)
+    }
+    val hasOtherSettings = obj.hasNonNull("other_settings")
+    val channelCount = obj.arrayOrNull("channels")?.size
+    val contactCount = obj.arrayOrNull("contacts")?.size
+    return NodeConfigPreview(
+        rawJson = rawJson,
+        name = name,
+        hasIdentity = hasIdentity,
+        hasPrivateKey = hasPrivateKey,
+        radioSettings = radioSettings,
+        positionSettings = positionSettings,
+        hasOtherSettings = hasOtherSettings,
+        channelCount = channelCount,
+        contactCount = contactCount,
+    )
+}
+
+private fun JsonObject.hasNonNull(key: String): Boolean {
+    val element = this[key] ?: return false
+    return element !is JsonNull
+}
+
+private fun JsonObject.stringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+private fun JsonObject.intOrNull(key: String): Int? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+
+private fun JsonObject.longOrNull(key: String): Long? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.contentOrNull?.toLongOrNull()
+
+private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
+
+private fun JsonObject.arrayOrNull(key: String): JsonArray? = this[key] as? JsonArray
+
 data class NodeConfigDeviceDiff(
     val name: String?,
-    val radio: MeshCoreNodeConfig.RadioSettings?,
-    val position: MeshCoreNodeConfig.PositionSettings?,
+    val radio: NodeRadioSettings?,
+    val position: NodePositionSettings?,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -31,13 +126,13 @@ enum class ConfigImportConfirmKind {
     DEFAULT,
 }
 
-fun autoSelectSections(config: MeshCoreNodeConfig): ConfigSections = ConfigSections(
-    nodeIdentity = config.name != null || config.publicKey != null || config.privateKey != null,
+fun autoSelectSections(config: NodeConfigPreview): ConfigSections = ConfigSections(
+    nodeIdentity = config.hasIdentity,
     radioSettings = config.radioSettings != null,
     positionSettings = config.positionSettings != null && !config.positionSettings.isZero,
-    otherSettings = config.otherSettings != null,
-    channels = config.channels != null,
-    contacts = config.contacts != null,
+    otherSettings = config.hasOtherSettings,
+    channels = config.channelCount != null,
+    contacts = config.contactCount != null,
 )
 
 fun configImportConfirmKind(sections: ConfigSections, channelsWouldOverwrite: Boolean): ConfigImportConfirmKind {
@@ -55,7 +150,7 @@ fun configImportConfirmKind(sections: ConfigSections, channelsWouldOverwrite: Bo
     }
 }
 
-fun formatRadioSettingsForDisplay(radio: MeshCoreNodeConfig.RadioSettings): String {
+fun formatRadioSettingsForDisplay(radio: NodeRadioSettings): String {
     val freqMhz = radio.frequency.toDouble() / KHZ_PER_MHZ
     val bwKhz = radio.bandwidth.toDouble() / HZ_PER_KHZ
     val freqText = formatTrimmed(freqMhz, maxFraction = FREQ_MAX_FRACTION)
@@ -298,7 +393,7 @@ class DeviceLocationPreferences(private val store: PreferencesStore) {
     }
 }
 
-fun buildRadioSettings(info: SelfInfo): MeshCoreNodeConfig.RadioSettings = MeshCoreNodeConfig.RadioSettings(
+fun buildRadioSettings(info: SelfInfo): NodeRadioSettings = NodeRadioSettings(
     frequency = (info.radioFrequency * KHZ_PER_MHZ).roundToLong().toUInt(),
     bandwidth = (info.radioBandwidth * HZ_PER_KHZ).roundToLong().toUInt(),
     spreadingFactor = info.radioSpreadingFactor.toUByte(),
@@ -340,18 +435,6 @@ data class NodeConfigImportRuntime(
     fun requireCurrent() {
         if (!isCurrent()) throw CancellationException("Configuration import connection changed")
     }
-}
-
-object NodeConfigJson {
-    private val json = Json {
-        prettyPrint = true
-        explicitNulls = false
-        ignoreUnknownKeys = true
-    }
-
-    fun encode(config: MeshCoreNodeConfig): String = json.encodeToString(MeshCoreNodeConfig.serializer(), config)
-
-    fun decode(text: String): MeshCoreNodeConfig = json.decodeFromString(MeshCoreNodeConfig.serializer(), text)
 }
 
 sealed interface ImportStep {

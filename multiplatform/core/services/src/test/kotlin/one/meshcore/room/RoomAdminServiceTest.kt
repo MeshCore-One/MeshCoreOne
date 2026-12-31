@@ -86,7 +86,7 @@ class RoomAdminServiceTest {
             val response = service.requestTelemetry(SESSION_ID)
 
             assertContentEquals(roomPk, link.requestTelemetryCalls.single())
-            assertContentEquals(roomPk.copyOf(6), response.publicKeyPrefix)
+            assertContentEquals(roomPk.copyOf(6), response.publicKeyPrefix.toByteArray())
             assertTrue(response.rawData.isNotEmpty())
         }
     }

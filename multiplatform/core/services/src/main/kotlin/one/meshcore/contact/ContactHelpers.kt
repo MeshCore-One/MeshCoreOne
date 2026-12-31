@@ -51,6 +51,12 @@ interface ContactBookkeeping {
 
     suspend fun clearUnreadMentionCount(contactID: Uuid)
 
+    suspend fun clearDirectConversation(radioID: Uuid, contactID: Uuid) {
+        deleteMessagesForContact(contactID)
+        clearUnreadCount(contactID)
+        clearUnreadMentionCount(contactID)
+    }
+
     suspend fun touchContactHeard(radioID: Uuid, publicKey: ByteArray, atEpochSeconds: Long): Boolean
 }
 
@@ -163,20 +169,22 @@ internal class ContactPreferences(
         publishContactsChanged()
     }
 
-    private suspend fun executeRustContactMutation(contactID: Uuid, action: ContactMutationAction) {
+    private suspend fun executeRustContactMutation(contactID: Uuid, action: ContactMutationAction): ContactDto? =
         backend.execContactOp(errorMapper = ::mapContactRemoteError) {
-            mutateContact(contactID.toFfiBytes(), action)
+            mutateContactReturning(contactID.toFfiBytes(), action)
         }
-    }
 
     suspend fun setWatchlistMembership(contactID: Uuid, radioID: Uuid, isMember: Boolean): ContactDto {
         val existing = store.fetchContact(contactID) ?: throw ContactServiceError.ContactNotFound()
         if (existing.radioID != radioID) throw ContactServiceError.ContactNotFound()
         val activeRadioId = backend.activeRadioId()
         if (activeRadioId != null && activeRadioId != radioID) throw ContactServiceError.NotConnected()
-        executeRustContactMutation(contactID, ContactMutationAction.SetWatchlistWrite(isMember = isMember))
+        val updated = executeRustContactMutation(
+            contactID,
+            ContactMutationAction.SetWatchlistWrite(isMember = isMember),
+        )
         publishContactsChanged()
-        return requireStoredContact(contactID)
+        return updated ?: requireStoredContact(contactID)
     }
 
     private suspend fun publishContactsChanged() {
@@ -189,7 +197,7 @@ internal class ContactPreferences(
         shareLocation: Boolean,
         shareEnvironment: Boolean,
     ): ContactDto {
-        executeRustContactMutation(
+        val updated = executeRustContactMutation(
             contactID,
             ContactMutationAction.SetTelemetryPermissions(
                 shareLocation = shareLocation,
@@ -198,7 +206,7 @@ internal class ContactPreferences(
             ),
         )
         publishContactsChanged()
-        return requireStoredContact(contactID)
+        return updated ?: requireStoredContact(contactID)
     }
 
     private suspend fun requireStoredContact(contactID: Uuid): ContactDto =

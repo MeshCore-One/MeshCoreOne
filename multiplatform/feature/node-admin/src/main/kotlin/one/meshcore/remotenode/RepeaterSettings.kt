@@ -3,8 +3,8 @@ package one.meshcore.remotenode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import uniffi.mc1_ffi.parseCliResponse
 import uniffi.mc1_ffi.CliResponse
+import uniffi.mc1_ffi.parseCliResponse
 import kotlin.time.Duration
 
 sealed interface RegionOpResult {

@@ -13,9 +13,11 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
+import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.backup.MessageRepeatDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.ReactionDto
+import one.meshcore.backup.ReactionStatus
 import one.meshcore.backup.RemoteAdminTargetDto
 import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.backup.RoomMessageDto
@@ -31,11 +33,13 @@ import one.meshcore.model.Uuid
 import one.meshcore.trace.TraceHashWidth
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.math.roundToLong
 
 const val BACKUP_FORMAT_LEGACY_VERSION: Int = 1
 const val BACKUP_FORMAT_CURRENT_VERSION: Int = 3
@@ -63,43 +67,93 @@ fun backupJsonObject(vararg entries: Pair<String, Any?>): JsonObject = buildJson
     for ((k, v) in entries) encodeValue(v)?.let { put(k, it) }
 }
 
-private fun RadioEndpoint.toJson(): JsonObject = when (this) {
+private fun epochMs(seconds: Double): Long = (seconds * 1_000.0).roundToLong()
+
+private fun optEpochMs(seconds: Double?): Long? = seconds?.let(::epochMs)
+
+private fun sha256Bytes(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+private fun MessagePayloadKind.toBackupWireName(): String = when (this) {
+    MessagePayloadKind.TEXT -> "text"
+    MessagePayloadKind.MCO_IMAGE -> "mcoImage"
+    MessagePayloadKind.MESH_SEQ -> "meshSeq"
+}
+
+private fun ReactionStatus.toBackupWireName(): String = when (this) {
+    ReactionStatus.INCOMING -> "incoming"
+    ReactionStatus.OUTGOING_PENDING -> "outgoingPending"
+    ReactionStatus.OUTGOING_SENT -> "outgoingSent"
+    ReactionStatus.OUTGOING_DELIVERED -> "outgoingDelivered"
+    ReactionStatus.OUTGOING_FAILED -> "outgoingFailed"
+}
+
+private fun RadioEndpoint.toV1V2Json(): JsonObject? = when (this) {
     is RadioEndpoint.Wifi -> backupJsonObject(
         "wifi" to backupJsonObject("host" to host, "port" to port, "displayName" to displayName),
     )
-    is RadioEndpoint.Ble -> backupJsonObject(
+    is RadioEndpoint.CoreBluetooth -> backupJsonObject(
         "bluetooth" to backupJsonObject(
-            "address" to backupJsonObject("bleMac" to mac.formatted),
+            "peripheralUUID" to peripheralUuid,
             "displayName" to displayName,
         ),
     )
-    is RadioEndpoint.CoreBluetooth -> backupJsonObject(
-        "bluetooth" to backupJsonObject(
-            "address" to backupJsonObject("coreBluetoothUuid" to peripheralUuid),
-            "displayName" to displayName,
-        ),
+    is RadioEndpoint.Ble -> null
+}
+
+private fun DeviceDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "buildDate" to buildDate,
+        "configUpdatedAtMs" to 0L,
+        "customOCVArrayString" to customOCVArrayString,
+        "defaultFloodScopeName" to defaultFloodScopeName,
+        "firmwareVersion" to firmwareVersion,
+        "firmwareVersionString" to firmwareVersionString,
+        "knownRegions" to knownRegions,
+        "lastConnectedMs" to epochMs(lastConnected),
+        "lastContactSyncSecs" to lastContactSync,
+        "manufacturerName" to manufacturerName,
+        "maxChannels" to maxChannels,
+        "maxContacts" to maxContacts,
+        "nodeName" to nodeName,
+        "ocvPreset" to ocvPreset,
+        "publicKey" to publicKey,
+        "radioID" to radioID,
+        "userUpdatedAtMs" to 0L,
+    )
+} else {
+    backupJsonObject(
+        "id" to radioID, "isActive" to false,
+        "radioID" to radioID, "publicKey" to publicKey, "nodeName" to nodeName,
+        "firmwareVersion" to firmwareVersion, "firmwareVersionString" to firmwareVersionString,
+        "manufacturerName" to manufacturerName, "buildDate" to buildDate, "maxContacts" to maxContacts,
+        "maxChannels" to maxChannels, "frequency" to frequency, "bandwidth" to bandwidth,
+        "spreadingFactor" to spreadingFactor, "codingRate" to codingRate, "txPower" to txPower,
+        "maxTxPower" to maxTxPower, "latitude" to latitude, "longitude" to longitude, "blePin" to blePin,
+        "clientRepeat" to clientRepeat, "pathHashMode" to pathHashMode, "manualAddContacts" to manualAddContacts,
+        "autoAddConfig" to autoAddConfig, "autoAddMaxHops" to autoAddMaxHops, "multiAcks" to multiAcks,
+        "telemetryModeBase" to telemetryModeBase, "telemetryModeLoc" to telemetryModeLoc,
+        "telemetryModeEnv" to telemetryModeEnv, "advertLocationPolicy" to advertLocationPolicy,
+        "lastConnected" to lastConnected, "lastContactSync" to lastContactSync,
+        "connectionMethods" to endpoints.mapNotNull { it.toV1V2Json() }, "knownRegions" to knownRegions,
+        "defaultFloodScopeName" to defaultFloodScopeName, "preRepeatFrequency" to preRepeatFrequency,
+        "preRepeatBandwidth" to preRepeatBandwidth, "preRepeatSpreadingFactor" to preRepeatSpreadingFactor,
+        "preRepeatCodingRate" to preRepeatCodingRate, "ocvPreset" to ocvPreset,
+        "customOCVArrayString" to customOCVArrayString, "appliedRadioPresetID" to appliedRadioPresetID,
     )
 }
 
-private fun DeviceDto.toJson(): JsonObject = backupJsonObject(
-    "radioID" to radioID, "publicKey" to publicKey, "nodeName" to nodeName,
-    "firmwareVersion" to firmwareVersion, "firmwareVersionString" to firmwareVersionString,
-    "manufacturerName" to manufacturerName, "buildDate" to buildDate, "maxContacts" to maxContacts,
-    "maxChannels" to maxChannels, "frequency" to frequency, "bandwidth" to bandwidth,
-    "spreadingFactor" to spreadingFactor, "codingRate" to codingRate, "txPower" to txPower,
-    "maxTxPower" to maxTxPower, "latitude" to latitude, "longitude" to longitude, "blePin" to blePin,
-    "clientRepeat" to clientRepeat, "pathHashMode" to pathHashMode, "manualAddContacts" to manualAddContacts,
-    "autoAddConfig" to autoAddConfig, "autoAddMaxHops" to autoAddMaxHops, "multiAcks" to multiAcks,
-    "telemetryModeBase" to telemetryModeBase, "telemetryModeLoc" to telemetryModeLoc,
-    "telemetryModeEnv" to telemetryModeEnv, "advertLocationPolicy" to advertLocationPolicy,
-    "lastConnected" to lastConnected, "lastContactSync" to lastContactSync,
-    "pairingState" to pairingState.wireName,
-    "endpoints" to endpoints.map { it.toJson() }, "knownRegions" to knownRegions,
-    "defaultFloodScopeName" to defaultFloodScopeName, "preRepeatFrequency" to preRepeatFrequency,
-    "preRepeatBandwidth" to preRepeatBandwidth, "preRepeatSpreadingFactor" to preRepeatSpreadingFactor,
-    "preRepeatCodingRate" to preRepeatCodingRate, "ocvPreset" to ocvPreset,
-    "customOCVArrayString" to customOCVArrayString, "appliedRadioPresetID" to appliedRadioPresetID,
-)
+private fun DeviceDto.toWifiEndpointsV3(): List<JsonObject> = endpoints.mapIndexedNotNull { idx, endpoint ->
+    val wifi = endpoint as? RadioEndpoint.Wifi ?: return@mapIndexedNotNull null
+    backupJsonObject(
+        "displayName" to wifi.displayName,
+        "host" to wifi.host,
+        "hostNorm" to wifi.host.trim().lowercase(),
+        "port" to wifi.port,
+        "radioID" to radioID,
+        "sortOrder" to idx.toLong(),
+        "updatedAtMs" to epochMs(lastConnected),
+    )
+}
 
 private fun DmDeliveryStatus.toBackupWireName(): String = when (this) {
     DmDeliveryStatus.PENDING -> "pending"
@@ -125,18 +179,52 @@ private fun RoomMessageStatus.toBackupJson(): JsonElement = when (this) {
     is RoomMessageStatus.Outgoing -> buildJsonObject { put("outgoing", delivery.toBackupWireName()) }
 }
 
-fun ContactDto.toBackupJsonObject(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
-    "typeRawValue" to typeRawValue, "flags" to flags, "outPathLength" to outPathLength, "outPath" to outPath,
-    "lastAdvertTimestamp" to lastAdvertTimestamp, "latitude" to latitude, "longitude" to longitude,
-    "lastModified" to lastModified, "lastHeardTimestamp" to lastHeardTimestamp, "isBlocked" to isBlocked,
-    "isMuted" to isMuted, "isFavorite" to isFavorite, "isPinned" to isPinned, "unreadCount" to unreadCount,
-    "unreadMentionCount" to unreadMentionCount, "lastReadWatermark" to lastReadWatermark,
-    "hasUnreadReminder" to hasUnreadReminder, "nickname" to nickname, "lastMessageDate" to lastMessageDate,
-    "ocvPreset" to ocvPreset, "customOCVArrayString" to customOCVArrayString,
-    "avatarImageData" to avatarImageData, "isMyNode" to isMyNode,
-    "myNodeFirmwareVersion" to myNodeFirmwareVersion,
-)
+fun ContactDto.toBackupJsonObject(version: Int = BACKUP_FORMAT_CURRENT_VERSION): JsonObject =
+    if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+        val wireFlags = if (isFavorite) (flags or 0x01) else (flags and 0x01.inv())
+        backupJsonObject(
+            "avatarImageData" to avatarImageData,
+            "customOCVArrayString" to customOCVArrayString,
+            "flags" to wireFlags,
+            "hasUnreadReminder" to hasUnreadReminder,
+            "id" to id,
+            "isBlocked" to isBlocked,
+            "isMuted" to isMuted,
+            "isMyNode" to isMyNode,
+            "isPinned" to isPinned,
+            "lastAdvertTimestamp" to lastAdvertTimestamp,
+            "lastHeardTimestamp" to lastHeardTimestamp,
+            "lastMessageDateMs" to optEpochMs(lastMessageDate),
+            "latitude" to latitude,
+            "longitude" to longitude,
+            "myNodeFirmwareVersion" to myNodeFirmwareVersion,
+            "name" to name,
+            "nickname" to nickname,
+            "ocvPreset" to ocvPreset,
+            "outPath" to outPath,
+            "outPathLength" to outPathLength,
+            "publicKey" to publicKey,
+            "radioID" to radioID,
+            "rfLastModifiedSecs" to lastModified,
+            "typeRawValue" to typeRawValue,
+            "unreadCount" to unreadCount,
+            "unreadMentionCount" to unreadMentionCount,
+            "userUpdatedAtMs" to 0L,
+        )
+    } else {
+        backupJsonObject(
+            "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
+            "typeRawValue" to typeRawValue, "flags" to flags, "outPathLength" to outPathLength, "outPath" to outPath,
+            "lastAdvertTimestamp" to lastAdvertTimestamp, "latitude" to latitude, "longitude" to longitude,
+            "lastModified" to lastModified, "lastHeardTimestamp" to lastHeardTimestamp, "isBlocked" to isBlocked,
+            "isMuted" to isMuted, "isFavorite" to isFavorite, "isPinned" to isPinned, "unreadCount" to unreadCount,
+            "unreadMentionCount" to unreadMentionCount,
+            "nickname" to nickname, "lastMessageDate" to lastMessageDate,
+            "ocvPreset" to ocvPreset, "customOCVArrayString" to customOCVArrayString,
+            "avatarImageData" to avatarImageData, "isMyNode" to isMyNode,
+            "myNodeFirmwareVersion" to myNodeFirmwareVersion,
+        )
+    }
 
 private fun FloodScope.toBackupJson(): JsonElement = buildJsonObject {
     when (this@toBackupJson) {
@@ -158,12 +246,19 @@ private fun TraceHashWidth.toBackupWireName(): String = when (this) {
 
 private fun ChannelDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
     backupJsonObject(
-        "id" to id, "radioID" to radioID, "kind" to kind.wireName, "name" to name, "secret" to secret,
-        "isEnabled" to isEnabled, "unreadCount" to unreadCount, "unreadMentionCount" to unreadMentionCount,
-        "lastReadWatermark" to lastReadWatermark, "hasUnreadReminder" to hasUnreadReminder,
-        "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
         "floodScope" to resolvedFloodScope.toBackupJson(),
-        "lastMessageDate" to lastMessageDate,
+        "hasUnreadReminder" to hasUnreadReminder,
+        "id" to id,
+        "isPinned" to isPinned,
+        "kind" to kind.wireName,
+        "lastMessageDateMs" to optEpochMs(lastMessageDate),
+        "name" to name,
+        "notificationLevel" to notificationLevel.raw,
+        "radioID" to radioID,
+        "secret" to secret,
+        "unreadCount" to unreadCount,
+        "unreadMentionCount" to unreadMentionCount,
+        "userUpdatedAtMs" to 0L,
     )
 } else {
     backupJsonObject(
@@ -176,39 +271,125 @@ private fun ChannelDto.toJson(version: Int): JsonObject = if (version >= BACKUP_
     )
 }
 
-private fun MessageDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "text" to text, "timestamp" to timestamp, "createdAt" to createdAt,
-    "direction" to direction.raw, "status" to status.toBackupJson(), "textType" to textType.raw,
-    "pathLength" to pathLength, "heardRepeats" to heardRepeats, "sendCount" to sendCount,
-    "retryAttempt" to retryAttempt, "maxRetryAttempts" to maxRetryAttempts,
-    "linkPreviewFetched" to linkPreviewFetched, "containsSelfMention" to containsSelfMention,
-    "mentionSeen" to mentionSeen, "failureSeen" to failureSeen, "timestampCorrected" to timestampCorrected,
-    "contactID" to contactID, "channelID" to channelID, "sortDate" to sortDateRaw,
-    "ackCode" to ackCode, "snr" to snr, "pathNodes" to pathNodes, "senderKeyPrefix" to senderKeyPrefix,
-    "senderNodeName" to senderNodeName, "replyToID" to replyToID, "roundTripTime" to roundTripTime,
-    "deduplicationKey" to deduplicationKey, "linkPreviewURL" to linkPreviewURL,
-    "linkPreviewTitle" to linkPreviewTitle, "linkPreviewImageData" to linkPreviewImageData,
-    "linkPreviewIconData" to linkPreviewIconData, "senderTimestamp" to senderTimestamp,
-    "reactionSummary" to reactionSummary, "routeType" to routeType?.raw, "regionScope" to regionScope,
-    "regionScopeMatches" to regionScopeMatches, "rssi" to rssi,
-)
+private fun ChannelDto.toChannelSlotV3(): JsonObject? = slotIndex?.let { slot ->
+    backupJsonObject(
+        "channelID" to id,
+        "radioID" to radioID,
+        "slotIndex" to slot,
+        "updatedAtMs" to 0L,
+    )
+}
 
-private fun MessageRepeatDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id,
-    "messageID" to messageID,
-    "receivedAt" to receivedAt,
-    "pathNodes" to pathNodes,
-    "pathLength" to pathLength,
-    "snr" to snr,
-    "rssi" to rssi,
-    "rxLogEntryID" to rxLogEntryID,
-)
+private fun MessageDto.toJson(version: Int, mediaSha256: ByteArray?): JsonObject =
+    if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+        val wireDedup = deduplicationKey?.takeIf { it.isNotEmpty() } ?: "seed:${id.value}"
+        backupJsonObject(
+            "ackCode" to ackCode,
+            "channelID" to channelID,
+            "contactID" to contactID,
+            "containsSelfMention" to containsSelfMention,
+            "createdAtMs" to epochMs(createdAt),
+            "deduplicationKey" to wireDedup,
+            "direction" to direction.raw,
+            "failureSeen" to failureSeen,
+            "hasWireSendTime" to hasWireSendTime,
+            "heardRepeats" to heardRepeats,
+            "id" to id,
+            "linkPreviewTitle" to linkPreviewTitle,
+            "linkPreviewURL" to linkPreviewURL,
+            "maxRetryAttempts" to maxRetryAttempts,
+            "mediaSha256" to mediaSha256,
+            "mentionSeen" to mentionSeen,
+            "pathLength" to pathLength,
+            "pathNodes" to pathNodes,
+            "payloadKind" to payloadKind.toBackupWireName(),
+            "radioID" to radioID,
+            "reactionSummary" to reactionSummary,
+            "regionScope" to regionScope,
+            "regionScopeMatches" to regionScopeMatches,
+            "replyToID" to replyToID,
+            "retryAttempt" to retryAttempt,
+            "roundTripTime" to roundTripTime,
+            "routeType" to routeType?.raw,
+            "rssi" to rssi,
+            "sendCount" to sendCount,
+            "senderKeyPrefix" to senderKeyPrefix,
+            "senderNodeName" to senderNodeName,
+            "senderTimestamp" to senderTimestamp,
+            "snr" to snr,
+            "sortDateMs" to epochMs(sortDate),
+            "status" to status.toBackupJson(),
+            "text" to text,
+            "textType" to textType.raw,
+            "timestamp" to timestamp,
+            "timestampCorrected" to timestampCorrected,
+            "updatedAtMs" to 0L,
+        )
+    } else {
+        backupJsonObject(
+            "id" to id, "radioID" to radioID, "text" to text, "timestamp" to timestamp, "createdAt" to createdAt,
+            "direction" to direction.raw, "status" to status.toBackupJson(), "textType" to textType.raw,
+            "pathLength" to pathLength, "heardRepeats" to heardRepeats, "sendCount" to sendCount,
+            "retryAttempt" to retryAttempt, "maxRetryAttempts" to maxRetryAttempts,
+            "linkPreviewFetched" to linkPreviewFetched, "containsSelfMention" to containsSelfMention,
+            "mentionSeen" to mentionSeen, "failureSeen" to failureSeen, "timestampCorrected" to timestampCorrected,
+            "contactID" to contactID, "channelID" to channelID, "sortDate" to sortDateRaw,
+            "ackCode" to ackCode, "snr" to snr, "pathNodes" to pathNodes, "senderKeyPrefix" to senderKeyPrefix,
+            "senderNodeName" to senderNodeName, "replyToID" to replyToID, "roundTripTime" to roundTripTime,
+            "deduplicationKey" to deduplicationKey, "linkPreviewURL" to linkPreviewURL,
+            "linkPreviewTitle" to linkPreviewTitle, "linkPreviewImageData" to linkPreviewImageData,
+            "linkPreviewIconData" to linkPreviewIconData, "senderTimestamp" to senderTimestamp,
+            "reactionSummary" to reactionSummary, "routeType" to routeType?.raw, "regionScope" to regionScope,
+            "regionScopeMatches" to regionScopeMatches, "rssi" to rssi,
+        )
+    }
 
-private fun ReactionDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "messageID" to messageID, "emoji" to emoji, "senderName" to senderName,
-    "messageHash" to messageHash, "rawText" to rawText, "receivedAt" to receivedAt, "radioID" to radioID,
-    "contactID" to contactID,
-)
+private fun MessageRepeatDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "id" to id,
+        "messageID" to messageID,
+        "pathLength" to pathLength,
+        "pathNodes" to pathNodes,
+        "receivedAtMs" to epochMs(receivedAt),
+        "rssi" to rssi,
+        "rxLogEntryID" to rxLogEntryID,
+        "snr" to snr,
+    )
+} else {
+    backupJsonObject(
+        "id" to id,
+        "messageID" to messageID,
+        "receivedAt" to receivedAt,
+        "pathNodes" to pathNodes,
+        "pathLength" to pathLength,
+        "snr" to snr,
+        "rssi" to rssi,
+        "rxLogEntryID" to rxLogEntryID,
+    )
+}
+
+private fun ReactionDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "contactID" to contactID,
+        "emoji" to emoji,
+        "failureSeen" to failureSeen,
+        "id" to id,
+        "messageHash" to messageHash,
+        "messageID" to messageID,
+        "radioID" to radioID,
+        "rawText" to rawText,
+        "receivedAtMs" to epochMs(receivedAt),
+        "senderName" to senderName,
+        "status" to status.toBackupWireName(),
+        "updatedAtMs" to 0L,
+    )
+} else {
+    backupJsonObject(
+        "id" to id, "messageID" to messageID, "emoji" to emoji, "senderName" to senderName,
+        "messageHash" to messageHash, "rawText" to rawText, "receivedAt" to receivedAt, "radioID" to radioID,
+        "contactID" to contactID,
+    )
+}
 
 private fun RoomPostAuthor.toBackupJson(): JsonElement = when (this) {
     RoomPostAuthor.SelfLocal -> JsonPrimitive("selfLocal")
@@ -218,13 +399,23 @@ private fun RoomPostAuthor.toBackupJson(): JsonElement = when (this) {
 }
 
 private fun RoomMessageDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    val wireDedup = deduplicationKey.ifEmpty { "seed:${id.value}" }
     backupJsonObject(
-        "id" to id, "roomMembershipID" to roomMembershipID, "author" to author.toBackupJson(), "text" to text,
-        "timestamp" to timestamp, "createdAt" to createdAt,
-        "deduplicationKey" to deduplicationKey, "status" to status.toBackupJson(),
-        "retryAttempt" to retryAttempt, "maxRetryAttempts" to maxRetryAttempts, "failureSeen" to failureSeen,
-        "authorName" to if (author.isFromSelf) null else authorName, "ackCode" to ackCode,
+        "ackCode" to ackCode,
+        "author" to author.toBackupJson(),
+        "authorName" to if (author.isFromSelf) null else authorName,
+        "createdAtMs" to epochMs(createdAt),
+        "deduplicationKey" to wireDedup,
+        "failureSeen" to failureSeen,
+        "id" to id,
+        "maxRetryAttempts" to maxRetryAttempts,
+        "retryAttempt" to retryAttempt,
+        "roomMembershipID" to roomMembershipID,
         "roundTripTime" to roundTripTime,
+        "status" to status.toBackupJson(),
+        "text" to text,
+        "timestamp" to timestamp,
+        "updatedAtMs" to 0L,
     )
 } else {
     backupJsonObject(
@@ -238,20 +429,60 @@ private fun RoomMessageDto.toJson(version: Int): JsonObject = if (version >= BAC
 }
 
 private fun RoomMembershipDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
-    "latitude" to latitude, "longitude" to longitude,
-    "permissionLevel" to permissionLevel.raw, "unreadCount" to unreadCount,
-    "notificationLevel" to notificationLevel.raw, "isPinned" to isPinned,
-    "lastConnectedDate" to lastConnectedDate, "lastMessageDate" to lastMessageDate,
+    "hasUnreadReminder" to hasUnreadReminder,
+    "id" to id,
+    "isPinned" to isPinned,
+    "lastConnectedMs" to optEpochMs(lastConnectedDate),
+    "lastMessageDateMs" to optEpochMs(lastMessageDate),
+    "lastSyncTimestampSecs" to lastSyncTimestamp,
+    "latitude" to latitude,
+    "longitude" to longitude,
+    "name" to name,
+    "notificationLevel" to notificationLevel.raw,
+    "permissionLevel" to permissionLevel.raw,
+    "publicKey" to publicKey,
+    "radioID" to radioID,
+    "unreadCount" to unreadCount,
+    "userUpdatedAtMs" to 0L,
 )
 
 private fun RemoteAdminTargetDto.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name, "role" to role.raw,
-    "latitude" to latitude, "longitude" to longitude,
-    "permissionLevel" to permissionLevel.raw, "lastConnectedDate" to lastConnectedDate,
+    "id" to id,
+    "lastConnectedMs" to optEpochMs(lastConnectedDate),
+    "latitude" to latitude,
+    "longitude" to longitude,
+    "name" to name,
+    "permissionLevel" to permissionLevel.raw,
+    "publicKey" to publicKey,
+    "radioID" to radioID,
+    "role" to role.raw,
+    "updatedAtMs" to 0L,
 )
 
-private fun SavedTracePathDto.toJson(version: Int): JsonObject {
+private fun SavedTracePathDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    val encodedRuns = runs.map {
+        backupJsonObject(
+            "endSNR" to it.endSnr,
+            "hopsSNR" to it.hopsSNR,
+            "id" to it.id,
+            "roundTripMs" to it.roundTripMs,
+            "runAtMs" to epochMs(it.date),
+            "success" to it.success,
+        )
+    }
+    val width = traceHashWidth ?: TraceHashWidth.ONE_BYTE
+    backupJsonObject(
+        "createdAtMs" to epochMs(createdDate),
+        "hashWidth" to width.toBackupWireName(),
+        "id" to id,
+        "isAutoReturn" to isAutoReturn,
+        "name" to name,
+        "pathBytes" to pathBytes,
+        "radioID" to radioID,
+        "runs" to encodedRuns,
+        "updatedAtMs" to 0L,
+    )
+} else {
     val encodedRuns = runs.map {
         backupJsonObject(
             "id" to it.id,
@@ -262,60 +493,59 @@ private fun SavedTracePathDto.toJson(version: Int): JsonObject {
             "endSNR" to it.endSnr,
         )
     }
-    return if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
-        val width = traceHashWidth ?: TraceHashWidth.ONE_BYTE
-        backupJsonObject(
-            "id" to id,
-            "radioID" to radioID,
-            "name" to name,
-            "pathBytes" to pathBytes,
-            "hashWidth" to width.toBackupWireName(),
-            "isAutoReturn" to isAutoReturn,
-            "createdDate" to createdDate,
-            "runs" to encodedRuns,
-        )
-    } else {
-        backupJsonObject(
-            "id" to id,
-            "radioID" to radioID,
-            "name" to name,
-            "pathBytes" to pathBytes,
-            "hashSize" to hashSize,
-            "createdDate" to createdDate,
-            "runs" to encodedRuns,
-        )
-    }
+    backupJsonObject(
+        "id" to id,
+        "radioID" to radioID,
+        "name" to name,
+        "pathBytes" to pathBytes,
+        "hashSize" to hashSize,
+        "createdDate" to createdDate,
+        "runs" to encodedRuns,
+    )
 }
 
-private fun BlockedChannelSenderDto.toJson(): JsonObject =
+private fun BlockedChannelSenderDto.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "blockedAtMs" to epochMs(dateBlocked),
+        "id" to id,
+        "name" to name,
+        "radioID" to radioID,
+    )
+} else {
     backupJsonObject("id" to id, "name" to name, "radioID" to radioID, "dateBlocked" to dateBlocked)
+}
 
-private fun NodeStatusSnapshotDto.toJson(version: Int): JsonObject = backupJsonObject(
-    "id" to id, "timestamp" to timestamp, "nodePublicKey" to nodePublicKey,
-    "batteryMillivolts" to batteryMillivolts, "lastSNR" to lastSNR, "lastRSSI" to lastRSSI,
-    "noiseFloor" to noiseFloor, "uptimeSeconds" to uptimeSeconds, "rxAirtimeSeconds" to rxAirtimeSeconds,
-    "packetsSent" to packetsSent, "packetsReceived" to packetsReceived, "receiveErrors" to receiveErrors,
-    "sentDirect" to sentDirect, "sentFlood" to sentFlood, "receivedDirect" to receivedDirect,
-    "receivedFlood" to receivedFlood, "directDuplicates" to directDuplicates,
-    "floodDuplicates" to floodDuplicates, "postedCount" to postedCount, "postPushCount" to postPushCount,
-    "neighborSnapshots" to neighborSnapshots?.map {
-        backupJsonObject("publicKeyPrefix" to it.publicKeyPrefix, "snr" to it.snr, "secondsAgo" to it.secondsAgo)
-    },
-    "telemetryEntries" to telemetryEntries?.map { entry ->
-        if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
-            backupJsonObject(
-                "channel" to entry.channel,
-                "sensorType" to entry.sensorType.jsonWireName,
-                "isMcuTemperature" to entry.isMcuTemperature,
-                "value" to entry.value,
-            )
-        } else {
-            backupJsonObject("channel" to entry.channel, "type" to entry.type, "value" to entry.value)
-        }
-    },
-    "latitude" to latitude, "longitude" to longitude, "altitude" to altitude, "selfRadioID" to selfRadioID,
-    "sampleKind" to if (version >= BACKUP_FORMAT_CURRENT_VERSION) sampleKind.wireName else null,
-)
+private fun NodeStatusSnapshotDto.toJson(version: Int): JsonObject {
+    val isV3 = version >= BACKUP_FORMAT_CURRENT_VERSION
+    return backupJsonObject(
+        "id" to id,
+        (if (isV3) "timestampMs" else "timestamp") to (if (isV3) epochMs(timestamp) else timestamp),
+        "nodePublicKey" to nodePublicKey,
+        "batteryMillivolts" to batteryMillivolts, "lastSNR" to lastSNR, "lastRSSI" to lastRSSI,
+        "noiseFloor" to noiseFloor, "uptimeSeconds" to uptimeSeconds, "rxAirtimeSeconds" to rxAirtimeSeconds,
+        "packetsSent" to packetsSent, "packetsReceived" to packetsReceived, "receiveErrors" to receiveErrors,
+        "sentDirect" to sentDirect, "sentFlood" to sentFlood, "receivedDirect" to receivedDirect,
+        "receivedFlood" to receivedFlood, "directDuplicates" to directDuplicates,
+        "floodDuplicates" to floodDuplicates, "postedCount" to postedCount, "postPushCount" to postPushCount,
+        "neighborSnapshots" to neighborSnapshots?.map {
+            backupJsonObject("publicKeyPrefix" to it.publicKeyPrefix, "snr" to it.snr, "secondsAgo" to it.secondsAgo)
+        },
+        "telemetryEntries" to telemetryEntries?.map { entry ->
+            if (isV3) {
+                backupJsonObject(
+                    "channel" to entry.channel,
+                    "sensorType" to entry.sensorType.jsonWireName,
+                    "isMcuTemperature" to entry.isMcuTemperature,
+                    "value" to entry.value,
+                )
+            } else {
+                backupJsonObject("channel" to entry.channel, "type" to entry.type, "value" to entry.value)
+            }
+        },
+        "latitude" to latitude, "longitude" to longitude, "altitude" to altitude, "selfRadioID" to selfRadioID,
+        "sampleKind" to if (isV3) sampleKind.wireName else null,
+    )
+}
 
 data class DiscoveredNodeFixture(
     val id: Uuid,
@@ -360,13 +590,32 @@ data class DiscoveredNodeFixture(
     }
 }
 
-private fun DiscoveredNodeFixture.toJson(): JsonObject = backupJsonObject(
-    "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
-    "typeRawValue" to typeRawValue, "lastHeard" to lastHeard, "lastAdvertTimestamp" to lastAdvertTimestamp,
-    "latitude" to latitude, "longitude" to longitude, "outPathLength" to outPathLength, "outPath" to outPath,
-    "inboundHopCount" to inboundHopCount, "inboundHopAdvertTimestamp" to inboundHopAdvertTimestamp,
-)
+private fun DiscoveredNodeFixture.toJson(version: Int): JsonObject = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    backupJsonObject(
+        "id" to id,
+        "inboundHopAdvertTimestamp" to inboundHopAdvertTimestamp,
+        "inboundHopCount" to inboundHopCount,
+        "lastAdvertTimestamp" to lastAdvertTimestamp,
+        "lastHeardMs" to epochMs(lastHeard),
+        "latitude" to latitude,
+        "longitude" to longitude,
+        "name" to name,
+        "outPath" to outPath,
+        "outPathLength" to outPathLength,
+        "publicKey" to publicKey,
+        "radioID" to radioID,
+        "typeRawValue" to typeRawValue,
+    )
+} else {
+    backupJsonObject(
+        "id" to id, "radioID" to radioID, "publicKey" to publicKey, "name" to name,
+        "typeRawValue" to typeRawValue, "lastHeard" to lastHeard, "lastAdvertTimestamp" to lastAdvertTimestamp,
+        "latitude" to latitude, "longitude" to longitude, "outPathLength" to outPathLength, "outPath" to outPath,
+        "inboundHopCount" to inboundHopCount, "inboundHopAdvertTimestamp" to inboundHopAdvertTimestamp,
+    )
+}
 
+@OptIn(ExperimentalEncodingApi::class)
 @Suppress("LongParameterList")
 fun buildBackupFixtureJson(
     appVersion: String = "1.0.0",
@@ -388,16 +637,47 @@ fun buildBackupFixtureJson(
     roomMemberships: List<RoomMembershipDto> = emptyList(),
     remoteAdminTargets: List<RemoteAdminTargetDto> = emptyList(),
 ): String {
-    val manifest = if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+    val isV3 = version >= BACKUP_FORMAT_CURRENT_VERSION
+    val wifiEndpoints = if (isV3) devices.flatMap { it.toWifiEndpointsV3() } else emptyList()
+    val channelSlots = if (isV3) channels.mapNotNull { it.toChannelSlotV3() } else emptyList()
+    val mediaBlobsByHash = LinkedHashMap<String, JsonObject>()
+    val encodedMessages = messages.map { msg ->
+        val blob = msg.mediaBlob
+        val hash = if (isV3 && blob != null) {
+            val digest = sha256Bytes(blob)
+            val hashKey = Base64.encode(digest)
+            if (hashKey !in mediaBlobsByHash) {
+                val mediaKind = if (msg.payloadKind == MessagePayloadKind.MESH_SEQ) "mesh_seq" else "mco_image"
+                mediaBlobsByHash[hashKey] = backupJsonObject(
+                    "byteLen" to blob.size.toLong(),
+                    "createdAtMs" to epochMs(msg.createdAt),
+                    "data" to blob,
+                    "mediaKind" to mediaKind,
+                    "sha256" to digest,
+                )
+            }
+            digest
+        } else {
+            null
+        }
+        msg.toJson(version, hash)
+    }
+    val mediaBlobs = mediaBlobsByHash.values.toList()
+
+    val manifest = if (isV3) {
         backupJsonObject(
             "deviceCount" to devices.size, "contactCount" to contacts.size, "channelCount" to channels.size,
+            "mediaBlobCount" to mediaBlobs.size,
             "messageCount" to messages.size, "messageRepeatCount" to messageRepeats.size,
             "reactionCount" to reactions.size, "roomMessageCount" to roomMessages.size,
+            "radioChannelSlotCount" to channelSlots.size, "radioKeyAliasCount" to 0,
+            "radioWifiEndpointCount" to wifiEndpoints.size,
             "roomMembershipCount" to roomMemberships.size,
             "remoteAdminTargetCount" to remoteAdminTargets.size,
             "savedTracePathCount" to savedTracePaths.size,
             "blockedChannelSenderCount" to blockedChannelSenders.size,
             "nodeStatusSnapshotCount" to nodeStatusSnapshots.size, "discoveredNodeCount" to discoveredNodes.size,
+            "textRuleCount" to 0, "userPreferenceCount" to 0,
         )
     } else {
         backupJsonObject(
@@ -411,27 +691,39 @@ fun buildBackupFixtureJson(
     }
     val rootEntries = buildList<Pair<String, Any?>> {
         add("version" to version)
-        add("exportDate" to exportDate)
+        if (isV3) {
+            add("exportDateMs" to epochMs(exportDate))
+        } else {
+            add("exportDate" to exportDate)
+        }
         add("appVersion" to appVersion)
         add("appBuild" to appBuild)
         add("manifest" to manifest)
-        add("devices" to devices.map { it.toJson() })
-        add("contacts" to contacts.map { it.toBackupJsonObject() })
+        add("devices" to devices.map { it.toJson(version) })
+        if (isV3) {
+            add("radioKeyAliases" to emptyList<JsonObject>())
+            add("radioWifiEndpoints" to wifiEndpoints)
+            add("radioChannelSlots" to channelSlots)
+            add("mediaBlobs" to mediaBlobs)
+            add("textRules" to emptyList<JsonObject>())
+            add("userPreferences" to emptyList<JsonObject>())
+        }
+        add("contacts" to contacts.map { it.toBackupJsonObject(version) })
         add("channels" to channels.map { it.toJson(version) })
-        add("messages" to messages.map { it.toJson() })
-        add("messageRepeats" to messageRepeats.map { it.toJson() })
-        add("reactions" to reactions.map { it.toJson() })
+        add("messages" to encodedMessages)
+        add("messageRepeats" to messageRepeats.map { it.toJson(version) })
+        add("reactions" to reactions.map { it.toJson(version) })
         add("roomMessages" to roomMessages.map { it.toJson(version) })
-        if (version >= BACKUP_FORMAT_CURRENT_VERSION) {
+        if (isV3) {
             add("roomMemberships" to roomMemberships.map { it.toJson() })
             add("remoteAdminTargets" to remoteAdminTargets.map { it.toJson() })
         } else {
             add("remoteNodeSessions" to emptyList<JsonObject>())
         }
         add("savedTracePaths" to savedTracePaths.map { it.toJson(version) })
-        add("blockedChannelSenders" to blockedChannelSenders.map { it.toJson() })
+        add("blockedChannelSenders" to blockedChannelSenders.map { it.toJson(version) })
         add("nodeStatusSnapshots" to nodeStatusSnapshots.map { it.toJson(version) })
-        add("discoveredNodes" to discoveredNodes.map { it.toJson() })
+        add("discoveredNodes" to discoveredNodes.map { it.toJson(version) })
         add("userDefaults" to userDefaults)
     }
     return backupJsonObject(*rootEntries.toTypedArray()).toString()

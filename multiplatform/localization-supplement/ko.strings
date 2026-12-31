@@ -13,8 +13,7 @@
 "android_chats_timestamp_yesterday" = "Yesterday";
 "android_localizable_common_close" = "Close";
 // Opening an external link failed; the release remains pending.
-// TODO(translate)
-"android_whats_new_open_link_failed" = "Couldn't open this link.";
+"android_whats_new_open_link_failed" = "이 링크를 열 수 없습니다.";
 "android_remotenodes_remote_nodes_history_days_ago" = "%dd ago";
 "android_remotenodes_remote_nodes_settings_password_changed_success" = "Password changed successfully";
 "android_remotenodes_remote_nodes_settings_regions_allow_flood" = "Allow Flood Traffic";
@@ -110,8 +109,7 @@
 "android_value_not_set" = "설정되지 않음";
 
 // Unsupported date/time outside the platform calendar range; the imported date is unchanged.
-// TODO(translate)
-"android_timestamp_unavailable" = "Unavailable";
+"android_timestamp_unavailable" = "사용 불가";
 
 // Abbreviated length units (iOS Measurement .abbreviated). Latin locales keep SI tokens.
 "android_unit_kilometer" = "km";
@@ -166,13 +164,12 @@
 "android_settings_device_info_connection_status" = "상태";
 "android_settings_wifi_footer" = "기기의 로컬 네트워크 주소";
 "android_settings_wifi_header" = "Wi-Fi";
-// TODO(translate): Korean catalog has no What's New copy for these rows yet.
-"android_whatsnew_whats_new_failed_sends_description" = "The Chats list marks a conversation when a message fails to send.";
-"android_whatsnew_whats_new_failed_sends_title" = "Failed sends in Chats";
+"android_whatsnew_whats_new_failed_sends_description" = "메시지 전송에 실패하면 채팅 목록에 해당 대화가 표시됩니다.";
+"android_whatsnew_whats_new_failed_sends_title" = "채팅의 전송 실패 표시";
 "android_whatsnew_whats_new_message_translation_description" = "기기의 번역 앱을 사용하여 수신 메시지를 기기 언어로 번역합니다.";
-"android_whatsnew_whats_new_message_translation_title" = "Incoming message translation";
-"android_whatsnew_whats_new_sender_avatars_description" = "Incoming messages in channels and rooms show the sender's avatar.";
-"android_whatsnew_whats_new_sender_avatars_title" = "Channel & room avatars";
+"android_whatsnew_whats_new_message_translation_title" = "수신 메시지 번역";
+"android_whatsnew_whats_new_sender_avatars_description" = "채널 및 룸의 수신 메시지에 발신자의 아바타가 표시됩니다.";
+"android_whatsnew_whats_new_sender_avatars_title" = "채널 및 룸 아바타";
 
 // License credit for the bundled MECP phrase packs. The name and the CC BY URL stay as published.
 "android_about_mecp_credit" = "MECP language packs, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/";

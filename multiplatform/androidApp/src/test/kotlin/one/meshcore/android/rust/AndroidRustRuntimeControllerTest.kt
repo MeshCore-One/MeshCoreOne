@@ -40,6 +40,7 @@ import one.meshcore.rust.generationOrNull
 import one.meshcore.rust.stores.toFfiEndpoint
 import one.meshcore.transport.WakefulScheduler
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -227,6 +228,9 @@ class AndroidRustRuntimeControllerTest {
                     )
                 }
             }
+            withTimeout(TIMEOUT_MS) {
+                while (passwordStore.saveCalls.get() < 1) delay(5)
+            }
             assertTrue(passwordStore.saveCalls.get() >= 1)
 
             withTimeout(TIMEOUT_MS) {
@@ -251,6 +255,9 @@ class AndroidRustRuntimeControllerTest {
 
             withTimeout(TIMEOUT_MS) {
                 host.dispatch(FfiSessionAction.RemoveRemoteAdminTarget(loginSave.id))
+            }
+            withTimeout(TIMEOUT_MS) {
+                while (passwordStore.deleteCalls.get() < 1) delay(5)
             }
             assertTrue(passwordStore.deleteCalls.get() >= 1)
         } finally {
@@ -315,8 +322,16 @@ class AndroidRustRuntimeControllerTest {
                     )
                 }
             }
-            val afterLocked = diagnosticsLogSnapshot()
-            assertTrue(afterLocked.any { it.contains("DeviceLocked") })
+            withTimeout(TIMEOUT_MS) {
+                while (passwordStore.saveCalls.get() < 1) delay(5)
+            }
+            assertFalse(passwordStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, remotePk))
+            assertFalse(diagnosticsLogSnapshot().any { it.contains("failed to flush secret op") })
+
+            bridge.appWillEnterForeground()
+            withTimeout(TIMEOUT_MS) {
+                while (!passwordStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, remotePk)) delay(5)
+            }
 
             passwordStore.nextSaveError = IOException("disk full")
             withTimeout(TIMEOUT_MS) {
@@ -337,8 +352,10 @@ class AndroidRustRuntimeControllerTest {
                     )
                 }
             }
-            val afterIoError = diagnosticsLogSnapshot()
-            assertTrue(afterIoError.any { it.contains("StorageUnavailable") })
+            withTimeout(TIMEOUT_MS) {
+                while (diagnosticsLogSnapshot().none { it.contains("disk full") }) delay(5)
+            }
+            assertTrue(diagnosticsLogSnapshot().any { it.contains("disk full") })
 
             host.clearDiagnosticsLogRing()
             assertTrue(diagnosticsLogSnapshot().isEmpty())

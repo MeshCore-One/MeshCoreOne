@@ -1,6 +1,7 @@
 package one.meshcore.settings
 
 import one.meshcore.meshcore.SelfInfo
+import one.meshcore.meshcore.toImmutableBytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,23 +9,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NodeConfigTest {
-    private fun contact(customName: String? = "Nick", outPath: String? = "0a0b", pathHashMode: UByte? = 1u) =
-        MeshCoreNodeConfig.ContactConfig(
-            type = 1u,
-            name = "Bob",
-            customName = customName,
-            publicKey = "ab".repeat(32),
-            flags = 3u,
-            latitude = "1.5",
-            longitude = "-2.5",
-            lastAdvert = 100u,
-            lastModified = 200u,
-            outPath = outPath,
-            pathHashMode = pathHashMode,
-        )
-
     @Test
-    fun fullConfigDecodesAllFields() {
+    fun fullConfigPreviewExtractsAllSectionsWithoutMutatingRawJson() {
         val json = """
             {
               "name": "MyNode",
@@ -39,113 +25,45 @@ class NodeConfigTest {
                 "out_path": null}]
             }
         """.trimIndent()
-        val config = NodeConfigJson.decode(json)
+        val preview = parseNodeConfigPreview(json)
 
-        assertEquals("MyNode", config.name)
-        assertEquals("aa", config.publicKey)
-        assertEquals(910525u, config.radioSettings?.frequency)
-        assertEquals((-9).toByte(), config.radioSettings?.txPower)
-        assertEquals(false, config.positionSettings?.isZero)
-        assertEquals(1u.toUByte(), config.otherSettings?.manualAddContacts)
-        assertEquals(2u.toUByte(), config.otherSettings?.advertLocationPolicy)
-        assertNull(config.otherSettings?.telemetryModeBase)
-        assertEquals("Public", config.channels?.single()?.name)
-        val c = config.contacts!!.single()
-        assertEquals(2u.toUByte(), c.type)
-        assertNull(c.customName)
-        assertNull(c.outPath)
+        assertEquals(json, preview.rawJson)
+        assertEquals("MyNode", preview.name)
+        assertTrue(preview.hasIdentity)
+        assertFalse(preview.hasPrivateKey)
+        assertEquals(910525u, preview.radioSettings?.frequency)
+        assertEquals((-9).toByte(), preview.radioSettings?.txPower)
+        assertEquals(false, preview.positionSettings?.isZero)
+        assertTrue(preview.hasOtherSettings)
+        assertEquals(1, preview.channelCount)
+        assertEquals(1, preview.contactCount)
     }
 
     @Test
     fun channelsOnlyConfigHasNullForAbsentSections() {
-        val config = NodeConfigJson.decode("""{"channels": [{"name": "P", "secret": "cd"}]}""")
-        assertNull(config.name)
-        assertNull(config.radioSettings)
-        assertNull(config.contacts)
-        assertEquals(1, config.channels?.size)
+        val preview = parseNodeConfigPreview("""{"channels": [{"name": "P", "secret": "cd"}]}""")
+        assertNull(preview.name)
+        assertFalse(preview.hasIdentity)
+        assertNull(preview.radioSettings)
+        assertNull(preview.contactCount)
+        assertEquals(1, preview.channelCount)
     }
 
     @Test
-    fun emptyObjectDecodesAllNull() {
-        val config = NodeConfigJson.decode("{}")
-        assertNull(config.name)
-        assertNull(config.radioSettings)
-        assertNull(config.channels)
-        assertNull(config.contacts)
-    }
-
-    @Test
-    fun contactNullOutPathDecodesAsNull() {
-        val config = NodeConfigJson.decode(contactJson(outPath = "null"))
-        assertNull(config.contacts!!.single().outPath)
-    }
-
-    @Test
-    fun contactEmptyStringOutPathDecodesAsEmptyString() {
-        val config = NodeConfigJson.decode(contactJson(outPath = "\"\""))
-        assertEquals("", config.contacts!!.single().outPath)
-    }
-
-    @Test
-    fun contactHexOutPathDecodesAsValue() {
-        val config = NodeConfigJson.decode(contactJson(outPath = "\"0a0b\""))
-        assertEquals("0a0b", config.contacts!!.single().outPath)
-    }
-
-    @Test
-    fun contactNullVsNonNullCustomName() {
-        assertNull(NodeConfigJson.decode(contactJson(customName = "null")).contacts!!.single().customName)
-        assertEquals("Nick", NodeConfigJson.decode(contactJson(customName = "\"Nick\"")).contacts!!.single().customName)
-    }
-
-    @Test
-    fun contactEncodesNullCustomNameAndOutPathAsExplicitNull() {
-        val config =
-            MeshCoreNodeConfig(contacts = listOf(contact(customName = null, outPath = null, pathHashMode = null)))
-        val encoded = NodeConfigJson.encode(config)
-
-        assertTrue(encoded.contains("\"custom_name\": null"), encoded)
-        assertTrue(encoded.contains("\"out_path\": null"), encoded)
-        assertFalse(encoded.contains("path_hash_mode"), encoded)
-    }
-
-    @Test
-    fun contactEncodesNonNullValuesAndPathHashMode() {
-        val config =
-            MeshCoreNodeConfig(contacts = listOf(contact(customName = "Nick", outPath = "0a0b", pathHashMode = 2u)))
-        val encoded = NodeConfigJson.encode(config)
-
-        assertTrue(encoded.contains("\"custom_name\": \"Nick\""), encoded)
-        assertTrue(encoded.contains("\"out_path\": \"0a0b\""), encoded)
-        assertTrue(encoded.contains("\"path_hash_mode\": 2"), encoded)
-    }
-
-    @Test
-    fun roundTripPreservesAllFields() {
-        val config = MeshCoreNodeConfig(
-            name = "N",
-            publicKey = "aa",
-            radioSettings = MeshCoreNodeConfig.RadioSettings(910525u, 62500u, 7u, 5u, (-9).toByte()),
-            positionSettings = MeshCoreNodeConfig.PositionSettings("1.0", "2.0"),
-            otherSettings = MeshCoreNodeConfig.OtherSettings(manualAddContacts = 1u, advertLocationPolicy = 2u),
-            channels = listOf(MeshCoreNodeConfig.ChannelConfig("P", "cd")),
-            contacts = listOf(contact()),
-        )
-        assertEquals(config, NodeConfigJson.decode(NodeConfigJson.encode(config)))
-    }
-
-    @Test
-    fun otherSettingsAllSevenFieldsRoundTrip() {
-        val other = MeshCoreNodeConfig.OtherSettings(1u, 2u, 3u, 4u, 5u, 6u, 7u)
-        val config = MeshCoreNodeConfig(otherSettings = other)
-        assertEquals(other, NodeConfigJson.decode(NodeConfigJson.encode(config)).otherSettings)
+    fun emptyObjectDecodesAllAbsent() {
+        val preview = parseNodeConfigPreview("{}")
+        assertNull(preview.name)
+        assertFalse(preview.hasIdentity)
+        assertNull(preview.radioSettings)
+        assertNull(preview.channelCount)
+        assertNull(preview.contactCount)
     }
 
     @Test
     fun positionIsZero() {
-        assertTrue(MeshCoreNodeConfig.PositionSettings("0", "0").isZero)
-        assertTrue(MeshCoreNodeConfig.PositionSettings("0.0", "0.0").isZero)
-        assertFalse(MeshCoreNodeConfig.PositionSettings("1.5", "0").isZero)
+        assertTrue(NodePositionSettings("0", "0").isZero)
+        assertTrue(NodePositionSettings("0.0", "0.0").isZero)
+        assertFalse(NodePositionSettings("1.5", "0").isZero)
     }
 
     @Test
@@ -164,7 +82,7 @@ class NodeConfigTest {
             advertisementType = 1,
             txPower = 22,
             maxTxPower = 30,
-            publicKey = ByteArray(32) { 0xAB.toByte() },
+            publicKey = ByteArray(32) { 0xAB.toByte() }.toImmutableBytes(),
             latitude = 47.6062,
             longitude = -122.3321,
             multiAcks = 2,
@@ -189,10 +107,4 @@ class NodeConfigTest {
         val rounded = buildRadioSettings(info.copy(radioFrequency = 512.002))
         assertEquals(512_002u, rounded.frequency)
     }
-
-    private fun contactJson(customName: String = "null", outPath: String = "null"): String = """
-        {"contacts": [{"type": 1, "name": "B", "custom_name": $customName, "public_key": "ff",
-          "flags": 0, "latitude": "0", "longitude": "0", "last_advert": 1, "last_modified": 2,
-          "out_path": $outPath}]}
-    """.trimIndent()
 }

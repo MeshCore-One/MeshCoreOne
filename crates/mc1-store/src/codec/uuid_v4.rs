@@ -47,6 +47,20 @@ uniffi::custom_type!(StoreRoomAuthorPrefixBytes, Vec<u8>, {
     },
 });
 
+#[cfg(feature = "uniffi")]
+type StoreSha256Bytes = [u8; 32];
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_type!(StoreSha256Bytes, Vec<u8>, {
+    remote,
+    lower: |v| v.to_vec(),
+    try_lift: |v| {
+        let len = v.len();
+        v.try_into()
+            .map_err(|_| uniffi::deps::anyhow::anyhow!("Sha256Bytes must be 32 bytes, got {len}"))
+    },
+});
+
 pub fn new_uuid_v4() -> Result<UuidBytes, StorageError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| StorageError::RandomnessUnavailable)?;

@@ -1157,6 +1157,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Failed to retrieve password (error %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Failed to delete password (error %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Could not generate a key with that prefix. Try a different one.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">That prefix is reserved and cannot be used.</string>
     <string name="localizable_error_key_generation_random_generation_failed">Secure random number generation failed. Please try again.</string>
     <string name="localizable_error_key_generation_invalid_key">The key is not a valid Ed25519 private key.</string>

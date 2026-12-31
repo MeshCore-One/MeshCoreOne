@@ -183,7 +183,7 @@ private fun NeighborsList(
 ) {
     state.neighbors.forEach { neighbor ->
         val resolution = NeighborPrefixResolver.resolve(
-            neighbor.publicKeyPrefix,
+            neighbor.publicKeyPrefix.toByteArray(),
             contacts,
             discovered,
             userLocation,
@@ -194,7 +194,7 @@ private fun NeighborsList(
             state.previousNeighborSnapshot?.neighborSnapshots,
         )
         val isNew = NodeStatusDeltas.isNewNeighbor(
-            prefix = neighbor.publicKeyPrefix,
+            prefix = neighbor.publicKeyPrefix.toByteArray(),
             previousNeighborSnapshot = state.previousNeighborSnapshot,
             seenPrefixes = state.seenNeighborPrefixes,
         )
@@ -331,7 +331,10 @@ internal fun NeighborRow(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(NEIGHBOR_IDENTITY_GAP)) {
                 Text(
-                    text = NeighborPrefixResolver.fallbackName(neighbor.publicKeyPrefix, keyDisplayByteCount),
+                    text = NeighborPrefixResolver.fallbackName(
+                        neighbor.publicKeyPrefix.toByteArray(),
+                        keyDisplayByteCount,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

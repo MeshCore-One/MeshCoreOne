@@ -262,21 +262,3 @@ class ChatSearchQuery(rawQuery: String) {
 }
 
 fun ByteArray.toHexPrefix(): String = joinToString("") { "%02x".format(it) }
-
-fun List<ConversationSearchHit>.postFilterSearchHits(query: ChatSearchQuery): List<ConversationSearchHit> =
-    filter { hit ->
-        query.matches(
-            rawText = hit.text,
-            senderName = hit.senderName,
-            fallbackHexPrefix = hit.authorKeyPrefix?.toHexPrefix(),
-        )
-    }
-
-fun List<GlobalMessageSearchHit>.postFilterGlobalSearchHits(query: ChatSearchQuery): List<GlobalMessageSearchHit> =
-    filter { hit ->
-        query.matches(
-            rawText = hit.text,
-            senderName = hit.senderName,
-            fallbackHexPrefix = hit.authorKeyPrefix?.toHexPrefix(),
-        )
-    }

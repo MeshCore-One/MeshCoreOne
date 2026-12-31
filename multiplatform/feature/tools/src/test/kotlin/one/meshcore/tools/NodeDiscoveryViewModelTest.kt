@@ -29,6 +29,7 @@ import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.contact.DiscoveredNodeStore
 import one.meshcore.meshcore.DiscoverResponse
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
@@ -327,8 +328,8 @@ class NodeDiscoveryViewModelTest {
         snr = snr,
         rssi = -90,
         pathLength = 1,
-        tag = tag,
-        publicKey = ByteArray(32) { keyByte.toByte() },
+        tag = tag.toImmutableBytes(),
+        publicKey = ByteArray(32) { keyByte.toByte() }.toImmutableBytes(),
     )
 
     @Test

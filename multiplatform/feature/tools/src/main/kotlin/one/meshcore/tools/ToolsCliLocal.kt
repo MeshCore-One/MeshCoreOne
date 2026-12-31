@@ -176,7 +176,8 @@ private suspend fun ToolsCliSession.runLocalGet(bridge: ToolsCliLocalBridge, key
         CliLocalKey.TX -> LocalCommandOutput.value(bridge.selfInfo().txPower.toString())
         CliLocalKey.RADIO -> LocalCommandOutput.value(LocalCommandOutput.radio(bridge.selfInfo()))
         CliLocalKey.FREQ -> LocalCommandOutput.value(LocalCommandOutput.decimal(bridge.selfInfo().radioFrequency))
-        CliLocalKey.PUBLIC_KEY -> LocalCommandOutput.value(LocalCommandOutput.hex(bridge.selfInfo().publicKey))
+        CliLocalKey.PUBLIC_KEY ->
+            LocalCommandOutput.value(LocalCommandOutput.hex(bridge.selfInfo().publicKey.toByteArray()))
         CliLocalKey.MULTI_ACKS -> LocalCommandOutput.value(bridge.selfInfo().multiAcks.toString())
         CliLocalKey.PATH_HASH_MODE -> LocalCommandOutput.value(bridge.deviceCapabilities().pathHashMode.toString())
         CliLocalKey.BAT -> LocalCommandOutput.value("${bridge.batteryMillivolts()} mV")

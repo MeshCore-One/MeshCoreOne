@@ -14,7 +14,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,6 +43,7 @@ import one.meshcore.rust.bridge.SystemRustBridgeClock
 import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.ffi.withFfiCancelToken
 import one.meshcore.rust.stores.toDomainEntry
+import one.meshcore.rustffi.ChannelId
 import one.meshcore.rustffi.PublicKey
 import one.meshcore.rustffi.RadioId
 import one.meshcore.rustffi.Seed32
@@ -63,6 +63,7 @@ import uniffi.mc1_app.RadioField
 import uniffi.mc1_app.TransportDirective
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiCancelToken
+import uniffi.mc1_ffi.FfiConversationKey
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiException
@@ -82,14 +83,34 @@ import uniffi.mc1_store.WatchlistFailureEntry
 import java.io.Closeable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.ContinuationInterceptor
+import kotlin.concurrent.Volatile
 import uniffi.mc1_codecs.BatteryInfo as RustBatteryInfo
 
 private const val FLOOD_RETRY_BUFFER_CAPACITY = 16
 private const val RX_LOG_EVENTS_CAPACITY = 256
 private const val SUBSCRIBER_QUEUE_CAPACITY = 512
+private const val DEFAULT_SECRET_STORE_TIMEOUT_MS = 5_000L
+private const val HASH_SET_CAPACITY_FACTOR = 2
+
+sealed interface BinarySecretLoadOutcome {
+    class Found(val secretUtf8: ByteArray) : BinarySecretLoadOutcome {
+        override fun toString(): String = "Found(secret=[REDACTED])"
+    }
+
+    data object NotFound : BinarySecretLoadOutcome
+    data object DeviceLocked : BinarySecretLoadOutcome
+    data class IoError(val reason: String) : BinarySecretLoadOutcome
+}
+
+interface BinaryNodePasswordStore : NodePasswordStore {
+    suspend fun storeSecretUtf8(scope: NodePasswordScope, publicKey: ByteArray, secretUtf8: ByteArray)
+
+    suspend fun retrieveSecretUtf8Outcome(scope: NodePasswordScope, publicKey: ByteArray): BinarySecretLoadOutcome
+}
 
 internal object DirtyScopeBits {
     const val MESSAGES: Int = 1 shl 0
@@ -168,12 +189,114 @@ class RustRuntimeHost private constructor(
     private val transportRelay: TransportRelay,
     private val connectionStateFlow: MutableStateFlow<EngineConnectionState>,
     private val dirtyEpochsState: MutableStateFlow<DirtyScopeEpochs>,
+    private val invalidationRegistry: ScopedInvalidationRegistry,
     private val rxPacketPulsesFlow: MutableSharedFlow<RxPacketPulse>,
     private val rxLogEventsFlow: MutableSharedFlow<RxLogEntry>,
     private val subscriberHub: SubscriberHub,
     private val secretStore: NodePasswordFfiSecretStore,
     internal val eventObserver: Mc1EventObserver,
 ) : Closeable {
+    private class BytesKey(private val bytes: ByteArray) {
+        override fun equals(other: Any?): Boolean = other is BytesKey && bytes.contentEquals(other.bytes)
+
+        override fun hashCode(): Int = bytes.contentHashCode()
+    }
+
+    private sealed interface ConversationScopeKey {
+        data class Direct(val radioId: RadioId, val contactId: BytesKey) : ConversationScopeKey
+        data class Channel(val radioId: RadioId, val channelId: ChannelId) : ConversationScopeKey
+        data class Room(val radioId: RadioId, val roomMembershipId: BytesKey) : ConversationScopeKey
+    }
+
+    private data class ConversationObserverKey(val radioId: RadioId, val conversation: ConversationScopeKey)
+
+    private class ScopedInvalidationRegistry {
+        class RadioSlot {
+            val epochs = MutableStateFlow(DirtyScopeEpochs())
+            var refCount = 0
+        }
+
+        class ConversationSlot {
+            val epoch = MutableStateFlow(0L)
+            var refCount = 0
+        }
+
+        private val lock = Any()
+        private val radioSlots = HashMap<RadioId, RadioSlot>()
+        private val conversationSlots = HashMap<ConversationObserverKey, ConversationSlot>()
+
+        fun acquireRadio(radioId: RadioId): RadioSlot = synchronized(lock) {
+            radioSlots.getOrPut(radioId) { RadioSlot() }.also { it.refCount += 1 }
+        }
+
+        fun releaseRadio(radioId: RadioId, slot: RadioSlot) {
+            synchronized(lock) {
+                slot.refCount -= 1
+                if (slot.refCount <= 0 && radioSlots[radioId] === slot) {
+                    radioSlots.remove(radioId)
+                }
+            }
+        }
+
+        fun acquireConversation(key: ConversationObserverKey): ConversationSlot = synchronized(lock) {
+            conversationSlots.getOrPut(key) { ConversationSlot() }.also { it.refCount += 1 }
+        }
+
+        fun releaseConversation(key: ConversationObserverKey, slot: ConversationSlot) {
+            synchronized(lock) {
+                slot.refCount -= 1
+                if (slot.refCount <= 0 && conversationSlots[key] === slot) {
+                    conversationSlots.remove(key)
+                }
+            }
+        }
+
+        fun applyBatch(
+            scopedGlobalBits: Int,
+            droppedBits: Int,
+            perRadioBits: Map<RadioId, Int>?,
+            changedConversations: List<FfiConversationKey>,
+            changedConversationsOverflowed: Boolean,
+        ) {
+            val anyGlobalOrDropped = scopedGlobalBits != 0 || droppedBits != 0
+            val anyRadioBits = !perRadioBits.isNullOrEmpty()
+            val hasConvChanges = changedConversations.isNotEmpty()
+            if (!anyGlobalOrDropped && !anyRadioBits && !hasConvChanges) return
+
+            synchronized(lock) {
+                if (radioSlots.isNotEmpty() && (anyGlobalOrDropped || anyRadioBits)) {
+                    val baseBits = scopedGlobalBits or droppedBits
+                    for ((radioId, slot) in radioSlots) {
+                        val bits = baseBits or (perRadioBits?.get(radioId) ?: 0)
+                        if (bits != 0) {
+                            slot.epochs.value = slot.epochs.value.bump(bits.toUByte())
+                        }
+                    }
+                }
+                if (conversationSlots.isNotEmpty()) {
+                    val droppedHasMessages = (droppedBits and DirtyScopeBits.MESSAGES) != 0
+                    val changedKeys = if (hasConvChanges) {
+                        HashSet<ConversationScopeKey>(changedConversations.size * HASH_SET_CAPACITY_FACTOR).apply {
+                            for (conv in changedConversations) add(conv.toScopeKey())
+                        }
+                    } else {
+                        null
+                    }
+                    val allowRadioFallback = changedConversations.isEmpty() || changedConversationsOverflowed
+                    for ((observerKey, slot) in conversationSlots) {
+                        val radioMessageBits = (scopedGlobalBits or (perRadioBits?.get(observerKey.radioId) ?: 0)) and
+                            DirtyScopeBits.MESSAGES
+                        val shouldBump = droppedHasMessages ||
+                            (changedKeys != null && observerKey.conversation in changedKeys) ||
+                            (allowRadioFallback && radioMessageBits != 0)
+                        if (shouldBump) {
+                            slot.epoch.value += 1L
+                        }
+                    }
+                }
+            }
+        }
+    }
     private class TransportRelay {
         private val lock = Any()
         private var sink: TransportBatchSink? = null
@@ -294,11 +417,18 @@ class RustRuntimeHost private constructor(
     }
 
     private val closed = AtomicBoolean(false)
+    private val hostScope = CoroutineScope(SupervisorJob() + writeDispatcher)
     private val traceTagCounter = AtomicInteger(1)
     private val inFlightAsyncOps = AtomicInteger(0)
     private val rxLogStreamingLock = Any()
+    private val rxLogStreamingSyncLock = Any()
     private val rxLogStreamingLeases = AtomicInteger(0)
     private val rxLogStreamingEnabledFlow = MutableStateFlow(false)
+
+    @Volatile private var rxLogStreamingDesired = false
+
+    @Volatile private var rxLogStreamingApplied = false
+
     internal val rxLogStreamingLeaseCount: Int get() = rxLogStreamingLeases.get()
     val isRxLogStreamingEnabled: StateFlow<Boolean> = rxLogStreamingEnabledFlow.asStateFlow()
     val connectionState: StateFlow<EngineConnectionState> = connectionStateFlow.asStateFlow()
@@ -328,7 +458,12 @@ class RustRuntimeHost private constructor(
     fun currentClock(): EngineClock = EngineClock(clock.monotonicMs(), clock.unixSeconds())
 
     suspend fun <T> runBlockingIo(block: (Mc1Runtime) -> T): T = runBlockingOn(ioDispatcher, block)
-    suspend fun <T> runBlockingWrite(block: (Mc1Runtime) -> T): T = runBlockingOn(writeDispatcher, block)
+    suspend fun <T> runBlockingWrite(block: (Mc1Runtime) -> T): T = runBlockingOn(writeDispatcher) { rt ->
+        if (rxLogStreamingDesired != rxLogStreamingApplied) {
+            syncRxLogStreamingState()
+        }
+        block(rt)
+    }
     suspend fun <T> runBlockingOn(dispatcher: CoroutineDispatcher, block: (Mc1Runtime) -> T): T =
         withContext(dispatcher) { withOpenRuntime(block) }
 
@@ -346,56 +481,70 @@ class RustRuntimeHost private constructor(
 
     fun acquireRxLogStreamingLease(): Closeable {
         if (closed.get()) return Closeable {}
+        var shouldSync = false
         synchronized(rxLogStreamingLock) {
             if (closed.get()) return Closeable {}
             if (rxLogStreamingLeases.incrementAndGet() == 1) {
-                setRxLogStreamingEnabledSafely(true)
+                rxLogStreamingDesired = true
+                rxLogStreamingEnabledFlow.value = true
+                shouldSync = true
             }
         }
+        if (shouldSync) scheduleRxLogStreamingSync()
         val released = AtomicBoolean(false)
         return Closeable {
             if (!released.compareAndSet(false, true)) return@Closeable
+            var releaseSync = false
             synchronized(rxLogStreamingLock) {
                 val remaining = rxLogStreamingLeases.decrementAndGet()
                 if (remaining == 0 && !closed.get()) {
-                    setRxLogStreamingEnabledSafely(false)
+                    rxLogStreamingDesired = false
+                    rxLogStreamingEnabledFlow.value = false
+                    releaseSync = true
                 }
+            }
+            if (releaseSync) scheduleRxLogStreamingSync()
+        }
+    }
+
+    private fun scheduleRxLogStreamingSync() {
+        if (closed.get()) return
+        hostScope.launch { syncRxLogStreamingState() }
+    }
+
+    private fun syncRxLogStreamingState() {
+        synchronized(rxLogStreamingSyncLock) {
+            if (closed.get()) return
+            val desired = rxLogStreamingDesired
+            if (desired == rxLogStreamingApplied) return
+            try {
+                runtime.setRxLogStreamingEnabled(desired)
+                rxLogStreamingApplied = desired
+            } catch (error: IllegalStateException) {
+                if (!closed.get()) throw error
             }
         }
     }
 
-    private fun setRxLogStreamingEnabledSafely(enabled: Boolean) {
+    suspend fun clearDiagnosticsLogRing() {
         if (closed.get()) return
-        try {
-            runtime.setRxLogStreamingEnabled(enabled)
-            rxLogStreamingEnabledFlow.value = enabled
-        } catch (error: IllegalStateException) {
-            if (!closed.get()) throw error
+        withContext(ioDispatcher) {
+            if (closed.get()) return@withContext
+            try {
+                runtime.clearDiagnosticsLogRing()
+            } catch (error: IllegalStateException) {
+                if (!closed.get()) throw error
+            }
         }
     }
 
-    fun clearDiagnosticsLogRing() {
-        if (closed.get()) return
-        try {
-            runtime.clearDiagnosticsLogRing()
-        } catch (error: IllegalStateException) {
-            if (!closed.get()) throw error
-        }
-    }
-
-    // UniFFI async continuations resume on the Rust worker thread; an unconfined dispatcher would re-enter
-    // rust_future_poll from inside waker.wake() while the worker holds UniFFI's internal future lock.
+    // Always run UniFFI future polling and lifting on a background worker so neither Main
+    // nor an unconfined waker resumption executes rust_future_poll on the caller thread.
     suspend fun <T> runAsyncOp(block: suspend (Mc1Runtime, EngineClock) -> T): T {
         if (closed.get()) throw CancellationException("RustRuntimeHost closed")
         inFlightAsyncOps.incrementAndGet()
         return try {
-            val ctx = currentCoroutineContext()
-            val dispatcher = ctx[ContinuationInterceptor] as? CoroutineDispatcher
-            if (dispatcher == null || !dispatcher.isDispatchNeeded(ctx)) {
-                withContext(Dispatchers.Default) { block(runtime, currentClock()) }
-            } else {
-                block(runtime, currentClock())
-            }
+            withContext(Dispatchers.Default) { block(runtime, currentClock()) }
         } catch (error: FfiException.Closed) {
             throw CancellationException("RustRuntimeHost closed", error)
         } catch (error: IllegalStateException) {
@@ -437,25 +586,80 @@ class RustRuntimeHost private constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun <T> observeScope(epochSelector: (DirtyScopeEpochs) -> Long, loader: (Mc1Runtime) -> T): Flow<T> = dirtyEpochs
-        .map(epochSelector)
+    fun <T> observeScope(selector: (DirtyScopeEpochs) -> Long, query: (Mc1Runtime) -> T): Flow<T> = dirtyEpochs
+        .map(selector)
         .distinctUntilChanged()
-        .mapLatest { withContext(ioDispatcher) { withOpenRuntime(loader) } }
+        .mapLatest { withContext(ioDispatcher) { withOpenRuntime(query) } }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun <T> observeRadioScope(
+        radioId: RadioId,
+        selector: (DirtyScopeEpochs) -> Long,
+        query: (Mc1Runtime) -> T,
+    ): Flow<T> = flow {
+        val slot = invalidationRegistry.acquireRadio(radioId)
+        try {
+            emitAll(
+                slot.epochs
+                    .map(selector)
+                    .distinctUntilChanged()
+                    .mapLatest { withContext(ioDispatcher) { withOpenRuntime(query) } },
+            )
+        } finally {
+            invalidationRegistry.releaseRadio(radioId, slot)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun <T> observeConversationMessages(
+        radioId: RadioId,
+        conversationKey: FfiConversationKey,
+        query: (Mc1Runtime) -> T,
+    ): Flow<T> = flow {
+        val observerKey = ConversationObserverKey(radioId, conversationKey.toScopeKey())
+        val slot = invalidationRegistry.acquireConversation(observerKey)
+        try {
+            emitAll(
+                slot.epoch
+                    .mapLatest { withContext(ioDispatcher) { withOpenRuntime(query) } },
+            )
+        } finally {
+            invalidationRegistry.releaseConversation(observerKey, slot)
+        }
+    }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        hostScope.cancel()
         synchronized(rxLogStreamingLock) {
+            rxLogStreamingDesired = false
             rxLogStreamingEnabledFlow.value = false
         }
+        synchronized(rxLogStreamingSyncLock) {
+            // Drain any in-flight setRxLogStreamingEnabled call before tearing down runtime.
+        }
         connectionStateFlow.value = EngineConnectionState.Disconnected(null, null)
-        secretStore.close()
         transportRelay.close()
         subscriberHub.close()
-        runtime.shutdown()
-        runtime.close()
+        try {
+            // Shut down Rust workers before closing secretStore so draining steps do not hit a cancelled scope.
+            runtime.shutdown()
+        } finally {
+            try {
+                secretStore.close()
+            } finally {
+                runtime.close()
+            }
+        }
     }
 
     companion object {
+        private fun FfiConversationKey.toScopeKey(): ConversationScopeKey = when (this) {
+            is FfiConversationKey.Direct -> ConversationScopeKey.Direct(radioId, BytesKey(contactId.copyOf()))
+            is FfiConversationKey.Channel -> ConversationScopeKey.Channel(radioId, channelId)
+            is FfiConversationKey.Room -> ConversationScopeKey.Room(radioId, BytesKey(roomMembershipId.copyOf()))
+        }
+
         fun open(
             dbDir: String,
             stagingDir: String,
@@ -464,12 +668,14 @@ class RustRuntimeHost private constructor(
             secretStoreDispatcher: CoroutineDispatcher = Dispatchers.IO,
             clock: RustBridgeClock = SystemRustBridgeClock(),
             passwordStore: NodePasswordStore? = null,
+            secretStoreTimeoutMs: Long = DEFAULT_SECRET_STORE_TIMEOUT_MS,
         ): RustRuntimeHost {
             val transportRelay = TransportRelay()
             val connectionStateFlow = MutableStateFlow<EngineConnectionState>(
                 EngineConnectionState.Disconnected(null, null),
             )
             val dirtyEpochs = MutableStateFlow(DirtyScopeEpochs())
+            val invalidationRegistry = ScopedInvalidationRegistry()
             val rxPacketPulsesFlow = MutableSharedFlow<RxPacketPulse>(
                 extraBufferCapacity = RX_LOG_EVENTS_CAPACITY,
                 onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -485,7 +691,22 @@ class RustRuntimeHost private constructor(
                     // Snapshot subscribers before updating StateFlows so waiters woken by a transition
                     // never receive events from that same batch.
                     val targets = subscriberHub.snapshotSubscribers()
-                    var dirtyBits = batch.dirtyScopesBits.toInt()
+                    val droppedBits = batch.droppedDirtyScopesBits.toInt()
+                    var scopedGlobalBits = 0
+                    var perRadioBits: HashMap<RadioId, Int>? = null
+                    var globalUnionBits = droppedBits
+                    for (invalidation in batch.scopedInvalidations) {
+                        val bits = invalidation.dirtyScopesBits.toInt()
+                        if (bits == 0) continue
+                        globalUnionBits = globalUnionBits or bits
+                        val rid = invalidation.radioId
+                        if (rid == null) {
+                            scopedGlobalBits = scopedGlobalBits or bits
+                        } else {
+                            val map = perRadioBits ?: HashMap<RadioId, Int>().also { perRadioBits = it }
+                            map[rid] = (map[rid] ?: 0) or bits
+                        }
+                    }
                     var nonRxEvents: MutableList<PushEvent>? = null
                     for (event in batch.events) {
                         if (event is PushEvent.ConnectionStateChanged) connectionStateFlow.value = event.v1
@@ -503,16 +724,26 @@ class RustRuntimeHost private constructor(
                         if (rxLogEventsFlow.subscriptionCount.value > 0 &&
                             !rxLogEventsFlow.tryEmit(entry.toDomainEntry())
                         ) {
-                            dirtyBits = dirtyBits or DirtyScopeBits.RX_LOG
+                            globalUnionBits = globalUnionBits or DirtyScopeBits.RX_LOG
+                            val rid = RadioId.fromBytes(entry.radioId)
+                            val map = perRadioBits ?: HashMap<RadioId, Int>().also { perRadioBits = it }
+                            map[rid] = (map[rid] ?: 0) or DirtyScopeBits.RX_LOG
                         }
                     }
-                    if (dirtyBits != 0) {
-                        dirtyEpochs.update { it.bump(dirtyBits.toUByte()) }
+                    if (globalUnionBits != 0) {
+                        dirtyEpochs.update { it.bump(globalUnionBits.toUByte()) }
                     }
+                    invalidationRegistry.applyBatch(
+                        scopedGlobalBits = scopedGlobalBits,
+                        droppedBits = droppedBits,
+                        perRadioBits = perRadioBits,
+                        changedConversations = batch.changedConversations,
+                        changedConversationsOverflowed = batch.changedConversationsOverflowed,
+                    )
                     nonRxEvents?.let { subscriberHub.publishBatch(targets, it) }
                 }
             }
-            val secretStore = NodePasswordFfiSecretStore(passwordStore, secretStoreDispatcher)
+            val secretStore = NodePasswordFfiSecretStore(passwordStore, secretStoreDispatcher, secretStoreTimeoutMs)
 
             @Suppress("TooGenericExceptionCaught")
             val runtime = try {
@@ -529,6 +760,7 @@ class RustRuntimeHost private constructor(
                 transportRelay,
                 connectionStateFlow,
                 dirtyEpochs,
+                invalidationRegistry,
                 rxPacketPulsesFlow,
                 rxLogEventsFlow,
                 subscriberHub,
@@ -539,23 +771,28 @@ class RustRuntimeHost private constructor(
     }
 }
 
-private class NodePasswordFfiSecretStore(
+internal class NodePasswordFfiSecretStore(
     private val passwordStore: NodePasswordStore?,
     secretStoreDispatcher: CoroutineDispatcher,
+    private val timeoutMs: Long = DEFAULT_SECRET_STORE_TIMEOUT_MS,
 ) : FfiSecretStore,
     Closeable {
     private val scope = CoroutineScope(SupervisorJob() + secretStoreDispatcher)
 
     @Suppress("TooGenericExceptionCaught")
-    private fun <T> awaitSuspend(block: suspend () -> T): T {
+    private fun <T> awaitSuspend(onLateResult: (T) -> Unit = {}, block: suspend () -> T): T {
         val future = CompletableFuture<T>()
-        scope.launch {
+        val job = scope.launch {
             try {
-                future.complete(block())
+                val value = block()
+                if (!future.complete(value)) {
+                    onLateResult(value)
+                }
             } catch (error: Throwable) {
                 future.completeExceptionally(error)
             }
-        }.invokeOnCompletion { cause ->
+        }
+        job.invokeOnCompletion { cause ->
             if (cause != null) {
                 future.completeExceptionally(cause)
             } else if (!future.isDone) {
@@ -563,7 +800,11 @@ private class NodePasswordFfiSecretStore(
             }
         }
         return try {
-            future.get()
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (error: TimeoutException) {
+            future.cancel(false)
+            job.cancel(CancellationException("FfiSecretStore timed out after ${timeoutMs}ms"))
+            throw error
         } catch (error: ExecutionException) {
             throw (error.cause ?: error)
         }
@@ -575,15 +816,34 @@ private class NodePasswordFfiSecretStore(
         val rawKey = publicKey.toBytes()
         val domainScope = scope.toDomainScope()
         return try {
-            when (val r = awaitSuspend { store.retrievePasswordOutcome(domainScope, rawKey) }) {
-                is NodePasswordLoadOutcome.Found -> FfiSecretLoadResult.Found(r.password.encodeToByteArray())
-                NodePasswordLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
-                NodePasswordLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
-                is NodePasswordLoadOutcome.IoError -> FfiSecretLoadResult.IoError(r.reason)
+            if (store is BinaryNodePasswordStore) {
+                when (
+                    val r = awaitSuspend(
+                        onLateResult = { outcome ->
+                            if (outcome is BinarySecretLoadOutcome.Found) outcome.secretUtf8.fill(0)
+                        },
+                    ) {
+                        store.retrieveSecretUtf8Outcome(domainScope, rawKey)
+                    }
+                ) {
+                    is BinarySecretLoadOutcome.Found -> FfiSecretLoadResult.Found(r.secretUtf8)
+                    BinarySecretLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
+                    BinarySecretLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
+                    is BinarySecretLoadOutcome.IoError -> FfiSecretLoadResult.IoError(r.reason)
+                }
+            } else {
+                when (val r = awaitSuspend { store.retrievePasswordOutcome(domainScope, rawKey) }) {
+                    is NodePasswordLoadOutcome.Found -> FfiSecretLoadResult.Found(r.password.encodeToByteArray())
+                    NodePasswordLoadOutcome.NotFound -> FfiSecretLoadResult.NotFound
+                    NodePasswordLoadOutcome.DeviceLocked -> FfiSecretLoadResult.DeviceLocked
+                    is NodePasswordLoadOutcome.IoError -> FfiSecretLoadResult.IoError(r.reason)
+                }
             }
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             FfiSecretLoadResult.IoError(error.message ?: "Interrupted")
+        } catch (_: TimeoutException) {
+            FfiSecretLoadResult.IoError("Secret store timed out after ${timeoutMs}ms")
         } catch (error: Throwable) {
             FfiSecretLoadResult.IoError(error.message ?: error::class.simpleName.orEmpty())
         }
@@ -591,13 +851,15 @@ private class NodePasswordFfiSecretStore(
 
     @Suppress("TooGenericExceptionCaught")
     private fun runWrite(block: suspend () -> Unit): FfiSecretWriteResult = try {
-        awaitSuspend(block)
+        awaitSuspend(block = block)
         FfiSecretWriteResult.Ok
     } catch (_: RemoteNodeError.DeviceLocked) {
         FfiSecretWriteResult.DeviceLocked
     } catch (error: InterruptedException) {
         Thread.currentThread().interrupt()
         FfiSecretWriteResult.IoError(error.message ?: "Interrupted")
+    } catch (_: TimeoutException) {
+        FfiSecretWriteResult.IoError("Secret store timed out after ${timeoutMs}ms")
     } catch (error: Throwable) {
         FfiSecretWriteResult.IoError(error.message ?: error::class.simpleName.orEmpty())
     }
@@ -610,7 +872,19 @@ private class NodePasswordFfiSecretStore(
             } else {
                 val rawKey = publicKey.toBytes()
                 val domainScope = scope.toDomainScope()
-                runWrite { store.storePassword(domainScope, rawKey, secretUtf8.decodeToString()) }
+                // Defensive copy isolates the async worker if awaitSuspend times out before encryption finishes.
+                val secretCopy = secretUtf8.copyOf()
+                runWrite {
+                    try {
+                        if (store is BinaryNodePasswordStore) {
+                            store.storeSecretUtf8(domainScope, rawKey, secretCopy)
+                        } else {
+                            store.storePassword(domainScope, rawKey, secretCopy.decodeToString())
+                        }
+                    } finally {
+                        secretCopy.fill(0)
+                    }
+                }
             }
         } finally {
             secretUtf8.fill(0)

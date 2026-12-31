@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.ContactDto
 import one.meshcore.contact.ContactService
 import one.meshcore.meshcore.TraceNode
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.pathedit.PathEditFixtures
@@ -860,7 +861,7 @@ class TracePathViewModelTest {
                 TraceResult(
                     buildTraceResultHops(
                         listOf(
-                            TraceNode(hashBytes = hash, snr = 5.0),
+                            TraceNode(hashBytes = hash.toImmutableBytes(), snr = 5.0),
                             TraceNode(hashBytes = null, snr = 3.0),
                         ),
                         "Radio",
@@ -938,7 +939,7 @@ class TracePathViewModelTest {
                 TraceResult(
                     buildTraceResultHops(
                         listOf(
-                            TraceNode(hashBytes = hash, snr = 5.0),
+                            TraceNode(hashBytes = hash.toImmutableBytes(), snr = 5.0),
                             TraceNode(hashBytes = null, snr = 3.0),
                         ),
                         "Radio",
@@ -980,7 +981,7 @@ class TracePathViewModelTest {
             val raw = TraceResult(
                 buildTraceResultHops(
                     listOf(
-                        TraceNode(hashBytes = hash, snr = 5.0),
+                        TraceNode(hashBytes = hash.toImmutableBytes(), snr = 5.0),
                         TraceNode(hashBytes = null, snr = 3.0),
                     ),
                     "Radio",

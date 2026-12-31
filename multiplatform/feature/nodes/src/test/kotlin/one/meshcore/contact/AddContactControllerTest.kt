@@ -3,6 +3,7 @@ package one.meshcore.contact
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import one.meshcore.backup.ContactDto
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.model.toUppercaseHex
@@ -266,7 +267,10 @@ class AddContactControllerTest {
                 backend = object : ContactRadioBackend {
                     override suspend fun activeRadioId(): Uuid = RADIO_ID
                     override suspend fun applyRadioWrite(write: FfiRadioWrite): Unit = throw cancelled
-                    override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) = Unit
+                    override suspend fun mutateContactReturning(
+                        contactId: ByteArray,
+                        action: ContactMutationAction,
+                    ): ContactDto? = null
                     override suspend fun discoverContactPath(
                         contactId: ByteArray,
                         isBackground: Boolean,

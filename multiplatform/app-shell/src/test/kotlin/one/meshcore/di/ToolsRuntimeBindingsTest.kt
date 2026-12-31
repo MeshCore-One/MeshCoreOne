@@ -9,6 +9,7 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import one.meshcore.trace.TraceFailureMessages
 import one.meshcore.trace.TracePathRequest
@@ -65,11 +66,11 @@ class ToolsRuntimeBindingsTest {
                                 authCode = 0,
                                 flags = 0,
                                 pathLength = 1,
-                                path = listOf(TraceNode(hashBytes = pathBytes, snr = 4.0)),
+                                path = listOf(TraceNode(hashBytes = pathBytes.toImmutableBytes(), snr = 4.0)),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = messages,

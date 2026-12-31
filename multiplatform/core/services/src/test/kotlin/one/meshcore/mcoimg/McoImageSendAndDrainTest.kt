@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageContent
+import one.meshcore.backup.MessageDto
 import one.meshcore.backup.MessagePayloadKind
 import one.meshcore.chat.ChannelMessageEnvelope
 import one.meshcore.chat.ChannelMessageNotice
@@ -23,7 +24,10 @@ import one.meshcore.chat.sendChannelMessage
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.MeshSeqSynth
 import one.meshcore.meshseq.MeshSeqTransport
+import one.meshcore.model.MessageDirection
+import one.meshcore.model.MessageStatus
 import one.meshcore.model.NotificationLevel
+import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
 import one.meshcore.notification.ActiveConversationState
 import one.meshcore.notification.NotificationCoordinator
@@ -31,11 +35,9 @@ import one.meshcore.notification.NotificationCoordinatorEdges
 import one.meshcore.notification.RecordingPoster
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
-import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.testChannelDto
-import uniffi.mc1_ffi.FfiSessionAction
 import uniffi.mc1_ffi.encodeBase91
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -73,15 +75,40 @@ class McoImageSendAndDrainTest {
     private class ObservingChannelRecorder {
         val channelSends = mutableListOf<RecordedChannelSend>()
 
-        fun dispatch(action: FfiSessionAction) {
-            if (action is FfiSessionAction.EnqueueChannelMessage) {
-                channelSends += RecordedChannelSend(
-                    messageId = action.messageId.toMc1Uuid(),
-                    channelId = action.channelId.toMc1Uuid(),
-                    text = action.text,
-                    forceGroupText = action.forceGroupText,
-                )
-            }
+        fun sendChannelMessage(
+            messageId: Uuid,
+            channelId: Uuid,
+            text: String,
+            textType: TextType,
+            @Suppress("UNUSED_PARAMETER") isResend: Boolean,
+            forceGroupText: Boolean,
+        ): MessageDto {
+            channelSends += RecordedChannelSend(
+                messageId = messageId,
+                channelId = channelId,
+                text = text,
+                forceGroupText = forceGroupText,
+            )
+            return MessageDto(
+                id = messageId,
+                radioID = ChatFixtures.RADIO,
+                text = text,
+                timestamp = NOW_SECONDS.toLong(),
+                createdAt = NOW_SECONDS,
+                direction = MessageDirection.OUTGOING,
+                status = MessageStatus.pendingFor(isChannelMessage = true),
+                textType = textType,
+                pathLength = 0,
+                heardRepeats = 0,
+                sendCount = 1,
+                retryAttempt = 0,
+                maxRetryAttempts = 0,
+                linkPreviewFetched = false,
+                containsSelfMention = false,
+                mentionSeen = false,
+                timestampCorrected = false,
+                channelID = channelId,
+            )
         }
     }
 
@@ -133,11 +160,18 @@ class McoImageSendAndDrainTest {
             val recorder = ObservingChannelRecorder()
             val service = MessageService(
                 store = store,
-                dispatchSessionAction = recorder::dispatch,
+                dispatchSessionAction = { _ -> },
                 prepareChannelMessageAction = { radioId, text, forceGroupText, senderNameOverride ->
                     runtime.host.runBlockingIo {
                         it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
                     }
+                },
+                sendDirectMessageAction = { _, _, _, _, _, _, _ ->
+                    error("Unexpected direct message send in channel test")
+                },
+                sendChannelMessageAction = recorder::sendChannelMessage,
+                sendChannelDatagramAction = { _, _, _, _, _ ->
+                    error("Unexpected channel datagram send in text preflight test")
                 },
                 activeRadioId = { ChatFixtures.RADIO },
                 identity = MessageServiceIdentity(now = { NOW_SECONDS }, newMessageId = Uuid::random),

@@ -5,8 +5,7 @@ use crate::queries::FfiConversationKey;
 use crate::secret_worker::{DEFAULT_SECRET_FLUSH_WAIT_TIMEOUT, DecoupledSecretStore};
 use mc1_app::{DirtyScopes, OpCompletion, PushEvent, TransportDirective, mc1_log};
 use mc1_codecs::{ChannelId, RadioId};
-use mc1_store::store::RxLogEntryDto as StoreRxLogEntryDto;
-use mc1_store::uniffi_legacy::RxLogEntryDto;
+use mc1_store::store::RxLogEntryDto;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -65,7 +64,7 @@ pub struct FfiRxPacketPulse {
 }
 
 impl FfiRxPacketPulse {
-    fn from_entry(entry: &StoreRxLogEntryDto) -> Self {
+    fn from_entry(entry: &RxLogEntryDto) -> Self {
         Self {
             radio_id: RadioId(entry.radio_id),
             entry_id: entry.id,
@@ -81,7 +80,6 @@ pub struct FfiEventBatch {
     pub events: Vec<PushEvent>,
     pub rx_pulses: Vec<FfiRxPacketPulse>,
     pub rx_log_entries: Vec<RxLogEntryDto>,
-    pub dirty_scopes_bits: u8,
     #[uniffi(default = [])]
     pub scoped_invalidations: Vec<FfiScopedInvalidation>,
     #[uniffi(default = [])]
@@ -99,11 +97,18 @@ impl FfiEventBatch {
             && self.events.is_empty()
             && self.rx_pulses.is_empty()
             && self.rx_log_entries.is_empty()
-            && self.dirty_scopes_bits == 0
             && self.scoped_invalidations.is_empty()
             && self.changed_conversations.is_empty()
             && !self.changed_conversations_overflowed
             && self.dropped_dirty_scopes_bits == 0
+    }
+
+    pub fn union_dirty_scopes_bits(&self) -> u8 {
+        self.scoped_invalidations
+            .iter()
+            .fold(self.dropped_dirty_scopes_bits, |acc, s| {
+                acc | s.dirty_scopes_bits
+            })
     }
 }
 
@@ -454,7 +459,6 @@ struct DispatcherQueue {
     coalescible_events: VecDeque<(PushEvent, Option<RadioId>)>,
     rx_pulses: VecDeque<FfiRxPacketPulse>,
     rx_log_entries: VecDeque<RxLogEntryDto>,
-    dirty_scopes: DirtyScopes,
     scoped_dirty: BTreeMap<Option<RadioId>, DirtyScopes>,
     changed_conversations: Vec<FfiConversationKey>,
     changed_conversations_overflowed: bool,
@@ -473,7 +477,6 @@ impl DispatcherQueue {
             && self.coalescible_events.is_empty()
             && self.rx_pulses.is_empty()
             && self.rx_log_entries.is_empty()
-            && self.dirty_scopes.is_empty()
             && self.scoped_dirty.is_empty()
             && self.changed_conversations.is_empty()
             && !self.changed_conversations_overflowed
@@ -484,7 +487,6 @@ impl DispatcherQueue {
         if scopes.is_empty() {
             return;
         }
-        self.dirty_scopes |= scopes;
         let entry = self
             .scoped_dirty
             .entry(radio_id)
@@ -557,7 +559,7 @@ impl DispatcherQueue {
                         self.dropped_dirty_scopes |= DirtyScopes::RX_LOG;
                         self.record_scoped_dirty(radio_id, DirtyScopes::RX_LOG);
                     }
-                    self.rx_log_entries.push_back(RxLogEntryDto::from(*entry));
+                    self.rx_log_entries.push_back(*entry);
                 }
             }
             other if is_coalescible_push_event(&other) => {
@@ -601,7 +603,6 @@ impl DispatcherQueue {
         let transport_control: Vec<TransportDirective> = self.transport.drain(..).collect();
         let deadline_update =
             std::mem::replace(&mut self.deadline_slot, FfiDeadlineUpdate::Unchanged);
-        let mut dirty = std::mem::take(&mut self.dirty_scopes);
         let mut scoped_dirty = std::mem::take(&mut self.scoped_dirty);
         let dropped_dirty = std::mem::take(&mut self.dropped_dirty_scopes);
         let mut changed_conversations = std::mem::take(&mut self.changed_conversations);
@@ -619,7 +620,6 @@ impl DispatcherQueue {
         {
             let ev_scopes = ev.dirty_scopes();
             if !ev_scopes.is_empty() {
-                dirty |= ev_scopes;
                 let entry = scoped_dirty.entry(ev_rid).or_insert(DirtyScopes::NONE);
                 *entry |= ev_scopes;
             }
@@ -655,7 +655,6 @@ impl DispatcherQueue {
                 events,
                 rx_pulses,
                 rx_log_entries,
-                dirty_scopes_bits: dirty.bits(),
                 scoped_invalidations,
                 changed_conversations,
                 changed_conversations_overflowed,
@@ -1101,7 +1100,10 @@ mod tests {
             batch.rx_pulses.last().map(|p| p.received_at_ms),
             Some(499_000)
         );
-        assert_ne!(batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits(), 0);
+        assert_ne!(
+            batch.union_dirty_scopes_bits() & DirtyScopes::RX_LOG.bits(),
+            0
+        );
     }
 
     #[test]
@@ -1115,7 +1117,7 @@ mod tests {
         ] {
             let mut q = DispatcherQueue::default();
             if explicit {
-                q.dirty_scopes |= DirtyScopes::RX_LOG;
+                q.record_scoped_dirty(None, DirtyScopes::RX_LOG);
             }
             push_rx(&mut q, 0..n, true);
             let (batch, _, _) = q.drain_batch();
@@ -1123,7 +1125,7 @@ mod tests {
             assert_eq!(batch.rx_pulses.len(), want_len);
             assert_eq!(batch.rx_log_entries.len(), want_len);
             assert_eq!(
-                batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits() != 0,
+                batch.union_dirty_scopes_bits() & DirtyScopes::RX_LOG.bits() != 0,
                 want_dirty
             );
         }
@@ -1140,7 +1142,7 @@ mod tests {
         ] {
             let mut q = DispatcherQueue::default();
             if explicit {
-                q.dirty_scopes |= DirtyScopes::RX_LOG;
+                q.record_scoped_dirty(None, DirtyScopes::RX_LOG);
             }
             push_rx(&mut q, 0..n, false);
             let (batch, _, _) = q.drain_batch();
@@ -1148,7 +1150,7 @@ mod tests {
             assert!(batch.rx_log_entries.is_empty());
             assert_eq!(batch.rx_pulses.len(), want_pulses);
             assert_eq!(
-                batch.dirty_scopes_bits & DirtyScopes::RX_LOG.bits() != 0,
+                batch.union_dirty_scopes_bits() & DirtyScopes::RX_LOG.bits() != 0,
                 want_dirty
             );
         }
@@ -1232,7 +1234,7 @@ mod tests {
             .count();
         assert_eq!(coalescible_count, OBSERVER_LANE_CAPACITY);
         let want_dirty = (DirtyScopes::MESSAGES | DirtyScopes::CONTACTS).bits();
-        assert_eq!(batch.dirty_scopes_bits & want_dirty, want_dirty);
+        assert_eq!(batch.union_dirty_scopes_bits() & want_dirty, want_dirty);
     }
 
     #[test]

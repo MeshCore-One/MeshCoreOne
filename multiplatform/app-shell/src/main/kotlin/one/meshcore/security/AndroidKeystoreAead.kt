@@ -2,7 +2,9 @@ package one.meshcore.security
 
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import androidx.annotation.RequiresApi
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
 import java.security.KeyStore
@@ -28,6 +30,7 @@ interface KeystoreSecretKeyProvider {
 class AndroidKeystoreAead constructor(
     private val keyProvider: KeystoreSecretKeyProvider,
     private val onKeyDestroyed: () -> Unit = {},
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) {
     constructor(
         keyAlias: String,
@@ -39,11 +42,11 @@ class AndroidKeystoreAead constructor(
         encryptOnce(plaintext, aad)
     } catch (error: Exception) {
         when {
-            isMissingKeyError(error) -> {
+            isMissingKeyError(error, sdkInt) -> {
                 keyProvider.evictCachedKey()
                 encryptOnce(plaintext, aad)
             }
-            isPermanentKeyInvalidation(error) -> {
+            isPermanentKeyInvalidation(error, sdkInt) -> {
                 if (keyProvider.deleteKey()) onKeyDestroyed()
                 encryptOnce(plaintext, aad)
             }
@@ -65,7 +68,7 @@ class AndroidKeystoreAead constructor(
             if (keyAcquired && shouldEvictOnError(error)) keyProvider.evictCachedKey()
             throw error
         } catch (error: ProviderException) {
-            if (!isPermanentKeyInvalidation(error)) keyProvider.evictCachedKey()
+            if (!isPermanentKeyInvalidation(error, sdkInt)) keyProvider.evictCachedKey()
             throw error
         }
     }
@@ -84,15 +87,15 @@ class AndroidKeystoreAead constructor(
             cipher.doFinal(ciphertext)
         } catch (error: Exception) {
             when {
-                isPermanentKeyInvalidation(error) -> if (keyProvider.deleteKey()) onKeyDestroyed()
+                isPermanentKeyInvalidation(error, sdkInt) -> if (keyProvider.deleteKey()) onKeyDestroyed()
                 shouldEvictOnError(error) || error is ProviderException -> keyProvider.evictCachedKey()
             }
             throw error
         }
     }
 
-    private fun shouldEvictOnError(error: Throwable): Boolean =
-        !isPermanentKeyInvalidation(error) && (error is UnrecoverableKeyException || error is InvalidKeyException)
+    private fun shouldEvictOnError(error: Throwable): Boolean = !isPermanentKeyInvalidation(error, sdkInt) &&
+        (error is UnrecoverableKeyException || error is InvalidKeyException)
 
     class DefaultKeystoreSecretKeyProvider(private val keyAlias: String) : KeystoreSecretKeyProvider {
         private val keyLock = Any()
@@ -148,27 +151,66 @@ class AndroidKeystoreAead constructor(
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_SIZE_BITS = 256
         private const val MAX_CAUSE_DEPTH = 8
+        private val TRANSIENT_ERROR_HINTS = listOf(
+            "transient",
+            "busy",
+            "timeout",
+            "ipc",
+            "binder",
+            "system error",
+        )
 
-        fun isPermanentKeyInvalidation(error: Throwable): Boolean = hasCause(error) { cause ->
+        fun isPermanentKeyInvalidation(error: Throwable, sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+            hasCause(error) { cause ->
+                cause is KeyPermanentlyInvalidatedException ||
+                    isTiramisuCorruptedKeyError(cause, sdkInt) ||
+                    isPreTiramisuPermanentKeyError(cause, sdkInt)
+            }
+
+        fun isMissingKeyError(error: Throwable, sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+            hasCause(error) { cause ->
+                cause is KeystoreKeyMissingException ||
+                    isTiramisuMissingKeyError(cause, sdkInt) ||
+                    isPreTiramisuMissingKeyError(cause, sdkInt)
+            }
+
+        private fun isTiramisuMissingKeyError(cause: Throwable, sdkInt: Int): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                cause is android.security.KeyStoreException &&
-                !cause.isTransientFailure &&
-                !cause.isSystemError &&
-                cause.numericErrorCode == android.security.KeyStoreException.ERROR_KEY_CORRUPTED
-        }
+                sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+                TiramisuKeyStoreErrors.isMissingKey(cause)
 
-        fun isMissingKeyError(error: Throwable): Boolean = hasCause(error) { cause ->
-            cause is KeystoreKeyMissingException ||
-                (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        cause is android.security.KeyStoreException &&
-                        !cause.isTransientFailure &&
-                        !cause.isSystemError &&
-                        cause.numericErrorCode == android.security.KeyStoreException.ERROR_KEY_DOES_NOT_EXIST
-                    )
+        private fun isTiramisuCorruptedKeyError(cause: Throwable, sdkInt: Int): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+                TiramisuKeyStoreErrors.isCorruptedKey(cause)
+
+        private fun isPreTiramisuMissingKeyError(cause: Throwable, sdkInt: Int): Boolean =
+            sdkInt < Build.VERSION_CODES.TIRAMISU &&
+                cause is UnrecoverableKeyException &&
+                cause.message?.contains("not found", ignoreCase = true) == true
+
+        private fun isPreTiramisuPermanentKeyError(cause: Throwable, sdkInt: Int): Boolean {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return false
+            if (cause !is UnrecoverableKeyException && cause !is InvalidKeyException) return false
+            if (isPreTiramisuMissingKeyError(cause, sdkInt)) return false
+            val message = cause.message.orEmpty()
+            return TRANSIENT_ERROR_HINTS.none { hint -> message.contains(hint, ignoreCase = true) }
         }
 
         private inline fun hasCause(error: Throwable, predicate: (Throwable) -> Boolean): Boolean =
             generateSequence(error) { it.cause }.take(MAX_CAUSE_DEPTH).any(predicate)
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object TiramisuKeyStoreErrors {
+    fun isMissingKey(cause: Throwable): Boolean = cause is android.security.KeyStoreException &&
+        !cause.isTransientFailure &&
+        !cause.isSystemError &&
+        cause.numericErrorCode == android.security.KeyStoreException.ERROR_KEY_DOES_NOT_EXIST
+
+    fun isCorruptedKey(cause: Throwable): Boolean = cause is android.security.KeyStoreException &&
+        !cause.isTransientFailure &&
+        !cause.isSystemError &&
+        cause.numericErrorCode == android.security.KeyStoreException.ERROR_KEY_CORRUPTED
 }

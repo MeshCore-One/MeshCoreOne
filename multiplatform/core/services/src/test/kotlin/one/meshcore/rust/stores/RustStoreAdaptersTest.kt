@@ -34,12 +34,15 @@ import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactOcvPatchValue
 import one.meshcore.contact.FieldPatch
 import one.meshcore.contact.PrefixMatch
+import one.meshcore.model.ChannelFloodScope
 import one.meshcore.model.MessageDirection
 import one.meshcore.model.MessageStatus
+import one.meshcore.model.NotificationLevel
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomMessageStatus
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
+import one.meshcore.model.toUppercaseHex
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.LPPSensorType
 import one.meshcore.remotenode.NodePasswordLoadOutcome
@@ -1035,6 +1038,312 @@ class RustStoreAdaptersTest {
                 ),
                 latestTelemetry.telemetryEntries,
             )
+        }
+    }
+
+    @Test
+    fun conversationListSnapshotAndOffsetWindowPageWorkAgainstRealRuntime() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-v2-snapshot-").use { rt ->
+            val radioId = Uuid("20000000-0000-4000-8000-000000000050")
+            val contactId = Uuid("20000000-0000-4000-8000-000000000051")
+            val channelId = Uuid("20000000-0000-4000-8000-000000000052")
+            val roomId = Uuid("20000000-0000-4000-8000-000000000053")
+            val msgIds = List(4) { idx ->
+                Uuid("20000000-0000-4000-8000-${(2_000 + idx).toString().padStart(12, '0')}")
+            }
+            val channelMsgId = Uuid("20000000-0000-4000-8000-000000002010")
+            val roomMsgId = Uuid("20000000-0000-4000-8000-000000002011")
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
+                contacts = listOf(
+                    testContactDto(
+                        id = contactId,
+                        radioID = radioId,
+                        publicKey = ByteArray(32) { 0x22 },
+                        name = "Alice",
+                        lastMessageDate = 1_700_000_103.0,
+                        unreadCount = 2,
+                    ),
+                ),
+                channels = listOf(
+                    testChannelDto(
+                        id = channelId,
+                        radioID = radioId,
+                        slotIndex = 0,
+                        name = "Public",
+                        lastMessageDate = 1_700_000_104.0,
+                        unreadCount = 1,
+                    ),
+                ),
+                roomMemberships = listOf(
+                    testRoomMembershipDto(
+                        id = roomId,
+                        radioID = radioId,
+                        publicKey = ByteArray(32) { 0x33 },
+                        name = "Lobby",
+                        unreadCount = 1,
+                    ),
+                ),
+                messages = msgIds.mapIndexed { idx, id ->
+                    val incoming = idx >= 2
+                    testMessageDto(
+                        id = id,
+                        radioID = radioId,
+                        contactID = contactId,
+                        text = "dm-$idx",
+                        timestamp = 1_700_000_100L + idx,
+                        createdAt = (1_700_000_100L + idx).toDouble(),
+                        sortDateRaw = (1_700_000_100L + idx).toDouble(),
+                        direction = if (incoming) MessageDirection.INCOMING else MessageDirection.OUTGOING,
+                        status = if (incoming) MessageStatus.Received else MessageStatus.DM_DELIVERED,
+                    )
+                } + testMessageDto(
+                    id = channelMsgId,
+                    radioID = radioId,
+                    channelID = channelId,
+                    text = "channel latest",
+                    timestamp = 1_700_000_104L,
+                    createdAt = 1_700_000_104.0,
+                    sortDateRaw = 1_700_000_104.0,
+                    direction = MessageDirection.INCOMING,
+                    status = MessageStatus.Received,
+                ),
+                roomMessages = listOf(
+                    testRoomMessageDto(
+                        id = roomMsgId,
+                        sessionID = roomId,
+                        authorKeyPrefix = ByteArray(4) { 0x33 },
+                        authorName = "Peer",
+                        text = "room latest",
+                        timestamp = 1_700_000_105L,
+                        createdAt = 1_700_000_105.0,
+                        isFromSelf = false,
+                        deduplicationKey = "rk-snap-1",
+                        status = RoomMessageStatus.Received,
+                    ),
+                ),
+            )
+
+            val convStore = RustConversationListStore(rt.hostProvider)
+            val chatStore = RustChatThreadStore({ radioId }, rt.hostProvider)
+
+            val snapshot = convStore.fetchConversationListSnapshot(radioId)
+            assertEquals(listOf(contactId), snapshot.contacts.map { it.id })
+            assertEquals(listOf(channelId), snapshot.channels.map { it.id })
+            assertEquals(listOf(roomId), snapshot.rooms.map { it.id })
+            assertEquals("dm-3", snapshot.lastMessages[contactId]?.text)
+            assertEquals("channel latest", snapshot.lastMessages[channelId]?.text)
+            assertEquals("room latest", snapshot.lastRoomMessages[roomId]?.text)
+            assertEquals(2, snapshot.totalUnreadCounts.contacts)
+            assertEquals(1, snapshot.totalUnreadCounts.channels)
+            assertEquals(1, snapshot.totalUnreadCounts.rooms)
+
+            val newestPage = chatStore.fetchDirectMessages(contactId, limit = 2, offset = 0)
+            assertEquals(listOf(msgIds[2], msgIds[3]), newestPage.map { it.id })
+            val olderOffsetPage = chatStore.fetchDirectMessages(contactId, limit = 2, offset = 2)
+            assertEquals(listOf(msgIds[0], msgIds[1]), olderOffsetPage.map { it.id })
+        }
+    }
+
+    @Test
+    fun v2ReturningMutationsBatchRemoveAndAtomicClearWorkAgainstRealRuntime() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-v2-mutations-").use { rt ->
+            val radioId = Uuid("20000000-0000-4000-8000-000000000060")
+            val keepContactId = Uuid("20000000-0000-4000-8000-000000000061")
+            val deleteContactId = Uuid("20000000-0000-4000-8000-000000000062")
+            val channelId = Uuid("20000000-0000-4000-8000-000000000063")
+            val roomId = Uuid("20000000-0000-4000-8000-000000000064")
+            val keepKey = ByteArray(32) { 0x41 }
+            val deleteKey = ByteArray(32) { 0x42 }
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
+                contacts = listOf(
+                    testContactDto(
+                        id = keepContactId,
+                        radioID = radioId,
+                        publicKey = keepKey,
+                        name = "Keep",
+                        lastMessageDate = 1_700_000_200.0,
+                        unreadCount = 4,
+                    ),
+                    testContactDto(
+                        id = deleteContactId,
+                        radioID = radioId,
+                        publicKey = deleteKey,
+                        name = "Delete",
+                    ),
+                ),
+                channels = listOf(
+                    testChannelDto(
+                        id = channelId,
+                        radioID = radioId,
+                        slotIndex = 0,
+                        name = "Ops",
+                        lastMessageDate = 1_700_000_201.0,
+                        unreadCount = 2,
+                    ),
+                ),
+                roomMemberships = listOf(
+                    testRoomMembershipDto(
+                        id = roomId,
+                        radioID = radioId,
+                        publicKey = ByteArray(32) { 0x43 },
+                        name = "OpsRoom",
+                        unreadCount = 5,
+                    ),
+                ),
+                messages = listOf(
+                    testMessageDto(
+                        id = Uuid("20000000-0000-4000-8000-000000003001"),
+                        radioID = radioId,
+                        contactID = keepContactId,
+                        text = "dm msg",
+                        timestamp = 1_700_000_200L,
+                        createdAt = 1_700_000_200.0,
+                        sortDateRaw = 1_700_000_200.0,
+                        direction = MessageDirection.INCOMING,
+                        status = MessageStatus.Received,
+                    ),
+                    testMessageDto(
+                        id = Uuid("20000000-0000-4000-8000-000000003002"),
+                        radioID = radioId,
+                        channelID = channelId,
+                        text = "chan msg",
+                        timestamp = 1_700_000_201L,
+                        createdAt = 1_700_000_201.0,
+                        sortDateRaw = 1_700_000_201.0,
+                        direction = MessageDirection.INCOMING,
+                        status = MessageStatus.Received,
+                    ),
+                ),
+                roomMessages = listOf(
+                    testRoomMessageDto(
+                        id = Uuid("20000000-0000-4000-8000-000000003003"),
+                        sessionID = roomId,
+                        authorKeyPrefix = ByteArray(4) { 0x43 },
+                        authorName = "Peer",
+                        text = "room msg",
+                        timestamp = 1_700_000_202L,
+                        createdAt = 1_700_000_202.0,
+                        isFromSelf = false,
+                        deduplicationKey = "rk-clear-1",
+                        status = RoomMessageStatus.Received,
+                    ),
+                ),
+            )
+
+            val contactStore = RustContactStore(rt.hostProvider)
+            val convStore = RustConversationListStore(rt.hostProvider)
+            val roomStore = RustRoomMembershipStore(rt.hostProvider)
+            val chatStore = RustChatThreadStore({ radioId }, rt.hostProvider)
+
+            val avatarUpdated = assertNotNull(contactStore.updateContactAvatar(keepContactId, byteArrayOf(1, 2, 3)))
+            assertNotNull(avatarUpdated.avatarCacheKey)
+
+            assertTrue(
+                contactStore.updateContactLocalFields(
+                    keepContactId,
+                    ContactLocalFieldsPatch(nickname = FieldPatch.Set("Keeper"), isMuted = true),
+                ),
+            )
+            val updatedContact = assertNotNull(contactStore.fetchContact(keepContactId))
+            assertEquals("Keeper", updatedContact.nickname)
+            assertTrue(updatedContact.isMuted)
+
+            convStore.setChannelFloodScope(channelId, ChannelFloodScope.Region("pnw"))
+            convStore.setChannelNotificationLevel(channelId, NotificationLevel.MENTIONS_ONLY)
+            convStore.setChannelPinned(channelId, true)
+            val updatedChannel = assertNotNull(convStore.fetchChannelById(channelId))
+            assertEquals("pnw", updatedChannel.regionScope)
+            assertEquals(NotificationLevel.MENTIONS_ONLY, updatedChannel.notificationLevel)
+            assertTrue(updatedChannel.isPinned)
+
+            convStore.setSessionNotificationLevel(roomId, NotificationLevel.MUTED)
+            convStore.setSessionPinned(roomId, true)
+            val updatedRoom = assertNotNull(roomStore.fetchMembershipById(roomId))
+            assertEquals(NotificationLevel.MUTED, updatedRoom.notificationLevel)
+            assertTrue(updatedRoom.isPinned)
+
+            val removedIds = contactStore.deleteContacts(
+                radioID = radioId,
+                publicKeys = listOf(keepKey, deleteKey),
+                skippingPublicKeys = { setOf(keepKey.toUppercaseHex()) },
+            )
+            assertEquals(listOf(deleteContactId), removedIds)
+            assertNull(contactStore.fetchContact(deleteContactId))
+            assertNotNull(contactStore.fetchContact(keepContactId))
+
+            contactStore.clearDirectConversation(radioId, keepContactId)
+            assertTrue(chatStore.fetchDirectMessages(keepContactId, limit = 10, offset = 0).isEmpty())
+            assertEquals(0, contactStore.fetchContact(keepContactId)?.unreadCount)
+
+            convStore.clearChannelConversation(radioId, channelId)
+            assertTrue(chatStore.fetchChannelMessages(radioId, channelId, limit = 10, offset = 0).isEmpty())
+            assertEquals(0, convStore.fetchChannelById(channelId)?.unreadCount)
+
+            roomStore.clearRoomConversation(roomId)
+            assertTrue(roomStore.fetchLatestRoomMessages(radioId, roomId, limit = 10).isEmpty())
+            assertEquals(0, roomStore.fetchMembershipById(roomId)?.unreadCount)
+        }
+    }
+
+    @Test
+    fun v2SearchFiltersInRustBeforeApplyingLimit() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-v2-search-").use { rt ->
+            val radioId = Uuid("20000000-0000-4000-8000-000000000070")
+            val contactId = Uuid("20000000-0000-4000-8000-000000000071")
+            val olderHitId = Uuid("20000000-0000-4000-8000-000000004001")
+            val newerImageId = Uuid("20000000-0000-4000-8000-000000004002")
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
+                contacts = listOf(
+                    testContactDto(id = contactId, radioID = radioId, publicKey = ByteArray(32) { 0x51 }),
+                ),
+                messages = listOf(
+                    testMessageDto(
+                        id = olderHitId,
+                        radioID = radioId,
+                        contactID = contactId,
+                        text = "older alpha match",
+                        timestamp = 1_700_000_300L,
+                        createdAt = 1_700_000_300.0,
+                        sortDateRaw = 1_700_000_300.0,
+                        direction = MessageDirection.INCOMING,
+                        status = MessageStatus.Received,
+                    ),
+                    testMessageDto(
+                        id = newerImageId,
+                        radioID = radioId,
+                        contactID = contactId,
+                        text = "im3:alpha_payload_ignored_by_search",
+                        timestamp = 1_700_000_301L,
+                        createdAt = 1_700_000_301.0,
+                        sortDateRaw = 1_700_000_301.0,
+                        direction = MessageDirection.INCOMING,
+                        status = MessageStatus.Received,
+                    ),
+                ),
+            )
+
+            val chatStore = RustChatThreadStore({ radioId }, rt.hostProvider)
+            val convStore = RustConversationListStore(rt.hostProvider)
+
+            val dmHits = chatStore.searchDirectMessages(radioId, contactId, ChatSearchQuery("alpha"), limit = 1)
+            assertEquals(listOf(olderHitId), dmHits.map { it.id })
+
+            val globalHits = convStore.searchGlobalMessages(
+                radioId,
+                ChatSearchQuery("alpha"),
+                ChatFilter.ALL,
+                limit = 1,
+            )
+            assertEquals(listOf(olderHitId), globalHits.map { it.id })
         }
     }
 }

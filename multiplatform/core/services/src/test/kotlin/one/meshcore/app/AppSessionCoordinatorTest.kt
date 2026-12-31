@@ -48,6 +48,7 @@ import one.meshcore.notification.BatteryNotifier
 import one.meshcore.prefs.InMemoryPreferencesStore
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
+import one.meshcore.session.ConnectionServiceBridge
 import one.meshcore.testing.persistence.seedDevice
 import one.meshcore.transport.BondLostException
 import one.meshcore.transport.CharacteristicNotFoundException
@@ -874,6 +875,58 @@ class AppSessionCoordinatorTest {
             ConnectionAlert.Pairing(unknownTarget, PairingFailureKind.TRANSIENT),
             ui.connectionAlert.value,
         )
+    }
+
+    @Test
+    fun activateStartsConnectionServiceBeforeDialingAndSkipsBackgroundOrSimulator() = withScope { scope ->
+        prefs.persistLastConnection(radioId, "Radio", handle = BLE_HANDLE)
+        seedDevices(deviceEntity(listOf(RadioEndpoint.Ble(BLE_MAC))))
+        val rt = currentRuntime()
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val manager = AndroidRadioTransport(
+            scope = scope,
+            links = meshLinkFactory(
+                ble = {
+                    order += "dial"
+                    TestMeshLink(publicKey = publicKey)
+                },
+            ),
+            nowEpochSeconds = { 1_000.0 },
+            preferences = prefs,
+            intentStore = ConnectionIntentStore(prefs),
+            rustHostProvider = rt.hostProvider,
+            rustBridgeProvider = rt.bridgeProvider,
+        )
+        val coordinator = AppSessionCoordinator(
+            radioTransport = manager,
+            intentStore = ConnectionIntentStore(prefs),
+            prefs = prefs,
+            scope = scope,
+            connectionUi = ConnectionUiState(scope),
+            navigation = NavigationCoordinator(scope),
+            deviceStore = rt.deviceStore,
+            contactStore = rt.contactStore,
+            serviceBridge = object : ConnectionServiceBridge {
+                override fun startConnectionService() {
+                    order += "startService"
+                }
+
+                override fun stopConnectionService() {
+                    order += "stopService"
+                }
+            },
+        )
+
+        assertEquals(AutoReconnectDecision.RECONNECT_BLE, coordinator.activate())
+        assertEquals(listOf("startService", "dial"), order.take(2))
+        manager.disconnect(DisconnectReason.RESYNC_FAILED)
+
+        order.clear()
+        coordinator.setAppActive(false)
+        assertEquals(AutoReconnectDecision.RECONNECT_BLE, coordinator.activate())
+        assertFalse("startService" in order)
+        assertTrue("dial" in order)
+        manager.disconnect(DisconnectReason.RESYNC_FAILED)
     }
 
     private fun deviceEntity(endpoints: List<RadioEndpoint>) = seedDevice(radioId, publicKey, endpoints)

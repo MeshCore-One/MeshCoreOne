@@ -76,9 +76,15 @@ class MessageReactionBackupTest {
         )
         val exportedMessages = exported.getValue("messages").jsonArray.map { it.jsonObject }
         assertTrue(exportedMessages.none { it["id"]?.jsonPrimitive?.content == carrierId.value })
+        val canonicalTargetId = exportedMessages
+            .first { it["text"]?.jsonPrimitive?.content == "Hello" }
+            .getValue("id").jsonPrimitive.content
         val liftedReaction = exported.getValue("reactions").jsonArray
             .map { it.jsonObject }
-            .firstOrNull { it["messageID"]?.jsonPrimitive?.content == targetId.value }
+            .firstOrNull {
+                it["messageID"]?.jsonPrimitive?.content == canonicalTargetId &&
+                    it["senderName"]?.jsonPrimitive?.content == "Ada"
+            }
         assertNotNull(liftedReaction)
         assertEquals("👍", liftedReaction["emoji"]?.jsonPrimitive?.content)
         assertEquals("Ada", liftedReaction["senderName"]?.jsonPrimitive?.content)
@@ -111,12 +117,15 @@ class TextRulesBackupTest {
     fun backupNeverCarriesInstallationLocalRulesIdentitiesOrOverrides() = runBlocking {
         TestRustRuntime("mc1-text-rules-backup-").use { runtime ->
             runtime.stageAndCommitBackupJson(loadBackupFixture("full-envelope.json"))
-            val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
+            val radioId = runtime.deviceStore.fetchDevices().single().radioID
             val storedContact = runtime.contactStore.fetchContacts(radioId).single()
             assertNotNull(storedContact.textRulesId, "commit must mint installation-local textRulesId")
 
-            val exported = runtime.exportBackupJson()
-            assertFalse("textRules" in exported, "exported backup must not carry installation-local textRules fields")
+            val exported = backupJson.parseToJsonElement(runtime.exportBackupJson()).jsonObject
+            assertTrue(exported.getValue("textRules").jsonArray.isEmpty())
+            val exportedContact = exported.getValue("contacts").jsonArray.single().jsonObject
+            assertFalse("textRulesId" in exportedContact)
+            assertFalse("textRulesOverride" in exportedContact)
         }
     }
 }

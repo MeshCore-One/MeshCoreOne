@@ -105,7 +105,7 @@ internal class ContactDirectory(private val dependencies: Dependencies) {
             return
         }
         dependencies.backend.execContactOp(errorMapper = ::mapContactRemoteError) {
-            mutateContact(existing.id.toFfiBytes(), ContactMutationAction.RemoveContact)
+            mutateContactReturning(existing.id.toFfiBytes(), ContactMutationAction.RemoveContact)
         }
     }
 

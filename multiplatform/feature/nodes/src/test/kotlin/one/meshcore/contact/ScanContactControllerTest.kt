@@ -333,7 +333,10 @@ class ScanContactControllerTest {
             val cancelBackend = object : ContactRadioBackend {
                 override suspend fun activeRadioId(): Uuid = RADIO_ID
                 override suspend fun applyRadioWrite(write: FfiRadioWrite): Unit = throw cancelled
-                override suspend fun mutateContact(contactId: ByteArray, action: ContactMutationAction) = Unit
+                override suspend fun mutateContactReturning(
+                    contactId: ByteArray,
+                    action: ContactMutationAction,
+                ): ContactDto? = null
                 override suspend fun discoverContactPath(contactId: ByteArray, isBackground: Boolean): RustPathInfo =
                     error("unused")
                 override suspend fun triggerFullSync(forceFullSync: Boolean) = Unit

@@ -242,15 +242,24 @@ class ConversationListScreenViewModel(
                     .distinctUntilChanged()
                     .collectLatest { target ->
                         val (currentStore, radioID) = target ?: return@collectLatest
-                        combine(
-                            currentStore.observeConversationContacts(radioID),
-                            currentStore.observeChannels(radioID),
-                            currentStore.observeRoomMemberships(radioID),
-                        ) { contacts, channels, rooms -> Triple(contacts, channels, rooms) }
-                            .conflate()
-                            .collect { (contacts, channels, rooms) ->
-                                applyObservedConversations(currentStore, radioID, contacts, channels, rooms)
-                            }
+                        val snapshotFlow = currentStore.observeConversationListSnapshot(radioID)
+                        if (snapshotFlow != null) {
+                            snapshotFlow
+                                .conflate()
+                                .collect { snapshot ->
+                                    applyObservedSnapshot(currentStore, radioID, snapshot)
+                                }
+                        } else {
+                            combine(
+                                currentStore.observeConversationContacts(radioID),
+                                currentStore.observeChannels(radioID),
+                                currentStore.observeRoomMemberships(radioID),
+                            ) { contacts, channels, rooms -> Triple(contacts, channels, rooms) }
+                                .conflate()
+                                .collect { (contacts, channels, rooms) ->
+                                    applyObservedConversations(currentStore, radioID, contacts, channels, rooms)
+                                }
+                        }
                     }
             }
             viewModelScope.launch {

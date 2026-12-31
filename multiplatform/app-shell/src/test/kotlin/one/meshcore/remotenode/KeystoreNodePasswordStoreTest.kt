@@ -1,12 +1,14 @@
 package one.meshcore.remotenode
 
 import android.app.Application
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.prefs.InMemoryPreferencesStore
 import one.meshcore.prefs.PreferencesStore
+import one.meshcore.rust.BinarySecretLoadOutcome
 import one.meshcore.security.AndroidKeystoreAead
 import one.meshcore.security.KeystoreKeyMissingException
 import one.meshcore.security.KeystoreSecretKeyProvider
@@ -275,6 +277,72 @@ class KeystoreNodePasswordStoreTest {
         store.storePassword(NodePasswordScope.REMOTE_ADMIN, otherKey, "new-admin")
         assertEquals("new-room", store.retrievePassword(NodePasswordScope.ROOM_MEMBER, otherKey))
         assertEquals("new-admin", store.retrievePassword(NodePasswordScope.REMOTE_ADMIN, otherKey))
+    }
+
+    @Test
+    fun api28CorruptedKeySelfHealsOnEncryptAndDiscardsEntryOnDecryptAndBinaryRoundTrips() = runBlocking {
+        val prefs = InMemoryPreferencesStore()
+        val freshKey = aesKey()
+        var deleted = 0
+        var destroyed = 0
+        var corrupted = true
+        val provider = object : KeystoreSecretKeyProvider {
+            override fun existingSecretKey(): SecretKey {
+                if (corrupted) throw UnrecoverableKeyException("Key blob corrupted")
+                return freshKey
+            }
+
+            override fun getOrCreateSecretKey(): SecretKey {
+                if (corrupted) throw UnrecoverableKeyException("Key blob corrupted")
+                return freshKey
+            }
+
+            override fun deleteKey(): Boolean {
+                deleted++
+                corrupted = false
+                return true
+            }
+        }
+        val api28Store = KeystoreNodePasswordStore(
+            prefs = prefs,
+            ioDispatcher = Dispatchers.IO,
+            keyProvider = provider,
+            onKeyDestroyed = { destroyed++ },
+            sdkInt = 28,
+        )
+
+        val secret = "binary-secret-28".encodeToByteArray()
+        api28Store.storeSecretUtf8(NodePasswordScope.REMOTE_ADMIN, publicKey, secret)
+        assertEquals(1, deleted)
+        assertEquals(1, destroyed)
+
+        val loaded = api28Store.retrieveSecretUtf8Outcome(NodePasswordScope.REMOTE_ADMIN, publicKey)
+        assertTrue(loaded is BinarySecretLoadOutcome.Found)
+        assertContentEquals(secret, (loaded as BinarySecretLoadOutcome.Found).secretUtf8)
+
+        var permanentlyInvalidatedDeleted = 0
+        val invalidatedStore = KeystoreNodePasswordStore(
+            prefs = prefs,
+            ioDispatcher = Dispatchers.IO,
+            keyProvider = object : KeystoreSecretKeyProvider {
+                override fun existingSecretKey(): SecretKey =
+                    throw KeyPermanentlyInvalidatedException("biometric/keystore invalidated")
+
+                override fun getOrCreateSecretKey(): SecretKey = freshKey
+
+                override fun deleteKey(): Boolean {
+                    permanentlyInvalidatedDeleted++
+                    return true
+                }
+            },
+            sdkInt = 28,
+        )
+        assertEquals(
+            BinarySecretLoadOutcome.NotFound,
+            invalidatedStore.retrieveSecretUtf8Outcome(NodePasswordScope.REMOTE_ADMIN, publicKey),
+        )
+        assertEquals(1, permanentlyInvalidatedDeleted)
+        assertFalse(invalidatedStore.hasPassword(NodePasswordScope.REMOTE_ADMIN, publicKey))
     }
 
     private suspend fun seedLegacyPassword(

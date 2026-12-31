@@ -1882,9 +1882,9 @@ mod tests {
         entered.wait();
 
         rt.apply_pure_store_mutation(PureStoreMutation::SaveDebugLogEntries {
-            entries: vec![mc1_store::uniffi_legacy::DebugLogEntryDto {
+            entries: vec![mc1_store::store::DebugLogEntryDto {
                 id: [0xAB; 16],
-                timestamp: 1_700_000_001.0,
+                timestamp_ms: 1_700_000_001_000,
                 level: 1,
                 subsystem: "test".into(),
                 category: "direct".into(),
@@ -2040,13 +2040,13 @@ mod tests {
             .expect("sentinel mutation");
         wait_until(&|bs| {
             bs.iter()
-                .any(|b| (b.dirty_scopes_bits & DirtyScopes::RX_LOG.bits()) != 0)
+                .any(|b| (b.union_dirty_scopes_bits() & DirtyScopes::RX_LOG.bits()) != 0)
         });
 
         let g = lock_unpoisoned(&obs.batches);
         let sentinel_idx = g
             .iter()
-            .position(|b| (b.dirty_scopes_bits & DirtyScopes::RX_LOG.bits()) != 0)
+            .position(|b| (b.union_dirty_scopes_bits() & DirtyScopes::RX_LOG.bits()) != 0)
             .expect("sentinel batch");
         assert_eq!(sentinel_idx, 1);
         let want_dirty = (DirtyScopes::CONTACTS | DirtyScopes::WATCHLIST).bits();
@@ -2054,7 +2054,7 @@ mod tests {
             e,
             PushEvent::WatchlistFailuresUpdated { radio_id: rid, .. } if *rid == radio_id
         )));
-        assert_eq!(g[0].dirty_scopes_bits & want_dirty, want_dirty);
+        assert_eq!(g[0].union_dirty_scopes_bits() & want_dirty, want_dirty);
         drop(g);
         rt.shutdown();
     }
@@ -2150,16 +2150,15 @@ mod tests {
         shutdown_thread.join().unwrap();
 
         assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
-        let search_res = rt.search_global_messages(
-            mc1_codecs::RadioId([1u8; 16]),
-            "probe".to_owned(),
-            crate::queries::FfiGlobalSearchScope {
-                include_direct: true,
-                include_channels: true,
-                include_rooms: true,
+        let search_res = rt.search_global_messages_page(
+            Some(mc1_codecs::RadioId([1u8; 16])),
+            crate::v2_types::FfiMessageSearchFilter {
+                raw_query: "probe".to_owned(),
+                ..Default::default()
             },
+            None,
             10,
-            FfiCancelToken::new(),
+            Some(FfiCancelToken::new()),
         );
         assert!(matches!(search_res, Err(FfiError::Closed)));
     }

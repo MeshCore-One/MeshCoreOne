@@ -186,7 +186,16 @@ class QuickReplyResolverTest {
 
         val ackSignal = QuickRepliesPreferences.DEFAULT_TEMPLATES[1]
         assertEquals("ack. 1 hop, -4.0 dB", QuickReplyResolver.resolve(ackSignal, valid, QuickReplyPathFormat.DEFAULT))
-        val twoHops = valid.copy(pathHops = listOf("2A", "BB"))
+        val twoHops = QuickReplyContext.fromRouting(
+            QuickReplyRouting(
+                senderName = "Alex",
+                isFloodRouted = true,
+                pathHops = listOf("2A", "BB"),
+                isZeroHop = false,
+                isPathUnavailable = false,
+                snr = -4.0,
+            ),
+        )
         assertEquals(
             "ack. 2 hops, -4.0 dB",
             QuickReplyResolver.resolve(ackSignal, twoHops, QuickReplyPathFormat.DEFAULT),

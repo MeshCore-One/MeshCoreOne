@@ -1034,6 +1034,7 @@ const SELF_TELEMETRY_CHANNEL: i64 = 1;
 const MILLIVOLTS_PER_VOLT: f64 = 1000.0;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct NodeStatusSnapshotHistory {
     pub snapshots: Vec<NodeStatusSnapshotDto>,
     pub has_any_history: bool,

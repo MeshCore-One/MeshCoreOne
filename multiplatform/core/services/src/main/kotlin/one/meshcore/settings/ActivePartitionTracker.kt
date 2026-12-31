@@ -56,8 +56,15 @@ class ActivePartitionTracker private constructor(
         _currentRadioId.value = currentRadioId()
         if (activeRadioIdFlow != null) {
             scope.launch {
-                activeRadioIdFlow.collect {
-                    _currentRadioId.value = currentRadioId()
+                activeRadioIdFlow.collect { activeRadio ->
+                    partitionMutex.withLock {
+                        if (activeRadio != null) {
+                            lastKnownRadioId = activeRadio
+                        }
+                        val next = activeRadio ?: currentRadioId()
+                        dropThreadsIfRadioChanged(next)
+                        _currentRadioId.value = next
+                    }
                 }
             }
         }
@@ -65,12 +72,24 @@ class ActivePartitionTracker private constructor(
 
     fun currentRadioId(): Uuid? = liveRadioId() ?: lastKnownRadioId
 
+    suspend fun recordConnectedRadio(radioId: Uuid) {
+        partitionMutex.withLock {
+            lastKnownRadioId = radioId
+            val next = currentRadioId()
+            dropThreadsIfRadioChanged(next)
+            _currentRadioId.value = next
+        }
+    }
+
     suspend fun refresh() {
         partitionMutex.withLock {
             lastKnownRadioId = preferences.lastConnectedRadioId()
-            _currentRadioId.value = currentRadioId()
+            val next = currentRadioId()
+            _currentRadioId.value = next
             if (lastKnownRadioId == null) {
                 dropThreads()
+            } else {
+                dropThreadsIfRadioChanged(next)
             }
         }
     }
@@ -111,7 +130,17 @@ class ActivePartitionTracker private constructor(
         ThreadPartition(registry, store)
     }
 
+    private fun dropThreadsIfRadioChanged(targetRadioId: Uuid?) = stateLock.withLock {
+        if (threadRegistryRadioId != null && threadRegistryRadioId != targetRadioId) {
+            dropThreadsLocked()
+        }
+    }
+
     private fun dropThreads() = stateLock.withLock {
+        dropThreadsLocked()
+    }
+
+    private fun dropThreadsLocked() {
         threadRegistry?.tearDown()
         threadRegistry = null
         threadStore = null

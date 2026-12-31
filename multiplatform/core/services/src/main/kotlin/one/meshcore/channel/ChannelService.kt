@@ -55,8 +55,7 @@ class ChannelService(private val host: RustRuntimeHost, val store: ChannelStore)
     }
 
     suspend fun clearChannelMessages(radioID: Uuid, channelID: Uuid) {
-        store.deleteMessagesForChannel(radioID, channelID)
-        store.clearChannelUnreadCount(channelID)
+        store.clearChannelConversation(radioID, channelID)
     }
 
     suspend fun setupPublicChannel() {
@@ -126,6 +125,11 @@ interface ChannelStore : ChannelLocalUpdates {
     suspend fun fetchRadioChannelSlots(radioID: Uuid): List<RadioChannelSlot> = emptyList()
 
     suspend fun deleteMessagesForChannel(radioID: Uuid, channelID: Uuid)
+
+    suspend fun clearChannelConversation(radioID: Uuid, channelID: Uuid) {
+        deleteMessagesForChannel(radioID, channelID)
+        clearChannelUnreadCount(channelID)
+    }
 }
 
 fun channelDisplayName(name: String, slotIndex: Int?, defaultName: (Int) -> String): String =

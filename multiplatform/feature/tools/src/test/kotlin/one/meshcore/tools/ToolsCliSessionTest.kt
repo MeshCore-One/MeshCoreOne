@@ -6,6 +6,7 @@ import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
 import one.meshcore.meshcore.DeviceCapabilities
 import one.meshcore.meshcore.SelfInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.CLIOutputType
@@ -243,7 +244,7 @@ class ToolsCliSessionTest {
     fun localRadioCommandsFormatValuesConfirmDangerousOpsAndHandleCustomVars() = runTest {
         val bridge = FakeLocalBridge(
             info = testSelfInfo().copy(
-                publicKey = byteArrayOf(0xAB.toByte(), 0x01, 0xFF.toByte()),
+                publicKey = byteArrayOf(0xAB.toByte(), 0x01, 0xFF.toByte()).toImmutableBytes(),
                 latitude = 37.774929,
                 longitude = -122.41941,
             ),
@@ -270,7 +271,8 @@ class ToolsCliSessionTest {
             "get custom" to "1 vars\nwifi_ssid=MeshNet",
             "set tx 18" to "OK",
             "set name Field" to "OK",
-            "advert" to "OK - zero-hop advert sent",
+            "advert" to "OK - flood advert sent",
+            "advert.zerohop" to "OK - zero-hop advert sent",
             "floodadv" to "OK - flood advert sent",
         )
         for ((cmd, expected) in expectedResponses) {
@@ -490,7 +492,7 @@ private fun testSelfInfo(): SelfInfo = SelfInfo(
     advertisementType = 1,
     txPower = 22,
     maxTxPower = 30,
-    publicKey = ByteArray(32) { 0xAB.toByte() },
+    publicKey = ByteArray(32) { 0xAB.toByte() }.toImmutableBytes(),
     latitude = 47.49,
     longitude = -120.33,
     multiAcks = 1,

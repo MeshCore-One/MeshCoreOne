@@ -53,7 +53,12 @@ class CLICompletionEngineTest {
             Case("log st", isLocal = false, contains = listOf("start", "stop"), excludes = listOf("erase")),
             Case("powersaving ", isLocal = false, contains = listOf("on", "off")),
             Case("powersaving o", isLocal = false, contains = listOf("on", "off")),
-            Case("region ", isLocal = false, contains = listOf("list", "load", "get", "put", "save", "default", "def")),
+            Case(
+                "region ",
+                isLocal = false,
+                contains = listOf("list", "get", "put", "save", "default", "def"),
+                excludes = listOf("load"),
+            ),
             Case("region list ", isLocal = false, exact = listOf("allowed", "denied")),
             Case("region list a", isLocal = false, exact = listOf("allowed")),
             Case(

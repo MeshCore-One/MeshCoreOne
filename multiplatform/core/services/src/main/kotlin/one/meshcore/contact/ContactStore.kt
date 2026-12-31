@@ -172,10 +172,11 @@ suspend fun collectContactUiReloads(
     invalidations: Flow<Unit>? = null,
     reload: suspend () -> Unit,
 ) {
+    if (invalidations != null) {
+        invalidations.collect { reload() }
+        return
+    }
     coroutineScope {
-        if (invalidations != null) {
-            launch { invalidations.collect { reload() } }
-        }
         launch(start = CoroutineStart.UNDISPATCHED) {
             val events = service?.events() ?: return@launch
             events.collect { event ->

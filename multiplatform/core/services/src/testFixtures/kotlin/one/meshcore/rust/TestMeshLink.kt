@@ -117,6 +117,8 @@ class TestMeshLink(
     @Volatile var connectGate: CompletableDeferred<Unit>? = null,
     @Volatile var failConnectWith: Throwable? = null,
     @Volatile var handshakeBehavior: HandshakeBehavior = HandshakeBehavior.Normal,
+    val clientRepeat: Boolean? = null,
+    val pathHashMode: Int? = null,
 ) : MeshLink {
     private val activePublicKey = publicKey.copyOf()
     private val listenerRef = AtomicReference<MeshLinkListener?>(null)
@@ -342,6 +344,8 @@ class TestMeshLink(
                     buildDate = buildDate,
                     manufacturerName = manufacturerName,
                     firmwareVersionString = firmwareVersionString,
+                    clientRepeat = clientRepeat ?: if (pathHashMode != null) false else null,
+                    pathHashMode = pathHashMode,
                 ),
             )
             CMD_GET_TIME -> deliverInbound(listener, byteArrayOf(RESP_CURR_TIME) + u32Le(unixSecs))
@@ -1092,7 +1096,7 @@ class TestMeshLink(
 
         private fun telemetryFrame(telemetry: TelemetryResponse): ByteArray {
             val raw = if (telemetry.rawData.isNotEmpty()) {
-                telemetry.rawData
+                telemetry.rawData.toByteArray()
             } else {
                 val out = ArrayList<Byte>()
                 for (point in telemetry.points) {

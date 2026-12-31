@@ -94,7 +94,7 @@ public enum OutboundRoute: Sendable, Equatable, Hashable {
   }
 
   public static func decode(outPathLength: UInt8, outPath: Data) -> OutboundRoute {
-    OutboundRoute(ffi: MC1FFIBindings.decodeOutboundRoute(outPathLength: outPathLength, outPath: outPath))
+    OutboundRoute(ffi: MC1FFIBindings.decodeOutboundRoute(outPathLength: UInt32(outPathLength), outPath: outPath))
   }
 }
 
@@ -151,7 +151,7 @@ public enum PacketPath: Sendable, Equatable, Hashable {
 
   public static func decodeMessage(pathLength: UInt8, pathNodes: Data, routeType: UInt8?) -> PacketPath? {
     MC1FFIBindings.decodeMessagePacketPath(
-      pathLength: pathLength,
+      pathLength: UInt32(pathLength),
       pathNodes: pathNodes,
       routeType: routeType
     ).map(PacketPath.init(ffi:))

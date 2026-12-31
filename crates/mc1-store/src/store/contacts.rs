@@ -222,6 +222,7 @@ pub struct BatchDeleteContactsOutcome {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PrefixMatch {
     None,
     Unique(ContactDto),
@@ -1350,6 +1351,7 @@ pub(crate) fn reap_orphan_avatars_for_radio_tx(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ContactAvatarRow {
     pub public_key: Vec<u8>,
     pub image_sha256: [u8; 32],

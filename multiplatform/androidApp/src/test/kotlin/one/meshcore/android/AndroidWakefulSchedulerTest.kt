@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
@@ -111,6 +112,55 @@ class AndroidWakefulSchedulerTest {
 
         job.cancelAndJoin()
 
+        assertTrue(alarmManager.scheduledAlarms.isEmpty())
+    }
+
+    @Test
+    fun interactiveLongDelayArmsAlarmWhenScreenTurnsOffMidDelay() = runTest {
+        shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(true)
+        val guard = RecordingWakeLockGuard()
+        val scheduler = AndroidWakefulScheduler(context, guard)
+        val alarmManager = shadowOf(context.getSystemService(AlarmManager::class.java))
+        try {
+            val job = async { scheduler.awaitDelay(60.seconds) }
+            testScheduler.runCurrent()
+            assertTrue(alarmManager.scheduledAlarms.isEmpty())
+
+            shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(false)
+            context.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, alarmManager.scheduledAlarms.size)
+            val pending = alarmManager.scheduledAlarms.single().operation
+            context.sendBroadcast(shadowOf(pending).savedIntent)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            job.await()
+            assertEquals(1, guard.acquiredTags.size)
+            assertTrue(alarmManager.scheduledAlarms.isEmpty())
+        } finally {
+            scheduler.close()
+        }
+    }
+
+    @Test
+    fun closeUnregistersReceiversAndRejectsPostCloseAwaitDelay() = runTest {
+        shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(false)
+        val guard = RecordingWakeLockGuard()
+        val scheduler = AndroidWakefulScheduler(context, guard)
+        val alarmManager = shadowOf(context.getSystemService(AlarmManager::class.java))
+
+        val inFlight = async { scheduler.awaitDelay(60.seconds) }
+        testScheduler.runCurrent()
+        assertEquals(1, alarmManager.scheduledAlarms.size)
+
+        scheduler.close()
+        assertTrue(alarmManager.scheduledAlarms.isEmpty())
+        val inFlightResult = runCatching { inFlight.await() }
+        assertTrue(inFlightResult.exceptionOrNull() is CancellationException)
+
+        val postClose = runCatching { scheduler.awaitDelay(60.seconds) }
+        assertTrue(postClose.exceptionOrNull() is CancellationException)
         assertTrue(alarmManager.scheduledAlarms.isEmpty())
     }
 

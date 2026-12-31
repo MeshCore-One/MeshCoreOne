@@ -63,9 +63,10 @@ internal fun MutableStateFlow<NodeDiscoveryState>.appendNodeDiscoveryResult(
     receivedAtEpochSeconds: Long,
 ) {
     val hex = response.publicKey.toUppercaseHex()
+    val publicKeyBytes = response.publicKey.toByteArray()
     val row = NodeDiscoveryResult(
-        name = namesByKeyHex[hex] ?: unknownDiscoveredNodeName(unknownNodeLabel, response.publicKey),
-        publicKey = response.publicKey,
+        name = namesByKeyHex[hex] ?: unknownDiscoveredNodeName(unknownNodeLabel, publicKeyBytes),
+        publicKey = publicKeyBytes,
         nodeType = response.nodeType,
         snr = response.snr,
         snrIn = response.snrIn,
@@ -75,7 +76,7 @@ internal fun MutableStateFlow<NodeDiscoveryState>.appendNodeDiscoveryResult(
     )
     update { current ->
         val without = current.results.filterNot {
-            it.publicKey.contentEquals(response.publicKey) && it.scanFilter == filter
+            response.publicKey.contentEquals(it.publicKey) && it.scanFilter == filter
         }
         current.copy(results = without + row)
     }

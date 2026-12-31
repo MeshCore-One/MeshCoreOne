@@ -41,8 +41,6 @@ import one.meshcore.connection.meshLinkFactory
 import one.meshcore.core.resources.R
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
-import one.meshcore.settings.MeshCoreNodeConfig
-import one.meshcore.settings.NodeConfigJson
 import one.meshcore.settings.NodeConfigService
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.transport.MeshLink
@@ -348,7 +346,7 @@ internal class NodeConfigImportLifetimeFixture {
     var pickCalls = 0
     var refreshCalls = 0
     val labels = Labels()
-    private val json = NodeConfigJson.encode(MeshCoreNodeConfig(name = IMPORTED_NAME))
+    private val json = """{"name":"$IMPORTED_NAME"}"""
 
     init {
         runBlocking {

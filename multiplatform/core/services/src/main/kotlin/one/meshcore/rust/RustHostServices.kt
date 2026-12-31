@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +88,8 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
+import one.meshcore.meshcore.toImmutableBytesOrNull
 import one.meshcore.model.ContactType
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
@@ -234,19 +237,28 @@ class RustHostServices(
     private val sessionMutex = Mutex()
 
     private val sessionIdentityOverride = MutableStateFlow<ConnectedRadioIdentity?>(null)
+    private val sessionDeactivated = MutableStateFlow(false)
+
+    @Volatile
+    private var engineReadyInStream = host.connectionState.value is EngineConnectionState.Ready
+
     val activeIdentity: StateFlow<ConnectedRadioIdentity?> = combine(
         host.connectionState,
         sessionIdentityOverride,
-    ) { conn, override ->
-        resolveIdentity(conn, override)
+        sessionDeactivated,
+    ) { conn, override, deactivated ->
+        if (deactivated) null else resolveIdentity(conn, override)
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = resolveIdentity(host.connectionState.value, sessionIdentityOverride.value),
     )
 
-    private fun currentIdentity(): ConnectedRadioIdentity? =
+    private fun currentIdentity(): ConnectedRadioIdentity? = if (sessionDeactivated.value) {
+        null
+    } else {
         resolveIdentity(host.connectionState.value, sessionIdentityOverride.value)
+    }
 
     val activeRadioId: Uuid? get() = currentIdentity()?.radioId
 
@@ -279,8 +291,8 @@ class RustHostServices(
             r.snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE,
             r.rssi.toInt(),
             r.pathLength.toInt(),
-            r.tag,
-            r.publicKey,
+            r.tag.toImmutableBytes(),
+            r.publicKey.toImmutableBytes(),
         )
     }
 
@@ -389,7 +401,10 @@ class RustHostServices(
     )
     val reactionService = ReactionService()
     val reactionSender = MessageServiceReactionSender { messageService }
-    private val incomingEventsFlow = MutableSharedFlow<IncomingMessageEvent>(extraBufferCapacity = 64)
+    private val incomingEventsFlow = MutableSharedFlow<IncomingMessageEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val incomingEvents: SharedFlow<IncomingMessageEvent> = incomingEventsFlow.asSharedFlow()
     val rxPacketPulses: SharedFlow<RxPacketPulse> get() = host.rxPacketPulses
     val rxLogEvents: SharedFlow<RxLogEntry> get() = host.rxLogEvents
@@ -519,9 +534,9 @@ class RustHostServices(
     suspend fun getSelfTelemetry(): TelemetryResponse {
         val t = host.execOp { rt, c -> rt.getSelfTelemetry(c) }
         return TelemetryResponse(
-            t.raw.publicKeyPrefix,
-            t.raw.tag,
-            t.raw.rawData,
+            t.raw.publicKeyPrefix.toImmutableBytes(),
+            t.raw.tag.toImmutableBytesOrNull(),
+            t.raw.rawData.toImmutableBytes(),
             t.points.mapNotNull { it.toDomainLpp() },
         )
     }
@@ -592,7 +607,7 @@ class RustHostServices(
                 c,
             )
         }
-        return TraceSentInfo(q.expectedAck, q.suggestedTimeoutMs.toLong())
+        return TraceSentInfo(q.expectedAck.toImmutableBytes(), q.suggestedTimeoutMs.toLong())
     }
 
     suspend fun sendTrace(tag: Long?, authCode: Long?, flags: Int, path: ByteArray?): TraceSentInfo {
@@ -609,7 +624,7 @@ class RustHostServices(
         sinceEpochSeconds: Long? = null,
     ): Long = host.execOp { rt, c ->
         rt.sendNodeDiscoverRequest(
-            filter.toUByte(),
+            filter.toUByte().toUInt(),
             prefixOnly,
             tag?.toUInt() ?: host.nextTraceTag(),
             sinceEpochSeconds?.coerceIn(0L, UInt.MAX_VALUE.toLong())?.toUInt(),
@@ -627,6 +642,7 @@ class RustHostServices(
             val previous = currentIdentity()
             val radioChanged = previous?.radioId != identity.radioId ||
                 sessionIdentityOverride.value?.radioId != identity.radioId
+            sessionDeactivated.value = false
             sessionIdentityOverride.value = identity.copy(selfPublicKey = identity.selfPublicKey.copyOf())
             radioChanged
         }
@@ -659,6 +675,8 @@ class RustHostServices(
     suspend fun deactivateSession() {
         withContext(NonCancellable) {
             sessionMutex.withLock {
+                sessionDeactivated.value = true
+                engineReadyInStream = false
                 sessionIdentityOverride.value = null
                 contactService.clearNodeStorageFull()
                 chatPrewarmRefresher.cancelPending()
@@ -838,12 +856,16 @@ class RustHostServices(
             is PushEvent.ChannelSlotOccupantsChanged ->
                 slotOccupantChanged
                     ?.onOccupantChanged(event.radioId.toMc1Uuid(), event.changedSlots.map { it.toInt() }.toSet())
-            is PushEvent.ConnectionStateChanged -> Unit
+            is PushEvent.ConnectionStateChanged -> {
+                if (event.v1 is EngineConnectionState.Disconnected) {
+                    sessionDeactivated.value = false
+                }
+                engineReadyInStream = event.v1 is EngineConnectionState.Ready
+            }
             is PushEvent.SyncCompleted -> {
                 val isCleanActiveSync =
                     matchesActiveRadio(event.radioId.toMc1Uuid()) && event.result.contacts == SyncPhaseStatus.CLEAN
-                val isEngineReady = host.connectionState.value is EngineConnectionState.Ready
-                if (isCleanActiveSync && isEngineReady && shouldNotifySyncCompleted()) {
+                if (isCleanActiveSync && engineReadyInStream && shouldNotifySyncCompleted()) {
                     onDeviceSynced()
                 }
             }
@@ -1013,7 +1035,8 @@ internal fun RustContactType.toRawInt(): Int = when (this) {
 }
 
 private fun RustTraceHopEntry.toTraceNode(): TraceNode = when (this) {
-    is RustTraceHopEntry.Intermediate -> TraceNode(hopHash, snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
+    is RustTraceHopEntry.Intermediate ->
+        TraceNode(hopHash?.toImmutableBytes(), snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
     is RustTraceHopEntry.LocalReceiverSnr -> TraceNode(null, snrQuarterDb.toDouble() / SNR_QUARTER_DB_SCALE)
 }
 

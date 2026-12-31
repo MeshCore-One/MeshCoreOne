@@ -4,12 +4,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import one.meshcore.model.NotificationLevel
 import one.meshcore.model.Uuid
 import one.meshcore.rust.backup.toBackupImportResult
@@ -35,7 +35,6 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import uniffi.mc1_store.MessageDto as RustMessageDto
@@ -93,25 +92,27 @@ class BackupFixtureDecodeTest {
         val root = roundTripBackupJsonObjectViaRust(fixture, localUserDefaults = backupUserDefaultsDto())
 
         val device = root.getValue("devices").jsonArray.single().jsonObject
-        assertEquals(radioId, device.getValue("radioID").jsonPrimitive.content)
+        val canonicalRadioId = device.getValue("radioID").jsonPrimitive.content
+        assertEquals("C6756A1A-AA40-5798-9E65-2FDD6E4FE0D7", canonicalRadioId)
         assertContentEquals(devicePublicKey, Base64.decode(device.getValue("publicKey").jsonPrimitive.content))
         assertFalse("id" in device)
         assertFalse("isActive" in device)
-        assertEquals("importedUnpaired", device.getValue("pairingState").jsonPrimitive.content)
-        val endpoints = device.getValue("endpoints").jsonArray
-        assertEquals(1, endpoints.size)
-        val wifi = assertNotNull(endpoints.single().jsonObject["wifi"]?.jsonObject)
+        assertFalse("pairingState" in device)
+        assertFalse("endpoints" in device)
+        val wifiEndpoints = root.getValue("radioWifiEndpoints").jsonArray
+        assertEquals(1, wifiEndpoints.size)
+        val wifi = wifiEndpoints.single().jsonObject
+        assertEquals(canonicalRadioId, wifi.getValue("radioID").jsonPrimitive.content)
         assertEquals("192.168.1.50", wifi.getValue("host").jsonPrimitive.content)
         assertEquals(5000, wifi.getValue("port").jsonPrimitive.int)
         assertEquals("Base Camp", wifi.getValue("displayName").jsonPrimitive.content)
-        assertTrue(endpoints.none { "bluetooth" in it.jsonObject })
         assertEquals(
             listOf("US915", "EU868"),
             device.getValue("knownRegions").jsonArray.map { it.jsonPrimitive.content },
         )
 
         val channel = root.getValue("channels").jsonArray.single().jsonObject
-        assertEquals(radioId, channel.getValue("radioID").jsonPrimitive.content)
+        assertEquals(canonicalRadioId, channel.getValue("radioID").jsonPrimitive.content)
         val floodScope = channel.getValue("floodScope").jsonObject
         assertEquals("named", floodScope.getValue("mode").jsonPrimitive.content)
         assertEquals("US", floodScope.getValue("name").jsonPrimitive.content)
@@ -167,8 +168,9 @@ class BackupFixtureDecodeTest {
         val root = roundTripBackupJsonObjectViaRust(loadBackupFixture("legacy-minimal.json"))
 
         val message = root.getValue("messages").jsonArray.single().jsonObject
-        assertEquals(dmDate, message.getValue("createdAt").jsonPrimitive.double)
-        assertEquals(dmDate, message.getValue("sortDate").jsonPrimitive.double)
+        val dmDateMs = (dmDate * 1_000.0).toLong()
+        assertEquals(dmDateMs, message.getValue("createdAtMs").jsonPrimitive.long)
+        assertEquals(dmDateMs, message.getValue("sortDateMs").jsonPrimitive.long)
 
         val channel = root.getValue("channels").jsonArray.single().jsonObject
         val floodScope = channel.getValue("floodScope").jsonObject
@@ -230,11 +232,15 @@ class BackupFixtureEncodeTest {
                 obj
             }
         }
+        val targetText = original.getValue("messages").jsonArray
+            .map { it.jsonObject }
+            .first { it.getValue("id").jsonPrimitive.content == targetId }
+            .getValue("text").jsonPrimitive.content
         val modified = JsonObject(original + ("messages" to JsonArray(messages))).toString()
         val exported = roundTripBackupJsonObjectViaRust(modified)
         val exportedTarget = exported.getValue("messages").jsonArray
             .map { it.jsonObject }
-            .first { it.getValue("id").jsonPrimitive.content == targetId }
+            .first { it.getValue("text").jsonPrimitive.content == targetText }
         assertEquals(-87, exportedTarget["rssi"]?.jsonPrimitive?.intOrNull)
 
         val id = Uuid.normalized("10000000-0000-4000-8000-000000000001")
@@ -245,7 +251,7 @@ class BackupFixtureEncodeTest {
             channelId = Uuid.normalized("10000000-0000-4000-8000-000000000003").toFfiBytes(),
             contactId = null,
             containsSelfMention = false,
-            createdAt = 1_700_000_000.0,
+            createdAtMs = 1_700_000_000_000L,
             deduplicationKey = null,
             direction = 0L,
             failureSeen = false,
@@ -274,16 +280,18 @@ class BackupFixtureEncodeTest {
             senderNodeName = null,
             senderTimestamp = null,
             snr = -4.5,
-            sortDate = 1_700_000_000.0,
+            sortDateMs = 1_700_000_000_000L,
             status = uniffi.mc1_store.MessageStatus.Received,
             text = "hello",
             textType = 0u,
             timestamp = 1_700_000_000u,
             timestampCorrected = false,
             transportRawValue = null,
+            updatedAtMs = 0L,
             hasInlineMedia = false,
             hasWireSendTime = true,
             mediaBlob = null,
+            mediaSha256 = null,
             payloadKind = uniffi.mc1_store.MessagePayloadKind.TEXT,
         )
         assertEquals(-92, msg.toDomainDto().rssi)
@@ -338,7 +346,7 @@ class BackupImportGateTest {
 
     @Test
     fun theLateAddedDiscoveredNodeKeysRemainOptional() {
-        val complete = fixtureJson()
+        val complete = fixtureJson(version = BACKUP_FORMAT_LEGACY_VERSION)
         val withoutArray = jsonWithoutTopLevelKey(complete, "discoveredNodes")
         val withoutBoth = jsonWithoutManifestKey(withoutArray, "discoveredNodeCount")
 

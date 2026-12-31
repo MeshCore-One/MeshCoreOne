@@ -1,6 +1,7 @@
 package one.meshcore.room
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -23,6 +24,7 @@ import one.meshcore.remotenode.toRemoteNodeError
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toMc1Uuid
+import one.meshcore.rust.stores.toDomainDto
 import one.meshcore.settings.PersistentLogger
 import uniffi.mc1_app.LoginPasswordPersistence
 import uniffi.mc1_app.LoginPasswordSource
@@ -54,7 +56,10 @@ class RoomServerService(
     internal val textRules = edges.textRules
     internal val logger = edges.logger ?: PersistentLogger(scope, category = "RoomServerService")
 
-    private val _events = MutableSharedFlow<RoomServerEvent>(extraBufferCapacity = EVENT_BUFFER)
+    private val _events = MutableSharedFlow<RoomServerEvent>(
+        extraBufferCapacity = EVENT_BUFFER,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val events: SharedFlow<RoomServerEvent> = _events.asSharedFlow()
     val sessionEvents: SharedFlow<RemoteNodeEvent> get() = remoteNodeService.events
 
@@ -122,36 +127,15 @@ fun RoomServerService.stopSessionKeepAliveAsync(sessionID: Uuid) {
 suspend fun RoomServerService.postMessage(sessionID: Uuid, text: String): RoomMessageDto {
     val preparedText = MeshSeqCodec.canonicalPastedText(text) ?: text
     val messageID = newId()
-    host.execOp(errorMapper = ::mapRoomSendError) { rt, c ->
-        rt.sendRoomMessage(sessionID.toFfiBytes(), messageID.toFfiBytes(), preparedText, c)
-    }
-    return store.fetchRoomMessage(messageID)
-        ?: buildLocalMessage(sessionID, ByteArray(AUTHOR_KEY_PREFIX_BYTES), preparedText, now()).copy(id = messageID)
+    return host.execOp(errorMapper = ::mapRoomSendError) { rt, c ->
+        rt.postRoomMessageReturning(sessionID.toFfiBytes(), messageID.toFfiBytes(), preparedText, c)
+    }.toDomainDto()
 }
 
 suspend fun RoomServerService.retryMessage(id: Uuid): RoomMessageDto {
     host.execOp(errorMapper = ::mapRoomSendError) { rt, c -> rt.retryRoomMessage(id.toFfiBytes(), c) }
     return store.fetchRoomMessage(id) ?: throw RoomServerError.SendFailed("Message not found")
 }
-
-private fun RoomServerService.buildLocalMessage(
-    sessionID: Uuid,
-    authorPrefix: ByteArray,
-    text: String,
-    timestamp: Long,
-): RoomMessageDto = RoomMessageDto(
-    id = newId(),
-    roomMembershipID = sessionID,
-    author = RoomPostAuthor.SelfLocal,
-    text = text,
-    timestamp = timestamp,
-    createdAt = timestamp.toDouble(),
-    deduplicationKey = RoomMessageDedup.generateDeduplicationKey(timestamp.toUInt(), authorPrefix, text),
-    status = RoomMessageStatus.PENDING,
-    retryAttempt = 0,
-    maxRetryAttempts = RoomMessageRetry.DEFAULT.maxAttempts,
-    authorName = SELF_AUTHOR_NAME,
-)
 
 private fun mapRoomSendError(error: FfiException): Exception = when (error) {
     is FfiException.Op -> mapRoomSendError(error.error)

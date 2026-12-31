@@ -14,18 +14,16 @@ use mc1_app::{
 };
 use mc1_codecs::{ChannelId, ContactId, PublicKey, RadioId};
 use mc1_store::backup::dto::{
-    BlockedChannelSenderDto, BluetoothAddress, RadioEndpoint, TelemetrySnapshotEntryDto,
-    TracePathRunDto as StoreTracePathRunDto,
+    BlockedChannelSenderDto, BluetoothAddress, DeviceDto, RadioEndpoint, TelemetrySnapshotEntryDto,
+    TracePathRunDto,
 };
 use mc1_store::codec::uuid_v5::secs_f64_to_ms;
 use mc1_store::db::SqliteStore;
 use mc1_store::store::message_search::SearchConversationKind;
 use mc1_store::store::{
-    BlockTransition, DebugLogEntryDto as StoreDebugLogEntryDto, FloodScope,
-    LinkPreviewDataDto as StoreLinkPreviewDataDto, TextRule, TextRulesKey, TextRulesKind,
-    TextRulesPreference, TextRulesSelection, TraceHashWidth,
+    BlockTransition, DebugLogEntryDto, FloodScope, LinkPreviewDataDto, TextRule, TextRulesKey,
+    TextRulesKind, TextRulesPreference, TextRulesSelection, TraceHashWidth,
 };
-use mc1_store::uniffi_legacy::{DebugLogEntryDto, DeviceDto, LinkPreviewDataDto, TracePathRunDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, uniffi::Enum)]
 pub enum FfiStringPatch {
@@ -119,22 +117,8 @@ pub enum PureStoreMutation {
         target: FfiConversationMutationKey,
     },
 
-    SetChannelNotificationLevel {
-        channel_id: ChannelId,
-        level: u8,
-    },
-    SetRoomNotificationLevel {
-        room_membership_id: UuidBytes,
-        level: u8,
-    },
-
     ClearContactUnreadMentions {
         contact_id: UuidBytes,
-    },
-    UpdateContactAvatar {
-        contact_id: UuidBytes,
-        image_data: Option<Vec<u8>>,
-        updated_at: f64,
     },
     ClearDiscoveredNodes {
         radio_id: RadioId,
@@ -148,10 +132,6 @@ pub enum PureStoreMutation {
         message_id: UuidBytes,
     },
 
-    SetChannelFloodScope {
-        channel_id: ChannelId,
-        scope: FloodScope,
-    },
     DeleteChannelMessagesFromSender {
         radio_id: RadioId,
         sender_name: String,
@@ -236,24 +216,8 @@ pub enum EngineStoreMutation {
     DeleteMessage {
         message_id: UuidBytes,
     },
-    DeleteConversationMessages {
-        target: DirectOrChannelTarget,
-    },
-    ClearRoomConversation {
-        room_membership_id: UuidBytes,
-    },
     DeleteContact {
         contact_id: UuidBytes,
-    },
-    UpdateContactLocalFields {
-        contact_id: UuidBytes,
-        nickname: FfiStringPatch,
-        is_blocked: Option<bool>,
-        is_favorite: Option<bool>,
-        clear_remote_cli: bool,
-        is_pinned: Option<bool>,
-        is_muted: Option<bool>,
-        ocv: FfiOcvPatch,
     },
     RemoveContactFromWatchlist {
         radio_id: RadioId,
@@ -566,52 +530,8 @@ pub(crate) fn execute_pure_store_mutation(
             }
             ROOM
         }
-        M::SetChannelNotificationLevel { channel_id, level } => {
-            store.set_channel_notification_level(channel_id.0, level)?;
-            if let Some(ch) = store.fetch_channel_by_id(channel_id.0)? {
-                let rid = RadioId(ch.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Channel {
-                    radio_id: rid,
-                    channel_id,
-                });
-            }
-            CHAN
-        }
-        M::SetRoomNotificationLevel {
-            room_membership_id,
-            level,
-        } => {
-            store.set_room_notification_level(room_membership_id, level)?;
-            if let Some(rm) = store.fetch_room_membership_by_id(room_membership_id)? {
-                let rid = RadioId(rm.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Room {
-                    radio_id: rid,
-                    room_membership_id,
-                });
-            }
-            ROOM
-        }
         M::ClearContactUnreadMentions { contact_id } => {
             store.clear_unread_mention_count(contact_id)?;
-            if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
-                let rid = RadioId(c.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Direct {
-                    radio_id: rid,
-                    contact_id,
-                });
-            }
-            CONTACT
-        }
-        M::UpdateContactAvatar {
-            contact_id,
-            image_data,
-            updated_at,
-        } => {
-            let updated_at_ms = secs_f64_to_ms(updated_at, "updated_at")?;
-            store.update_contact_avatar(contact_id, image_data.as_deref(), updated_at_ms)?;
             if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
                 let rid = RadioId(c.radio_id);
                 radio_id = Some(rid);
@@ -657,18 +577,6 @@ pub(crate) fn execute_pure_store_mutation(
             }
             MSG
         }
-        M::SetChannelFloodScope { channel_id, scope } => {
-            store.set_channel_flood_scope(channel_id.0, scope)?;
-            if let Some(ch) = store.fetch_channel_by_id(channel_id.0)? {
-                let rid = RadioId(ch.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Channel {
-                    radio_id: rid,
-                    channel_id,
-                });
-            }
-            CHAN
-        }
         M::DeleteChannelMessagesFromSender {
             radio_id: rid,
             sender_name,
@@ -690,10 +598,7 @@ pub(crate) fn execute_pure_store_mutation(
             initial_run,
         } => {
             let created_at_ms = secs_f64_to_ms(created_date, "created_date")?;
-            let run = initial_run
-                .map(StoreTracePathRunDto::try_from)
-                .transpose()?;
-            let r = run.as_ref();
+            let r = initial_run.as_ref();
             let _ = match id {
                 Some(eid) => store.create_saved_trace_path_with_id(
                     eid,
@@ -719,7 +624,6 @@ pub(crate) fn execute_pure_store_mutation(
             SET
         }
         M::AppendTracePathRun { saved_path_id, run } => {
-            let run = StoreTracePathRunDto::try_from(run)?;
             store.append_trace_path_run(saved_path_id, &run)?;
             SET
         }
@@ -780,7 +684,6 @@ pub(crate) fn execute_pure_store_mutation(
             RX
         }
         M::SaveLinkPreview { preview } => {
-            let preview = StoreLinkPreviewDataDto::try_from(preview)?;
             store.save_link_preview(&preview)?;
             MSG
         }
@@ -797,10 +700,6 @@ pub(crate) fn execute_pure_store_mutation(
             0
         }
         M::SaveDebugLogEntries { entries } => {
-            let entries = entries
-                .into_iter()
-                .map(StoreDebugLogEntryDto::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
             store.save_debug_log_entries(&entries)?;
             0
         }
@@ -865,7 +764,7 @@ pub(crate) fn execute_engine_store_mutation(
     mutation: EngineStoreMutation,
     clock: EngineClock,
 ) -> Result<(InvalidationHint, Vec<EngineEffect>), FfiError> {
-    use {DirectOrChannelTarget as T, EngineStoreMutation as M};
+    use EngineStoreMutation as M;
     let (mut dirty, mut effects) = (DirtyScopes::NONE, Vec::new());
     let mut radio_id: Option<RadioId> = None;
     let mut conversations: Vec<FfiConversationKey> = Vec::new();
@@ -905,61 +804,6 @@ pub(crate) fn execute_engine_store_mutation(
             }
             MSG | flag(tc, CONTACT) | flag(tch, CHAN)
         }
-        M::DeleteConversationMessages {
-            target: T::Direct { contact_id },
-        } => {
-            if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
-                let rid = RadioId(c.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Direct {
-                    radio_id: rid,
-                    contact_id,
-                });
-            }
-            effects.extend(
-                engine.purge_sends(SendPurgeFilter::DirectConversation { contact_id }, clock)?,
-            );
-            store.clear_direct_conversation(contact_id)?;
-            MSG | CONTACT
-        }
-        M::DeleteConversationMessages {
-            target:
-                T::Channel {
-                    radio_id: rid,
-                    channel_id,
-                },
-        } => {
-            radio_id = Some(rid);
-            conversations.push(FfiConversationKey::Channel {
-                radio_id: rid,
-                channel_id,
-            });
-            effects.extend(engine.purge_sends(
-                SendPurgeFilter::ChannelConversation {
-                    radio_id: rid,
-                    channel_id: channel_id.0,
-                },
-                clock,
-            )?);
-            store.clear_channel_conversation(rid.0, channel_id.0)?;
-            MSG | CHAN
-        }
-        M::ClearRoomConversation { room_membership_id } => {
-            if let Some(rm) = store.fetch_room_membership_by_id(room_membership_id)? {
-                let rid = RadioId(rm.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Room {
-                    radio_id: rid,
-                    room_membership_id,
-                });
-            }
-            effects.extend(engine.purge_sends(
-                SendPurgeFilter::RoomConversation { room_membership_id },
-                clock,
-            )?);
-            store.clear_room_conversation(room_membership_id)?;
-            ROOM
-        }
         M::DeleteContact { contact_id } => {
             if let Some(c) = store.fetch_contact_without_avatar_by_id(contact_id)? {
                 let rid = RadioId(c.radio_id);
@@ -978,37 +822,6 @@ pub(crate) fn execute_engine_store_mutation(
                 refresh(engine, &mut effects)?;
             }
             CONTACT | MSG | SET | flag(was_my_node, WATCH)
-        }
-        M::UpdateContactLocalFields {
-            contact_id,
-            nickname,
-            is_blocked,
-            is_favorite,
-            clear_remote_cli,
-            is_pinned,
-            is_muted,
-            ocv,
-        } => {
-            let update = ContactLocalFieldsUpdate {
-                nickname: nickname.into(),
-                is_blocked,
-                is_favorite,
-                clear_remote_cli,
-                is_pinned,
-                is_muted,
-                ocv: ocv.into(),
-            };
-            let c = store.update_contact_local_fields(contact_id, update.as_store_patch())?;
-            if let Some(contact) = store.fetch_contact_without_avatar_by_id(contact_id)? {
-                let rid = RadioId(contact.radio_id);
-                radio_id = Some(rid);
-                conversations.push(FfiConversationKey::Direct {
-                    radio_id: rid,
-                    contact_id,
-                });
-            }
-            maybe_refresh_blocked(engine, c.block_transition, clock, &mut dirty, &mut effects)?;
-            0
         }
         M::RemoveContactFromWatchlist {
             radio_id: rid,
@@ -1474,9 +1287,7 @@ impl Mc1Runtime {
         &self,
         address: BluetoothAddress,
     ) -> Result<Option<DeviceDto>, FfiError> {
-        Ok(self
-            .remove_bluetooth_method_on_worker(address)?
-            .map(Into::into))
+        self.remove_bluetooth_method_on_worker(address)
     }
 
     pub fn upsert_text_rule(&self, rule: TextRule) -> Result<bool, FfiError> {

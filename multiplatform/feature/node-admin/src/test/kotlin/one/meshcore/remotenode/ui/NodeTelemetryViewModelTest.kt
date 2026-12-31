@@ -18,6 +18,7 @@ import one.meshcore.contact.ContactLocalFieldsPatch
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPDataPoint
@@ -215,9 +216,9 @@ class NodeTelemetryViewModelTest {
         val vm = viewModel(
             request = {
                 TelemetryResponse(
-                    publicKeyPrefix = ByteArray(6) { 0xFF.toByte() },
+                    publicKeyPrefix = ByteArray(6) { 0xFF.toByte() }.toImmutableBytes(),
                     tag = null,
-                    rawData = ByteArray(0),
+                    rawData = ByteArray(0).toImmutableBytes(),
                     points = listOf(voltagePoint()),
                 )
             },
@@ -309,16 +310,16 @@ class NodeTelemetryViewModelTest {
     }
 
     private fun voltageResponse(): TelemetryResponse = TelemetryResponse(
-        publicKeyPrefix = prefix,
+        publicKeyPrefix = prefix.toImmutableBytes(),
         tag = null,
-        rawData = ByteArray(0),
+        rawData = ByteArray(0).toImmutableBytes(),
         points = listOf(voltagePoint()),
     )
 
     private fun gpsOnlyResponse(): TelemetryResponse = TelemetryResponse(
-        publicKeyPrefix = prefix,
+        publicKeyPrefix = prefix.toImmutableBytes(),
         tag = null,
-        rawData = ByteArray(0),
+        rawData = ByteArray(0).toImmutableBytes(),
         points = listOf(LPPDataPoint(1, LPPSensorType.GPS, LPPValue.Gps(GPS_LATITUDE, GPS_LONGITUDE, GPS_ALTITUDE))),
     )
 

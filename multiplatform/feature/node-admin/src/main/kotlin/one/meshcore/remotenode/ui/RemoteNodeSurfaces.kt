@@ -459,7 +459,7 @@ fun NodeStatusScreen(
                     } else {
                         chartNeighbor = NeighborChartTarget(
                             name = name,
-                            prefix = neighbor.publicKeyPrefix,
+                            prefix = neighbor.publicKeyPrefix.toByteArray(),
                         )
                     }
                 },

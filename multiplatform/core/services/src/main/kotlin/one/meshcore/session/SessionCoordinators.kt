@@ -154,43 +154,45 @@ class DefaultBackupCoordinator internal constructor(
 
     suspend fun importStagedBackup(staged: StagedBackup): BackupImportResult? {
         val transport = radioTransport.value
-        if (transport.state.value.isRadioLinked) {
-            throw AppBackupError.RadioConnected()
-        }
-        val rustStaged = staged as? RustStagedBackup
-            ?: throw AppBackupError.InvalidFile("Staged backup handle is not a Rust backup")
-        val rustBackup = rustBackupProvider.awaitBackupCoordinator()
-        val localDefaults = preferences.backupUserDefaultsSnapshot()
-        val output = rustBackup.commitHandle(rustStaged, localDefaults)
-        val result = output.toBackupImportResult()
-        var userDefaultsRestored = false
-        withContext(NonCancellable) {
-            withContext(ioDispatcher) {
-                try {
-                    val restored = output.userDefaults
-                    if (restored != null) {
-                        val written = restored.restoreInto(preferences) { message -> logger.warning(message) }
-                        userDefaultsRestored = written.isNotEmpty()
-                    }
-                    if (transport.state.value is RadioConnectionState.Disconnected && transport.services == null) {
-                        val currentRadio = preferences.lastConnectedRadioId()
-                        val target = result.restoredDevices.firstOrNull()
-                        if (target != null &&
-                            (currentRadio == null || result.restoredDevices.none { it.radioId == currentRadio })
-                        ) {
-                            preferences.adoptOfflineScope(target.radioId, target.nodeName)
+        return transport.withPairingSuspended {
+            if (transport.state.value.isRadioLinked) {
+                throw AppBackupError.RadioConnected()
+            }
+            val rustStaged = staged as? RustStagedBackup
+                ?: throw AppBackupError.InvalidFile("Staged backup handle is not a Rust backup")
+            val rustBackup = rustBackupProvider.awaitBackupCoordinator()
+            val localDefaults = preferences.backupUserDefaultsSnapshot()
+            val output = rustBackup.commitHandle(rustStaged, localDefaults)
+            val result = output.toBackupImportResult()
+            var userDefaultsRestored = false
+            withContext(NonCancellable) {
+                withContext(ioDispatcher) {
+                    try {
+                        val restored = output.userDefaults
+                        if (restored != null) {
+                            val written = restored.restoreInto(preferences) { message -> logger.warning(message) }
+                            userDefaultsRestored = written.isNotEmpty()
                         }
+                        if (transport.state.value is RadioConnectionState.Disconnected && transport.services == null) {
+                            val currentRadio = preferences.lastConnectedRadioId()
+                            val target = result.restoredDevices.firstOrNull()
+                            if (target != null &&
+                                (currentRadio == null || result.restoredDevices.none { it.radioId == currentRadio })
+                            ) {
+                                preferences.adoptOfflineScope(target.radioId, target.nodeName)
+                            }
+                        }
+                        activePartition.value.resetAfterDataRestore()
+                        onRefreshUnread()
+                        shortcuts.refreshSendMessageShortcuts()
+                        notificationCoordinator.updateBadge()
+                    } finally {
+                        listInvalidationBus.notifyChanged()
                     }
-                    activePartition.value.resetAfterDataRestore()
-                    onRefreshUnread()
-                    shortcuts.refreshSendMessageShortcuts()
-                    notificationCoordinator.updateBadge()
-                } finally {
-                    listInvalidationBus.notifyChanged()
                 }
             }
+            result.copy(userDefaultsRestored = userDefaultsRestored)
         }
-        return result.copy(userDefaultsRestored = userDefaultsRestored)
     }
 }
 

@@ -5,10 +5,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import one.meshcore.settings.RadioOptions
+import uniffi.mc1_ffi.CliResponse
 import uniffi.mc1_ffi.remoteNodeSettingsLimits
 import uniffi.mc1_ffi.validateRemoteBehaviorFields
 import uniffi.mc1_ffi.validateRemoteIdentityFields
-import uniffi.mc1_ffi.CliResponse
 import kotlin.time.Duration
 
 sealed interface SettingsApplyResult {

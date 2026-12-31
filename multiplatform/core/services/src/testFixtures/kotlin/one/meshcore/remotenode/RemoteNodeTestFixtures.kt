@@ -8,6 +8,7 @@ import one.meshcore.meshcore.NeighboursResponse
 import one.meshcore.meshcore.OwnerInfoResponse
 import one.meshcore.meshcore.StatusResponse
 import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
@@ -77,7 +78,7 @@ fun testStatusResponse(
     uptime: Long = 3600,
 ): StatusResponse = StatusResponse(
     layout = "repeater",
-    publicKeyPrefix = publicKey.copyOf(6),
+    publicKeyPrefix = publicKey.copyOf(6).toImmutableBytes(),
     battery = battery,
     txQueueLength = 1,
     noiseFloor = noiseFloor,
@@ -102,8 +103,12 @@ fun testTelemetryResponse(
     publicKey: ByteArray = testPublicKey(),
     rawData: ByteArray = ByteArray(0),
     points: List<LPPDataPoint> = emptyList(),
-): TelemetryResponse =
-    TelemetryResponse(publicKeyPrefix = publicKey.copyOf(6), tag = null, rawData = rawData, points = points)
+): TelemetryResponse = TelemetryResponse(
+    publicKeyPrefix = publicKey.copyOf(6).toImmutableBytes(),
+    tag = null,
+    rawData = rawData.toImmutableBytes(),
+    points = points,
+)
 
 fun voltagePoint(): LPPDataPoint = LPPDataPoint(1, LPPSensorType.VOLTAGE, LPPValue.FloatValue(3.99))
 
@@ -114,15 +119,15 @@ fun testOwnerInfoResponse(
 ): OwnerInfoResponse = OwnerInfoResponse(firmwareVersion = firmwareVersion, nodeName = nodeName, ownerInfo = ownerInfo)
 
 fun testNeighbour(prefix: Int = 0x01, snr: Double = 5.0, secondsAgo: Long = 60): Neighbour =
-    Neighbour(publicKeyPrefix = ByteArray(6) { prefix.toByte() }, secondsAgo = secondsAgo, snr = snr)
+    Neighbour(publicKeyPrefix = ByteArray(6) { prefix.toByte() }.toImmutableBytes(), secondsAgo = secondsAgo, snr = snr)
 
 fun testNeighboursResponse(
     publicKey: ByteArray = testPublicKey(),
     totalCount: Int = 0,
     neighbours: List<Neighbour> = emptyList(),
 ): NeighboursResponse = NeighboursResponse(
-    publicKeyPrefix = publicKey.copyOf(6),
-    tag = ByteArray(0),
+    publicKeyPrefix = publicKey.copyOf(6).toImmutableBytes(),
+    tag = ByteArray(0).toImmutableBytes(),
     totalCount = totalCount,
     neighbours = neighbours,
 )

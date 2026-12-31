@@ -1155,6 +1155,7 @@
     <string name="localizable_error_keychain_retrieval_failed">读取密码失败（错误 %1$d）</string>
     <string name="localizable_error_keychain_deletion_failed">删除密码失败（错误 %1$d）</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">无法生成具有该前缀的密钥。请尝试其他前缀。</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">该前缀已被保留，无法使用。</string>
     <string name="localizable_error_key_generation_random_generation_failed">安全随机数生成失败。请重试。</string>
     <string name="localizable_error_key_generation_invalid_key">该密钥不是有效的 Ed25519 私钥。</string>
@@ -3065,7 +3066,7 @@
     <string name="android_chats_thread_back_accessibility">返回</string>
     <string name="android_chats_timestamp_yesterday">昨天</string>
     <string name="android_localizable_common_close">关闭</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">无法打开此链接。</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$d天前</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">密码已成功更改</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">允许泛洪流量</string>
@@ -3140,7 +3141,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">打开电池优化设置</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">未设置</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">不可用</string>
     <string name="android_unit_kilometer">公里</string>
     <string name="android_unit_meter">米</string>
     <string name="android_unit_mile">英里</string>

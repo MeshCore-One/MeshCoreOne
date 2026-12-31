@@ -17,7 +17,7 @@ class CliLocalCommandParserTest {
             "clock SYNC" to CliLocalCommand.ClockSync,
             "ver" to CliLocalCommand.Ver,
             "board" to CliLocalCommand.Board,
-            "advert" to CliLocalCommand.Advert(flood = false),
+            "advert" to CliLocalCommand.Advert(flood = true),
             "advert.zerohop" to CliLocalCommand.Advert(flood = false),
             "floodadv" to CliLocalCommand.Advert(flood = true),
             "reboot" to CliLocalCommand.Reboot,

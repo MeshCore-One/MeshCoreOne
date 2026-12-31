@@ -156,8 +156,10 @@ pub fn max_hops_for_hash_size(hash_size: u8) -> Option<u8> {
 }
 
 #[uniffi::export]
-pub fn decode_path_len(encoded: u8) -> Option<PathLenDecoded> {
-    path_encoding::decode_path_len(encoded)
+pub fn decode_path_len(encoded: u32) -> Option<PathLenDecoded> {
+    u8::try_from(encoded)
+        .ok()
+        .and_then(path_encoding::decode_path_len)
 }
 
 #[uniffi::export]
@@ -179,8 +181,8 @@ pub fn try_encode_path_len(hash_size: u8, hop_count: u32) -> Result<u8, PathEnco
 }
 
 #[uniffi::export]
-pub fn path_hash_mode(encoded: u8) -> u8 {
-    path_encoding::path_hash_mode(encoded)
+pub fn path_hash_mode(encoded: u32) -> u8 {
+    path_encoding::path_hash_mode((encoded & 0xFF) as u8)
 }
 
 #[uniffi::export]

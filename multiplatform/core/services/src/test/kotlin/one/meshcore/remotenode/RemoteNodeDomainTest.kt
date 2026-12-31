@@ -1,6 +1,5 @@
 package one.meshcore.remotenode
 
-import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -112,7 +111,10 @@ class RemoteNodeDomainTest {
         assertContentEquals(dto.publicKey, Base64.decode(exported.getValue("publicKey").jsonPrimitive.content))
         assertEquals(dto.permissionLevel.raw, exported.getValue("permissionLevel").jsonPrimitive.int)
         assertEquals(dto.notificationLevel.raw, exported.getValue("notificationLevel").jsonPrimitive.int)
-        assertEquals(dto.lastMessageDate, exported.getValue("lastMessageDate").jsonPrimitive.double)
+        assertEquals(
+            (dto.lastMessageDate!! * 1_000.0).toLong(),
+            exported.getValue("lastMessageDateMs").jsonPrimitive.long,
+        )
     }
 
     @Test

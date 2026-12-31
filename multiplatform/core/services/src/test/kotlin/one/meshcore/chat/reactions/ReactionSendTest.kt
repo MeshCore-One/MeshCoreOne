@@ -81,6 +81,15 @@ class ReactionMessageServiceSendTest {
                             it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
                         }
                     },
+                    sendDirectMessageAction = { _, _, _, _, _, _, _ ->
+                        throw AssertionError("unexpected direct message send in reaction test")
+                    },
+                    sendChannelMessageAction = { _, _, _, _, _, _ ->
+                        throw AssertionError("unexpected channel message send in reaction test")
+                    },
+                    sendChannelDatagramAction = { _, _, _, _, _ ->
+                        throw AssertionError("unexpected channel datagram send in reaction test")
+                    },
                     activeRadioId = { ChatFixtures.RADIO },
                     identity = MessageServiceIdentity(
                         now = { TARGET_TIMESTAMP.toDouble() },

@@ -24,7 +24,7 @@ class NodeConfigErrorMessageTest {
 
     @Test
     fun aFileTheDecoderRefusesGetsItsOwnMessage() {
-        val decodeFailure = assertFails { NodeConfigJson.decode("{\"name\": ") }
+        val decodeFailure = assertFails { parseNodeConfigPreview("{\"name\": ") }
 
         assertEquals(
             R.string.android_settings_config_import_error_invalid_file,

@@ -1161,6 +1161,7 @@
     <string name="localizable_error_keychain_retrieval_failed">Не удалось получить пароль (ошибка %1$d)</string>
     <string name="localizable_error_keychain_deletion_failed">Не удалось удалить пароль (ошибка %1$d)</string>
     <string name="localizable_error_key_generation_max_attempts_exceeded">Не удалось сгенерировать ключ с этим префиксом. Попробуйте другой.</string>
+    <string name="localizable_error_key_generation_invalid_prefix">Prefix must contain only valid hexadecimal characters.</string>
     <string name="localizable_error_key_generation_reserved_prefix">Этот префикс зарезервирован и не может быть использован.</string>
     <string name="localizable_error_key_generation_random_generation_failed">Сбой безопасной генерации случайных чисел. Повторите попытку.</string>
     <string name="localizable_error_key_generation_invalid_key">Ключ не является допустимым закрытым ключом Ed25519.</string>
@@ -3098,7 +3099,7 @@
     <string name="android_chats_thread_back_accessibility">Назад</string>
     <string name="android_chats_timestamp_yesterday">Вчера</string>
     <string name="android_localizable_common_close">Закрыть</string>
-    <string name="android_whats_new_open_link_failed">Couldn\'t open this link.</string>
+    <string name="android_whats_new_open_link_failed">Не удалось открыть эту ссылку.</string>
     <string name="android_remotenodes_remote_nodes_history_days_ago">%1$dд назад</string>
     <string name="android_remotenodes_remote_nodes_settings_password_changed_success">Пароль успешно изменён</string>
     <string name="android_remotenodes_remote_nodes_settings_regions_allow_flood">Разрешить флуд-трафик</string>
@@ -3173,7 +3174,7 @@
     <string name="android_settings_connection_unrestricted_battery_accessibility_hint">Открыть настройки оптимизации батареи</string>
     <string name="android_duration_ms">%1$d ms</string>
     <string name="android_value_not_set">Не задано</string>
-    <string name="android_timestamp_unavailable">Unavailable</string>
+    <string name="android_timestamp_unavailable">Недоступно</string>
     <string name="android_unit_kilometer">км</string>
     <string name="android_unit_meter">м</string>
     <string name="android_unit_mile">мили</string>

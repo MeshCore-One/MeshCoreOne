@@ -4,11 +4,12 @@ import androidx.compose.runtime.Immutable
 import one.meshcore.model.TraceHopEntry
 import one.meshcore.remotenode.LPPDataPoint
 
+@Immutable
 data class SelfInfo(
     val advertisementType: Int,
     val txPower: Int,
     val maxTxPower: Int,
-    val publicKey: ByteArray,
+    val publicKey: ImmutableBytes,
     val latitude: Double,
     val longitude: Double,
     val multiAcks: Int,
@@ -22,19 +23,9 @@ data class SelfInfo(
     val radioSpreadingFactor: Int,
     val radioCodingRate: Int,
     val name: String,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is SelfInfo && eqFields().contentDeepEquals(other.eqFields()))
+)
 
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
-
-    private fun eqFields(): Array<Any?> = arrayOf(
-        advertisementType, txPower, maxTxPower, publicKey, latitude, longitude, multiAcks,
-        advertisementLocationPolicy, telemetryModeEnvironment, telemetryModeLocation, telemetryModeBase,
-        manualAddContacts, radioFrequency, radioBandwidth, radioSpreadingFactor, radioCodingRate, name,
-    )
-}
-
+@Immutable
 data class DeviceCapabilities(
     val firmwareVersion: Int,
     val maxContacts: Int,
@@ -52,30 +43,16 @@ data class DeviceCapabilities(
             "clientRepeat=$clientRepeat, pathHashMode=$pathHashMode)"
 }
 
+@Immutable
 data class BatteryInfo(val level: Int, val usedStorageKB: Long? = null, val totalStorageKB: Long? = null)
 
-data class TraceSentInfo(val expectedAck: ByteArray, val suggestedTimeoutMs: Long) {
-    override fun equals(other: Any?): Boolean = this === other ||
-        (
-            other is TraceSentInfo &&
-                expectedAck.contentEquals(other.expectedAck) &&
-                suggestedTimeoutMs == other.suggestedTimeoutMs
-            )
+@Immutable
+data class TraceSentInfo(val expectedAck: ImmutableBytes, val suggestedTimeoutMs: Long)
 
-    override fun hashCode(): Int = 31 * expectedAck.contentHashCode() + suggestedTimeoutMs.hashCode()
-}
+@Immutable
+data class TraceNode(val hashBytes: ImmutableBytes? = null, val snr: Double)
 
-data class TraceNode(val hashBytes: ByteArray? = null, val snr: Double) {
-    override fun equals(other: Any?): Boolean = this === other ||
-        (
-            other is TraceNode &&
-                (hashBytes?.contentEquals(other.hashBytes) ?: (other.hashBytes == null)) &&
-                snr == other.snr
-            )
-
-    override fun hashCode(): Int = 31 * (hashBytes?.contentHashCode() ?: 0) + snr.hashCode()
-}
-
+@Immutable
 data class TraceInfo(
     val tag: Long,
     val authCode: Long,
@@ -87,32 +64,30 @@ data class TraceInfo(
         get() = path.map { node ->
             val hash = node.hashBytes
             if (hash != null) {
-                TraceHopEntry.Intermediate(hash, node.snr)
+                TraceHopEntry.Intermediate(hash.toByteArray(), node.snr)
             } else {
                 TraceHopEntry.LocalReceiverSnr(node.snr)
             }
         }
 }
 
+@Immutable
 sealed interface TraceObservation {
+    @Immutable
     data class Data(val trace: TraceInfo) : TraceObservation
+
+    @Immutable
     data class Snr(val tag: Long, val localSnr: Double, val remoteSnr: Double?) : TraceObservation
 }
 
+@Immutable
 data class PathInfo(
-    val publicKeyPrefix: ByteArray,
+    val publicKeyPrefix: ImmutableBytes,
     val outPathLength: Int,
-    val outPath: ByteArray,
+    val outPath: ImmutableBytes,
     val inPathLength: Int,
-    val inPath: ByteArray,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is PathInfo && eqFields().contentDeepEquals(other.eqFields()))
-
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
-
-    private fun eqFields(): Array<Any?> = arrayOf(publicKeyPrefix, outPathLength, outPath, inPathLength, inPath)
-}
+    val inPath: ImmutableBytes,
+)
 
 @Immutable
 sealed interface StatusTail {
@@ -120,12 +95,7 @@ sealed interface StatusTail {
     data object Legacy48 : StatusTail
 
     @Immutable
-    data class Unresolved(val rawBytes: ByteArray) : StatusTail {
-        override fun equals(other: Any?): Boolean =
-            this === other || (other is Unresolved && rawBytes.contentEquals(other.rawBytes))
-
-        override fun hashCode(): Int = rawBytes.contentHashCode()
-    }
+    data class Unresolved(val rawBytes: ImmutableBytes) : StatusTail
 
     @Immutable
     data class Room52(val postedCount: Int, val postPushCount: Int) : StatusTail
@@ -134,9 +104,10 @@ sealed interface StatusTail {
     data class Repeater56(val rxAirtime: Long, val receiveErrors: Long) : StatusTail
 }
 
+@Immutable
 data class StatusResponse(
     val layout: String,
-    val publicKeyPrefix: ByteArray,
+    val publicKeyPrefix: ImmutableBytes,
     val battery: Int,
     val txQueueLength: Int,
     val noiseFloor: Int,
@@ -163,81 +134,43 @@ data class StatusResponse(
         layout == "repeater" -> StatusTail.Repeater56(rxAirtime, receiveErrors)
         else -> StatusTail.Legacy48
     },
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is StatusResponse && eqFields().contentDeepEquals(other.eqFields()))
+)
 
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
-
-    private fun eqFields(): Array<Any?> = arrayOf(
-        layout, publicKeyPrefix, battery, txQueueLength, noiseFloor, lastRSSI, packetsReceived, packetsSent,
-        airtime, uptime, sentFlood, sentDirect, receivedFlood, receivedDirect, fullEvents, lastSNR,
-        directDuplicates, floodDuplicates, rxAirtime, receiveErrors, roomServerPostedCount, roomServerPostPushCount,
-        tail,
-    )
-}
-
+@Immutable
 data class TelemetryResponse(
-    val publicKeyPrefix: ByteArray,
-    val tag: ByteArray? = null,
-    val rawData: ByteArray,
+    val publicKeyPrefix: ImmutableBytes,
+    val tag: ImmutableBytes? = null,
+    val rawData: ImmutableBytes,
     val points: List<LPPDataPoint> = emptyList(),
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is TelemetryResponse && eqFields().contentDeepEquals(other.eqFields()))
+)
 
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
+@Immutable
+data class Neighbour(val publicKeyPrefix: ImmutableBytes, val secondsAgo: Long, val snr: Double)
 
-    private fun eqFields(): Array<Any?> = arrayOf(publicKeyPrefix, tag, rawData, points)
-}
-
-data class Neighbour(val publicKeyPrefix: ByteArray, val secondsAgo: Long, val snr: Double) {
-    override fun equals(other: Any?): Boolean = this === other ||
-        (
-            other is Neighbour &&
-                publicKeyPrefix.contentEquals(other.publicKeyPrefix) &&
-                secondsAgo == other.secondsAgo &&
-                snr == other.snr
-            )
-
-    override fun hashCode(): Int =
-        31 * (31 * publicKeyPrefix.contentHashCode() + secondsAgo.hashCode()) + snr.hashCode()
-}
-
+@Immutable
 data class NeighboursResponse(
-    val publicKeyPrefix: ByteArray,
-    val tag: ByteArray,
+    val publicKeyPrefix: ImmutableBytes,
+    val tag: ImmutableBytes,
     val totalCount: Int,
     val neighbours: List<Neighbour>,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is NeighboursResponse && eqFields().contentDeepEquals(other.eqFields()))
+)
 
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
-
-    private fun eqFields(): Array<Any?> = arrayOf(publicKeyPrefix, tag, totalCount, neighbours)
-}
-
+@Immutable
 data class AllNeighboursResponse(val totalCount: Int, val neighbours: List<Neighbour>)
 
+@Immutable
 data class OwnerInfoResponse(val firmwareVersion: String, val nodeName: String, val ownerInfo: String)
 
+@Immutable
 data class DiscoverResponse(
     val nodeType: Int,
     val snrIn: Double,
     val snr: Double,
     val rssi: Int,
     val pathLength: Int,
-    val tag: ByteArray,
-    val publicKey: ByteArray,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is DiscoverResponse && eqFields().contentDeepEquals(other.eqFields()))
-
-    override fun hashCode(): Int = eqFields().contentDeepHashCode()
-
-    private fun eqFields(): Array<Any?> = arrayOf(nodeType, snrIn, snr, rssi, pathLength, tag, publicKey)
-}
+    val tag: ImmutableBytes,
+    val publicKey: ImmutableBytes,
+)
 
 enum class MeshRequestPriority {
     INTERACTIVE,
@@ -291,6 +224,7 @@ class MeshBridgeException(
 
 const val TELEMETRY_MODE_MASK: Int = 0b11
 
+@Immutable
 data class OtherParamsIntent(
     val manualAddContacts: Boolean? = null,
     val telemetryModeBase: Int? = null,

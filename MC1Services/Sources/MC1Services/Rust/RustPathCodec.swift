@@ -12,7 +12,7 @@ public enum PathEncoding {
   }
 
   public static func hashMode(forEncoded encoded: UInt8) -> UInt8 {
-    MC1FFIBindings.pathHashMode(encoded: encoded)
+    MC1FFIBindings.pathHashMode(encoded: UInt32(encoded))
   }
 
   public static func hopChunks(bytes: Data, hashSize: Int) -> [Data] {
@@ -118,7 +118,7 @@ public struct PathLenDecoded: Sendable, Equatable {
 }
 
 public func decodePathLen(_ encoded: UInt8) -> PathLenDecoded? {
-  guard let decoded = MC1FFIBindings.decodePathLen(encoded: encoded) else { return nil }
+  guard let decoded = MC1FFIBindings.decodePathLen(encoded: UInt32(encoded)) else { return nil }
   return PathLenDecoded(
     hashSize: Int(decoded.hashSize),
     hopCount: Int(decoded.hopCount),

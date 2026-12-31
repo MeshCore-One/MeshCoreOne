@@ -11,6 +11,7 @@ import one.meshcore.meshcore.NeighboursResponse
 import one.meshcore.meshcore.OwnerInfoResponse
 import one.meshcore.meshcore.StatusResponse
 import one.meshcore.meshcore.TelemetryResponse
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
@@ -260,8 +261,8 @@ internal class RepeaterAdminQueries(
                 )
             }
             NeighboursResponse(
-                r.publicKeyPrefix,
-                r.tag,
+                r.publicKeyPrefix.toImmutableBytes(),
+                r.tag.toImmutableBytes(),
                 r.totalCount.toInt(),
                 r.neighbours.map { it.toDomainNeighbour() },
             )

@@ -15,6 +15,7 @@ import one.meshcore.model.MessageStatus
 import one.meshcore.model.RouteType
 import one.meshcore.model.TextType
 import one.meshcore.model.Uuid
+import uniffi.mc1_ffi.groupTextRxLogFrameByteCount as ffiGroupTextRxLogFrameByteCount
 
 private const val ATTEMPT_MASK = 0x03
 private const val ACK_CODE_BYTE_COUNT = 4
@@ -262,16 +263,11 @@ object ChatConstants {
         composedUTF8Count: Int,
         includesTransportCodes: Boolean,
         pathByteCount: Int,
-    ): Int {
-        val plaintext = GROUP_PLAINTEXT_HEADER_BYTES + composedUTF8Count
-        val padded = ((plaintext + CIPHER_BLOCK_SIZE - 1) / CIPHER_BLOCK_SIZE) * CIPHER_BLOCK_SIZE
-        val payload = GROUP_CHANNEL_HASH_BYTES + CIPHER_MAC_SIZE + padded
-        val raw = PACKET_HEADER_BYTES +
-            (if (includesTransportCodes) TRANSPORT_CODE_BYTES else 0) +
-            pathByteCount +
-            payload
-        return RX_LOG_PUSH_OVERHEAD_BYTES + raw
-    }
+    ): Int = ffiGroupTextRxLogFrameByteCount(
+        composedUtf8Count = composedUTF8Count.coerceAtLeast(0).toUInt(),
+        includesTransportCodes = includesTransportCodes,
+        pathByteCount = pathByteCount.coerceAtLeast(0).toUInt(),
+    ).toInt()
 }
 
 fun CoroutineScope.launchAfterMessageActionsDismiss(block: suspend () -> Unit): Job = launch {

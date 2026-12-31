@@ -31,6 +31,7 @@ import one.meshcore.notification.ActiveConversationState
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteFloodFallback
+import one.meshcore.remotenode.stopAllKeepAlives
 import one.meshcore.rust.ConnectedRadioIdentity
 import one.meshcore.rust.HostServicesRuntime
 import one.meshcore.rust.RustHostServices
@@ -233,6 +234,7 @@ class AndroidRadioTransport(
 
     @Volatile private var cachedHostServices: RustHostServices? = null
 
+    private var rustConnectionStateJob: Job? = null
     private var rustEventJob: Job? = null
     private var rustActiveConversationJob: Job? = null
     private var identityImportDeferred: CompletableDeferred<PushEvent.IdentityImportSucceeded>? = null
@@ -489,7 +491,9 @@ class AndroidRadioTransport(
                 val oldServices = activeSession.services
                 activeSession.mutableServices.value = null
                 activeSession.mutableActiveRadioId.value = null
-                suspendRunCatchingException { oldServices?.deactivateSession() }
+                val servicesToReset = oldServices ?: cachedHostServices
+                suspendRunCatchingException { servicesToReset?.remoteNodeService?.stopAllKeepAlives() }
+                suspendRunCatchingException { servicesToReset?.deactivateSession() }
             }
             if (notifyRustDisconnect && (stopSession || hadActive)) {
                 suspendRunCatchingException { rustBridgeProvider.awaitBridge().disconnectRequested() }
@@ -614,6 +618,7 @@ class AndroidRadioTransport(
                     FAILED_PERSIST_LAST_CONNECTION,
                 )
                 val shared = hostServicesFor(host)
+                shared.activePartition?.recordConnectedRadio(device.radioID)
                 val published = publishSessionMutex.withLock {
                     if (sessionGenerationCounter.get() != gen) return@withLock false
                     shared.activateSession(
@@ -733,11 +738,28 @@ class AndroidRadioTransport(
         if (enteringReady) connectionUi?.showReadyToastBriefly()
     }
 
-    private fun ensureRustObservers(host: RustRuntimeHost, bridge: RustEngineBridge) {
+    private suspend fun ensureRustObservers(host: RustRuntimeHost, bridge: RustEngineBridge) {
         val hostChanged = cachedRustHost !== host
+        val staleServices = if (hostChanged) cachedHostServices?.takeIf { it.host !== host } else null
         cachedRustHost = host
         cachedRustBridge = bridge
+        if (staleServices != null) {
+            cachedHostServices = null
+            withContext(NonCancellable) {
+                suspendRunCatchingException { staleServices.remoteNodeService.stopAllKeepAlives() }
+                suspendRunCatchingException { staleServices.close() }
+            }
+        }
         hostServicesFor(host)
+        if (rustConnectionStateJob?.isActive != true || hostChanged) {
+            rustConnectionStateJob?.cancel()
+            rustConnectionStateJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                host.connectionState.collect { state ->
+                    suspendRunCatching { routeRustConnectionState(host, state) }
+                        .onFailure { logger.warning("Rust connection state handling failed: ${it.message ?: it}") }
+                }
+            }
+        }
         if (rustEventJob?.isActive != true || hostChanged) {
             rustEventJob?.cancel()
             rustEventJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -786,30 +808,36 @@ class AndroidRadioTransport(
         }
     }
 
+    private suspend fun awaitAttemptEngineGen(): Boolean {
+        val attempt = synchronized(eventLock) { activeAttempt } ?: return true
+        if (attempt.engineGen != null) return true
+        return try {
+            attempt.engineGenDeferred.await()
+            true
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
+    }
+
+    private suspend fun routeRustConnectionState(host: RustRuntimeHost, state: EngineConnectionState) {
+        if (!awaitAttemptEngineGen()) return
+        handleRustConnectionState(host, state)
+    }
+
     private suspend fun routeRustEvent(host: RustRuntimeHost, event: PushEvent) {
-        val isConnectionOrSync = event is PushEvent.ConnectionStateChanged ||
-            event is PushEvent.SyncActivityStarted ||
+        val isConnectionOrSync = event is PushEvent.SyncActivityStarted ||
             event is PushEvent.SyncActivityEnded ||
             event is PushEvent.RadioWiFiChanged ||
             event is PushEvent.SyncExhausted ||
             event is PushEvent.IdentityImportSucceeded ||
             event is PushEvent.IdentityImportFailed
-        if (isConnectionOrSync) {
-            val attempt = synchronized(eventLock) { activeAttempt }
-            if (attempt != null && attempt.engineGen == null) {
-                try {
-                    attempt.engineGenDeferred.await()
-                } catch (_: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                }
-            }
-        }
+        if (isConnectionOrSync && !awaitAttemptEngineGen()) return
         handleRustEventLocked(host, event)
     }
 
     private suspend fun handleRustEventLocked(host: RustRuntimeHost, event: PushEvent) {
         when (event) {
-            is PushEvent.ConnectionStateChanged -> handleRustConnectionState(host, event.v1)
             PushEvent.SyncActivityStarted -> {
                 rustSyncActivityActive = true
                 connectionUi?.syncStarted()
@@ -932,6 +960,10 @@ class AndroidRadioTransport(
         }
         val shared = hostServicesFor(host)
         if (sessionGenerationCounter.get() != sessionGen) return@withLock
+        if (existing != null && existing.activeRadioId != null && existing.activeRadioId != radioId) {
+            suspendRunCatchingException { existing.remoteNodeService.stopAllKeepAlives() }
+        }
+        shared.activePartition?.recordConnectedRadio(radioId)
         shared.activateSession(
             ConnectedRadioIdentity(
                 radioId = radioId,
@@ -1356,8 +1388,10 @@ class AndroidRadioTransport(
             block()
         } finally {
             if (!wasInProgress) {
-                pairingInProgress = false
-                resumeConnectionAfterPairing()
+                withContext(NonCancellable) {
+                    pairingInProgress = false
+                    resumeConnectionAfterPairing()
+                }
             }
         }
     }

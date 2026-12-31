@@ -18,6 +18,7 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import one.meshcore.trace.InMemorySavedTracePathStore
 import one.meshcore.trace.SavedTracePathStore
@@ -129,7 +130,7 @@ class TracePathWorkspaceTest {
         assertEquals(TAG, fixture.waiter.state.value.pendingTag)
         fixture.model.cancelRun()
         runCurrent()
-        ack.complete(TraceSentInfo(byteArrayOf(), 0L))
+        ack.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         assertFalse(fixture.model.state.value.isRunning)
         assertNull(fixture.model.state.value.errorMessage)
@@ -169,7 +170,7 @@ class TracePathWorkspaceTest {
         fixture.model.run()
         runCurrent()
         assertEquals(1, fixture.sends)
-        firstAck.complete(TraceSentInfo(byteArrayOf(), 0L))
+        firstAck.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         assertEquals(TAG, fixture.waiter.state.value.pendingTag)
         fixture.first.emit(traceResponse())
@@ -182,7 +183,7 @@ class TracePathWorkspaceTest {
         assertEquals(TAG, fixture.waiter.state.value.pendingTag)
         fixture.model.cancelRun()
         runCurrent()
-        secondAck.complete(TraceSentInfo(byteArrayOf(), 0L))
+        secondAck.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         assertEquals(1, fixture.model.state.value.batchResults.size)
         assertTrue(fixture.model.state.value.batchResults[0].success)
@@ -208,7 +209,7 @@ class TracePathWorkspaceTest {
         fixture.model.run()
         runCurrent()
         assertEquals(1, fixture.sends)
-        firstAck.complete(TraceSentInfo(byteArrayOf(), 0L))
+        firstAck.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         assertEquals(TAG, fixture.waiter.state.value.pendingTag)
         fixture.first.emit(traceResponse())
@@ -219,7 +220,7 @@ class TracePathWorkspaceTest {
         assertEquals(1, fixture.model.state.value.batchResults.size)
         fixture.model.run()
         runCurrent()
-        secondAck.complete(TraceSentInfo(byteArrayOf(), 0L))
+        secondAck.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         assertEquals(0, fixture.model.state.value.batchResults.size)
         assertNull(fixture.model.state.value.errorMessage)
@@ -267,7 +268,7 @@ class TracePathWorkspaceTest {
         )
         fixture.model.run()
         runCurrent()
-        ack.complete(TraceSentInfo(byteArrayOf(), 0L))
+        ack.complete(TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L))
         runCurrent()
         fixture.first.emit(traceResponse())
         runCurrent()
@@ -438,7 +439,7 @@ class TracePathWorkspaceTest {
             flags = 0,
             pathLength = 1,
             path = listOf(
-                TraceNode(hashBytes = byteArrayOf(REPEATER_HASH), snr = REPEATER_SNR),
+                TraceNode(hashBytes = byteArrayOf(REPEATER_HASH).toImmutableBytes(), snr = REPEATER_SNR),
                 TraceNode(hashBytes = null, snr = END_NODE_SNR),
             ),
         ),
@@ -474,7 +475,7 @@ class TracePathWorkspaceTest {
                                         )
                                     }
                                     (acks?.removeFirstOrNull() ?: ack)?.await()
-                                        ?: TraceSentInfo(byteArrayOf(), 0L)
+                                        ?: TraceSentInfo(byteArrayOf().toImmutableBytes(), 0L)
                                 },
                                 deviceName = "Radio", failureMessages = TraceFailureMessages("no reply", "send failed"),
                                 nowMs = { clock },

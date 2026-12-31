@@ -1,5 +1,6 @@
 package one.meshcore.chat
 
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -16,19 +17,52 @@ import one.meshcore.model.Uuid
 import one.meshcore.rust.RustRuntimeHost
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiChannelId
+import one.meshcore.rust.ffi.toFfiContactId
+import one.meshcore.rust.stores.toDomainDto
 import one.meshcore.rust.toException
 import one.meshcore.rustffi.RadioId
 import uniffi.mc1_app.OpError
 import uniffi.mc1_codecs.PreparedChannelMessage
 import uniffi.mc1_ffi.FfiException
 import uniffi.mc1_ffi.FfiSessionAction
+import uniffi.mc1_store.MessagePayloadKind as RustMessagePayloadKind
 
 private const val STATUS_EVENT_BUFFER_CAPACITY = 64
+
+internal typealias SendDirectMessageAction = suspend (
+    messageId: Uuid,
+    contactId: Uuid,
+    text: String,
+    textType: TextType,
+    replyToId: Uuid?,
+    isResend: Boolean,
+    isSingleAttempt: Boolean,
+) -> MessageDto
+
+internal typealias SendChannelMessageAction = suspend (
+    messageId: Uuid,
+    channelId: Uuid,
+    text: String,
+    textType: TextType,
+    isResend: Boolean,
+    forceGroupText: Boolean,
+) -> MessageDto
+
+internal typealias SendChannelDatagramAction = suspend (
+    messageId: Uuid,
+    channelId: Uuid,
+    payloadKind: RustMessagePayloadKind,
+    mediaBlob: ByteArray,
+    isResend: Boolean,
+) -> MessageDto
 
 class MessageService internal constructor(
     internal val store: MessageStore,
     internal val dispatchSessionAction: suspend (FfiSessionAction) -> Unit,
     internal val prepareChannelMessageAction: suspend (RadioId, String, Boolean, String?) -> PreparedChannelMessage,
+    internal val sendDirectMessageAction: SendDirectMessageAction,
+    internal val sendChannelMessageAction: SendChannelMessageAction,
+    internal val sendChannelDatagramAction: SendChannelDatagramAction,
     val activeRadioId: () -> Uuid?,
     identity: MessageServiceIdentity,
 ) {
@@ -45,6 +79,45 @@ class MessageService internal constructor(
                 it.prepareChannelMessage(radioId, text, forceGroupText, senderNameOverride)
             }
         },
+        sendDirectMessageAction = { messageId, contactId, text, textType, replyToId, isResend, isSingleAttempt ->
+            host.runBlockingWrite {
+                it.sendDirectMessageReturning(
+                    messageId = messageId.toFfiBytes(),
+                    contactId = contactId.toFfiContactId(),
+                    text = text,
+                    textType = textType.raw.toUByte(),
+                    replyToId = replyToId?.toFfiBytes(),
+                    isResend = isResend,
+                    isSingleAttempt = isSingleAttempt,
+                    clock = host.currentClock(),
+                )
+            }.toDomainDto()
+        },
+        sendChannelMessageAction = { messageId, channelId, text, textType, isResend, forceGroupText ->
+            host.runBlockingWrite {
+                it.sendChannelMessageReturning(
+                    messageId = messageId.toFfiBytes(),
+                    channelId = channelId.toFfiChannelId(),
+                    text = text,
+                    textType = textType.raw.toUByte(),
+                    isResend = isResend,
+                    forceGroupText = forceGroupText,
+                    clock = host.currentClock(),
+                )
+            }.toDomainDto()
+        },
+        sendChannelDatagramAction = { messageId, channelId, payloadKind, mediaBlob, isResend ->
+            host.runBlockingWrite {
+                it.sendChannelDatagramReturning(
+                    messageId = messageId.toFfiBytes(),
+                    channelId = channelId.toFfiChannelId(),
+                    payloadKind = payloadKind,
+                    mediaBlob = mediaBlob,
+                    isResend = isResend,
+                    clock = host.currentClock(),
+                )
+            }.toDomainDto()
+        },
         activeRadioId = activeRadioId,
         identity = identity,
     )
@@ -53,17 +126,16 @@ class MessageService internal constructor(
     internal val newMessageId: () -> Uuid = identity.newMessageId
     internal val statusEventsFlow = MutableSharedFlow<MessageStatusEvent>(
         extraBufferCapacity = STATUS_EVENT_BUFFER_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 }
 
 data class MessageServiceIdentity(val now: () -> Double, val newMessageId: () -> Uuid)
 
-internal suspend inline fun callRustSendAction(block: () -> Unit) {
-    try {
-        block()
-    } catch (error: FfiException) {
-        throw mapRustSendException(error)
-    }
+internal suspend inline fun <T> callRustSendAction(block: () -> T): T = try {
+    block()
+} catch (error: FfiException) {
+    throw mapRustSendException(error)
 }
 
 @PublishedApi

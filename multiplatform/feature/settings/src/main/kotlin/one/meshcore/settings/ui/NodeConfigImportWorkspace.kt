@@ -20,9 +20,9 @@ import one.meshcore.core.resources.R
 import one.meshcore.settings.ConfigSections
 import one.meshcore.settings.CoordinateField
 import one.meshcore.settings.KeyGenerationService
-import one.meshcore.settings.MeshCoreNodeConfig
 import one.meshcore.settings.NodeConfigDeviceDiff
 import one.meshcore.settings.NodeConfigError
+import one.meshcore.settings.NodeConfigPreview
 import one.meshcore.settings.RadioField
 import one.meshcore.ui.formatTemplate
 import kotlin.text.CharacterCodingException
@@ -172,7 +172,7 @@ internal fun launchNodeConfigExport(scope: CoroutineScope, request: NodeConfigEx
 }
 
 internal class NodeConfigImportState {
-    var importedConfig by mutableStateOf<MeshCoreNodeConfig?>(null)
+    var importedConfig by mutableStateOf<NodeConfigPreview?>(null)
     var sections by mutableStateOf(ConfigSections())
     var deviceDiff by mutableStateOf<NodeConfigDeviceDiff?>(null)
     var errorMessage by mutableStateOf<String?>(null)

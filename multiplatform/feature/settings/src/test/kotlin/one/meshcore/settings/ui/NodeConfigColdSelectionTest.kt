@@ -14,8 +14,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import one.meshcore.settings.MeshCoreNodeConfig
 import one.meshcore.settings.NodeConfigDeviceDiff
+import one.meshcore.settings.NodeConfigPreview
 import one.meshcore.settings.RadioDeviceSnapshot
 import one.meshcore.settings.RadioPresets
 import kotlin.test.Test
@@ -105,7 +105,7 @@ class NodeConfigColdSelectionTest {
                 }
                 Ownership.PREVIEW -> {
                     assertTrue(workspace.claimPick(state))
-                    state.importedConfig = MeshCoreNodeConfig(name = "Selected")
+                    state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Selected"}""", name = "Selected")
                 }
                 Ownership.ERROR -> {
                     assertTrue(workspace.claimPick(state))
@@ -159,7 +159,7 @@ class NodeConfigColdSelectionTest {
         workspace.release(outgoing)
         assertSame(state, workspace.pendingState)
         assertNotNull(workspace.takeRecoveredReader(state))
-        state.importedConfig = MeshCoreNodeConfig(name = "Selected")
+        state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Selected"}""", name = "Selected")
         state.isParsing = false
         workspace.release(workspace.acquirePresentation(state))
         assertNull(workspace.pendingState)
@@ -349,7 +349,7 @@ class NodeConfigImportWorkspaceTest {
         var current = true
         val workspace = NodeConfigImportWorkspace(this) { current }
         val state = NodeConfigImportState().apply {
-            importedConfig = MeshCoreNodeConfig(name = "Relay")
+            importedConfig = NodeConfigPreview(rawJson = """{"name":"Relay"}""", name = "Relay")
         }
         assertTrue(workspace.claim(state))
         state.isApplying = false
@@ -419,7 +419,7 @@ class NodeConfigImportWorkspaceTest {
         assertTrue(job.isActive)
         returned.complete(Unit)
         job.join()
-        state.importedConfig = MeshCoreNodeConfig(name = "Selected")
+        state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Selected"}""", name = "Selected")
         state.isParsing = false
         assertSame(state, workspace.pendingState)
         workspace.release(workspace.acquirePresentation(state))
@@ -495,7 +495,7 @@ class NodeConfigImportWorkspaceTest {
             val workspace = NodeConfigImportWorkspace(this)
             val state = NodeConfigImportState()
             assertTrue(workspace.claimPick(state))
-            state.importedConfig = MeshCoreNodeConfig(name = "Selected")
+            state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Selected"}""", name = "Selected")
             val original = workspace.acquirePresentation(state)
             val replacement = workspace.acquirePresentation(state)
             val third = workspace.acquirePresentation(state)
@@ -517,7 +517,7 @@ class NodeConfigImportWorkspaceTest {
         val workspace = NodeConfigImportWorkspace(this)
         val state = NodeConfigImportState()
         assertTrue(workspace.claimPick(state))
-        state.importedConfig = MeshCoreNodeConfig(name = "Selected")
+        state.importedConfig = NodeConfigPreview(rawJson = """{"name":"Selected"}""", name = "Selected")
         val presentation = workspace.acquirePresentation(state)
         workspace.release(NodeConfigImportWorkspace.Presentation(state))
         assertSame(state, workspace.pendingState)

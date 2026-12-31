@@ -52,32 +52,17 @@ suspend fun MessageService.sendDirectMessage(
 ): MessageDto {
     val preparedText = prepareDirectMessage(to, text)
     val messageID = newMessageId()
-    val timestamp = now().toLong()
-    val draft = createOutgoingMessage(
-        OutgoingDirectDraft(
-            id = messageID,
-            radioID = to.radioID,
-            contactID = to.id,
-            text = preparedText,
-            timestamp = timestamp,
-            textType = textType,
-            replyToID = replyToID,
-        ),
-    )
-    callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueDirectMessage(
-                messageId = messageID.toFfiBytes(),
-                contactId = to.id.toFfiBytes(),
-                text = preparedText,
-                textType = textType.raw.toUByte(),
-                replyToId = replyToID?.toFfiBytes(),
-                isResend = false,
-                isSingleAttempt = false,
-            ),
+    return callRustSendAction {
+        sendDirectMessageAction(
+            messageID,
+            to.id,
+            preparedText,
+            textType,
+            replyToID,
+            false,
+            false,
         )
     }
-    return store.fetchMessage(messageID) ?: draft
 }
 
 suspend fun MessageService.enqueueDM(envelope: DirectMessageEnvelope) {
@@ -88,16 +73,14 @@ suspend fun MessageService.enqueueDM(envelope: DirectMessageEnvelope) {
     val textType = if (envelope.messageText != null) envelope.textType else saved?.textType ?: envelope.textType
     val replyToId = if (envelope.messageText != null) envelope.replyToID else saved?.replyToID
     callRustSendAction {
-        dispatchSessionAction(
-            FfiSessionAction.EnqueueDirectMessage(
-                messageId = envelope.messageID.toFfiBytes(),
-                contactId = envelope.contactID.toFfiBytes(),
-                text = text,
-                textType = textType.raw.toUByte(),
-                replyToId = replyToId?.toFfiBytes(),
-                isResend = envelope.isResend,
-                isSingleAttempt = envelope.isSingleAttempt,
-            ),
+        sendDirectMessageAction(
+            envelope.messageID,
+            envelope.contactID,
+            text,
+            textType,
+            replyToId,
+            envelope.isResend,
+            envelope.isSingleAttempt,
         )
     }
 }

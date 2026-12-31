@@ -30,9 +30,11 @@ fun interface RustBackupCoordinatorProvider {
     suspend fun awaitBackupCoordinator(): RustBackupCoordinator
 }
 
-class RustStagedBackup internal constructor(internal val ffi: FfiStagedBackup) : StagedBackup {
+class RustStagedBackup internal constructor(
+    internal val ffi: FfiStagedBackup,
+    override val preview: BackupImportPreview,
+) : StagedBackup {
     private val closed = AtomicBoolean(false)
-    override val preview: BackupImportPreview = ffi.manifest().toImportPreview()
     override fun cancel() {
         if (closed.compareAndSet(false, true)) {
             ffi.use { it.cancel() }
@@ -65,17 +67,16 @@ class RustBackupCoordinator(
         }
     }
 
-    suspend fun stageHandleFromPath(path: String): RustStagedBackup = RustStagedBackup(
-        mapBackupErrors {
-            host.runCancellableOn(stagingDispatcher) { rt, cancel -> rt.stageBackupFromPath(path, cancel) }
-        },
-    )
+    suspend fun stageHandleFromPath(path: String): RustStagedBackup = mapBackupErrors {
+        host.runCancellableOn(stagingDispatcher) { rt, cancel ->
+            val ffi = rt.stageBackupFromPath(path, cancel)
+            buildStagedBackup(ffi)
+        }
+    }
 
-    suspend fun stageHandleFromBorrowedFd(rawFd: Int): RustStagedBackup = RustStagedBackup(
-        mapBackupErrors {
-            stageWithTimeout { rt, cancel -> rt.stageBackupFromBorrowedFd(rawFd, cancel) }
-        },
-    )
+    suspend fun stageHandleFromBorrowedFd(rawFd: Int): RustStagedBackup = mapBackupErrors {
+        stageWithTimeout { rt, cancel -> rt.stageBackupFromBorrowedFd(rawFd, cancel) }
+    }
 
     suspend fun commitHandle(
         staged: RustStagedBackup,
@@ -90,14 +91,17 @@ class RustBackupCoordinator(
         staged.closeAfterCommit()
     }
 
-    private suspend fun stageWithTimeout(block: (Mc1Runtime, FfiCancelToken) -> FfiStagedBackup): FfiStagedBackup {
+    private suspend fun stageWithTimeout(block: (Mc1Runtime, FfiCancelToken) -> FfiStagedBackup): RustStagedBackup {
         var staged: FfiStagedBackup? = null
         var timedOut = false
         val failure = try {
             return withTimeout(stagingTimeoutMs) {
                 try {
                     withFfiCancelToken(stagingDispatcher) { cancel ->
-                        host.withOpenRuntime { rt -> block(rt, cancel).also { staged = it } }
+                        host.withOpenRuntime { rt ->
+                            val ffi = block(rt, cancel).also { staged = it }
+                            RustStagedBackup(ffi, ffi.manifest().toImportPreview())
+                        }
                     }
                 } catch (error: FfiException.Cancelled) {
                     if (!currentCoroutineContext().isActive) timedOut = true
@@ -119,6 +123,14 @@ class RustBackupCoordinator(
         }
         staged?.use { it.cancel() }
         throw failure
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun buildStagedBackup(ffi: FfiStagedBackup): RustStagedBackup = try {
+        RustStagedBackup(ffi, ffi.manifest().toImportPreview())
+    } catch (error: Throwable) {
+        ffi.use { it.cancel() }
+        throw error
     }
 
     private inline fun <T> mapBackupErrors(block: () -> T): T = try {

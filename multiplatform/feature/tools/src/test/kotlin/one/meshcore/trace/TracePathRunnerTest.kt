@@ -9,6 +9,7 @@ import one.meshcore.meshcore.TraceInfo
 import one.meshcore.meshcore.TraceNode
 import one.meshcore.meshcore.TraceObservation
 import one.meshcore.meshcore.TraceSentInfo
+import one.meshcore.meshcore.toImmutableBytes
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,8 +23,8 @@ class TracePathRunnerTest {
     @Test
     fun buildTraceResultHopsStartMidEnd() {
         val path = listOf(
-            TraceNode(hashBytes = byteArrayOf(0x11), snr = 3.5),
-            TraceNode(hashBytes = byteArrayOf(0x22), snr = 1.0),
+            TraceNode(hashBytes = byteArrayOf(0x11).toImmutableBytes(), snr = 3.5),
+            TraceNode(hashBytes = byteArrayOf(0x22).toImmutableBytes(), snr = 1.0),
         )
         val hops = buildTraceResultHops(path, deviceName = "Me") { bytes ->
             if (bytes.contentEquals(byteArrayOf(0x11))) "R1" else null
@@ -64,11 +65,11 @@ class TracePathRunnerTest {
                                 authCode = 0,
                                 flags = 0,
                                 pathLength = 1,
-                                path = listOf(TraceNode(hashBytes = byteArrayOf(0x11), snr = 4.0)),
+                                path = listOf(TraceNode(hashBytes = byteArrayOf(0x11).toImmutableBytes(), snr = 4.0)),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -100,13 +101,13 @@ class TracePathRunnerTest {
                                 flags = 0,
                                 pathLength = 1,
                                 path = listOf(
-                                    TraceNode(hashBytes = byteArrayOf(0xAB.toByte()), snr = 5.0),
+                                    TraceNode(hashBytes = byteArrayOf(0xAB.toByte()).toImmutableBytes(), snr = 5.0),
                                     TraceNode(hashBytes = null, snr = 3.0),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -152,13 +153,13 @@ class TracePathRunnerTest {
                                 flags = 0,
                                 pathLength = 1,
                                 path = listOf(
-                                    TraceNode(hashBytes = hash, snr = 5.0),
+                                    TraceNode(hashBytes = hash.toImmutableBytes(), snr = 5.0),
                                     TraceNode(hashBytes = null, snr = 3.0),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -192,13 +193,13 @@ class TracePathRunnerTest {
                                 flags = 0,
                                 pathLength = 1,
                                 path = listOf(
-                                    TraceNode(hashBytes = hash, snr = 5.0),
+                                    TraceNode(hashBytes = hash.toImmutableBytes(), snr = 5.0),
                                     TraceNode(hashBytes = null, snr = 3.0),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -233,15 +234,15 @@ class TracePathRunnerTest {
                                 flags = 0,
                                 pathLength = 3,
                                 path = listOf(
-                                    TraceNode(hashBytes = aa, snr = 6.0),
-                                    TraceNode(hashBytes = bb, snr = 4.0),
-                                    TraceNode(hashBytes = cc, snr = 2.0),
+                                    TraceNode(hashBytes = aa.toImmutableBytes(), snr = 6.0),
+                                    TraceNode(hashBytes = bb.toImmutableBytes(), snr = 4.0),
+                                    TraceNode(hashBytes = cc.toImmutableBytes(), snr = 2.0),
                                     TraceNode(hashBytes = null, snr = -1.0),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 5_000)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 5_000)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("fail", "send fail"),
@@ -287,14 +288,14 @@ class TracePathRunnerTest {
                                     flags = 0,
                                     pathLength = 1,
                                     path = listOf(
-                                        TraceNode(hashBytes = repeater, snr = 5.0),
+                                        TraceNode(hashBytes = repeater.toImmutableBytes(), snr = 5.0),
                                         TraceNode(hashBytes = null, snr = 3.0),
                                     ),
                                 ),
                             ),
                         ),
                     )
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 0)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 0)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("no reply", "send fail"),
@@ -344,7 +345,7 @@ class TracePathRunnerTest {
                 flags = 0,
                 events = MutableSharedFlow(),
                 sendTrace = { _, _, _ ->
-                    TraceSentInfo(expectedAck = ByteArray(0), suggestedTimeoutMs = 0)
+                    TraceSentInfo(expectedAck = ByteArray(0).toImmutableBytes(), suggestedTimeoutMs = 0)
                 },
                 deviceName = "Radio",
                 failureMessages = TraceFailureMessages("no reply", "send fail"),

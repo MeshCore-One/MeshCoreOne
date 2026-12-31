@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.meshcore.DiscoverResponse
+import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.rust.TestRustRuntime
@@ -73,8 +74,8 @@ class DiscoveryLifetimeFixture(scope: CoroutineScope, customStore: ContactStore?
             snrIn = 4.0,
             rssi = -90,
             pathLength = 1,
-            tag = NodeDiscoveryViewModel.tagToLittleEndianBytes(tag),
-            publicKey = ByteArray(32) { key.toByte() },
+            tag = NodeDiscoveryViewModel.tagToLittleEndianBytes(tag).toImmutableBytes(),
+            publicKey = ByteArray(32) { key.toByte() }.toImmutableBytes(),
         )
     }
 }

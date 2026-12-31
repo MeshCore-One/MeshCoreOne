@@ -17,6 +17,7 @@ import one.meshcore.chat.ChannelDeleteFailure
 import one.meshcore.chat.ChannelPreviewKey
 import one.meshcore.chat.Conversation
 import one.meshcore.chat.ConversationListError
+import one.meshcore.chat.ConversationListSnapshot
 import one.meshcore.chat.ConversationListState
 import one.meshcore.chat.ConversationListStore
 import one.meshcore.chat.MessageStatusEvent
@@ -194,13 +195,46 @@ private suspend fun ConversationListScreenViewModel.collectChannelPreviews(
     }
 }
 
+private fun ConversationListScreenViewModel.snapshotPreviewUpdates(
+    snapshot: ConversationListSnapshot,
+): Map<Uuid, String?> {
+    val updates = LinkedHashMap<Uuid, String?>(snapshot.contacts.size + snapshot.channels.size)
+    for (contact in snapshot.contacts) {
+        val last = snapshot.lastMessages[contact.id]
+        when {
+            last != null && !isSkippedReaction(last) -> updates[contact.id] = renderConversationPreviewText(
+                message = last,
+                mcoImagePreviewLabel = mcoImagePreviewLabel,
+                meshSeqPreviewLabel = meshSeqPreviewLabel,
+            )
+            last == null -> updates[contact.id] = null
+        }
+    }
+    for (channel in snapshot.channels) {
+        val last = snapshot.lastMessages[channel.id]
+        updates[channel.id] = last?.takeUnless { isSkippedReaction(it) }?.let { message ->
+            renderConversationPreviewText(
+                message = message,
+                mcoImagePreviewLabel = mcoImagePreviewLabel,
+                meshSeqPreviewLabel = meshSeqPreviewLabel,
+            )
+        }
+    }
+    return updates
+}
+
+private fun Map<Uuid, String>.applyingPreviewUpdates(updates: Map<Uuid, String?>): Map<Uuid, String> {
+    if (updates.isEmpty()) return this
+    val previews = toMutableMap()
+    for ((id, text) in updates) {
+        if (text == null) previews.remove(id) else previews[id] = text
+    }
+    return previews
+}
+
 private fun ConversationListScreenViewModel.applyPreviewUpdates(updates: Map<Uuid, String?>) {
     listState.update { state ->
-        val previews = state.previews.toMutableMap()
-        for ((id, text) in updates) {
-            if (text == null) previews.remove(id) else previews[id] = text
-        }
-        state.copy(previews = previews)
+        state.copy(previews = state.previews.applyingPreviewUpdates(updates))
     }
 }
 
@@ -250,45 +284,125 @@ suspend fun ConversationListScreenViewModel.reload() = reloadMutex.withLock {
     }
     listState.update { it.copy(isLoading = true, errorMessage = null, error = null) }
     try {
-        var loadError: ConversationListError? = null
-        val fetchedContacts: List<ContactDto>? = runReportingException(
+        var snapshotError: ConversationListError? = null
+        val snapshot: ConversationListSnapshot? = runReportingException(
             onFailure = { error ->
-                loadError = ConversationListError.LoadFailed(error)
+                snapshotError = ConversationListError.LoadFailed(error)
                 null
             },
-        ) { currentStore.fetchConversationContacts(radioID) }
-        val fetchedChannels: List<ChannelDto>? = runReportingException(onFailure = { _ -> null }) {
-            currentStore.fetchChannels(radioID)
+        ) { currentStore.fetchConversationListSnapshot(radioID) }
+        when {
+            snapshot != null -> commitSnapshot(currentStore, radioID, snapshot)
+            snapshotError != null -> commitSnapshotFailure(currentStore, radioID, snapshotError)
+            else -> reloadFromQueries(currentStore, radioID)
         }
-        val fetchedRooms = fetchRoomRows(currentStore, radioID)
-        val contactIDs: Set<Uuid>? = runReportingException(onFailure = { _ -> null }) {
-            currentStore.fetchContactIDs(radioID)
-        }
-        val failedSendIds = fetchFailedSendIds(currentStore, radioID, fetchedChannels).orEmpty()
-
-        currentCoroutineContext().ensureActive()
-        if (!ownsReload(currentStore, radioID)) return@withLock
-        val keepPreviousRows = loadedRadioID == radioID
-        loadedRadioID = radioID
-        listState.update { previous ->
-            val current = previous.rowsForRadio(keepPreviousRows)
-            val base = current.copy(
-                contacts = fetchedContacts ?: current.contacts,
-                channels = fetchedChannels ?: current.channels,
-                rooms = fetchedRooms ?: current.rooms,
-                retainingDirectContactIDs = contactIDs,
-                failedSendConversationIDs = failedSendIds,
-                isLoading = false,
-                hasLoadedOnce = true,
-            ).reconciledPendingRemovals().recomputed()
-            val withError = loadError?.let { setConversationError(base, it) }
-                ?: base.copy(errorMessage = null, error = null)
-            withError
-        }
-
-        if (ownsReload(currentStore, radioID)) loadLastMessagePreviews(currentStore, radioID)
     } finally {
         listState.update { it.copy(isLoading = false) }
+    }
+}
+
+private suspend fun ConversationListScreenViewModel.commitSnapshot(
+    currentStore: ConversationListStore,
+    radioID: Uuid,
+    snapshot: ConversationListSnapshot,
+): Boolean {
+    val contactIDs: Set<Uuid>? = runReportingException(onFailure = { _ -> null }) {
+        currentStore.fetchContactIDs(radioID)
+    }
+    val previewUpdates = snapshotPreviewUpdates(snapshot)
+    currentCoroutineContext().ensureActive()
+    if (!ownsReload(currentStore, radioID)) return false
+    val keepPreviousRows = loadedRadioID == radioID
+    loadedRadioID = radioID
+    listState.update { previous ->
+        val current = previous.rowsForRadio(keepPreviousRows)
+        current.copy(
+            contacts = snapshot.contacts,
+            channels = snapshot.channels,
+            rooms = snapshot.rooms,
+            previews = current.previews.applyingPreviewUpdates(previewUpdates),
+            retainingDirectContactIDs = contactIDs,
+            failedSendConversationIDs = snapshot.failedSendKeys.allIDs,
+            isLoading = false,
+            hasLoadedOnce = true,
+            errorMessage = null,
+            error = null,
+        ).reconciledPendingRemovals().recomputed()
+    }
+    return true
+}
+
+private suspend fun ConversationListScreenViewModel.commitSnapshotFailure(
+    currentStore: ConversationListStore,
+    radioID: Uuid,
+    loadError: ConversationListError,
+) {
+    currentCoroutineContext().ensureActive()
+    if (!ownsReload(currentStore, radioID)) return
+    val keepPreviousRows = loadedRadioID == radioID
+    loadedRadioID = radioID
+    listState.update { previous ->
+        val base = previous.rowsForRadio(keepPreviousRows).copy(
+            isLoading = false,
+            hasLoadedOnce = true,
+        ).reconciledPendingRemovals().recomputed()
+        setConversationError(base, loadError)
+    }
+}
+
+private suspend fun ConversationListScreenViewModel.reloadFromQueries(
+    currentStore: ConversationListStore,
+    radioID: Uuid,
+) {
+    var loadError: ConversationListError? = null
+    val fetchedContacts: List<ContactDto>? = runReportingException(
+        onFailure = { error ->
+            loadError = ConversationListError.LoadFailed(error)
+            null
+        },
+    ) { currentStore.fetchConversationContacts(radioID) }
+    val fetchedChannels: List<ChannelDto>? = runReportingException(onFailure = { _ -> null }) {
+        currentStore.fetchChannels(radioID)
+    }
+    val fetchedRooms = fetchRoomRows(currentStore, radioID)
+    val contactIDs: Set<Uuid>? = runReportingException(onFailure = { _ -> null }) {
+        currentStore.fetchContactIDs(radioID)
+    }
+    val failedSendIds = fetchFailedSendIds(currentStore, radioID, fetchedChannels).orEmpty()
+
+    currentCoroutineContext().ensureActive()
+    if (!ownsReload(currentStore, radioID)) return
+    val keepPreviousRows = loadedRadioID == radioID
+    loadedRadioID = radioID
+    listState.update { previous ->
+        val current = previous.rowsForRadio(keepPreviousRows)
+        val base = current.copy(
+            contacts = fetchedContacts ?: current.contacts,
+            channels = fetchedChannels ?: current.channels,
+            rooms = fetchedRooms ?: current.rooms,
+            retainingDirectContactIDs = contactIDs,
+            failedSendConversationIDs = failedSendIds,
+            isLoading = false,
+            hasLoadedOnce = true,
+        ).reconciledPendingRemovals().recomputed()
+        loadError?.let { setConversationError(base, it) }
+            ?: base.copy(errorMessage = null, error = null)
+    }
+
+    if (ownsReload(currentStore, radioID)) loadLastMessagePreviews(currentStore, radioID)
+}
+
+internal suspend fun ConversationListScreenViewModel.applyObservedSnapshot(
+    currentStore: ConversationListStore,
+    radioID: Uuid,
+    snapshot: ConversationListSnapshot,
+) {
+    val conversationsToPrewarm: List<Conversation>? = reloadMutex.withLock {
+        if (!commitSnapshot(currentStore, radioID, snapshot)) return@withLock null
+        if (ownsReload(currentStore, radioID)) listState.value.snapshot.all else null
+    }
+    if (conversationsToPrewarm != null && ownsReload(currentStore, radioID)) {
+        prewarmConversationPreviews(conversationsToPrewarm)
     }
 }
 
