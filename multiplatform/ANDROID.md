@@ -4,7 +4,7 @@ The Android app uses Jetpack Compose Material 3 (`compose-bom:2026.11.01`), 6 pu
 
 ## Build
 
-Use JDK 21, Android SDK platform `37` (`compileSdk = 37`, `compileSdkMinor = 0`), and NDK `30.0.16248370` (for `llvm-readelf` 16 KB ELF alignment verification). Swift is only needed on macOS to run `make -C multiplatform regen-fixtures`.
+Use JDK 21, Android SDK platform `37` (`compileSdk = 37`, `compileSdkMinor = 0`), and NDK `30.0.16248370` (for `llvm-readelf` 16 KB ELF alignment verification).
 
 From this directory:
 

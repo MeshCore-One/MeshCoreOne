@@ -11,11 +11,10 @@ Use the Test navigator (Cmd+6) or Cmd+U to run all tests.
 Prefer the `make` targets. Simulator passes take a per-simulator lock so concurrent sessions serialize instead of hanging:
 
 ```bash
-make test-meshcore  # protocol/session package suite on the macOS host
 make test-services  # transport/service package suite on the macOS host
-make test-app       # full app suite on iPhone 17e / iOS 27.0
+make test-app       # full app suite on iPhone 17e / iOS 27.2
 make test-store     # StoreKit/IAP SKTestSession suites on iOS 18.x
-make test           # all four passes above
+make test           # all suites above
 ```
 
 The full app suite can take several minutes. `xcsift` prints its summary when the run ends. The periodic elapsed-time messages do not show whether tests are still making progress. Save the raw log when investigating a slow or stuck run:
@@ -44,9 +43,6 @@ set -o pipefail
 
 # Services package tests
 make test-services 2>&1 | xcsift -f toon
-
-# MeshCore package tests
-make test-meshcore 2>&1 | xcsift -f toon
 ```
 
 Use `xcsift` to get structured output. Add `-c` for code coverage or `-w` for a detailed warnings list. See CLAUDE.md for the full flag reference.
