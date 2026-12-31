@@ -480,7 +480,6 @@ fn duplicate_mco_image_and_clockless_mesh_seq_return_duplicate_harvest_paths_and
         Some(channel_datagram_dedup_key(&secret, MESH_SEQ_APP_DATA_TYPE, &seq_dg).as_str())
     );
 
-    // Positive store duplicate witness for both binary payloads.
     let mut dup_img = img_msg.clone();
     dup_img.id = seed_uuid(6201);
     assert_eq!(
@@ -498,7 +497,6 @@ fn duplicate_mco_image_and_clockless_mesh_seq_return_duplicate_harvest_paths_and
         ChannelMessageSaveOutcome::Duplicate(seq_id)
     );
 
-    // Deliver TcFlood RX logs (before #Cascadia is known) + extra paths, then duplicate flood arrivals.
     let _ = rx(
         &mut engine,
         g,

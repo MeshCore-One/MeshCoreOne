@@ -11,9 +11,9 @@ pub mod mutations;
 pub mod observer;
 pub mod ops;
 pub mod queries;
+pub mod records;
 pub mod runtime;
 pub(crate) mod secret_worker;
-pub mod v2_types;
 
 use crate::error::FfiError;
 use crate::runtime::FfiCancelToken;

@@ -115,7 +115,7 @@ import uniffi.mc1_ffi.FfiMessagePageDirection
 import uniffi.mc1_ffi.FfiNodeSnapshotQuery
 import uniffi.mc1_ffi.FfiRemoteAdminTargetQuery
 import uniffi.mc1_ffi.FfiRoomMembershipQuery
-import uniffi.mc1_ffi.FfiRoomMessageCursorV2
+import uniffi.mc1_ffi.FfiRoomMessageCursor
 import uniffi.mc1_ffi.FfiSavedTracePathQuery
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
@@ -1014,7 +1014,7 @@ class RustRoomMembershipStore(private val hostProvider: RustRuntimeHostProvider)
     ): List<RoomMessageDto> = if (limit <= 0) {
         emptyList()
     } else {
-        val cursor = FfiRoomMessageCursorV2(
+        val cursor = FfiRoomMessageCursor(
             timestamp = beforeTimestamp.coerceAtLeast(0L).toUInt(),
             createdAtMs = secsToMs(beforeCreatedAt),
             id = beforeId.toFfiBytes(),

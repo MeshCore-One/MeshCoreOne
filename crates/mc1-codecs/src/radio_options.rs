@@ -1,5 +1,3 @@
-//! Standard LoRa radio parameter options and protocol frame-size helpers.
-
 pub const STANDARD_LORA_BANDWIDTHS_HZ: [u32; 10] = [
     7_800, 10_400, 15_600, 20_800, 31_250, 41_700, 62_500, 125_000, 250_000, 500_000,
 ];
@@ -20,10 +18,7 @@ pub fn standard_lora_bandwidths_hz() -> Vec<u32> {
     STANDARD_LORA_BANDWIDTHS_HZ.to_vec()
 }
 
-/// Snaps a device-reported LoRa bandwidth in Hz to the nearest standard LoRa bandwidth.
-///
-/// Handles firmware float precision drift (e.g., 7800 Hz stored as 7.8 kHz returning 7799 or 7801 Hz).
-/// Ties prefer the smaller bandwidth, matching `Array.min(by: <)` in Swift.
+/// Snaps a device-reported LoRa bandwidth in Hz to the nearest standard value, breaking ties toward the smaller bandwidth.
 pub fn nearest_lora_bandwidth_hz(hz: u32) -> u32 {
     if STANDARD_LORA_BANDWIDTHS_HZ.contains(&hz) {
         return hz;

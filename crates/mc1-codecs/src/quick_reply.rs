@@ -1,5 +1,3 @@
-//! Cross-platform Quick Replies token taxonomy, template codec, JSON persistence, and resolver.
-
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
@@ -30,10 +28,7 @@ pub enum MeasurementSystem {
     Imperial,
 }
 
-/// Determines the measurement system for a BCP-47 or POSIX locale tag (or bare 2-letter region code).
-///
-/// Only `US`, `LR`, and `MM` regions map to `Imperial`; all other regions (including `GB` / `UK`)
-/// map to `Metric`.
+/// Maps a BCP-47/POSIX locale tag (or 2-letter region) to `Imperial` for `US`/`LR`/`MM` and `Metric` otherwise.
 pub fn measurement_system_for_locale(locale_tag: &str) -> MeasurementSystem {
     let trimmed = locale_tag.trim();
     if trimmed.is_empty() {
@@ -583,10 +578,6 @@ impl Default for QuickRepliesPreferences {
     }
 }
 
-// ---------------------------------------------------------------------------
-// QuickReplyTextCodec
-// ---------------------------------------------------------------------------
-
 pub fn format_quick_reply_for_editor(segments: &[QuickReplySegment]) -> String {
     let mut out = String::new();
     for seg in segments {
@@ -662,10 +653,6 @@ pub fn parse_quick_reply_text(
     flush_literal(&mut segments, &mut literal);
     segments
 }
-
-// ---------------------------------------------------------------------------
-// Forward-compatible JSON codec for QuickRepliesPreferences & QuickReplyTemplate
-// ---------------------------------------------------------------------------
 
 pub fn encode_quick_reply_template_json(template: &QuickReplyTemplate) -> String {
     serde_json::to_string(&template_to_json_value(template)).expect("valid JSON")
@@ -820,10 +807,6 @@ fn template_from_json_value(val: &Value) -> Option<QuickReplyTemplate> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// QuickReplyContext & QuickReplyResolver
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct QuickReplyContext {
@@ -971,8 +954,7 @@ impl QuickReplyContext {
         }
     }
 
-    /// Preview/sample context matching `QuickReplyDisplay.sampleContext(for:)` across Apple & Android.
-    /// Sample local time is 2026-06-15 14:30 (received at 14:28) in the caller's UTC offset.
+    /// Sample preview context at local time 2026-06-15 14:30 (received 14:28) in the caller's UTC offset.
     pub fn sample(
         kind: QuickReplyCodecTemplateKind,
         utc_offset_seconds: i32,

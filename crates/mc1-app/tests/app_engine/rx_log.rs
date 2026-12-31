@@ -25,7 +25,7 @@ fn status_name(raw: i64) -> &'static str {
 }
 
 #[test]
-fn parity_rx_log_decrypt_batch_region() {
+fn rx_log_decrypt_batch_region() {
     let f = load_fixture("rx_log_decrypt_batch_region.json");
     let (_d, store, mut e) = open_engine();
     let rid = RadioId(seed_uuid(8102));

@@ -33,10 +33,10 @@ use mc1_ffi::queries::{
     FfiChannelQuery, FfiContactQuery, FfiConversationKey, FfiGlobalSearchScope,
     FfiRoomMembershipQuery,
 };
+use mc1_ffi::records::{FfiConversationTarget, FfiMessagePageDirection, FfiMessageSearchFilter};
 use mc1_ffi::runtime::{
     FfiCancelToken, FfiSecretLoadResult, FfiSecretStore, FfiSecretWriteResult, Mc1Runtime,
 };
-use mc1_ffi::v2_types::{FfiConversationTarget, FfiMessagePageDirection, FfiMessageSearchFilter};
 use mc1_store::FloodScope;
 use mc1_store::store::message_search::SearchConversationKind;
 use meshcore::{CommandCode, ContactType, TraceHashWidth};
@@ -97,10 +97,6 @@ fn login_room(
         .expect("login ok");
     h.join().expect("join login").expect("login result").id
 }
-
-// ---------------------------------------------------------------------------
-// 1. Decoupled FfiSecretStore
-// ---------------------------------------------------------------------------
 
 type SavedSecretEntry = (SecretScope, [u8; 32], Vec<u8>);
 
@@ -229,7 +225,6 @@ fn decoupled_secret_store_stall_does_not_block_engine_worker() {
     let (gen_id, radio_id) = env_connect;
     let room_pk = pk(0xA2);
 
-    // Seed Room contact so JoinRoom creates a room_memberships row & uses SecretScope::RoomMember.
     let rt_add = Arc::clone(&rt);
     let add_contact =
         common::mesh_contact(room_pk, ContactType::Room, "StalledRoom", vec![]).into();
@@ -320,10 +315,8 @@ fn decoupled_secret_store_stall_does_not_block_engine_worker() {
     )
     .expect("login ok");
 
-    // Block until foreign save_secret is actively stalled on the secret worker thread.
     secrets.wait_entered();
 
-    // Engine worker and read queries proceed without blocking while save_secret is stalled.
     let start = Instant::now();
     rt.tick(clk(5_100, UNIX + 11)).expect("tick while stalled");
     let snap = rt
@@ -332,7 +325,6 @@ fn decoupled_secret_store_stall_does_not_block_engine_worker() {
     assert_eq!(snap.rooms.len(), 1);
     assert!(start.elapsed() < Duration::from_secs(2));
 
-    // Releasing the latch completes the save cleanly.
     secrets.release();
     let outcome = login_h.join().expect("join").expect("login outcome");
     assert_eq!(outcome.scope, SecretScope::RoomMember);
@@ -573,7 +565,6 @@ impl FfiSecretStore for LockAwareSecretStore {
 fn device_locked_queues_fifo_outbox_flushes_on_unlock_and_zeroizes_cache() {
     let (_tmp, db, st) = temp_paths();
     let obs = TestObserver::new();
-    // Host keychain rejects writes with DeviceLocked initially so ops remain in local_pending_secret_ops.
     let secrets = LockAwareSecretStore::new(true);
     let rt = Mc1Runtime::open(
         db,
@@ -628,7 +619,6 @@ fn device_locked_queues_fifo_outbox_flushes_on_unlock_and_zeroizes_cache() {
     }
     let (gen_id, _rid) = ready.unwrap();
 
-    // Perform two logins while host store returns DeviceLocked -> both stay queued FIFO.
     let (pk1, pk2) = (pk(0xC2), pk(0xC3));
     for (i, (rpk, name, pw)) in [(pk1, "Room1", "pw-1"), (pk2, "Room2", "pw-2")]
         .into_iter()
@@ -688,11 +678,9 @@ fn device_locked_queues_fifo_outbox_flushes_on_unlock_and_zeroizes_cache() {
         h.join().expect("join").expect("login ok");
     }
 
-    // Nothing flushed yet because host store returned DeviceLocked.
     std::thread::sleep(Duration::from_millis(80));
     assert!(secrets.writes().is_empty());
 
-    // Lock runtime: cache must be zeroized and locked load_secret must reject without touching host.
     let loads_before_lock = secrets.load_calls.load(Ordering::SeqCst);
     rt.handle_device_locked(7_500, UNIX + 40).expect("lock");
     let locked_err = common::block_on(rt.login_remote(
@@ -713,7 +701,6 @@ fn device_locked_queues_fifo_outbox_flushes_on_unlock_and_zeroizes_cache() {
     assert!(matches!(locked_err, Err(FfiError::DeviceLocked)));
     assert_eq!(secrets.load_calls.load(Ordering::SeqCst), loads_before_lock);
 
-    // Unlock host store and notify runtime -> FIFO writes flush in exact order.
     secrets.set_locked(false);
     rt.notify_protected_data_available();
     let dl = Instant::now() + Duration::from_secs(3);
@@ -726,10 +713,6 @@ fn device_locked_queues_fifo_outbox_flushes_on_unlock_and_zeroizes_cache() {
     );
     rt.shutdown();
 }
-
-// ---------------------------------------------------------------------------
-// 2. Distinct Vanity Keygen Errors & Identity / Radio Helpers
-// ---------------------------------------------------------------------------
 
 #[test]
 fn vanity_keygen_distinct_errors_and_identity_radio_helpers() {
@@ -773,10 +756,6 @@ fn vanity_keygen_distinct_errors_and_identity_radio_helpers() {
     assert_eq!(group_text_rx_log_frame_byte_count(10, false, 2), 26);
     assert_eq!(group_text_rx_log_frame_byte_count(10, true, 2), 30);
 }
-
-// ---------------------------------------------------------------------------
-// 3. Single-Source Codecs
-// ---------------------------------------------------------------------------
 
 #[test]
 fn quick_reply_codec_edge_cases_and_locale_units() {
@@ -936,7 +915,6 @@ fn path_encoding_edit_logic_and_trace_hash_modes() {
 
 #[test]
 fn channel_message_ocv_maidenhead_and_mecp_12_locale_codecs() {
-    // ChannelMessageFormat: preserves leading/trailing \n in multiline body while trimming spaces/tabs.
     let parsed = parse_channel_message("Alice:  \nline1\nline2\n  \t".into()).expect("parse");
     assert_eq!(parsed.sender_name, "Alice");
     assert_eq!(parsed.message_text, "\nline1\nline2\n");
@@ -944,7 +922,6 @@ fn channel_message_ocv_maidenhead_and_mecp_12_locale_codecs() {
     assert_eq!(orig.sender.as_deref(), Some("Bob"));
     assert_eq!(orig.body, "hi there");
 
-    // OCV & Battery
     let presets = all_ocv_preset_infos();
     assert_eq!(presets.len(), 21);
     let li_ion = ocv_preset_info(OcvPreset::LiIon);
@@ -979,7 +956,6 @@ fn channel_message_ocv_maidenhead_and_mecp_12_locale_codecs() {
     assert!(eval3.remaining_notified.is_empty());
     assert_eq!(mc1_ffi::codecs::battery_tier(100), BatteryTier::Full);
 
-    // MaidenheadLocator
     let loc = encode_maidenhead(37.7749, -122.4194, MaidenheadPrecision::Subsquare)
         .expect("encode maidenhead");
     assert_eq!(loc, "CM87ss");
@@ -989,7 +965,6 @@ fn channel_message_ocv_maidenhead_and_mecp_12_locale_codecs() {
     let grid = build_maidenhead_grid(37.0, 38.0, -123.0, -122.0, 10.0, 10.0).expect("grid");
     assert!(!grid.lines.is_empty());
 
-    // 12-Locale MECPCatalog
     let locales = mecp_supported_locales();
     assert_eq!(locales.len(), 12);
     assert!(locales.iter().any(|l| l.stem == "ko"));
@@ -1019,13 +994,8 @@ fn channel_message_ocv_maidenhead_and_mecp_12_locale_codecs() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 4. Coarse Atomic 2.0 Surface: Snapshot, Returning DTOs, Batch Remove,
-//    Atomic Clear, Structured Search Before LIMIT, Window Paging & Overflow
-// ---------------------------------------------------------------------------
-
 #[test]
-fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
+fn snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
     let env = TestEnv::open();
     let r = env.connect(id(0xD1), pk(0xD1), "V2Radio", 4);
     env.add_contact(
@@ -1078,7 +1048,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
         UNIX + 20,
     );
 
-    // Inbound DM with mention, channel message, room post, and outgoing returning DM/channel sends.
     env.rt
         .inbound_frame(
             r.generation,
@@ -1147,7 +1116,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
     assert_eq!(ch_out.id, id(0xE2));
     assert_eq!(ch_out.created_at_ms, i64::from(UNIX + 34) * 1_000);
 
-    // Returning preference/local-field updates.
     let updated_contact = env
         .rt
         .update_contact_local_fields_returning(
@@ -1191,7 +1159,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
     assert!(updated_rm.is_pinned);
     assert_eq!(updated_rm.notification_level, 2);
 
-    // Atomic conversation list snapshot.
     let snap = env
         .rt
         .fetch_conversation_list_snapshot(r.radio_id, None)
@@ -1211,7 +1178,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
     assert!(snap.previews.iter().any(|p| p.message.is_some()));
     assert!(snap.previews.iter().any(|p| p.room_message.is_some()));
 
-    // Set unread reminders on all 3 conversations, then atomically clear each with 1 scoped invalidation.
     env.mutate_pure(PureStoreMutation::SetConversationReadState {
         kind: SearchConversationKind::Direct,
         id: alice.id,
@@ -1309,7 +1275,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
         .rt
         .fetch_conversation_list_snapshot(r.radio_id, None)
         .unwrap();
-    // Cleared DM has last_message_date_ms = NULL so it drops out of active conversation snapshot.
     assert!(post_clear.contacts.iter().all(|c| c.id.0 != alice.id));
     let cleared_alice = env
         .rt
@@ -1338,7 +1303,6 @@ fn v2_snapshot_returning_dtos_remove_contacts_and_atomic_clear() {
     assert_eq!(cleared_rm.unread_count, 0);
     assert!(!cleared_rm.has_unread_reminder);
 
-    // Batch remove_contacts removes valid IDs and skips unknown IDs.
     let unknown_id = ContactId(id(0xFE));
     let removed = env
         .rt
@@ -1364,7 +1328,6 @@ fn structured_search_filters_before_limit_with_ko_mecp_and_keyset_pagination() {
         .unwrap()
         .unwrap();
 
-    // Drift #7 regression: 4 older "beacon" hits from Alice, followed by 15 newer "beacon" hits from Bob.
     for i in 0..4u32 {
         env.rt
             .inbound_frame(
@@ -1395,7 +1358,6 @@ fn structured_search_filters_before_limit_with_ko_mecp_and_keyset_pagination() {
             )
             .unwrap();
     }
-    // Korean MECP message for localized search.
     env.rt
         .inbound_frame(
             r.generation,
@@ -1404,7 +1366,6 @@ fn structured_search_filters_before_limit_with_ko_mecp_and_keyset_pagination() {
         )
         .unwrap();
 
-    // Query with limit=4 + sender_filter="Alice" must return all 4 older Alice hits on page 1!
     let alice_filter = FfiMessageSearchFilter {
         raw_query: "beacon".into(),
         sender_filter: Some("Alice".into()),
@@ -1434,7 +1395,6 @@ fn structured_search_filters_before_limit_with_ko_mecp_and_keyset_pagination() {
     assert_eq!(gpage.hits.len(), 4);
     assert!(gpage.hits.iter().all(|h| h.text.contains("alpha")));
 
-    // Multi-page keyset pagination across all 19 "beacon" hits with page size 5 -> no dupes, no gaps.
     let mut seen = BTreeSet::new();
     let mut cursor = None;
     let mut pages = 0usize;
@@ -1467,7 +1427,6 @@ fn structured_search_filters_before_limit_with_ko_mecp_and_keyset_pagination() {
     assert_eq!(seen.len(), 19);
     assert_eq!(pages, 4);
 
-    // Localized Korean MECP search using rendered Korean ETA phrase token.
     let ko_term = mecp_display_text("MECP/1/R03 15".into(), "ko".into())
         .split_whitespace()
         .next()
@@ -1646,7 +1605,6 @@ fn message_window_and_room_window_cursor_and_offset_paging() {
     assert_eq!(r_off.messages.len(), 3);
     assert!(!r_off.has_more);
 
-    // Passing a room key to fetch_message_window_page fails clearly.
     assert!(matches!(
         env.rt.fetch_message_window_page(
             FfiConversationKey::Room {
@@ -1662,7 +1620,6 @@ fn message_window_and_room_window_cursor_and_offset_paging() {
         Err(FfiError::InvalidArgument { .. })
     ));
 
-    // Verify room membership query still sees the room.
     assert_eq!(
         env.rt
             .fetch_room_memberships(FfiRoomMembershipQuery::ById {
@@ -1680,7 +1637,6 @@ fn control_lane_overflow_reports_exact_dropped_scope_not_all_bits() {
     let r = env.connect(id(0x71), pk(0x71), "OverflowRadio", 4);
     env.clear();
 
-    // Pause observer so >512 InboundMessageCommitted control-lane events accumulate and overflow.
     env.obs.pause();
     let total = 530u32;
     for i in 0..total {
@@ -1699,7 +1655,6 @@ fn control_lane_overflow_reports_exact_dropped_scope_not_all_bits() {
             .unwrap();
     }
     assert!(env.obs.wait_paused(), "observer never blocked");
-    // Give engine worker time to flush all 530 channel messages into the dispatcher queue.
     let _ = env
         .rt
         .fetch_conversation_list_snapshot(r.radio_id, None)

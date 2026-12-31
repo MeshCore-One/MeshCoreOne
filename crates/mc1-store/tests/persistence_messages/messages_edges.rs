@@ -256,7 +256,7 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
                 rid,
                 Some(cid),
                 None,
-                &format!("MECP/1/ALERT/{i}"),
+                &format!("MECP/0/W01 alert-{i}"),
                 1_700_001_000 + i,
                 seed_date(200 + i64::from(i)),
                 MESSAGE_DIRECTION_INCOMING,
@@ -266,52 +266,47 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
     }
 
     let cancel = AtomicBool::new(false);
-    let short_hits = store
-        .search_direct_messages(rid, cid, "ok", true, 5, &cancel)
-        .unwrap();
-    assert_eq!(short_hits.len(), 10);
-    assert_eq!(
-        short_hits
-            .iter()
-            .filter(|h| h.text.starts_with("ok beacon"))
-            .count(),
-        5
-    );
-    assert_eq!(
-        short_hits
-            .iter()
-            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
-            .count(),
-        5
-    );
+    let dm_target =
+        mc1_store::store::message_search::SearchConversationTarget::Direct { contact_id: cid };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
 
-    let short_no_mecp = store
-        .search_direct_messages(rid, cid, "ok", false, 5, &cancel)
+    let short_page = store
+        .search_conversation_page(rid, dm_target, &q("ok"), None, 5, &cancel)
         .unwrap();
-    assert_eq!(short_no_mecp.len(), 5);
+    assert_eq!(short_page.hits.len(), 5);
+    assert!(short_page.has_more);
     assert!(
-        short_no_mecp
+        short_page
+            .hits
             .iter()
             .all(|h| h.text.starts_with("ok beacon"))
     );
 
-    let fts_hits = store
-        .search_direct_messages(rid, cid, "beacon", true, 7, &cancel)
+    let mecp_page = store
+        .search_conversation_page(rid, dm_target, &q("storm"), None, 5, &cancel)
         .unwrap();
-    assert_eq!(fts_hits.len(), 14);
-    assert_eq!(
-        fts_hits
+    assert_eq!(mecp_page.hits.len(), 5);
+    assert!(mecp_page.has_more);
+    assert!(
+        mecp_page
+            .hits
             .iter()
-            .filter(|h| h.text.starts_with("ok beacon"))
-            .count(),
-        7
+            .all(|h| h.text.starts_with("MECP/0/W01"))
     );
-    assert_eq!(
-        fts_hits
+
+    let fts_page = store
+        .search_conversation_page(rid, dm_target, &q("beacon"), None, 7, &cancel)
+        .unwrap();
+    assert_eq!(fts_page.hits.len(), 7);
+    assert!(fts_page.has_more);
+    assert!(
+        fts_page
+            .hits
             .iter()
-            .filter(|h| h.text.starts_with("MECP/1/ALERT/"))
-            .count(),
-        7
+            .all(|h| h.text.starts_with("ok beacon"))
     );
 
     for i in 0u32..5 {
@@ -345,9 +340,10 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
             .unwrap();
     }
     let weather_dm = store
-        .search_direct_messages(rid, cid, "weather", true, 200, &cancel)
-        .unwrap();
-    assert_eq!(weather_dm.len(), 205);
+        .search_conversation_page(rid, dm_target, &q("weather"), None, 200, &cancel)
+        .unwrap()
+        .hits;
+    assert_eq!(weather_dm.len(), 5);
     assert_eq!(
         weather_dm
             .iter()
@@ -356,8 +352,9 @@ fn search_enforces_limit_on_short_fts_and_mecp_candidates() {
         5
     );
     let weather_global = store
-        .search_global_messages(rid, "weather", true, true, true, true, 200, &cancel)
-        .unwrap();
+        .search_global_messages_page(Some(rid), &q("weather"), None, 200, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(
         weather_global
             .iter()
@@ -711,23 +708,32 @@ fn search_finds_short_cjk_and_emoji_beyond_row_80_and_separates_dm_and_channel_s
     }
 
     let cancel = AtomicBool::new(false);
+    let dm_target =
+        mc1_store::store::message_search::SearchConversationTarget::Direct { contact_id: cid };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     let cjk_dm = store
-        .search_direct_messages(rid, cid, "你好", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, dm_target, &q("你好"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(
         cjk_dm.iter().map(|h| h.id).collect::<Vec<_>>(),
         vec![cjk_id]
     );
     let emoji_dm = store
-        .search_direct_messages(rid, cid, "👍", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, dm_target, &q("👍"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(
         emoji_dm.iter().map(|h| h.id).collect::<Vec<_>>(),
         vec![emoji_id]
     );
     let cjk_global = store
-        .search_global_messages(rid, "你好", true, true, true, false, 10, &cancel)
-        .unwrap();
+        .search_global_messages_page(Some(rid), &q("你好"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(
         cjk_global.iter().map(|h| h.id).collect::<Vec<_>>(),
         vec![cjk_id]
@@ -764,8 +770,21 @@ fn search_finds_short_cjk_and_emoji_beyond_row_80_and_separates_dm_and_channel_s
     store.save_message(&ch_hit).unwrap();
 
     let sender_hits = store
-        .search_global_messages(rid, "BeaconBot", true, true, false, false, 1, &cancel)
-        .unwrap();
+        .search_global_messages_page(
+            Some(rid),
+            &mc1_store::store::message_search::MessageSearchFilter {
+                raw_query: "BeaconBot".to_owned(),
+                include_direct: true,
+                include_channels: true,
+                include_rooms: false,
+                ..Default::default()
+            },
+            None,
+            1,
+            &cancel,
+        )
+        .unwrap()
+        .hits;
     assert_eq!(
         sender_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
         vec![ch_sender_hit]
@@ -1188,36 +1207,53 @@ fn mixed_short_and_trigram_search_finds_older_matches_past_scan_limit() {
         .unwrap();
 
     let cancel = AtomicBool::new(false);
+    let dm_target =
+        mc1_store::store::message_search::SearchConversationTarget::Direct { contact_id: cid };
+    let ch_target = mc1_store::store::message_search::SearchConversationTarget::Channel {
+        channel_id: ops_ch_id,
+    };
+    let rm_target = mc1_store::store::message_search::SearchConversationTarget::Room {
+        room_membership_id: room.id,
+    };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     let beacon_only = store
-        .search_direct_messages(rid, cid, "beacon", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, dm_target, &q("beacon"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(beacon_only.len(), 10);
     assert!(beacon_only.iter().all(|h| h.id != dm_old_id));
 
     let dm_hits = store
-        .search_direct_messages(rid, cid, "hi beacon", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, dm_target, &q("hi beacon"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(dm_hits.len(), 1);
     assert_eq!(dm_hits[0].id, dm_old_id);
     assert_eq!(dm_hits[0].text, "hi beacon dm");
 
     let ch_hits = store
-        .search_channel_messages(rid, ops_ch_id, "hi beacon", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, ch_target, &q("hi beacon"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(ch_hits.len(), 1);
     assert_eq!(ch_hits[0].id, ch_old_id);
     assert_eq!(ch_hits[0].text, "hi beacon ch");
 
     let rm_hits = store
-        .search_room_messages(rid, room.id, "hi beacon", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, rm_target, &q("hi beacon"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(rm_hits.len(), 1);
     assert_eq!(rm_hits[0].id, rm_old_id);
     assert_eq!(rm_hits[0].text, "hi beacon room");
 
     let global_hits = store
-        .search_global_messages(rid, "hi beacon", true, true, true, false, 10, &cancel)
-        .unwrap();
+        .search_global_messages_page(Some(rid), &q("hi beacon"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     let global_ids: BTreeSet<_> = global_hits.iter().map(|h| h.id).collect();
     assert_eq!(
         global_ids,
@@ -2272,17 +2308,31 @@ fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_s
         .unwrap();
 
     let cancel = AtomicBool::new(false);
+    let dm_target = mc1_store::store::message_search::SearchConversationTarget::Direct {
+        contact_id: alice_id,
+    };
+    let ch_target =
+        mc1_store::store::message_search::SearchConversationTarget::Channel { channel_id: ch_id };
+    let rm_target = mc1_store::store::message_search::SearchConversationTarget::Room {
+        room_membership_id: room.id,
+    };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     let pre_block_ch = store
-        .search_channel_messages(rid, ch_id, "你好", false, 5, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, ch_target, &q("你好"), None, 5, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(pre_block_ch.len(), 5);
     assert!(
         pre_block_ch.iter().all(|h| h.text.contains("spam flood")),
         "positive witness: unblocked spam rows must dominate top hits before sender block"
     );
     let pre_block_rm = store
-        .search_room_messages(rid, room.id, "東京", false, 5, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, rm_target, &q("東京"), None, 5, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(pre_block_rm.len(), 5);
     assert!(
         pre_block_rm.iter().all(|h| h.text.contains("room spam")),
@@ -2314,8 +2364,9 @@ fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_s
 
     for (idx, term) in terms.iter().enumerate() {
         let dm_hits = store
-            .search_direct_messages(rid, alice_id, term, false, 10, &cancel)
-            .unwrap();
+            .search_conversation_page(rid, dm_target, &q(term), None, 10, &cancel)
+            .unwrap()
+            .hits;
         assert_eq!(
             dm_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
             vec![expected_dm[idx]],
@@ -2323,8 +2374,9 @@ fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_s
         );
 
         let ch_hits = store
-            .search_channel_messages(rid, ch_id, term, false, 10, &cancel)
-            .unwrap();
+            .search_conversation_page(rid, ch_target, &q(term), None, 10, &cancel)
+            .unwrap()
+            .hits;
         assert_eq!(
             ch_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
             vec![expected_ch[idx]],
@@ -2332,8 +2384,9 @@ fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_s
         );
 
         let rm_hits = store
-            .search_room_messages(rid, room.id, term, false, 10, &cancel)
-            .unwrap();
+            .search_conversation_page(rid, rm_target, &q(term), None, 10, &cancel)
+            .unwrap()
+            .hits;
         assert_eq!(
             rm_hits.iter().map(|h| h.id).collect::<Vec<_>>(),
             vec![expected_rm_self[idx], expected_rm_remote[idx]],
@@ -2341,8 +2394,9 @@ fn partial_index_eqp_and_short_cjk_search_zero_temp_btree_without_blocked_spam_s
         );
 
         let global_hits = store
-            .search_global_messages(rid, term, true, true, true, false, 10, &cancel)
-            .unwrap();
+            .search_global_messages_page(Some(rid), &q(term), None, 10, &cancel)
+            .unwrap()
+            .hits;
         assert_eq!(
             global_hits.iter().map(|h| h.id).collect::<BTreeSet<_>>(),
             BTreeSet::from([

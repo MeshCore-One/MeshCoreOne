@@ -4111,7 +4111,7 @@ fn backup_v3_monotonic_merge_adopts_phone_a_prefs_strips_remote_cli_and_has_zero
 }
 
 #[test]
-fn backup_commit_wave2_channel_normalization_folding_overflow_whitelist_and_sync_survival() {
+fn backup_commit_channel_normalization_folding_overflow_whitelist_and_sync_survival() {
     use mc1_codecs::ChannelSlotIndex;
     use mc1_store::backup::export::{ExportMetadata, export_backup};
     use mc1_store::channel_slots::{ChannelKind, PUBLIC_CHANNEL_SECRET, diff_channel_slots};
@@ -4672,7 +4672,6 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
         ))
         .unwrap();
 
-    // Seed a local OutgoingPending reaction backed by an unattempted pending_sends row.
     let target_hash = mc1_codecs::reactions::generate_message_hash("target message", 1_700_000_100);
     let admitted_pending = local
         .admit_outgoing_reaction(&OutgoingReactionInput {
@@ -4693,7 +4692,6 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
         ReactionStatus::OutgoingPending
     );
 
-    // Pre-import summary must exclude OutgoingFailed and OutgoingPending.
     assert_eq!(
         local
             .fetch_message(msg_id)
@@ -4704,7 +4702,6 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
         Some("🎉:1")
     );
 
-    // Foreign store carries promoted statuses, attempted downgrades, and a brand-new OutgoingPending.
     foreign
         .admit_reaction(&mk_rx(
             rx_same_id,
@@ -4771,21 +4768,17 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
     assert_eq!(res.counts[&BackupModelKind::Reactions].inserted, 1);
     assert_eq!(res.counts[&BackupModelKind::Reactions].merged, 2);
 
-    // 1. SameOwner promoted OutgoingFailed -> OutgoingDelivered and cleared failure_seen.
     let got_same = local.fetch_reaction(rx_same_id).unwrap().unwrap();
     assert_eq!(got_same.status, ReactionStatus::OutgoingDelivered);
     assert!(!got_same.failure_seen);
 
-    // 2. Natural-key conflict promoted OutgoingFailed -> OutgoingSent.
     let got_conflict = local.fetch_reaction(rx_conflict_local_id).unwrap().unwrap();
     assert_eq!(got_conflict.status, ReactionStatus::OutgoingSent);
     assert!(!got_conflict.failure_seen);
 
-    // 3. OutgoingDelivered never downgraded on SameOwner.
     let got_delivered = local.fetch_reaction(rx_delivered_id).unwrap().unwrap();
     assert_eq!(got_delivered.status, ReactionStatus::OutgoingDelivered);
 
-    // 4. Imported OutgoingPending without local pending_sends coerced to OutgoingFailed.
     let got_pending_imported = local
         .fetch_reaction(rx_pending_imported_id)
         .unwrap()
@@ -4793,14 +4786,12 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
     assert_eq!(got_pending_imported.status, ReactionStatus::OutgoingFailed);
     assert!(!got_pending_imported.failure_seen);
 
-    // 5. Local OutgoingPending backed by unattempted pending_sends never downgraded to OutgoingFailed.
     let got_local_pending = local
         .fetch_reaction(rx_local_unattempted_id)
         .unwrap()
         .unwrap();
     assert_eq!(got_local_pending.status, ReactionStatus::OutgoingPending);
 
-    // 6. Also verify natural-key conflict never downgrades OutgoingDelivered -> OutgoingFailed.
     let downgrade_store =
         SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("downgrade"))).unwrap();
     let _ = seed_base(&downgrade_store);
@@ -4833,8 +4824,6 @@ fn commit_reaction_monotonic_status_promotion_pending_coercion_and_summary_exclu
         ReactionStatus::OutgoingDelivered
     );
 
-    // 7. recompute_message_caches counts ONLY Incoming | OutgoingSent | OutgoingDelivered (🎉, 👍, 🔥),
-    //    strictly excluding OutgoingFailed (❤️) and OutgoingPending (🚀).
     let summary = local
         .fetch_message(msg_id)
         .unwrap()
@@ -4987,7 +4976,6 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         u64::from(BULK_COUNT)
     );
 
-    // FTS5 integrity-check must pass on both tables after bulk rebuild.
     dst.with_write_tx(|tx| {
         tx.execute_batch(
             "INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check');
@@ -4998,33 +4986,53 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
     .unwrap();
 
     let dst_ch = dst.fetch_channels(rid).unwrap()[0].id;
+    let ch_target =
+        mc1_store::store::message_search::SearchConversationTarget::Channel { channel_id: dst_ch };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
+    let room_q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        include_direct: false,
+        include_channels: false,
+        include_rooms: true,
+        ..Default::default()
+    };
     let mecp_hits = dst
-        .search_channel_messages(rid, dst_ch, "Injury", false, 10, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, ch_target, &q("Injury"), None, 10, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(mecp_hits.len(), 1);
     let tail_hits = dst
-        .search_channel_messages(rid, dst_ch, "bulk-channel-entry-1049", false, 10, &cancel)
-        .unwrap();
-    assert_eq!(tail_hits.len(), 1);
-    let img_hits = dst
-        .search_channel_messages(rid, dst_ch, "NONSEARCHABLEIMG", false, 10, &cancel)
-        .unwrap();
-    assert!(img_hits.is_empty());
-    let room_hits = dst
-        .search_global_messages(
+        .search_conversation_page(
             rid,
-            "bulk-room-entry-1049",
-            false,
-            false,
-            true,
-            false,
+            ch_target,
+            &q("bulk-channel-entry-1049"),
+            None,
             10,
             &cancel,
         )
-        .unwrap();
+        .unwrap()
+        .hits;
+    assert_eq!(tail_hits.len(), 1);
+    let img_hits = dst
+        .search_conversation_page(rid, ch_target, &q("NONSEARCHABLEIMG"), None, 10, &cancel)
+        .unwrap()
+        .hits;
+    assert!(img_hits.is_empty());
+    let room_hits = dst
+        .search_global_messages_page(
+            Some(rid),
+            &room_q("bulk-room-entry-1049"),
+            None,
+            10,
+            &cancel,
+        )
+        .unwrap()
+        .hits;
     assert_eq!(room_hits.len(), 1);
 
-    // Verify FTS triggers were restored after bulk rebuild by inserting 1 more row of each.
     let post_msg = common::persistence_seeds::make_msg(
         helpers::uid(202, 99),
         rid,
@@ -5038,15 +5046,16 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
     );
     dst.save_message(&post_msg).unwrap();
     assert_eq!(
-        dst.search_channel_messages(
+        dst.search_conversation_page(
             rid,
-            dst_ch,
-            "post-rebuild-live-trigger-msg",
-            false,
+            ch_target,
+            &q("post-rebuild-live-trigger-msg"),
+            None,
             10,
             &cancel
         )
         .unwrap()
+        .hits
         .len(),
         1
     );
@@ -5074,17 +5083,15 @@ fn commit_bulk_fts5_rebuild_triggers_above_threshold_and_passes_integrity_check(
         .unwrap()
     );
     assert_eq!(
-        dst.search_global_messages(
-            rid,
-            "post-rebuild-live-trigger-room",
-            false,
-            false,
-            true,
-            false,
+        dst.search_global_messages_page(
+            Some(rid),
+            &room_q("post-rebuild-live-trigger-room"),
+            None,
             10,
             &cancel,
         )
         .unwrap()
+        .hits
         .len(),
         1
     );
@@ -5180,7 +5187,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     let (loc_cid, loc_ch_id, loc_room_id) = seed_radio_and_convs(&local);
     let (src_cid, src_ch_id, src_room_id) = seed_radio_and_convs(&backup_src);
 
-    // Local store: 10 local read rows + 1 local unread row in DM, Channel, and Room.
     let mut loc_dm_read_ids = Vec::new();
     let mut loc_ch_read_ids = Vec::new();
     let mut loc_rm_read_ids = Vec::new();
@@ -5262,7 +5268,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     local.clear_channel_unread(loc_ch_id).unwrap();
     local.reset_room_unread_count(loc_room_id).unwrap();
 
-    // Now add 1 local unread row to each conversation.
     let loc_dm_unread_id = helpers::uid(221, 99);
     let mut dm_unread = common::persistence_seeds::make_msg(
         loc_dm_unread_id,
@@ -5344,7 +5349,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         })
         .unwrap();
 
-    // Backup source: 50 older read rows for each of DM, Channel, and Room (unread_count = 0).
     let mut bak_dm_ids = Vec::new();
     let mut bak_ch_ids = Vec::new();
     let mut bak_rm_ids = Vec::new();
@@ -5428,8 +5432,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     backup_src.clear_channel_unread(src_ch_id).unwrap();
     backup_src.reset_room_unread_count(src_room_id).unwrap();
 
-    // Also seed a brand-new channel with a same-second burst (5 msgs, unread=2) and a brand-new
-    // room with skewed timestamps (ts = 2000, 1000, 1500, 3000, unread=1) in backup_src.
     let _ = backup_src
         .apply_channel_batch_sync_plan(
             rid,
@@ -5537,7 +5539,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
 
     let expected_local_read_sort_ms = 1_700_010_090_000;
 
-    // Verify DM (messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let dm_after = local
         .fetch_contact_without_avatar_by_id(loc_cid)
         .unwrap()
@@ -5572,7 +5573,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         Some(loc_dm_unread_id)
     );
 
-    // Verify Channel (messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let ch_after = local.fetch_channel_by_id(loc_ch_id).unwrap().unwrap();
     assert_eq!(ch_after.unread_count, 1);
     assert_eq!(ch_after.unread_mention_count, 1);
@@ -5597,7 +5597,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     let ch_unread_msg = local.fetch_message(loc_ch_unread_id).unwrap().unwrap();
     assert!((ch_unread_msg.sort_date_ms, ch_unread_msg.id) > ch_wm);
 
-    // Verify Room (room_messages): 60 read rows <= watermark, 1 local unread row > watermark, unread_count == 1.
     let room_after = local
         .fetch_room_membership_by_id(loc_room_id)
         .unwrap()
@@ -5624,7 +5623,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
     let rm_unread_msg = local.fetch_room_message(loc_rm_unread_id).unwrap().unwrap();
     assert!((i64::from(rm_unread_msg.timestamp) * 1_000, rm_unread_msg.id) > rm_wm);
 
-    // Verify same-second burst channel (newly created from backup).
     let burst_ch = local
         .fetch_channel_by_secret(rid, &[0xD5; 16])
         .unwrap()
@@ -5658,7 +5656,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
             && (burst_msgs[4].sort_date_ms, burst_msgs[4].id) > burst_wm
     );
 
-    // Verify skewed-timestamp room (newly created from backup): ordered by timestamp (1000 < 1500 < 2000 < 3000).
     let skew_after = local
         .fetch_room_membership_by_public_key(rid, &[0xD6; 32])
         .unwrap()
@@ -5693,7 +5690,6 @@ fn commit_merge_50_older_read_backup_rows_preserves_local_unread_and_handles_bur
         (Some(i64::from(rm_2000.timestamp) * 1_000), Some(rm_2000.id))
     );
 
-    // Counter high_water must be >= all admitted_seq values across messages & room_messages.
     let (high_water, max_msg_seq, max_rm_seq): (i64, i64, i64) = local
         .with_read(|conn| {
             Ok((

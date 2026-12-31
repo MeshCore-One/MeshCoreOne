@@ -1,7 +1,7 @@
 pub mod ingest_core;
 pub mod ingest_local;
 pub mod ingest_messages;
-pub mod ingest_tail;
+pub mod ingest_rooms_traces_telemetry;
 pub mod local_store;
 pub mod records;
 pub mod records_local;

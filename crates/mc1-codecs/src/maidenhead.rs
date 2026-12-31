@@ -1,5 +1,3 @@
-//! Maidenhead grid square locator encoding, decoding, and map grid generation.
-
 const MIN_LATITUDE: f64 = -90.0;
 const MAX_LATITUDE: f64 = 90.0;
 const MIN_LONGITUDE: f64 = -180.0;

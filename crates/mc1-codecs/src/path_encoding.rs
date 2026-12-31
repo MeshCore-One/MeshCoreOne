@@ -1,5 +1,3 @@
-//! Unified path length encoding/decoding, hop chunking, path editing, and trace hash mode helpers.
-
 use meshcore::{decode_hex, encode_hex_lower, encode_hex_upper};
 use thiserror::Error;
 
@@ -91,9 +89,7 @@ pub fn decode_path_len(encoded: u8) -> Option<PathLenDecoded> {
     })
 }
 
-/// Encodes `(hash_size, hop_count)` into a wire `path_len` byte, deterministically clamping
-/// `hop_count` to `max_hops_for_hash_size(hash_size)` (e.g. `(3, 30)` clamps to `21` -> `0x95`).
-/// Returns `None` if `hash_size` is not 1, 2, or 3.
+/// Encodes `(hash_size, hop_count)` into wire `path_len`, clamping `hop_count` to `max_hops_for_hash_size(hash_size)`.
 pub const fn encode_path_len(hash_size: u8, hop_count: u32) -> Option<u8> {
     let Some(max_hops) = max_hops_for_hash_size(hash_size) else {
         return None;
@@ -169,20 +165,11 @@ pub fn path_hops(bytes: &[u8], hash_size: u8) -> Vec<PathHopChunk> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// PathEditLogic
-// ---------------------------------------------------------------------------
-
 fn prefix_bytes(bytes: &[u8], len: usize) -> Vec<u8> {
     bytes[..bytes.len().min(len)].to_vec()
 }
 
-/// Normalizes a single editable hop to `target_hash_size` (1, 2, or 3).
-///
-/// - If `public_key` is present, derives `hash_bytes` from its `target_hash_size`-byte prefix.
-/// - Otherwise if `hash_bytes` is wider than `target_hash_size`, truncates it to `target_hash_size`.
-/// - Otherwise (narrower unresolved hop) preserves `hash_bytes` unchanged so `validate_editable_path_save`
-///   can flag `HopResizeRequired`.
+/// Normalizes a hop to `target_hash_size`, leaving narrower unresolved hops short so save validation flags `HopResizeRequired`.
 pub fn normalize_editable_hop(
     hop: &EditablePathHop,
     target_hash_size: u8,
@@ -346,12 +333,7 @@ fn split_hex_hop_tokens(input: &str) -> Vec<&str> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// TraceHashModes
-// ---------------------------------------------------------------------------
-
-/// Maps a routing hash width to its matching trace hash width.
-/// Routing 3-byte has no trace equivalent (trace widths are powers of 2: 1/2/4/8B).
+/// Maps a routing hash width to its power-of-2 trace equivalent (`ThreeByte` has none).
 pub const fn routing_hash_width_matching_trace(width: RoutingHashWidth) -> Option<TraceHashWidth> {
     match width {
         RoutingHashWidth::OneByte => Some(TraceHashWidth::OneByte),

@@ -287,12 +287,36 @@ fn multi_workload_ro_pool_saturation_stress() {
                 match (t + local) % 4 {
                     0 => {
                         let _ = r_store
-                            .search_channel_messages(rid, ch_id, "beacon", false, 50, &cancel)
+                            .search_conversation_page(
+                                rid,
+                                mc1_store::store::message_search::SearchConversationTarget::Channel {
+                                    channel_id: ch_id,
+                                },
+                                &mc1_store::store::message_search::MessageSearchFilter {
+                                    raw_query: "beacon".to_owned(),
+                                    ..Default::default()
+                                },
+                                None,
+                                50,
+                                &cancel,
+                            )
                             .expect("channel fts5 search");
                     }
                     1 => {
                         let _ = r_store
-                            .search_direct_messages(rid, dm_cid, "dispatch", false, 50, &cancel)
+                            .search_conversation_page(
+                                rid,
+                                mc1_store::store::message_search::SearchConversationTarget::Direct {
+                                    contact_id: dm_cid,
+                                },
+                                &mc1_store::store::message_search::MessageSearchFilter {
+                                    raw_query: "dispatch".to_owned(),
+                                    ..Default::default()
+                                },
+                                None,
+                                50,
+                                &cancel,
+                            )
                             .expect("dm fts5 search");
                     }
                     2 => {

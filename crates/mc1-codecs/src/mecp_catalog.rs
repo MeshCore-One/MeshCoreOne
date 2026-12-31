@@ -1,5 +1,3 @@
-//! Embedded 12-locale MECP phrase catalog, `[slot]` formatting, quantity pluralization, and search helpers.
-
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
@@ -604,10 +602,6 @@ fn format_clock_line(hhmm: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pluralization, person count (`quantity_line`), and ETA duration formatting
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PluralCategory {
     One,
@@ -868,12 +862,6 @@ pub fn mecp_eta_text(minutes: i64, locale: &str) -> String {
     parts.join(joiner)
 }
 
-// ---------------------------------------------------------------------------
-// Search helpers backed by embedded catalog
-// ---------------------------------------------------------------------------
-
-/// Builds localized searchable text for a MECP message: raw wire string + active locale
-/// severity/code phrases (+ English fallback phrases when `locale` is non-English).
 pub fn searchable_text_localized(input: &str, locale: &str) -> Option<String> {
     let msg = decode(input)?;
     let pack = active_pack(locale);

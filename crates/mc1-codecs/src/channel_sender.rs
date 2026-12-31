@@ -73,10 +73,7 @@ fn trim_horizontal_whitespace(s: &str) -> &str {
     s.trim_matches([' ', '\t'])
 }
 
-/// Parses `"NodeName: MessageText"` format from decrypted channel messages.
-///
-/// Trims only horizontal whitespace (`' '` and `'\t'`) around the sender and body so multiline
-/// messages starting or ending with `\n` preserve their newlines identically across Apple and Android.
+/// Parses `"NodeName: MessageText"`, trimming only horizontal whitespace (`' '`, `'\t'`) to preserve newlines.
 pub fn parse_channel_message(text: &str) -> Option<ChannelMessageParts> {
     let colon_index = text.find(':')?;
     if colon_index == 0 {

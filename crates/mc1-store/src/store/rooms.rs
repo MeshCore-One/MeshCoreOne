@@ -1475,7 +1475,7 @@ impl SqliteStore {
         })
     }
 
-    pub(crate) fn fetch_last_room_messages_conn_helper(
+    pub(crate) fn fetch_last_room_messages_conn(
         conn: &Connection,
         room_ids: &[UuidBytes],
     ) -> Result<std::collections::BTreeMap<UuidBytes, RoomMessageDto>, StorageError> {

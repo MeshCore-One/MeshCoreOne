@@ -318,31 +318,46 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
         .unwrap();
 
     let cancel = AtomicBool::new(false);
+    let dm_target =
+        mc1_store::store::message_search::SearchConversationTarget::Direct { contact_id: c_id };
+    let ch_target =
+        mc1_store::store::message_search::SearchConversationTarget::Channel { channel_id: ch_id };
+    let rm_target = mc1_store::store::message_search::SearchConversationTarget::Room {
+        room_membership_id: s_id,
+    };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     assert_eq!(
         store
-            .search_direct_messages(rid, c_id, "@alice", false, 50, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(rid, dm_target, &q("@alice"), None, 50, &cancel)
+            .unwrap()
+            .hits[0]
             .id,
         m_dm
     );
     assert_eq!(
         store
-            .search_direct_messages(rid, c_id, "ok", false, 50, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(rid, dm_target, &q("ok"), None, 50, &cancel)
+            .unwrap()
+            .hits[0]
             .id,
         m_short
     );
     assert_eq!(
         store
-            .search_channel_messages(rid, ch_id, "weatherbot beacon", false, 50, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(rid, ch_target, &q("weatherbot beacon"), None, 50, &cancel)
+            .unwrap()
+            .hits[0]
             .id,
         m_ch
     );
     assert_eq!(
         store
-            .search_room_messages(rid, s_id, "deadbeef", false, 50, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(rid, rm_target, &q("deadbeef"), None, 50, &cancel)
+            .unwrap()
+            .hits[0]
             .id,
         rm_id
     );
@@ -358,14 +373,16 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
         .unwrap();
     assert!(
         store
-            .search_room_messages(rid, s_id, "deadbeef", false, 50, &cancel)
+            .search_conversation_page(rid, rm_target, &q("deadbeef"), None, 50, &cancel)
             .unwrap()
+            .hits
             .is_empty()
     );
     assert_eq!(
         store
-            .search_room_messages(rid, s_id, "resolved", false, 50, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(rid, rm_target, &q("resolved"), None, 50, &cancel)
+            .unwrap()
+            .hits[0]
             .id,
         rm_id
     );
@@ -388,14 +405,16 @@ fn fts5_search_triggers_and_fk_cascades_stay_consistent() {
     );
     assert!(
         store
-            .search_direct_messages(rid, c_id, "Emergency", false, 50, &cancel)
+            .search_conversation_page(rid, dm_target, &q("Emergency"), None, 50, &cancel)
             .unwrap()
+            .hits
             .is_empty()
     );
     assert!(
         store
-            .search_room_messages(rid, s_id, "resolved", false, 50, &cancel)
+            .search_conversation_page(rid, rm_target, &q("resolved"), None, 50, &cancel)
             .unwrap()
+            .hits
             .is_empty()
     );
     store
@@ -580,9 +599,22 @@ fn mecp_candidates_never_evict_older_fts5_text_hits_and_is_disk_full_classifies_
 
     let cancel = AtomicBool::new(false);
     let hits = store
-        .search_channel_messages(rid, ch_id, "emergency", true, 200, &cancel)
-        .expect("search");
-    assert_eq!(hits.len(), 205);
+        .search_conversation_page(
+            rid,
+            mc1_store::store::message_search::SearchConversationTarget::Channel {
+                channel_id: ch_id,
+            },
+            &mc1_store::store::message_search::MessageSearchFilter {
+                raw_query: "emergency".to_owned(),
+                ..Default::default()
+            },
+            None,
+            200,
+            &cancel,
+        )
+        .expect("search")
+        .hits;
+    assert_eq!(hits.len(), 5);
     assert_eq!(
         hits.iter()
             .filter(|h| h.text.starts_with("Emergency dispatch"))
@@ -2262,28 +2294,41 @@ fn raw_media_blob_wire_sha256_dedup_text_rules_crud_and_virtual_searchable_text_
     );
 
     let cancel = AtomicBool::new(false);
+    let ch_target =
+        mc1_store::store::message_search::SearchConversationTarget::Channel { channel_id: ch_id };
+    let rm_target = mc1_store::store::message_search::SearchConversationTarget::Room {
+        room_membership_id: sess.id,
+    };
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     let ch_hits = store
-        .search_channel_messages(rid, ch_id, "injury", false, 50, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, ch_target, &q("injury"), None, 50, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(ch_hits.len(), 1);
     assert_eq!(ch_hits[0].id, in_mecp.id);
     assert_eq!(ch_hits[0].text, "MECP/0/M01 T01 ridge");
     assert!(
         store
-            .search_channel_messages(rid, ch_id, "ABCD", false, 50, &cancel)
+            .search_conversation_page(rid, ch_target, &q("ABCD"), None, 50, &cancel)
             .unwrap()
+            .hits
             .is_empty(),
         "MCOimg base91 payload must not hit messages_fts"
     );
     let rm_hits = store
-        .search_room_messages(rid, sess.id, "storm approaching", false, 50, &cancel)
-        .unwrap();
+        .search_conversation_page(rid, rm_target, &q("storm approaching"), None, 50, &cancel)
+        .unwrap()
+        .hits;
     assert_eq!(rm_hits.len(), 1);
     assert_eq!(rm_hits[0].id, rm_mecp_id);
     assert!(
         store
-            .search_room_messages(rid, sess.id, "ABCD", false, 50, &cancel)
+            .search_conversation_page(rid, rm_target, &q("ABCD"), None, 50, &cancel)
             .unwrap()
+            .hits
             .is_empty(),
         "room inline MCOimg must not hit room_messages_fts"
     );
@@ -2995,7 +3040,7 @@ fn mark_mentions_seen_queries_use_partial_indexes_without_temp_btree() {
 }
 
 #[test]
-fn wave2_schema_boundary_without_rowid_media_blobs_dedup_and_five_new_fks() {
+fn schema_boundary_without_rowid_media_blobs_dedup_and_five_new_fks() {
     use mc1_store::backup::dto::{
         BroadcastDeliveryStatus, MessageDto, MessagePayloadKind, MessageStatus,
     };
@@ -3354,7 +3399,7 @@ fn wave2_schema_boundary_without_rowid_media_blobs_dedup_and_five_new_fks() {
 }
 
 #[test]
-fn wave2_entity_tombstones_resurrection_suppression_hashtag_privacy_and_local_queues() {
+fn entity_tombstones_resurrection_suppression_hashtag_privacy_and_local_queues() {
     use mc1_codecs::{ChannelSlotIndex, parse_uuid};
     use mc1_store::SecretScope;
     use mc1_store::backup::dto::{

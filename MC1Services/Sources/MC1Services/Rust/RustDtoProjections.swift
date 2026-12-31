@@ -740,7 +740,7 @@ extension MeshNodeDirectory {
 }
 
 extension ContactDTO {
-  init(ffi c: MC1FFIBindings.FfiContactRecordV2) {
+  init(ffi c: MC1FFIBindings.FfiContactRecord) {
     self = ContactDTO(
       id: c.id.uuid,
       radioID: c.radioId.uuid,
@@ -847,7 +847,7 @@ extension MC1Services.ChannelKind {
 }
 
 extension ChannelDTO {
-  init(ffi c: MC1FFIBindings.FfiChannelRecordV2) {
+  init(ffi c: MC1FFIBindings.FfiChannelRecord) {
     self = ChannelDTO(
       id: c.id.uuid,
       radioID: c.radioId.uuid,
@@ -988,7 +988,7 @@ private enum ChannelDatagramEnvelope {
   private static let varintContinueBit: UInt8 = 0x80
   private static let varintShift = 7
 
-  static func reconstructMediaBlob(from record: MC1FFIBindings.FfiMessageRecordV2) -> Data? {
+  static func reconstructMediaBlob(from record: MC1FFIBindings.FfiMessageRecord) -> Data? {
     guard record.payloadKind != .text,
           let senderName = record.senderNodeName else {
       return nil
@@ -1031,11 +1031,11 @@ private enum ChannelDatagramEnvelope {
 }
 
 extension MessageDTO {
-  init(ffi record: MC1FFIBindings.FfiMessageRecordV2) throws {
+  init(ffi record: MC1FFIBindings.FfiMessageRecord) throws {
     try self.init(ffi: record, mediaBlob: nil)
   }
 
-  init(ffi record: MC1FFIBindings.FfiMessageRecordV2, mediaBlob: Data?) throws {
+  init(ffi record: MC1FFIBindings.FfiMessageRecord, mediaBlob: Data?) throws {
     let resolvedMediaBlob = mediaBlob ?? ChannelDatagramEnvelope.reconstructMediaBlob(from: record)
     try self.init(
       id: decodeRequiredUUID(record.id),
@@ -1167,12 +1167,12 @@ extension MessagePageCursor {
     )
   }
 
-  init(ffiV2: MC1FFIBindings.FfiMessagePageCursorV2) throws {
+  init(ffiRecord: MC1FFIBindings.FfiMessagePageCursor) throws {
     try self.init(
-      sortDate: decodeMsDate(ffiV2.sortDateMs),
-      timestamp: ffiV2.timestamp,
-      createdAt: decodeMsDate(ffiV2.createdAtMs),
-      id: decodeRequiredUUID(ffiV2.id)
+      sortDate: decodeMsDate(ffiRecord.sortDateMs),
+      timestamp: ffiRecord.timestamp,
+      createdAt: decodeMsDate(ffiRecord.createdAtMs),
+      id: decodeRequiredUUID(ffiRecord.id)
     )
   }
 
@@ -1185,8 +1185,8 @@ extension MessagePageCursor {
     )
   }
 
-  var ffiV2Value: MC1FFIBindings.FfiMessagePageCursorV2 {
-    MC1FFIBindings.FfiMessagePageCursorV2(
+  var ffiRecordValue: MC1FFIBindings.FfiMessagePageCursor {
+    MC1FFIBindings.FfiMessagePageCursor(
       sortDateMs: encodeMsDate(sortDate),
       timestamp: timestamp,
       createdAtMs: encodeMsDate(createdAt),
@@ -1290,7 +1290,7 @@ extension FieldPatch where Value == OCVPatchValue {
 }
 
 extension RoomMembershipDTO {
-  init(ffi record: MC1FFIBindings.FfiRoomMembershipRecordV2) throws {
+  init(ffi record: MC1FFIBindings.FfiRoomMembershipRecord) throws {
     let id = try decodeRequiredUUID(record.id)
     let fallbackLastMessageDate: Date? = record.lastSyncTimestamp > 0
       ? Date(timeIntervalSince1970: TimeInterval(record.lastSyncTimestamp))
@@ -1376,7 +1376,7 @@ extension RoomPostAuthor {
 }
 
 extension RoomMessageDTO {
-  init(ffi record: MC1FFIBindings.FfiRoomMessageRecordV2) throws {
+  init(ffi record: MC1FFIBindings.FfiRoomMessageRecord) throws {
     let author = RoomPostAuthor(ffi: record.author)
     try self.init(
       id: decodeRequiredUUID(record.id),
@@ -1798,18 +1798,18 @@ extension RemoveContactsBatchResult {
 }
 
 extension MessageWindowPage {
-  init(ffi page: MC1FFIBindings.FfiMessageWindowPageV2) throws {
+  init(ffi page: MC1FFIBindings.FfiMessageWindowPage) throws {
     try self.init(
       messages: page.messages.map(MessageDTO.init(ffi:)),
       hasMore: page.hasMore,
-      oldestCursor: page.oldestCursor.map(MessagePageCursor.init(ffiV2:)),
-      newestCursor: page.newestCursor.map(MessagePageCursor.init(ffiV2:))
+      oldestCursor: page.oldestCursor.map(MessagePageCursor.init(ffiRecord:)),
+      newestCursor: page.newestCursor.map(MessagePageCursor.init(ffiRecord:))
     )
   }
 }
 
 extension RoomMessagePageCursor {
-  init(ffi: MC1FFIBindings.FfiRoomMessageCursorV2) throws {
+  init(ffi: MC1FFIBindings.FfiRoomMessageCursor) throws {
     try self.init(
       timestamp: ffi.timestamp,
       createdAtMs: ffi.createdAtMs,
@@ -1817,8 +1817,8 @@ extension RoomMessagePageCursor {
     )
   }
 
-  var ffiValue: MC1FFIBindings.FfiRoomMessageCursorV2 {
-    MC1FFIBindings.FfiRoomMessageCursorV2(
+  var ffiValue: MC1FFIBindings.FfiRoomMessageCursor {
+    MC1FFIBindings.FfiRoomMessageCursor(
       timestamp: timestamp,
       createdAtMs: createdAtMs,
       id: id.ffiBytes
@@ -1827,7 +1827,7 @@ extension RoomMessagePageCursor {
 }
 
 extension RoomMessageWindowPage {
-  init(ffi page: MC1FFIBindings.FfiRoomMessageWindowPageV2) throws {
+  init(ffi page: MC1FFIBindings.FfiRoomMessageWindowPage) throws {
     try self.init(
       messages: page.messages.map(RoomMessageDTO.init(ffi:)),
       hasMore: page.hasMore,

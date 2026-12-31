@@ -1,3 +1,7 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
 use crate::common::persistence_seeds::{
     make_contact_frame, make_device, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };
@@ -14,7 +18,7 @@ use meshcore::ContactType;
 use std::collections::BTreeSet;
 
 #[test]
-fn phase3b3_store_seams_refcounts_baselines_and_avatar_free_queries() {
+fn store_seams_refcounts_baselines_and_avatar_free_queries() {
     let (_dir, store) = open_temp_store();
     let (r1, r2) = (seed_uuid(91_001), seed_uuid(91_002));
     let d1 = make_device(

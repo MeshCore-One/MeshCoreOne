@@ -64,7 +64,7 @@ fn drive_switchover(
 }
 
 #[test]
-fn parity_identity_reconciliation_and_preserved_transport_switchover() {
+fn identity_reconciliation_and_preserved_transport_switchover() {
     let (_d, store, mut e) = open_engine();
     let ble_addr = BluetoothAddress::CoreBluetoothUuid(seed_uuid(1));
     let pk1 = seed_pubkey(0x11);

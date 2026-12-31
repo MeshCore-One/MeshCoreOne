@@ -144,7 +144,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         .id;
     let pub_ch_id = store.fetch_channel_by_index(rid.0, 0).unwrap().unwrap().id;
 
-    // Seed a DM target message and receive a binary McoImage channel target message.
     let dm_tgt = seed_uuid(9301);
     store
         .save_message(&make_test_message_dto(
@@ -175,8 +174,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         })
         .expect("binary McoImage channel target must commit");
 
-    // Enqueue two channel reactions against the binary McoImage target:
-    // r1 starts in flight (attempt_count = 1), r2 remains queued behind it (attempt_count = 0).
     let r1_id = seed_uuid(9311);
     let r2_id = seed_uuid(9312);
     let fx_r1 = e
@@ -213,7 +210,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         "second channel reaction must stay queued while first is in flight"
     );
 
-    // Zero hidden Message carrier rows created!
     assert_eq!(
         store
             .fetch_channel_message_window(rid.0, pub_ch_id, None, 20)
@@ -236,7 +232,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
     assert_eq!(r2_ps.len(), 1);
     assert_eq!(r2_ps[0].attempt_count, Some(0));
 
-    // Disconnect while r1 is in flight and r2 is queued, then reconnect.
     let _ = e
         .step(
             EngineInput::TransportDisconnected {
@@ -260,7 +255,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
     );
     assert_engine_invariants(&e, &store, None, "after reaction reconnect");
 
-    // r1 (attempt_count > 0) must fail to OutgoingFailed with failure_seen = false.
     let r1_after = store.fetch_reaction(r1_id).unwrap().unwrap();
     assert_eq!(r1_after.status, ReactionStatus::OutgoingFailed);
     assert!(!r1_after.failure_seen);
@@ -286,7 +280,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
             .contains(&pub_ch_id)
     );
 
-    // r2 (attempt_count == 0) must have been preserved and auto-submitted on Ready!
     let r2_sent_on_reconn = fx_reconn.iter().any(|ev| {
         matches!(
             ev,
@@ -319,7 +312,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         }) if *reaction_id == r2_id && s == "🔥:1"
     )));
 
-    // Retry failed reaction r1 -> transitions to OutgoingPending, transmits, resolves to OutgoingSent.
     let fx_retry = e
         .step(
             EngineInput::RetryReaction { reaction_id: r1_id },
@@ -396,7 +388,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
     );
     assert!(!store.has_pending_send(sent_ch_msg_id).unwrap());
 
-    // Enqueue a DM reaction, fail it via radio error, then delete it cleanly.
     let dm_rxn_id = seed_uuid(9313);
     let fx_dm_rxn = e
         .step(
@@ -455,7 +446,6 @@ fn reaction_send_reconnect_hydration_retry_and_delete_lifecycle() {
         }) if *reaction_id == dm_rxn_id && *message_id == dm_tgt && *cid == pid
     )));
 
-    // Also verify a successful DM reaction resolves to OutgoingSent without creating a Message carrier row.
     let dm_rxn_ok_id = seed_uuid(9314);
     let fx_dm_ok_enq = e
         .step(

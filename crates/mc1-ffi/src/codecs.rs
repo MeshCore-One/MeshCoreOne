@@ -1,5 +1,3 @@
-//! Single-source domain codec exports exposed over UniFFI.
-
 pub use mc1_codecs::channel_sender::{ChannelMessageOriginalFields, ChannelMessageParts};
 pub use mc1_codecs::maidenhead::{
     MaidenheadBounds, MaidenheadGrid, MaidenheadGridLabel, MaidenheadGridLine,
@@ -30,10 +28,6 @@ use mc1_codecs::{
 };
 use meshcore::{RoutingHashWidth, TraceHashWidth};
 use zeroize::Zeroize;
-
-// ---------------------------------------------------------------------------
-// QuickReply
-// ---------------------------------------------------------------------------
 
 #[uniffi::export]
 pub fn measurement_system_for_locale(locale_tag: String) -> MeasurementSystem {
@@ -145,10 +139,6 @@ pub fn resolve_quick_reply_segments_detailed(
 ) -> QuickReplyResolution {
     quick_reply::resolve_quick_reply_segments_detailed(&segments, &context, format)
 }
-
-// ---------------------------------------------------------------------------
-// PathEncoding / PathEditLogic / TraceHashModes
-// ---------------------------------------------------------------------------
 
 #[uniffi::export]
 pub fn max_hops_for_hash_size(hash_size: u8) -> Option<u8> {
@@ -322,10 +312,6 @@ pub fn format_trace_hex_path(path: Vec<u8>, hash_width: TraceHashWidth, uppercas
     path_encoding::format_trace_hex_path(&path, hash_width, uppercase)
 }
 
-// ---------------------------------------------------------------------------
-// ChannelMessageFormat
-// ---------------------------------------------------------------------------
-
 #[uniffi::export]
 pub fn parse_channel_message(text: String) -> Option<ChannelMessageParts> {
     channel_sender::parse_channel_message(&text)
@@ -335,10 +321,6 @@ pub fn parse_channel_message(text: String) -> Option<ChannelMessageParts> {
 pub fn extract_channel_message_original_fields(text: String) -> ChannelMessageOriginalFields {
     channel_sender::extract_channel_message_original_fields(&text)
 }
-
-// ---------------------------------------------------------------------------
-// OCV / Battery / LowBatteryAlert
-// ---------------------------------------------------------------------------
 
 #[uniffi::export]
 pub fn all_ocv_preset_infos() -> Vec<OcvPresetInfo> {
@@ -432,10 +414,6 @@ pub fn evaluate_low_battery_alerts(
     ocv::evaluate_low_battery_alerts(percentage, &already_notified, policy)
 }
 
-// ---------------------------------------------------------------------------
-// MaidenheadLocator
-// ---------------------------------------------------------------------------
-
 #[uniffi::export]
 pub fn encode_maidenhead(
     latitude: f64,
@@ -478,10 +456,6 @@ pub fn build_maidenhead_grid(
         points_per_latitude_degree,
     )
 }
-
-// ---------------------------------------------------------------------------
-// 12-Locale MECPCatalog
-// ---------------------------------------------------------------------------
 
 #[uniffi::export]
 pub fn mecp_supported_locales() -> Vec<MecpLocaleMetadata> {
@@ -602,10 +576,6 @@ pub fn mecp_searchable_text_all_locales(input: String) -> Option<String> {
 pub fn mecp_contains_matching_phrase(tokens: Vec<String>, locale: String) -> bool {
     mecp_catalog::mecp_contains_matching_phrase(&tokens, &locale)
 }
-
-// ---------------------------------------------------------------------------
-// Identity / Key Validation / Channel Secret / Radio Options
-// ---------------------------------------------------------------------------
 
 #[uniffi::export]
 pub fn derive_device_uuid(public_key: PublicKey) -> DeviceId {

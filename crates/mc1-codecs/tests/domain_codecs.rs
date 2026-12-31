@@ -52,19 +52,14 @@ use mc1_codecs::radio_options::{
     group_text_rx_log_frame_byte_count, nearest_lora_bandwidth_hz,
 };
 
-// ===========================================================================
-// 1. QuickReplyResolver & Drift #4 Fixes
-// ===========================================================================
-
 #[test]
-fn quick_reply_drift_fixes_snr_non_finite_rounding_and_uk_metric_altitude() {
+fn quick_reply_snr_non_finite_rounding_and_uk_metric_altitude() {
     let snr_tpl = QuickReplyTemplate::new(
         "11111111-1111-1111-1111-111111111111",
         Some(QuickReplyCodecTemplateKind::MessageReply),
         vec![QuickReplySegment::token(QuickReplyCodecToken::Snr)],
     );
 
-    // Drift 4a: Non-finite SNR -> Unavailable(Snr), never "nan dB" or "+inf dB"
     for bad_snr in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
         let ctx = QuickReplyContext::from_routing(
             QuickReplyRoutingInput {
@@ -92,7 +87,6 @@ fn quick_reply_drift_fixes_snr_non_finite_rounding_and_uk_metric_altitude() {
         );
     }
 
-    // Drift 4b: Deterministic half-away-from-zero tenths rounding + -0.0 normalization
     let snr_cases = [
         (0.05, "+0.1 dB"),
         (-0.05, "-0.1 dB"),
@@ -130,7 +124,6 @@ fn quick_reply_drift_fixes_snr_non_finite_rounding_and_uk_metric_altitude() {
         );
     }
 
-    // Drift 4c: MeasurementSystem locale mapping (only US, LR, MM -> Imperial; UK/GB -> Metric!)
     for imperial_tag in [
         "en-US",
         "en_US",
@@ -432,12 +425,8 @@ fn quick_reply_full_resolution_codec_and_forward_compatible_json() {
     );
 }
 
-// ===========================================================================
-// 2. PathEncoding, PathEditLogic, TraceHashModes & Drift #1 Fix
-// ===========================================================================
-
 #[test]
-fn path_encoding_drift1_clamp_and_strict_validation() {
+fn path_encoding_clamp_and_strict_validation() {
     assert_eq!(MAX_PATH_HASH_MODE, 2);
     assert_eq!(MAX_HOP_COUNT, 63);
     assert_eq!(MAX_PATH_BYTES, 64);
@@ -447,7 +436,6 @@ fn path_encoding_drift1_clamp_and_strict_validation() {
     assert_eq!(max_hops_for_hash_size(0), None);
     assert_eq!(max_hops_for_hash_size(4), None);
 
-    // Drift #1: (hash_size: 3, hop_count: 30) deterministically clamps to 21 hops -> 0x95
     assert_eq!(encode_path_len(3, 30), Some(0x95));
     assert_eq!(
         decode_path_len(0x95),
@@ -507,7 +495,7 @@ fn path_encoding_drift1_clamp_and_strict_validation() {
 }
 
 #[test]
-fn path_edit_logic_and_trace_hash_modes_parity() {
+fn path_edit_logic_and_trace_hash_modes() {
     let pk1 = vec![0xA1, 0xB2, 0xC3, 0x00, 0x00, 0x00];
     let pk2 = vec![0xC3, 0xD4, 0xE5, 0x00, 0x00, 0x00];
 
@@ -593,7 +581,6 @@ fn path_edit_logic_and_trace_hash_modes_parity() {
     let reversed = reverse_editable_hops(&parsed);
     assert_eq!(reversed[0].hash_bytes, vec![0xE5, 0xF6]);
 
-    // TraceHashModes parity
     assert_eq!(VALID_TRACE_HASH_SIZES, [1, 2, 4, 8]);
     assert_eq!(MIN_TRACE_HASH_MODE, 0);
     assert_eq!(MAX_TRACE_HASH_MODE, 3);
@@ -638,10 +625,6 @@ fn path_edit_logic_and_trace_hash_modes_parity() {
         "31A7,4F09"
     );
 }
-
-// ===========================================================================
-// 3. ChannelMessageFormat & Drift #3 Fix
-// ===========================================================================
 
 #[test]
 fn channel_message_format_preserves_newlines_with_horizontal_only_trimming() {
@@ -689,10 +672,6 @@ fn channel_message_format_preserves_newlines_with_horizontal_only_trimming() {
         }
     );
 }
-
-// ===========================================================================
-// 4. OCV Presets, Curve Math & LowBatteryAlertPolicy
-// ===========================================================================
 
 #[test]
 fn ocv_all_21_presets_interpolation_validation_and_low_battery_hysteresis() {
@@ -847,10 +826,6 @@ fn ocv_all_21_presets_interpolation_validation_and_low_battery_hysteresis() {
     );
 }
 
-// ===========================================================================
-// 5. MaidenheadLocator
-// ===========================================================================
-
 #[test]
 fn maidenhead_encoding_decoding_grid_and_all_southwest_edges() {
     assert_eq!(
@@ -910,7 +885,6 @@ fn maidenhead_encoding_decoding_grid_and_all_southwest_edges() {
     assert_eq!(decode_maidenhead("ZZ00"), None);
     assert_eq!(maidenhead_spelled_out(" CN87uo "), "C N 8 7 u o");
 
-    // Exhaustive subsquare southwest-edge round-trip (matches MaidenheadLocatorTest.kt)
     let fields: Vec<char> = ('A'..='R').collect();
     let subs: Vec<char> = ('a'..='x').collect();
     for (fi, &fch) in fields.iter().enumerate() {
@@ -946,10 +920,6 @@ fn maidenhead_encoding_decoding_grid_and_all_southwest_edges() {
         &maidenhead_longitude_ranges(-123.0, -122.0).unwrap()
     ));
 }
-
-// ===========================================================================
-// 6. Embedded 12-Locale MECP Catalog (including Korean `ko`)
-// ===========================================================================
 
 #[test]
 fn mecp_all_12_locales_completeness_korean_and_pluralization() {
@@ -1018,7 +988,6 @@ fn mecp_all_12_locales_completeness_korean_and_pluralization() {
         );
     }
 
-    // Verify Korean ko.json has EVERY exact JSON key from en.json (codes, severities, categories, ui)
     let en_json: serde_json::Value =
         serde_json::from_str(include_str!("../src/mecp_locales/en.json")).unwrap();
     let ko_json: serde_json::Value =
@@ -1174,10 +1143,6 @@ fn mecp_all_12_locales_completeness_korean_and_pluralization() {
     assert_eq!(mecp_presented_reading("hello", "en").reading, None);
 }
 
-// ===========================================================================
-// 7. RadioOptions & ProtocolLimits Helpers
-// ===========================================================================
-
 #[test]
 fn radio_options_and_rx_log_frame_byte_count() {
     assert_eq!(STANDARD_LORA_BANDWIDTHS_HZ.len(), 10);
@@ -1191,10 +1156,6 @@ fn radio_options_and_rx_log_frame_byte_count() {
     assert_eq!(format_lora_bandwidth_khz(500_000), "500");
     assert_eq!(format_lora_bandwidth_khz(12_345), "12.35");
 
-    // 139 composed bytes + 5 plaintext header = 144 (9 AES blocks) + 3 payload + 2 hdr + 4 transport + 1 hop + 3 rxlog push = 157?
-    // Wait: let's verify exact formula from ProtocolLimits.swift:
-    // plaintext = 5 + 139 = 144 -> padded = 144 -> payload = 1 + 2 + 144 = 147
-    // raw = 2 + 4 + 1 + 147 = 154 -> + 3 = 157 (<= 172 budget); at 140 bytes -> plaintext 145 -> padded 160 -> 173 (> 172!)
     assert_eq!(group_text_rx_log_frame_byte_count(139, true, 1), 157);
     assert!(group_text_rx_log_frame_byte_count(139, true, 1) <= RX_LOG_HEARD_REPEAT_FRAME_BUDGET);
     assert_eq!(group_text_rx_log_frame_byte_count(140, true, 1), 173);

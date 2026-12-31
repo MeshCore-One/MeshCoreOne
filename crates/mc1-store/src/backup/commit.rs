@@ -4546,7 +4546,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_export_stage_commit_roundtrip_all_new_tables_ms_precision_and_no_admitted_seq_rewrite() {
+    fn v3_export_stage_commit_roundtrip_ms_precision_and_preserves_admitted_seq() {
         let tmp = TempDir::new().unwrap();
         let src = SqliteStore::open(StoragePaths::with_single_dir(tmp.path().join("src"))).unwrap();
         let cancel = AtomicBool::new(false);

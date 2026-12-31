@@ -1,6 +1,3 @@
-//! 2.0 FFI domain records with integer `_ms` timestamps, atomic snapshots,
-//! batch mutation results, and structured cursor-paged search/window types.
-
 use crate::custom_types::UuidBytes;
 use crate::queries::{
     FfiConversationKey, FfiFailedSendConversationKeys, FfiGlobalSearchScope, FfiMessageContent,
@@ -14,8 +11,8 @@ use mc1_codecs::reactions::parse_reaction_summary;
 use mc1_codecs::{ChannelId, ContactId, RadioId};
 use mc1_store::backup::dto as dto2;
 use mc1_store::store::message_search::{
-    ConversationSearchHitV2 as StoreConvSearchHitV2, ConversationSearchPage,
-    GlobalMessageSearchHitV2 as StoreGlobalSearchHitV2, GlobalMessageSearchPage,
+    ConversationSearchHit as StoreConvSearchHit, ConversationSearchPage,
+    GlobalMessageSearchHit as StoreGlobalSearchHit, GlobalMessageSearchPage,
     MessageSearchCursor as StoreSearchCursor, MessageSearchFilter as StoreSearchFilter,
     SearchConversationKind, SearchConversationTarget,
 };
@@ -61,7 +58,7 @@ fn message_content_from_store_dto(msg: &dto2::MessageDto) -> FfiMessageContent {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiContactRecordV2 {
+pub struct FfiContactRecord {
     pub id: ContactId,
     pub radio_id: RadioId,
     pub public_key: Vec<u8>,
@@ -97,7 +94,7 @@ pub struct FfiContactRecordV2 {
     pub avatar_updated_at_ms: Option<i64>,
 }
 
-impl From<dto2::ContactDto> for FfiContactRecordV2 {
+impl From<dto2::ContactDto> for FfiContactRecord {
     fn from(c: dto2::ContactDto) -> Self {
         Self {
             id: ContactId(c.id),
@@ -138,7 +135,7 @@ impl From<dto2::ContactDto> for FfiContactRecordV2 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiChannelRecordV2 {
+pub struct FfiChannelRecord {
     pub id: ChannelId,
     pub radio_id: RadioId,
     pub name: String,
@@ -158,7 +155,7 @@ pub struct FfiChannelRecordV2 {
     pub user_updated_at_ms: i64,
 }
 
-impl FfiChannelRecordV2 {
+impl FfiChannelRecord {
     pub fn from_store(ch: dto2::ChannelDto, slot_indices: Vec<u8>) -> Self {
         let slot_index = ch.slot_index.or_else(|| slot_indices.first().copied());
         Self {
@@ -184,7 +181,7 @@ impl FfiChannelRecordV2 {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiRoomMembershipRecordV2 {
+pub struct FfiRoomMembershipRecord {
     pub id: UuidBytes,
     pub radio_id: RadioId,
     pub public_key: Vec<u8>,
@@ -205,7 +202,7 @@ pub struct FfiRoomMembershipRecordV2 {
     pub user_updated_at_ms: i64,
 }
 
-impl FfiRoomMembershipRecordV2 {
+impl FfiRoomMembershipRecord {
     pub fn from_store(rm: dto2::RoomMembershipDto, is_connected: bool) -> Self {
         Self {
             id: rm.id,
@@ -231,7 +228,7 @@ impl FfiRoomMembershipRecordV2 {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiMessageRecordV2 {
+pub struct FfiMessageRecord {
     pub id: UuidBytes,
     pub radio_id: RadioId,
     pub contact_id: Option<ContactId>,
@@ -281,7 +278,7 @@ pub struct FfiMessageRecordV2 {
     pub link_preview_fetched: bool,
 }
 
-impl From<dto2::MessageDto> for FfiMessageRecordV2 {
+impl From<dto2::MessageDto> for FfiMessageRecord {
     fn from(m: dto2::MessageDto) -> Self {
         let content = message_content_from_store_dto(&m);
         let reaction_summary = m
@@ -345,7 +342,7 @@ impl From<dto2::MessageDto> for FfiMessageRecordV2 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiRoomMessageRecordV2 {
+pub struct FfiRoomMessageRecord {
     pub id: UuidBytes,
     pub room_membership_id: UuidBytes,
     pub admitted_seq: i64,
@@ -364,7 +361,7 @@ pub struct FfiRoomMessageRecordV2 {
     pub failure_seen: bool,
 }
 
-impl From<dto2::RoomMessageDto> for FfiRoomMessageRecordV2 {
+impl From<dto2::RoomMessageDto> for FfiRoomMessageRecord {
     fn from(rm: dto2::RoomMessageDto) -> Self {
         Self {
             id: rm.id,
@@ -388,10 +385,10 @@ impl From<dto2::RoomMessageDto> for FfiRoomMessageRecordV2 {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiConversationPreviewV2 {
+pub struct FfiConversationPreview {
     pub conversation: FfiConversationKey,
-    pub message: Option<FfiMessageRecordV2>,
-    pub room_message: Option<FfiRoomMessageRecordV2>,
+    pub message: Option<FfiMessageRecord>,
+    pub room_message: Option<FfiRoomMessageRecord>,
     pub unread_count: i64,
     pub unread_mention_count: i64,
     pub has_unread_reminder: bool,
@@ -400,10 +397,10 @@ pub struct FfiConversationPreviewV2 {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiConversationListSnapshot {
     pub radio_id: RadioId,
-    pub contacts: Vec<FfiContactRecordV2>,
-    pub channels: Vec<FfiChannelRecordV2>,
-    pub rooms: Vec<FfiRoomMembershipRecordV2>,
-    pub previews: Vec<FfiConversationPreviewV2>,
+    pub contacts: Vec<FfiContactRecord>,
+    pub channels: Vec<FfiChannelRecord>,
+    pub rooms: Vec<FfiRoomMembershipRecord>,
+    pub previews: Vec<FfiConversationPreview>,
     pub failed_send_keys: FfiFailedSendConversationKeys,
     pub total_unread_counts: UnreadCounts,
 }
@@ -414,12 +411,12 @@ impl FfiConversationListSnapshot {
         let mut previews =
             Vec::with_capacity(snap.contacts.len() + snap.channels.len() + snap.rooms.len());
 
-        let contacts: Vec<FfiContactRecordV2> = snap
+        let contacts: Vec<FfiContactRecord> = snap
             .contacts
             .into_iter()
             .map(|c| {
                 let msg = snap.dm_last_messages.remove(&c.id).map(Into::into);
-                previews.push(FfiConversationPreviewV2 {
+                previews.push(FfiConversationPreview {
                     conversation: FfiConversationKey::Direct {
                         radio_id,
                         contact_id: c.id,
@@ -430,17 +427,17 @@ impl FfiConversationListSnapshot {
                     unread_mention_count: c.unread_mention_count,
                     has_unread_reminder: c.has_unread_reminder,
                 });
-                FfiContactRecordV2::from(c)
+                FfiContactRecord::from(c)
             })
             .collect();
 
-        let channels: Vec<FfiChannelRecordV2> = snap
+        let channels: Vec<FfiChannelRecord> = snap
             .channels
             .into_iter()
             .map(|ch| {
                 let slots = snap.channel_slots.remove(&ch.id).unwrap_or_default();
                 let msg = snap.channel_last_messages.remove(&ch.id).map(Into::into);
-                previews.push(FfiConversationPreviewV2 {
+                previews.push(FfiConversationPreview {
                     conversation: FfiConversationKey::Channel {
                         radio_id,
                         channel_id: ChannelId(ch.id),
@@ -451,17 +448,17 @@ impl FfiConversationListSnapshot {
                     unread_mention_count: ch.unread_mention_count,
                     has_unread_reminder: ch.has_unread_reminder,
                 });
-                FfiChannelRecordV2::from_store(ch, slots)
+                FfiChannelRecord::from_store(ch, slots)
             })
             .collect();
 
-        let rooms: Vec<FfiRoomMembershipRecordV2> = snap
+        let rooms: Vec<FfiRoomMembershipRecord> = snap
             .rooms
             .into_iter()
             .map(|rm| {
                 let is_connected = connected_rooms.contains(&rm.id);
                 let room_msg = snap.room_last_messages.remove(&rm.id).map(Into::into);
-                previews.push(FfiConversationPreviewV2 {
+                previews.push(FfiConversationPreview {
                     conversation: FfiConversationKey::Room {
                         radio_id,
                         room_membership_id: rm.id,
@@ -472,7 +469,7 @@ impl FfiConversationListSnapshot {
                     unread_mention_count: 0,
                     has_unread_reminder: rm.has_unread_reminder,
                 });
-                FfiRoomMembershipRecordV2::from_store(rm, is_connected)
+                FfiRoomMembershipRecord::from_store(rm, is_connected)
             })
             .collect();
 
@@ -542,14 +539,14 @@ pub enum FfiMessagePageDirection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct FfiMessagePageCursorV2 {
+pub struct FfiMessagePageCursor {
     pub sort_date_ms: i64,
     pub timestamp: u32,
     pub created_at_ms: i64,
     pub id: UuidBytes,
 }
 
-impl From<StoreMsgCursor> for FfiMessagePageCursorV2 {
+impl From<StoreMsgCursor> for FfiMessagePageCursor {
     fn from(c: StoreMsgCursor) -> Self {
         Self {
             sort_date_ms: c.sort_date_ms,
@@ -560,8 +557,8 @@ impl From<StoreMsgCursor> for FfiMessagePageCursorV2 {
     }
 }
 
-impl From<FfiMessagePageCursorV2> for StoreMsgCursor {
-    fn from(c: FfiMessagePageCursorV2) -> Self {
+impl From<FfiMessagePageCursor> for StoreMsgCursor {
+    fn from(c: FfiMessagePageCursor) -> Self {
         Self {
             sort_date_ms: c.sort_date_ms,
             timestamp: c.timestamp,
@@ -572,14 +569,14 @@ impl From<FfiMessagePageCursorV2> for StoreMsgCursor {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct FfiMessageWindowPageV2 {
-    pub messages: Vec<FfiMessageRecordV2>,
+pub struct FfiMessageWindowPage {
+    pub messages: Vec<FfiMessageRecord>,
     pub has_more: bool,
-    pub oldest_cursor: Option<FfiMessagePageCursorV2>,
-    pub newest_cursor: Option<FfiMessagePageCursorV2>,
+    pub oldest_cursor: Option<FfiMessagePageCursor>,
+    pub newest_cursor: Option<FfiMessagePageCursor>,
 }
 
-impl From<MessageWindowPage> for FfiMessageWindowPageV2 {
+impl From<MessageWindowPage> for FfiMessageWindowPage {
     fn from(p: MessageWindowPage) -> Self {
         Self {
             messages: p.messages.into_iter().map(Into::into).collect(),
@@ -591,13 +588,13 @@ impl From<MessageWindowPage> for FfiMessageWindowPageV2 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct FfiRoomMessageCursorV2 {
+pub struct FfiRoomMessageCursor {
     pub timestamp: u32,
     pub created_at_ms: i64,
     pub id: UuidBytes,
 }
 
-impl From<StoreRoomCursor> for FfiRoomMessageCursorV2 {
+impl From<StoreRoomCursor> for FfiRoomMessageCursor {
     fn from(c: StoreRoomCursor) -> Self {
         Self {
             timestamp: c.timestamp,
@@ -607,8 +604,8 @@ impl From<StoreRoomCursor> for FfiRoomMessageCursorV2 {
     }
 }
 
-impl From<FfiRoomMessageCursorV2> for StoreRoomCursor {
-    fn from(c: FfiRoomMessageCursorV2) -> Self {
+impl From<FfiRoomMessageCursor> for StoreRoomCursor {
+    fn from(c: FfiRoomMessageCursor) -> Self {
         Self {
             timestamp: c.timestamp,
             created_at_ms: c.created_at_ms,
@@ -618,14 +615,14 @@ impl From<FfiRoomMessageCursorV2> for StoreRoomCursor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiRoomMessageWindowPageV2 {
-    pub messages: Vec<FfiRoomMessageRecordV2>,
+pub struct FfiRoomMessageWindowPage {
+    pub messages: Vec<FfiRoomMessageRecord>,
     pub has_more: bool,
-    pub oldest_cursor: Option<FfiRoomMessageCursorV2>,
-    pub newest_cursor: Option<FfiRoomMessageCursorV2>,
+    pub oldest_cursor: Option<FfiRoomMessageCursor>,
+    pub newest_cursor: Option<FfiRoomMessageCursor>,
 }
 
-impl From<RoomMessageWindowPage> for FfiRoomMessageWindowPageV2 {
+impl From<RoomMessageWindowPage> for FfiRoomMessageWindowPage {
     fn from(p: RoomMessageWindowPage) -> Self {
         Self {
             messages: p.messages.into_iter().map(Into::into).collect(),
@@ -730,7 +727,7 @@ impl FfiMessageSearchFilter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiConversationSearchHitV2 {
+pub struct FfiConversationSearchHit {
     pub id: UuidBytes,
     pub admitted_seq: i64,
     pub sort_date_ms: i64,
@@ -741,8 +738,8 @@ pub struct FfiConversationSearchHitV2 {
     pub is_outgoing: bool,
 }
 
-impl From<StoreConvSearchHitV2> for FfiConversationSearchHitV2 {
-    fn from(h: StoreConvSearchHitV2) -> Self {
+impl From<StoreConvSearchHit> for FfiConversationSearchHit {
+    fn from(h: StoreConvSearchHit) -> Self {
         Self {
             id: h.id,
             admitted_seq: h.admitted_seq,
@@ -758,7 +755,7 @@ impl From<StoreConvSearchHitV2> for FfiConversationSearchHitV2 {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMessageSearchPage {
-    pub hits: Vec<FfiConversationSearchHitV2>,
+    pub hits: Vec<FfiConversationSearchHit>,
     pub next_cursor: Option<FfiMessageSearchCursor>,
     pub has_more: bool,
 }
@@ -774,7 +771,7 @@ impl From<ConversationSearchPage> for FfiMessageSearchPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiGlobalMessageSearchHitV2 {
+pub struct FfiGlobalMessageSearchHit {
     pub radio_id: RadioId,
     pub id: UuidBytes,
     pub admitted_seq: i64,
@@ -789,8 +786,8 @@ pub struct FfiGlobalMessageSearchHitV2 {
     pub timestamp: u32,
 }
 
-impl From<StoreGlobalSearchHitV2> for FfiGlobalMessageSearchHitV2 {
-    fn from(h: StoreGlobalSearchHitV2) -> Self {
+impl From<StoreGlobalSearchHit> for FfiGlobalMessageSearchHit {
+    fn from(h: StoreGlobalSearchHit) -> Self {
         Self {
             radio_id: RadioId(h.radio_id),
             id: h.id,
@@ -810,7 +807,7 @@ impl From<StoreGlobalSearchHitV2> for FfiGlobalMessageSearchHitV2 {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiGlobalMessageSearchPage {
-    pub hits: Vec<FfiGlobalMessageSearchHitV2>,
+    pub hits: Vec<FfiGlobalMessageSearchHit>,
     pub next_cursor: Option<FfiMessageSearchCursor>,
     pub has_more: bool,
 }

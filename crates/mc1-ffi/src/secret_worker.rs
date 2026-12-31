@@ -1,7 +1,5 @@
-//! Dedicated secret-store worker thread + in-memory zeroizing secret cache.
-//!
-//! Ensures `run_engine_worker` never invokes foreign `FfiSecretStore` callbacks synchronously
-//! (preventing Android `CompletableFuture.get()` / Apple Keychain IPC stalls and re-entrancy deadlocks).
+//! Isolates blocking foreign `FfiSecretStore` callbacks off `run_engine_worker`
+//! to prevent Keychain/Keystore IPC stalls and re-entrancy deadlocks.
 
 use crate::error::lock_unpoisoned;
 use crate::runtime::{FfiSecretStore, RuntimeControl};

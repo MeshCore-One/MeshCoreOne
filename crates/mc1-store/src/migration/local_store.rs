@@ -479,7 +479,7 @@ impl LocalMigrationWriter {
             check_cancel(cancel)?;
             resolve_migrated_room_messages_tx(&tx, cancel)?;
             check_cancel(cancel)?;
-            remap_tail_references_tx(&tx)?;
+            remap_trace_and_snapshot_references_tx(&tx)?;
             check_cancel(cancel)?;
             resolve_migrated_pending_sends_tx(&tx, cancel)?;
             check_cancel(cancel)?;
@@ -1669,7 +1669,7 @@ fn resolve_migrated_room_messages_tx(
     Ok(())
 }
 
-fn remap_tail_references_tx(tx: &Transaction<'_>) -> Result<(), StorageError> {
+fn remap_trace_and_snapshot_references_tx(tx: &Transaction<'_>) -> Result<(), StorageError> {
     tx.execute_batch(
         "UPDATE trace_path_runs
          SET saved_path_id = COALESCE(
@@ -3294,7 +3294,7 @@ mod tests {
         .unwrap();
 
         w.set_pending_user_defaults_remap("{\"done\":false}".to_owned());
-        w.finalize("fp-wave3", &cancel).unwrap();
+        w.finalize("fp-migration-full", &cancel).unwrap();
 
         let canon_pub = derive_channel_id(&canon_rid, &PUBLIC_CHANNEL_SECRET);
         let canon_gen = derive_channel_id(&canon_rid, &sec_gen);
@@ -3453,7 +3453,7 @@ mod tests {
         assert_eq!(
             probe_migration_store_state(paths.db_dir()),
             MigrationStoreProbe::Committed {
-                fingerprint: "fp-wave3".to_owned(),
+                fingerprint: "fp-migration-full".to_owned(),
                 pending_user_defaults_remap_json: Some("{\"done\":false}".to_owned()),
             }
         );
@@ -3461,7 +3461,7 @@ mod tests {
         assert_eq!(
             probe_migration_store_state(paths.db_dir()),
             MigrationStoreProbe::Committed {
-                fingerprint: "fp-wave3".to_owned(),
+                fingerprint: "fp-migration-full".to_owned(),
                 pending_user_defaults_remap_json: None,
             }
         );

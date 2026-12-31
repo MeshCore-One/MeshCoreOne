@@ -1,3 +1,7 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
 use crate::common::persistence_seeds::{
     make_device, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };

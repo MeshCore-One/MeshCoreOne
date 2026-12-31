@@ -492,7 +492,7 @@ fn delete_message_and_conversation_purge_active_send_queue_and_block_active_ble_
     env.rt
         .clear_conversation(
             r.radio_id,
-            mc1_ffi::v2_types::FfiConversationTarget::Direct {
+            mc1_ffi::records::FfiConversationTarget::Direct {
                 contact_id: mc1_codecs::ContactId(contact.id),
             },
             Some(clk(21_050, UNIX + 52)),
@@ -742,8 +742,8 @@ fn channel_id_queries_unslotted_rejection_and_delete_channel() {
         .rt
         .search_conversation_page(
             r.radio_id,
-            mc1_ffi::v2_types::FfiConversationTarget::Channel { channel_id: ops_id },
-            mc1_ffi::v2_types::FfiMessageSearchFilter {
+            mc1_ffi::records::FfiConversationTarget::Channel { channel_id: ops_id },
+            mc1_ffi::records::FfiMessageSearchFilter {
                 raw_query: "check-in".into(),
                 ..Default::default()
             },
@@ -888,7 +888,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     };
 
     let env = TestEnv::open();
-    let r = env.connect_with_fw(id(0x71), pk(0x71), "Wave3Radio", 4, 11);
+    let r = env.connect_with_fw(id(0x71), pk(0x71), "DatagramRadio", 4, 11);
     let pub_ch = env
         .rt
         .fetch_channel(FfiChannelQuery::ByIndex {
@@ -900,7 +900,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     let pub_ch_id = ChannelId(pub_ch.id);
     env.clear();
 
-    // 1. Raw-byte MCOimg & MeshSeq channel datagrams + *_bytes decoders.
     let mut pixels_le = vec![0u8; 16 * 16 * 2];
     pixels_le[0] = 2;
     let raster = McoImageRaster {
@@ -913,7 +912,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     let encoded_img =
         mc1_ffi::mco_image_encode_raster(raster, McoRasterTransport::ChannelData, 10, 42).unwrap();
     let img_blob =
-        mc1_ffi::mco_image_data_field(encoded_img.text, "Wave3Radio".into()).expect("img blob");
+        mc1_ffi::mco_image_data_field(encoded_img.text, "DatagramRadio".into()).expect("img blob");
     let img_msg_id = id(0x72);
     env.rt
         .send_channel_datagram_returning(
@@ -952,7 +951,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
 
     let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\"";
     let seq_blob =
-        mc1_ffi::meshseq::mesh_seq_data_field(ringtone.into(), "Wave3Radio".into(), UNIX + 31)
+        mc1_ffi::meshseq::mesh_seq_data_field(ringtone.into(), "DatagramRadio".into(), UNIX + 31)
             .unwrap();
     let seq_msg_id = id(0x73);
     env.rt
@@ -1001,14 +1000,13 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         String::new(),
         UNIX + 30,
         None,
-        Some("Wave3Radio".into()),
+        Some("DatagramRadio".into()),
         None,
         Some(img_blob),
     )
     .expect("datagram reaction target");
-    assert_eq!(datagram_target.sender_name, "Wave3Radio");
+    assert_eq!(datagram_target.sender_name, "DatagramRadio");
 
-    // 2. Structured reactions, active outgoing reactions, RetryReaction, DeleteReaction, and PushEvents.
     env.add_contact(
         pk(0x74),
         ContactType::Chat,
@@ -1058,7 +1056,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
                 emoji: "🔥".into(),
                 contact_id: Some(peer.id),
                 channel_id: None,
-                sender_name: "Wave3Radio".into(),
+                sender_name: "DatagramRadio".into(),
             },
             clk(3_200, UNIX + 40),
         )
@@ -1068,7 +1066,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     assert_eq!(active_pending[0].id, rxn_id);
     assert_eq!(active_pending[0].status, ReactionStatus::OutgoingPending);
 
-    // Fail the reaction on radio error, then retry and succeed, then delete.
     env.reply(
         Some(CommandCode::SendMessage),
         vec![frames::err_frame(4)],
@@ -1149,15 +1146,14 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     )));
     assert!(env.rt.fetch_reaction_summary(dm_msg_id).unwrap().is_empty());
 
-    // 3. Single-pass MECP searchable_text FTS5 search without include_mecp_candidates.
     let conv_hits = env
         .rt
         .search_conversation_page(
             r.radio_id,
-            mc1_ffi::v2_types::FfiConversationTarget::Direct {
+            mc1_ffi::records::FfiConversationTarget::Direct {
                 contact_id: mc1_codecs::ContactId(peer.id),
             },
-            mc1_ffi::v2_types::FfiMessageSearchFilter {
+            mc1_ffi::records::FfiMessageSearchFilter {
                 raw_query: "injury".into(),
                 ..Default::default()
             },
@@ -1173,7 +1169,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         .rt
         .search_global_messages_page(
             Some(r.radio_id),
-            mc1_ffi::v2_types::FfiMessageSearchFilter {
+            mc1_ffi::records::FfiMessageSearchFilter {
                 raw_query: "injury".into(),
                 scope: Some(FfiGlobalSearchScope {
                     include_direct: true,
@@ -1191,7 +1187,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     assert_eq!(global_hits.len(), 1);
     assert_eq!(global_hits[0].id, dm_msg_id);
 
-    // 4. SQLite TextRules CRUD + engine synchronization.
     let rule1 = TextRule {
         id: id(0x81),
         phrase: "spamword".into(),
@@ -1246,8 +1241,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     pref = env.rt.fetch_text_rules_preference().unwrap();
     assert_eq!(pref.rules(), &[rule1]);
 
-    // 5. Watermarks, has_unread_reminder, split delivery statuses, ClearRoomConversation,
-    //    and single-rule ChannelSenderDisplayName FFI helpers.
     use mc1_app::{LoginPasswordPersistence, LoginPasswordSource, SecretString};
     use mc1_store::store::message_search::SearchConversationKind;
 
@@ -1315,7 +1308,6 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
         "Ada"
     );
 
-    // ClearRoomConversation purges room messages and resets room unread/watermark state.
     let room_pk = [0x99u8; 32];
     env.add_contact(
         room_pk,
@@ -1408,7 +1400,7 @@ fn raw_byte_channel_datagrams_decoders_reactions_text_rules_and_single_pass_mecp
     env.rt
         .clear_conversation(
             r.radio_id,
-            mc1_ffi::v2_types::FfiConversationTarget::Room {
+            mc1_ffi::records::FfiConversationTarget::Room {
                 room_membership_id: room_mid,
             },
             Some(clk(21_030, UNIX + 72)),
@@ -1446,7 +1438,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     let r1 = env.connect([0xB1; 16], [0xB2; 32], "PrimaryRadio", 4);
     env.clear();
 
-    // PrefixMatch: None, Unique, and Ambiguous.
     let mut pk_a = [0x42u8; 32];
     pk_a[31] = 0x01;
     let mut pk_b = [0x42u8; 32];
@@ -1483,7 +1474,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
         PrefixMatch::Ambiguous
     );
 
-    // FieldPatch (FfiStringPatch & FfiOcvPatch): Set -> Unchanged -> Clear.
     let alpha = env
         .rt
         .fetch_contact(FfiContactQuery::ByPublicKey {
@@ -1564,7 +1554,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
     assert_eq!(after_clear.ocv_preset, None);
     assert_eq!(after_clear.custom_ocv_array_string, None);
 
-    // Modality-isolated snapshots, LppSensorType, has_any_history, and latest_by_kind.
     let self_pk = r1.public_key.0;
     assert!(
         !env.rt
@@ -1621,7 +1610,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
         .expect("location fix snapshot");
     assert_eq!(loc_snap.latitude, Some(37.7749));
 
-    // Scoped FfiSecretStore: same room PK holds independent RoomMember and RemoteAdmin secrets.
     let room_contact = env
         .rt
         .fetch_contact(FfiContactQuery::ByPublicKey {
@@ -1703,7 +1691,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
         Some("admin-pw")
     );
 
-    // Request remote status to populate a remote status snapshot and exercise StatusTail + snapshot history/by_kind.
     let status_h = env.spawn_op(move |rt| async move {
         rt.request_remote_status(
             FfiRemoteTarget {
@@ -1788,7 +1775,6 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
             .is_empty()
     );
 
-    // Disconnect r1 and delete it: both RoomMember and RemoteAdmin orphaned secrets must be deleted from FfiSecretStore.
     env.rt
         .transport_disconnected(
             r1.generation,
@@ -1821,10 +1807,9 @@ fn scoped_secrets_delete_device_orphan_cleanup_prefix_match_snapshots_and_field_
 #[test]
 fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contract() {
     let env = TestEnv::open();
-    let r = env.connect(id(0x71), pk(0x71), "Wave4BRadio", 4);
+    let r = env.connect(id(0x71), pk(0x71), "DirectoryRadio", 4);
     env.clear();
 
-    // 1. Typed PacketPath and OutboundRoute helpers distinguish 0xFF outbound flood vs inbound direct.
     assert_eq!(decode_outbound_route(0xFF, vec![]), OutboundRoute::Flood);
     assert_eq!(
         decode_outbound_route(0x42, vec![0xAA, 0xBB, 0xCC, 0xDD]),
@@ -1850,7 +1835,6 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         })
     );
 
-    // 2. MeshNodeDirectory merges saved contacts + discovered nodes and preserves ContactNodeType::Unknown.
     let pk_saved = pk(0x81);
     let pk_merged = pk(0x82);
     let mut pk_disc_unknown = pk(0x82);
@@ -1955,7 +1939,6 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         MeshNodePrefixMatch::Unique(entry) if entry.source == MeshNodeSource::SavedContact
     ));
 
-    // 3. RoutingHashWidth on set_path_hash_mode & TraceHashWidth / is_auto_return on SavedTracePathDto + execute_trace.
     let hash_mode = env
         .run_async(
             |rt| async move {
@@ -2059,7 +2042,6 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
             ]
     ));
 
-    // 4. Typed FloodScope on ChannelDto + SetChannelFloodScope mutation.
     let public_ch = env
         .rt
         .fetch_channel(FfiChannelQuery::ByIndex {
@@ -2116,7 +2098,6 @@ fn node_directory_packet_path_trace_width_flood_scope_and_room_admin_ffi_contrac
         .expect("reset channel");
     assert_eq!(reset_ch.flood_scope, FloodScope::Inherit);
 
-    // 5. Admin RoomMembership supports remote CLI and non-deleting disconnect via FFI.
     let join_h = env.spawn_op(move |rt| async move {
         rt.login_remote(
             FfiRemoteLoginTarget::JoinRoom {
@@ -2230,7 +2211,6 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
     let r1 = env.connect([0xD1; 16], [0xD2; 32], "RadioOne", 4);
     env.clear();
 
-    // 1. GetDeviceGpsState (custom vars reply "gps:1").
     let gps_h = env
         .spawn_op(|rt| async move { rt.get_device_gps_state(clk(2_500, UNIX + 10), None).await });
     let mut cv_reply = vec![meshcore::ResponseCode::CustomVars.as_byte()];
@@ -2249,14 +2229,12 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
         }
     );
 
-    // 2. RepairTelemetryBaseGrants returns empty when no contacts need repair.
     let repair_h = env.spawn_op(|rt| async move {
         rt.repair_telemetry_base_grants(clk(2_520, UNIX + 11), None)
             .await
     });
     assert!(repair_h.join().unwrap().unwrap().is_empty());
 
-    // 3. Connect to a Repeater on RadioOne and verify RadioId-partitioned connected targets + typed CLI ops.
     let rep_pk = pk(0xD3);
     env.add_contact(
         rep_pk,
@@ -2347,7 +2325,6 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
             .unwrap();
     };
 
-    // FetchRegions + FetchRegionDefaultScope + SetRegionFlood + PutRegion + RemoveRegion + SaveRegions.
     let reg_h = env.spawn_op(move |rt| async move {
         rt.fetch_remote_regions(target_id, clk(2_700, UNIX + 20), None)
             .await
@@ -2434,7 +2411,6 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
         }
     );
 
-    // FetchRemoteClock + SyncRemoteClock + ForceRemoteAdvert.
     let clk_h = env.spawn_op(move |rt| async move {
         rt.fetch_remote_clock(target_id, clk(2_820, UNIX + 26), None)
             .await
@@ -2462,7 +2438,6 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
     answer_cli("OK", 2_865, UNIX + 28);
     assert_eq!(adv_h.join().unwrap().unwrap(), RemoteAdvertOutcome::Sent);
 
-    // Sensor settings fetch & set on a Sensor target (repeater target rejected).
     let sensor_pk = pk(0xD5);
     env.add_contact(
         sensor_pk,
@@ -2569,7 +2544,6 @@ fn typed_remote_cli_gps_telemetry_repair_and_radio_partitioned_sessions() {
         }
     );
 
-    // Room allow_read_only + guest password on a room admin session.
     let room_pk = pk(0xD4);
     env.add_contact(
         room_pk,
@@ -2736,7 +2710,6 @@ fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
         (id2, pk2, "OrphanB", id1, pk1, "OrphanA")
     };
 
-    // Enable contacts-only telemetry mode (mode = 1).
     let params_h = env.spawn_op(|rt| async move {
         rt.apply_radio_write(
             FfiRadioWrite::ApplyOtherParams {
@@ -2765,7 +2738,6 @@ fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
             .await
     });
 
-    // Contact 1: GetContactByKey -> Contact -> UpdateContact -> Ok.
     let (_, _, read1) = env.reply(
         Some(CommandCode::GetContactByKey),
         vec![contact_frame_with_flags(
@@ -2786,7 +2758,6 @@ fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
     );
     assert_eq!(&upd1[1..33], &first_pk);
 
-    // Contact 2's GetContactByKey is now sent. Ack the write, then cancel via FfiCancelToken.
     let (gen2, wid2, read2) = env.wait_send(Some(CommandCode::GetContactByKey));
     assert_eq!(&read2[1..33], &second_pk);
     env.rt
@@ -2796,8 +2767,6 @@ fn ffi_repair_telemetry_base_grants_cancels_mid_loop_via_cancel_token() {
     cancel.cancel();
     assert!(matches!(repair_h.join().unwrap(), Err(FfiError::Cancelled)));
 
-    // Synchronize the worker by delivering the late Contact reply for contact 2;
-    // it must NOT transmit UpdateContact for contact 2.
     env.rt
         .inbound_frame(
             r.generation,

@@ -1674,7 +1674,6 @@ mod tests {
         let pk = PublicKey([0x22; 32]);
         let secret = SecretString::new("admin-secret");
 
-        // Save updates zeroizing cache immediately and flushes asynchronously via Secret Worker.
         assert!(
             adapter
                 .save_secret(SecretScope::RemoteAdmin, pk, &secret)
@@ -1690,7 +1689,6 @@ mod tests {
         adapter.wait_flushed_up_to(adapter.current_write_seq(), Duration::from_secs(2));
         assert!(store.fetch_pending_secret_ops().unwrap().is_empty());
 
-        // Delete removes from cache immediately and flushes asynchronously to host secret store.
         assert!(adapter.delete_secret(SecretScope::RoomMember, pk).is_ok());
         adapter.wait_flushed_up_to(adapter.current_write_seq(), Duration::from_secs(2));
         assert_eq!(stub.delete_calls.load(Ordering::Acquire), 1);
@@ -1699,7 +1697,6 @@ mod tests {
             vec![(SecretScope::RoomMember, pk)]
         );
 
-        // Host DeviceLocked / IoError leaves op durably queued in local_pending_secret_ops for retry.
         *lock_unpoisoned(&stub.save_res) = FfiSecretWriteResult::DeviceLocked;
         assert!(
             adapter
@@ -1720,13 +1717,11 @@ mod tests {
         adapter.wait_flushed_up_to(adapter.current_write_seq(), Duration::from_secs(2));
         assert_eq!(store.fetch_pending_secret_ops().unwrap().len(), 1);
 
-        // Recover host writes and verify queued op drains.
         *lock_unpoisoned(&stub.save_res) = FfiSecretWriteResult::Ok;
         adapter.on_device_unlocked();
         adapter.wait_flushed_up_to(adapter.current_write_seq(), Duration::from_secs(2));
         assert!(store.fetch_pending_secret_ops().unwrap().is_empty());
 
-        // Lock immediately zeroizes/clears cache and blocks both load and delete with zero foreign calls.
         let calls_before_lock = stub.delete_calls.load(Ordering::Acquire);
         lock_unpoisoned(&control.state).device_locked = true;
         adapter.on_device_locked();
@@ -2152,7 +2147,7 @@ mod tests {
         assert!(matches!(rt.cancel_background_work(), Err(FfiError::Closed)));
         let search_res = rt.search_global_messages_page(
             Some(mc1_codecs::RadioId([1u8; 16])),
-            crate::v2_types::FfiMessageSearchFilter {
+            crate::records::FfiMessageSearchFilter {
                 raw_query: "probe".to_owned(),
                 ..Default::default()
             },

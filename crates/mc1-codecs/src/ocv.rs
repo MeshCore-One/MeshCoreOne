@@ -1,5 +1,3 @@
-//! Battery Open Circuit Voltage (OCV) presets, curve interpolation, validation, and low-battery alert policy.
-
 use std::collections::{HashMap, HashSet};
 
 pub const OCV_POINT_COUNT: usize = 11;
@@ -27,7 +25,6 @@ pub enum OcvPresetCategory {
     DeviceSpecific,
 }
 
-/// Battery OCV presets matching both Apple (`OCVPreset.swift`) and Android (`BatteryOcvGrid.kt`).
 /// Raw string values are the backup `ocvPreset` wire format and must remain stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -463,10 +460,6 @@ pub fn load_ocv_editor_state(
     }
 }
 
-// ---------------------------------------------------------------------------
-// LowBatteryAlertPolicy & hysteresis tracker
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LowBatteryAlertPolicy {
@@ -530,10 +523,7 @@ pub struct LowBatteryHysteresisEvaluation {
     pub newly_crossed: Vec<u8>,
 }
 
-/// Pure hysteresis evaluation step for a single radio's battery reading.
-///
-/// 1. Re-arms any previously notified threshold `t` once `percentage >= t + LOW_BATTERY_REARM_HYSTERESIS`.
-/// 2. Returns policy thresholds where `percentage <= t` and `t` is not still armed.
+/// Re-arms thresholds once `percentage >= t + LOW_BATTERY_REARM_HYSTERESIS` and returns newly crossed thresholds highest first.
 pub fn evaluate_low_battery_alerts(
     percentage: u8,
     already_notified: &[u8],
@@ -558,7 +548,6 @@ pub fn evaluate_low_battery_alerts(
     }
 }
 
-/// Stateful per-radio tracker mirroring `LowBatteryAlertTracker` on Apple and Android.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LowBatteryAlertTracker {
     notified: HashMap<String, HashSet<u8>>,

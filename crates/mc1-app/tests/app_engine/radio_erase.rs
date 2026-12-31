@@ -46,7 +46,7 @@ fn has_rm_pairing(effs: &[EngineEffect], rid: RadioId) -> bool {
 }
 
 #[test]
-fn parity_pending_radio_erase_and_active_radio_isolation() {
+fn pending_radio_erase_and_active_radio_isolation() {
     let steps = load_fixture("pending_radio_erase.json")["steps"]
         .as_array()
         .unwrap()

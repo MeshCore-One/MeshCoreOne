@@ -81,30 +81,30 @@ import one.meshcore.rustffi.RadioId
 import uniffi.mc1_ffi.DirectOrChannelTarget
 import uniffi.mc1_ffi.EngineStoreMutation
 import uniffi.mc1_ffi.FfiChannelQuery
-import uniffi.mc1_ffi.FfiChannelRecordV2
+import uniffi.mc1_ffi.FfiChannelRecord
 import uniffi.mc1_ffi.FfiContactListFilter
 import uniffi.mc1_ffi.FfiContactQuery
-import uniffi.mc1_ffi.FfiContactRecordV2
+import uniffi.mc1_ffi.FfiContactRecord
 import uniffi.mc1_ffi.FfiConversationKey
 import uniffi.mc1_ffi.FfiConversationListSnapshot
 import uniffi.mc1_ffi.FfiConversationMutationKey
-import uniffi.mc1_ffi.FfiConversationSearchHitV2
+import uniffi.mc1_ffi.FfiConversationSearchHit
 import uniffi.mc1_ffi.FfiConversationTarget
 import uniffi.mc1_ffi.FfiException
-import uniffi.mc1_ffi.FfiGlobalMessageSearchHitV2
+import uniffi.mc1_ffi.FfiGlobalMessageSearchHit
 import uniffi.mc1_ffi.FfiGlobalSearchScope
 import uniffi.mc1_ffi.FfiMessageContent
-import uniffi.mc1_ffi.FfiMessagePageCursorV2
+import uniffi.mc1_ffi.FfiMessagePageCursor
 import uniffi.mc1_ffi.FfiMessagePageDirection
-import uniffi.mc1_ffi.FfiMessageRecordV2
+import uniffi.mc1_ffi.FfiMessageRecord
 import uniffi.mc1_ffi.FfiMessageSearchFilter
 import uniffi.mc1_ffi.FfiMessageView
-import uniffi.mc1_ffi.FfiMessageWindowPageV2
+import uniffi.mc1_ffi.FfiMessageWindowPage
 import uniffi.mc1_ffi.FfiOcvPatch
 import uniffi.mc1_ffi.FfiReactionSummary
 import uniffi.mc1_ffi.FfiRoomMembershipQuery
-import uniffi.mc1_ffi.FfiRoomMembershipRecordV2
-import uniffi.mc1_ffi.FfiRoomMessageRecordV2
+import uniffi.mc1_ffi.FfiRoomMembershipRecord
+import uniffi.mc1_ffi.FfiRoomMessageRecord
 import uniffi.mc1_ffi.FfiStringPatch
 import uniffi.mc1_ffi.Mc1Runtime
 import uniffi.mc1_ffi.PureStoreMutation
@@ -393,7 +393,7 @@ private fun ChannelFloodScope.toFfiScope(): RustFloodScope = when (this) {
     is ChannelFloodScope.Region -> RustFloodScope.Named(name)
 }
 
-fun FfiContactRecordV2.toDomainDto(avatarImageData: ByteArray? = null): ContactDto {
+fun FfiContactRecord.toDomainDto(avatarImageData: ByteArray? = null): ContactDto {
     val contactUuid = id.toMc1Uuid()
     val avatarUpdatedAt = avatarUpdatedAtMs?.let(::msToSecs)
     return ContactDto(
@@ -432,7 +432,7 @@ fun FfiContactRecordV2.toDomainDto(avatarImageData: ByteArray? = null): ContactD
     )
 }
 
-fun FfiChannelRecordV2.toDomainDto(): ChannelDto {
+fun FfiChannelRecord.toDomainDto(): ChannelDto {
     val (modeRaw, region) = when (val scope = floodScope) {
         RustFloodScope.Inherit -> ChannelFloodScopeStorage.MODE_INHERIT to null
         RustFloodScope.Unscoped -> ChannelFloodScopeStorage.MODE_ALL_REGIONS to null
@@ -460,7 +460,7 @@ fun FfiChannelRecordV2.toDomainDto(): ChannelDto {
     )
 }
 
-fun FfiRoomMembershipRecordV2.toDomainDto(): RoomMembershipDto {
+fun FfiRoomMembershipRecord.toDomainDto(): RoomMembershipDto {
     val membershipUuid = id.toMc1Uuid()
     val fallbackLastMessageDate = lastSyncTimestamp.takeIf { it > 0u }?.toDouble()
     return RoomMembershipDto(
@@ -484,7 +484,7 @@ fun FfiRoomMembershipRecordV2.toDomainDto(): RoomMembershipDto {
     )
 }
 
-fun FfiMessageRecordV2.toDomainDto(): MessageDto = MessageDto(
+fun FfiMessageRecord.toDomainDto(): MessageDto = MessageDto(
     id = id.toMc1Uuid(),
     radioID = radioId.toMc1Uuid(),
     text = text,
@@ -533,7 +533,7 @@ fun FfiMessageRecordV2.toDomainDto(): MessageDto = MessageDto(
     reactionSummaries = reactionSummary.map { it.toDomain() },
 )
 
-fun FfiRoomMessageRecordV2.toDomainDto(): RoomMessageDto {
+fun FfiRoomMessageRecord.toDomainDto(): RoomMessageDto {
     val domainAuthor = author.toDomain()
     return RoomMessageDto(
         id = id.toMc1Uuid(),
@@ -594,14 +594,14 @@ fun FfiConversationListSnapshot.toDomainSnapshot(): ConversationListSnapshot {
     )
 }
 
-private fun MessagePageCursor.toFfiCursorV2() = FfiMessagePageCursorV2(
+private fun MessagePageCursor.toFfiCursor() = FfiMessagePageCursor(
     sortDateMs = secsToMs(sortDate),
     timestamp = timestamp.coerceAtLeast(0L).toUInt(),
     createdAtMs = secsToMs(createdAt),
     id = id.toFfiBytes(),
 )
 
-private fun FfiMessagePageCursorV2.toDomain() = MessagePageCursor(
+private fun FfiMessagePageCursor.toDomain() = MessagePageCursor(
     sortDate = msToSecs(sortDateMs),
     timestamp = timestamp.toLong(),
     createdAt = msToSecs(createdAtMs),
@@ -611,13 +611,13 @@ private fun FfiMessagePageCursorV2.toDomain() = MessagePageCursor(
 private fun RustMessagePageCursor.toDomain() =
     MessagePageCursor(msToSecs(sortDateMs), timestamp.toLong(), msToSecs(createdAtMs), id.toMc1Uuid())
 
-private fun FfiMessageWindowPageV2.toDomainCursorPage(newer: Boolean) = MessageCursorPage(
+private fun FfiMessageWindowPage.toDomainCursorPage(newer: Boolean) = MessageCursorPage(
     messages = messages.map { it.toDomainDto() },
     hasMore = hasMore,
     boundaryCursor = if (newer) newestCursor?.toDomain() else oldestCursor?.toDomain(),
 )
 
-private fun FfiConversationSearchHitV2.toDomainHit() = ConversationSearchHit(
+private fun FfiConversationSearchHit.toDomainHit() = ConversationSearchHit(
     id = id.toMc1Uuid(),
     sortDate = msToSecs(sortDateMs),
     timestamp = timestamp.toLong(),
@@ -627,7 +627,7 @@ private fun FfiConversationSearchHitV2.toDomainHit() = ConversationSearchHit(
     isOutgoing = isOutgoing,
 )
 
-private fun FfiGlobalMessageSearchHitV2.toDomainHit(): GlobalMessageSearchHit {
+private fun FfiGlobalMessageSearchHit.toDomainHit(): GlobalMessageSearchHit {
     val kind = when (conversationKind) {
         RustSearchConversationKind.DIRECT -> SearchConversationKind.DIRECT
         RustSearchConversationKind.CHANNEL -> SearchConversationKind.CHANNEL
@@ -725,7 +725,7 @@ class RustChatThreadStore(
             rt.fetchMessageWindowPage(
                 target = target,
                 direction = direction,
-                cursor = cursor.toFfiCursorV2(),
+                cursor = cursor.toFfiCursor(),
                 offset = 0u,
                 limit = limit.toUInt(),
                 cancel = cancel,

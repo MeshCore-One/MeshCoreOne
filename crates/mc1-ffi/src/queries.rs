@@ -1,12 +1,11 @@
 use crate::custom_types::UuidBytes;
 use crate::error::FfiError;
-use crate::runtime::{FfiCancelToken, Mc1Runtime};
-use crate::v2_types::{
+use crate::records::{
     FfiConversationListSnapshot, FfiConversationTarget, FfiGlobalMessageSearchPage,
-    FfiMessagePageCursorV2, FfiMessagePageDirection, FfiMessageSearchCursor,
-    FfiMessageSearchFilter, FfiMessageSearchPage, FfiMessageWindowPageV2, FfiRoomMessageCursorV2,
-    FfiRoomMessageWindowPageV2,
+    FfiMessagePageCursor, FfiMessagePageDirection, FfiMessageSearchCursor, FfiMessageSearchFilter,
+    FfiMessageSearchPage, FfiMessageWindowPage, FfiRoomMessageCursor, FfiRoomMessageWindowPage,
 };
+use crate::runtime::{FfiCancelToken, Mc1Runtime};
 use mc1_codecs::media::{
     PreparedChannelMessage, decode_channel_app_data_envelope, mco_image_app_payload_from_text,
     parse_channel_mesh_seq, prepare_channel_message_for_device,
@@ -885,10 +884,6 @@ impl Mc1Runtime {
         )?)
     }
 
-    // -----------------------------------------------------------------------
-    // Coarse Atomic 2.0 Snapshots, Structured Search & Window Paging
-    // -----------------------------------------------------------------------
-
     #[uniffi::method(default(cancel = None))]
     pub fn fetch_conversation_list_snapshot(
         &self,
@@ -994,11 +989,11 @@ impl Mc1Runtime {
         &self,
         target: FfiConversationKey,
         direction: FfiMessagePageDirection,
-        cursor: Option<FfiMessagePageCursorV2>,
+        cursor: Option<FfiMessagePageCursor>,
         offset: u32,
         limit: u32,
         cancel: Option<Arc<FfiCancelToken>>,
-    ) -> Result<FfiMessageWindowPageV2, FfiError> {
+    ) -> Result<FfiMessageWindowPage, FfiError> {
         let newer = matches!(direction, FfiMessagePageDirection::After);
         let store_cursor = cursor.map(Into::into);
         let run = |s: &SqliteStore, flag: Option<&std::sync::atomic::AtomicBool>| match target {
@@ -1046,11 +1041,11 @@ impl Mc1Runtime {
         radio_id: RadioId,
         room_membership_id: UuidBytes,
         direction: FfiMessagePageDirection,
-        cursor: Option<FfiRoomMessageCursorV2>,
+        cursor: Option<FfiRoomMessageCursor>,
         offset: u32,
         limit: u32,
         cancel: Option<Arc<FfiCancelToken>>,
-    ) -> Result<FfiRoomMessageWindowPageV2, FfiError> {
+    ) -> Result<FfiRoomMessageWindowPage, FfiError> {
         let newer = matches!(direction, FfiMessagePageDirection::After);
         let store_cursor = cursor.map(Into::into);
         let page = match cancel {

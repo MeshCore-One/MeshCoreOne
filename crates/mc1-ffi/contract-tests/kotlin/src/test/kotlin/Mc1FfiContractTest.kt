@@ -557,7 +557,6 @@ class Mc1FfiContractTest {
                 assertFalse(readContact.hasUnreadReminder)
                 assertArrayEquals(dmWindow.messages[0].message.id, readContact.lastReadMessageId)
 
-                // clearConversation clears room messages and resets room watermark/reminder state.
                 runtime.applyPureStoreMutation(
                     PureStoreMutation.SetConversationReadState(SearchConversationKind.ROOM, roomId, false),
                 )
@@ -573,7 +572,6 @@ class Mc1FfiContractTest {
                 assertNull(clearedRoom.membership.lastReadMessageId)
                 assertFalse(clearedRoom.membership.hasUnreadReminder)
 
-                // Single-rule ChannelSenderDisplayName normalization & matching.
                 val normSender = normalizeChannelSenderDisplayName("  Älice \n")!!
                 assertEquals(ChannelSenderDisplayName("Älice", "älice"), normSender)
                 assertTrue(channelSenderDisplayNamesMatch(" Alice ", "ALICE"))
@@ -1367,9 +1365,9 @@ class Mc1FfiContractTest {
     }
 
     @Test
-    fun wave3aRawByteMediaStructuredReactionsTextRulesAndSinglePassMecpSearch() {
+    fun rawByteMediaStructuredReactionsTextRulesAndSinglePassMecpSearch() {
         initLogging()
-        withTempDirs("mc1-ffi-kotlin-wave3a-") { tmp, dbDir, stagingDir ->
+        withTempDirs("mc1-ffi-kotlin-media-") { tmp, dbDir, stagingDir ->
             val cancel = FfiCancelToken()
             val seedRadioBytes = ByteArray(16) { 0x71 }
             val seedRadioId = RadioId.fromBytes(seedRadioBytes)
@@ -1389,7 +1387,7 @@ class Mc1FfiContractTest {
                     runtime,
                     tmp,
                     backupEnvelopeJson(
-                        devices = listOf(deviceBackupJson(seedRadioBytes, "Wave3KotlinSeed")),
+                        devices = listOf(deviceBackupJson(seedRadioBytes, "DatagramKotlinSeed")),
                         sessions = listOf(sessionBackupJson(roomId, seedRadioBytes, ByteArray(32) { 0x74 }, "MediaRoom", 1_700_000_201.0)),
                         roomMessages = listOf(roomMediaMsg, roomMecpMsg),
                     ),
@@ -1417,7 +1415,6 @@ class Mc1FfiContractTest {
                 assertEquals(1, mecpHits.size)
                 assertEquals("MECP/0/M01 T01 ridge", mecpHits[0].text)
 
-                // SQLite TextRules CRUD
                 val rule1 = TextRule(ByteArray(16) { 0x73 }, "spammer", TextRuleLookIn.MESSAGE, TextRuleMatchKind.CONTAINS)
                 val rule2 = TextRule(ByteArray(16) { 0x77 }, "noise", TextRuleLookIn.SENDER, TextRuleMatchKind.WHOLE_FIELD)
                 assertTrue(runtime.upsertTextRule(rule1))
@@ -1437,9 +1434,8 @@ class Mc1FfiContractTest {
                 assertEquals(1, pref.rules.size)
                 runtime.saveTextRulesPreference(pref)
 
-                // Live fw=11 radio for EnqueueChannelDatagram + *_bytes decoders + structured reactions
                 val (gen, liveRadioId) = connectHandshake(
-                    runtime, observer, ByteArray(16) { 0x78 }, ByteArray(32) { 0x79 }, "Wave3Kotlin", firmwareVersion = 11,
+                    runtime, observer, ByteArray(16) { 0x78 }, ByteArray(32) { 0x79 }, "DatagramKotlin", firmwareVersion = 11,
                 )
                 observer.drainAll()
                 val pubCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(liveRadioId, 0u))!!
@@ -1449,7 +1445,7 @@ class Mc1FfiContractTest {
                 pixelsLe[0] = 2
                 val raster = McoImageRaster(16u, 16u, 2u, pixelsLe, null)
                 val encodedImg = mcoImageEncodeRaster(raster, McoRasterTransport.CHANNEL_DATA, 11u, 42u)
-                val imgBlob = mcoImageDataField(encodedImg.text, "Wave3Kotlin")!!
+                val imgBlob = mcoImageDataField(encodedImg.text, "DatagramKotlin")!!
                 val imgMsgId = ByteArray(16) { 0x7A }
                 runtime.sendChannelDatagramReturning(
                     imgMsgId,
@@ -1481,7 +1477,7 @@ class Mc1FfiContractTest {
                 assertEquals(16u.toUShort(), doc.height)
 
                 val ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-                val seqBlob = meshSeqDataField(ringtone, "Wave3Kotlin", 1_700_002_001u)!!
+                val seqBlob = meshSeqDataField(ringtone, "DatagramKotlin", 1_700_002_001u)!!
                 val seqMsgId = ByteArray(16) { 0x7B }
                 runtime.sendChannelDatagramReturning(
                     seqMsgId,
@@ -1508,7 +1504,6 @@ class Mc1FfiContractTest {
                     seqPlan.close()
                 }
 
-                // Structured reactions + DeleteReaction + PushEvents
                 assertEquals(
                     listOf(FfiReactionSummary("🔥", 2u), FfiReactionSummary("👍", 1u)),
                     parseReactionSummary("🔥:2,👍:1"),
@@ -1516,7 +1511,7 @@ class Mc1FfiContractTest {
                 observer.drainAll()
                 val rxnId = ByteArray(16) { 0x7C }
                 runtime.dispatchSessionAction(
-                    FfiSessionAction.EnqueueReaction(rxnId, imgMsgId, "🔥", null, pubChId, "Wave3Kotlin"),
+                    FfiSessionAction.EnqueueReaction(rxnId, imgMsgId, "🔥", null, pubChId, "DatagramKotlin"),
                     EngineClock(5_040UL, 1_700_002_002u),
                 )
                 assertEquals(1, runtime.fetchActiveOutgoingReactions(liveRadioId).size)
@@ -1567,7 +1562,7 @@ class Mc1FfiContractTest {
     @Test
     fun scopedSecretsSplitMembershipsAndAdminTargetsPrefixMatchSnapshotsAndFieldPatch() {
         initLogging()
-        withTempDirs("mc1-ffi-kotlin-wave4-") { tmp, dbDir, stagingDir ->
+        withTempDirs("mc1-ffi-kotlin-scoped-") { tmp, dbDir, stagingDir ->
             val observer = RecordingObserver()
             val secrets = ScopedSecretStore()
             val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, secrets)
@@ -1611,7 +1606,6 @@ class Mc1FfiContractTest {
                 addContact(pkB, ContactType.Chat, "Beta", 2_200UL, 1_700_000_011u)
                 addContact(pkRoom, ContactType.Room, "SharedRoom", 2_300UL, 1_700_000_012u)
 
-                // PrefixMatch: None, Unique, Ambiguous
                 assertEquals(PrefixMatch.None, runtime.fetchContactByPrefix(radioId, byteArrayOf(0x99.toByte(), 0x88.toByte())))
                 val unique = runtime.fetchContactByPrefix(radioId, byteArrayOf(0x77, 0x77))
                 assertTrue(unique is PrefixMatch.Unique)
@@ -1619,7 +1613,6 @@ class Mc1FfiContractTest {
                 assertArrayEquals(pkRoom, matchedRoom.publicKey)
                 assertEquals(PrefixMatch.Ambiguous, runtime.fetchContactByPrefix(radioId, byteArrayOf(0x42, 0x42)))
 
-                // FieldPatch: Set -> Unchanged -> Clear
                 val alpha = runtime.fetchContact(FfiContactQuery.ByPublicKey(radioId, pkA))!!
                 val alphaCid = one.meshcore.rustffi.ContactId.fromBytes(alpha.id)
                 val afterSet = runtime.updateContactLocalFieldsReturning(
@@ -1667,7 +1660,6 @@ class Mc1FfiContractTest {
                 assertNull(afterClear.ocvPreset)
                 assertNull(afterClear.customOcvArrayString)
 
-                // Modality-isolated snapshots + LppSensorType + hasAnyHistory
                 assertFalse(runtime.fetchNodeStatusSnapshotHistory(pkRoom, null).hasAnyHistory)
                 runtime.applyPureStoreMutation(
                     PureStoreMutation.RecordSelfTelemetrySnapshot(
@@ -1690,7 +1682,6 @@ class Mc1FfiContractTest {
                 assertEquals(LppSensorType.VOLTAGE, telSnap.telemetryEntries!![0].sensorType)
                 assertTrue(telSnap.telemetryEntries!![1].isMcuTemperature)
 
-                // Scoped FfiSecretStore + RoomMembershipView vs RemoteAdminTargetView
                 val roomPublicKey = PublicKey.fromBytes(pkRoom)
                 val sentFrame = byteArrayOf(0x06, 0x00, 0x21, 0x21, 0x21, 0x21) + putU32Le(5_000u)
                 val joinOutcome = runBlocking {
@@ -1761,7 +1752,6 @@ class Mc1FfiContractTest {
                 assertTrue(connectedAdmins[0].isConnected)
                 assertArrayEquals(adminOutcome.id, connectedAdmins[0].target.id)
 
-                // BackupManifest reports split roomMembershipCount and remoteAdminTargetCount
                 val backupFile = File(tmp, "split.mc1backup")
                 val cancel = FfiCancelToken()
                 val exported = runtime.exportBackupToPath(
@@ -1775,7 +1765,6 @@ class Mc1FfiContractTest {
                 assertEquals(1UL, exported.manifest.roomMembershipCount)
                 assertEquals(1UL, exported.manifest.remoteAdminTargetCount)
 
-                // StatusTail + fetchNodeStatusSnapshotHistory + fetchLatestNodeStatusSnapshotByKind
                 val status = runBlocking {
                     val job = async(Dispatchers.IO) {
                         runtime.requestRemoteStatus(
@@ -1809,7 +1798,6 @@ class Mc1FfiContractTest {
                 assertEquals(3950u.toUShort(), latestStatus.batteryMillivolts)
                 assertNull(runtime.fetchLatestNodeStatusSnapshotByKind(pkRoom, SnapshotSampleKind.TELEMETRY))
 
-                // Disconnect and DeleteDevice: orphaned secrets in both scopes must be deleted.
                 runtime.transportDisconnected(
                     gen,
                     uniffi.mc1_app.LinkDropReason.BOND_LOST,
@@ -1925,7 +1913,6 @@ class Mc1FfiContractTest {
                 assertEquals(MeshNodeSource.SAVED_CONTACT, uniq.v1.source)
                 assertEquals(ContactNodeType.Repeater, uniq.v1.nodeType)
 
-                // RoutingHashWidth on setPathHashMode & TraceHashWidth + isAutoReturn on SavedTracePathDto + executeTrace
                 val hashMode = runBlocking {
                     val job = async(Dispatchers.IO) {
                         runtime.setPathHashMode(RoutingHashWidth.THREE_BYTE, EngineClock(2_200UL, 1_700_000_020u), null)
@@ -1998,7 +1985,6 @@ class Mc1FfiContractTest {
                 assertEquals(24.toByte(), hop0.snrQuarterDb)
                 assertEquals(TraceHopEntry.LocalReceiverSnr(12), traceOut.trace.path[1])
 
-                // FloodScope on ChannelDto + SetChannelFloodScope
                 val publicCh = runtime.fetchChannel(FfiChannelQuery.ByIndex(radioId, 0u))!!
                 assertEquals(FloodScope.Inherit, publicCh.floodScope)
                 val scopedCh = runtime.updateChannelPreferencesReturning(
@@ -2023,7 +2009,6 @@ class Mc1FfiContractTest {
                 val resetCh = runtime.fetchChannel(FfiChannelQuery.ById(ChannelId.fromBytes(publicCh.id)))!!
                 assertEquals(FloodScope.Inherit, resetCh.floodScope)
 
-                // Admin RoomMembership supports remote CLI and non-deleting disconnect
                 val roomLogin = runBlocking {
                     val job = async(Dispatchers.IO) {
                         runtime.loginRemote(
@@ -2087,7 +2072,6 @@ class Mc1FfiContractTest {
                 assertEquals(1, roomsAfterDisc.size)
                 assertFalse(roomsAfterDisc[0].isConnected)
 
-                // PresetLocation & TranslationTargetPreference round-trip on BackupUserDefaultsDto
                 val prefs = BackupUserDefaultsDto(
                     appColorSchemePreference = "dark",
                     autoDeleteStaleNodesDays = null, autoPlayGifs = null, discoverySortOrder = null,
@@ -2149,7 +2133,6 @@ class Mc1FfiContractTest {
                 )
                 observer.drainAll()
 
-                // Default streaming disabled: pulse emits with 0 entries and 0 spurious RX_LOG dirty bit.
                 runtime.inboundFrame(
                     gen,
                     byteArrayOf(0x88.toByte(), 20, (-70).toByte(), 0x11, 0x00) + ByteArray(32) { 0x25 },
@@ -2181,7 +2164,6 @@ class Mc1FfiContractTest {
                 runtime.applyPureStoreMutation(PureStoreMutation.ClearRxLogEntries(radioId))
                 assertNotNull(observer.waitDirtyScopes { (it.toInt() and 0x40) != 0 })
 
-                // GetDeviceGpsState & RepairTelemetryBaseGrants.
                 val gps = runBlocking {
                     val job = async(Dispatchers.IO) {
                         runtime.getDeviceGpsState(EngineClock(2_100UL, 1_700_000_060u), null)
@@ -2196,7 +2178,6 @@ class Mc1FfiContractTest {
                     assertTrue(runtime.repairTelemetryBaseGrants(EngineClock(2_110UL, 1_700_000_061u), null).isEmpty())
                 }
 
-                // Add Room contact, login as admin, test typed CLI ops + secret rotation + lock gate.
                 val roomPkBytes = ByteArray(32) { 0xE5.toByte() }
                 val roomPk = PublicKey.fromBytes(roomPkBytes)
                 runBlocking {
@@ -2304,9 +2285,8 @@ class Mc1FfiContractTest {
     }
 
     @Test
-    fun wave5CodecsKeygenDecoupledSecretsAndV2Surface() {
+    fun domainCodecsKeygenDecoupledSecretsSnapshotsAndPagedQueries() {
         initLogging()
-        // 1. Codecs
         assertEquals(MeasurementSystem.METRIC, measurementSystemForLocale("en-GB"))
         assertEquals(MeasurementSystem.IMPERIAL, measurementSystemForLocale("en-US"))
         val fmt = QuickReplyPathFormat(
@@ -2332,7 +2312,7 @@ class Mc1FfiContractTest {
         assertEquals(QuickReplyResolution.Resolved("+0.1 dB"), resolveQuickReplyDetailed(snrTpl, roundCtx, fmt))
 
         assertEquals(0x95u.toUByte(), encodePathLen(3u, 30u))
-        // Regression witness for high-bit byte scalars (>= 0x80) across Darwin arm64 JNA ABI.
+        // High-bit byte scalars (>= 0x80) must pass cleanly across Darwin arm64 JNA ABI.
         assertEquals(PathLenDecoded(hashSize = 3u, hopCount = 0u, byteLength = 0u), decodePathLen(0x80u))
         assertEquals(PathLenDecoded(hashSize = 3u, hopCount = 2u, byteLength = 6u), decodePathLen(0x82u))
         assertNull(decodePathLen(0xC0u))
@@ -2358,7 +2338,6 @@ class Mc1FfiContractTest {
         assertTrue(locales.any { it.stem == "ko" })
         assertTrue(mecpDisplayText("MECP/1/R03 15", "ko").contains("15"))
 
-        // 2. Distinct keygen errors
         val keyCancel = FfiCancelToken()
         val seed = Seed32(ByteArray(32) { 0x42 })
         assertThrows(FfiException.KeygenInvalidPrefix::class.java) {
@@ -2371,7 +2350,6 @@ class Mc1FfiContractTest {
             generateVanityKeypair(seed, "FF", keyCancel)
         }
 
-        // 3. Decoupled FfiSecretStore + V2 surface
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         val latchSecrets = object : FfiSecretStore {
@@ -2388,7 +2366,7 @@ class Mc1FfiContractTest {
             val observer = RecordingObserver()
             val runtime = Mc1Runtime.open(dbDir, stagingDir, observer, latchSecrets)
             try {
-                val (gen, radioId) = connectHandshake(runtime, observer, ByteArray(16) { 0x51 }, ByteArray(32) { 0x52 }, "Wave5Kotlin")
+                val (gen, radioId) = connectHandshake(runtime, observer, ByteArray(16) { 0x51 }, ByteArray(32) { 0x52 }, "SnapshotKotlin")
                 observer.drainAll()
 
                 val alicePk = ByteArray(32) { 0x61 }
@@ -2450,7 +2428,7 @@ class Mc1FfiContractTest {
                     EngineClock(2_190UL, 1_700_000_109u),
                 )
                 val dmOut = runtime.sendDirectMessageReturning(
-                    ByteArray(16) { 0xE1.toByte() }, aliceCid, "kotlin v2 dm", 0u.toUByte(), null, false, false,
+                    ByteArray(16) { 0xE1.toByte() }, aliceCid, "kotlin dm", 0u.toUByte(), null, false, false,
                     EngineClock(2_200UL, 1_700_000_110u),
                 )
                 assertEquals(1_700_000_110_000L, dmOut.createdAtMs)

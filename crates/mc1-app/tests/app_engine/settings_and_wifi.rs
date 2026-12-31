@@ -377,7 +377,7 @@ fn other_settings_export_all_seven_fields_and_reject_non_finite_coords_and_repea
 }
 
 #[test]
-fn radio_wifi_fixes_invalid_input_unavailable_and_reconnect_clears_reboot_pending() {
+fn radio_wifi_rejects_invalid_input_handles_unavailable_and_reconnect_clears_reboot_pending() {
     let (_dir, _store, mut engine, g1, rid) =
         open_ready_engine(14, "v1.19.0", pk(0xB1), "WifiNode", &[]);
     let cli_reply = |sent: &[u8], s: &str| {
@@ -1596,7 +1596,6 @@ fn get_device_gps_state_and_repair_telemetry_base_grants() {
         }) if ids.is_empty()
     )));
 
-    // Mode 2 (TELEM_MODE_ALLOW_ALL / everyone) must NOT repair per-contact base grants.
     let _ = apply_settings_ok(
         &mut engine,
         g,
@@ -1629,7 +1628,6 @@ fn get_device_gps_state_and_repair_telemetry_base_grants() {
         }) if ids.is_empty()
     )));
 
-    // Mode 1 (TELEM_MODE_ALLOW_FLAGS / contacts) repairs missing base grants.
     let _ = apply_settings_ok(
         &mut engine,
         g,
@@ -1753,7 +1751,6 @@ fn repair_telemetry_base_grants_cancels_mid_loop_without_updating_second_contact
     assert_eq!(upd1[0].2[0], CommandCode::UpdateContact.as_byte());
     let _ = ack_all_writes(&mut engine, &fx_upd1, clk(4_315, 5));
 
-    // Completing contact 1's UpdateContact advances the loop to contact 2's GetContactByKey.
     let fx_read2 = rx(&mut engine, g, ok_frame(), clk(4_320, 5));
     let read2 = send_frames(&fx_read2);
     assert_eq!(read2.len(), 1);
@@ -1761,7 +1758,6 @@ fn repair_telemetry_base_grants_cancels_mid_loop_without_updating_second_contact
     assert_eq!(&read2[0].2[1..33], &second_c.public_key);
     let _ = ack_all_writes(&mut engine, &fx_read2, clk(4_325, 5));
 
-    // Cancel mid-loop before contact 2's UpdateContact is sent.
     let fx_cancel = engine
         .step(EngineInput::CancelEngineOp { op_id }, clk(4_330, 5))
         .unwrap();
@@ -1778,7 +1774,6 @@ fn repair_telemetry_base_grants_cancels_mid_loop_without_updating_second_contact
             .any(|e| e.dirty_scopes().contains(DirtyScopes::CONTACTS))
     );
 
-    // Late radio reply for contact 2's GetContactByKey must NOT transmit UpdateContact.
     let fx_late = rx(&mut engine, g, contact_frame(&second_c), clk(4_335, 5));
     assert!(send_frames(&fx_late).is_empty());
 

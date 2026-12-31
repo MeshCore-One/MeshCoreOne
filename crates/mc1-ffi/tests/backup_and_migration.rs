@@ -230,12 +230,12 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
             captured_at: f64::from(UNIX + 2302),
         })
         .unwrap();
-    let bp_v2 = env.tmp.path().join("export-v2.mc1backup");
-    let bp_v2_str = bp_v2.to_string_lossy().into_owned();
-    let v2_manifest = env2
+    let bp_rt = env.tmp.path().join("export-roundtrip.mc1backup");
+    let bp_rt_str = bp_rt.to_string_lossy().into_owned();
+    let rt_manifest = env2
         .rt
         .export_backup_to_path(
-            bp_v2_str.clone(),
+            bp_rt_str.clone(),
             1_700_002_305.0,
             "1.9.0".into(),
             "190".into(),
@@ -243,10 +243,10 @@ fn backup_export_borrowed_fd_stage_cancel_commit_and_staging_sweep() {
             Arc::clone(&c),
         )
         .unwrap();
-    assert_eq!(v2_manifest.version, 3);
-    let staged_v2 = env2.rt.stage_backup_from_path(bp_v2_str, c).unwrap();
-    assert_eq!(staged_v2.manifest().version, 3);
-    staged_v2.cancel();
+    assert_eq!(rt_manifest.version, 3);
+    let staged_rt = env2.rt.stage_backup_from_path(bp_rt_str, c).unwrap();
+    assert_eq!(staged_rt.manifest().version, 3);
+    staged_rt.cancel();
     env2.rt.shutdown();
 
     env.rt.shutdown();

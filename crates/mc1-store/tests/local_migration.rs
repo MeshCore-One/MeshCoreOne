@@ -1037,15 +1037,41 @@ fn finalize_enforces_foreign_keys_regardless_of_batch_order() {
     );
     assert_eq!(
         store
-            .search_direct_messages(canon_rid, canon_cid, "Migrated DM", false, 20, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(
+                canon_rid,
+                mc1_store::store::message_search::SearchConversationTarget::Direct {
+                    contact_id: canon_cid,
+                },
+                &mc1_store::store::message_search::MessageSearchFilter {
+                    raw_query: "Migrated DM".to_owned(),
+                    ..Default::default()
+                },
+                None,
+                20,
+                &cancel,
+            )
+            .unwrap()
+            .hits[0]
             .id,
         canon_valid_mid
     );
     assert_eq!(
         store
-            .search_room_messages(canon_rid, canon_sid, "cafebabe", false, 20, &cancel)
-            .unwrap()[0]
+            .search_conversation_page(
+                canon_rid,
+                mc1_store::store::message_search::SearchConversationTarget::Room {
+                    room_membership_id: canon_sid,
+                },
+                &mc1_store::store::message_search::MessageSearchFilter {
+                    raw_query: "cafebabe".to_owned(),
+                    ..Default::default()
+                },
+                None,
+                20,
+                &cancel,
+            )
+            .unwrap()
+            .hits[0]
             .id,
         rms[0].id
     );
@@ -2640,7 +2666,6 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
         )
     );
 
-    // Hidden 1.x reaction carrier rows must be lifted into reactions, not inserted into messages.
     assert!(store.fetch_message(rx_sent_id).unwrap().is_none());
     assert!(store.fetch_message(rx_unsent_pending_id).unwrap().is_none());
     assert!(store.fetch_message(rx_unsent_failed_id).unwrap().is_none());
@@ -2659,7 +2684,6 @@ fn golden_dirty_1x_migration_corpus_field_level_readbacks() {
     assert_eq!(got_rx_pending.message_id, im4_in_id);
     assert_eq!(got_rx_pending.contact_id, Some(cid));
     assert_eq!(got_rx_pending.sender_name, "Alice");
-    // ps_rx had attempt_count = Some(1) (already attempted), so OutgoingPending coerces to OutgoingFailed.
     assert_eq!(
         got_rx_pending.status,
         mc1_store::backup::dto::ReactionStatus::OutgoingFailed
@@ -2855,7 +2879,7 @@ fn device_migration_upcasts_1x_pairing_states_and_core_bluetooth_uuid() {
 }
 
 #[test]
-fn local_migration_wave2_channels_overflow_pending_sends_and_sync_survival() {
+fn local_migration_channels_overflow_pending_sends_and_sync_survival() {
     use mc1_codecs::ChannelSlotIndex;
     use mc1_store::channel_slots::{ChannelKind, PUBLIC_CHANNEL_SECRET, diff_channel_slots};
     use meshcore::{ChannelInfo, Secret, hashtag_channel_secret};
@@ -2996,7 +3020,7 @@ fn local_migration_wave2_channels_overflow_pending_sends_and_sync_survival() {
         .unwrap();
     assert_eq!(ingested_channels, 6);
     w.ingest_devices_batch(&[dev], &cancel).unwrap();
-    w.finalize("fp-wave2-channels", &cancel).unwrap();
+    w.finalize("fp-migration-channels", &cancel).unwrap();
 
     let store = SqliteStore::open(paths).unwrap();
     let rid = derive_radio_id(&[0xB7; 32]);
@@ -3285,7 +3309,6 @@ fn post_1x_migration_null_prefix_dm_rf_replay_returns_replay_and_monotonic_react
         Some(expected_dk.as_str())
     );
 
-    // RF replay carrying 6-byte sender_key_prefix must hit DirectMessageAdmission::Replay.
     let replay_dto = MessageDto {
         ack_code: None,
         admitted_seq: 0,
@@ -3348,7 +3371,6 @@ fn post_1x_migration_null_prefix_dm_rf_replay_returns_replay_and_monotonic_react
     }
     assert!(store.fetch_message(uid(210, 99)).unwrap().is_none());
 
-    // Monotonic reaction promotion & unattempted vs missing pending_sends coercion.
     let dm_rxs = store.fetch_reactions(dm_id, 20).unwrap();
     let got_promoted = dm_rxs.iter().find(|r| r.emoji == "👍").unwrap();
     assert_eq!(got_promoted.status, ReactionStatus::OutgoingDelivered);
@@ -3469,11 +3491,9 @@ fn migration_text_rules_roundtrip_across_batch_orders() {
         ],
     };
 
-    // Verify JSON round-trip with both snake_case and camelCase field aliases.
     let json_payload = serde_json::to_string(&[text_rules_row]).unwrap();
     let parsed_rows: Vec<TextRulesMigrationRow> = serde_json::from_str(&json_payload).unwrap();
 
-    // Ingest TextRules BEFORE Devices/Contacts/Channels/RemoteNodeSessions to prove batch-order independence.
     let mut w = LocalMigrationWriter::create(&paths, 1_700_007_000.0).unwrap();
     assert_eq!(w.ingest_text_rules_batch(&parsed_rows, &cancel).unwrap(), 1);
     w.ingest_devices_batch(&[device_row(uid(211, 20), rid, vec![0x92; 32])], &cancel)
@@ -3612,8 +3632,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
     room_skew.role_raw_value = 3;
     room_skew.unread_count = 1;
 
-    // 1.x InitialSync partial unread_count split: 6 incoming messages sharing one anchor sort_date,
-    // all with legacy is_read = false, contact.unread_count = 2.
     let mut all_msgs = Vec::new();
     let init_ids: Vec<[u8; 16]> = (0u16..6).map(|i| uid(231, i)).collect();
     for (i, &mid) in init_ids.iter().enumerate() {
@@ -3631,8 +3649,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         all_msgs.push(m);
     }
 
-    // Same-second inbound burst: 5 incoming messages with identical sort_date/timestamp/created_at,
-    // ingested in reverse id order to verify canonical display-order sequencing.
     let burst_ids: Vec<[u8; 16]> = (0u16..5).map(|i| uid(232, i)).collect();
     for (i, &mid) in burst_ids.iter().enumerate().rev() {
         let mut m = message_row(mid, rid, Some(cid_burst));
@@ -3648,7 +3664,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         all_msgs.push(m);
     }
 
-    // Read contact with unread_count = 0 but legacy is_read = false + outgoing DM statuses.
     let dm_read_id = uid(233, 1);
     let dm_out_deliv_id = uid(233, 2);
     let dm_out_retry_id = uid(233, 3);
@@ -3682,8 +3697,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         all_msgs.push(out_r);
     }
 
-    // Channel with 5 incoming rows (all legacy is_read = true) + unread_count = 2 + outgoing legacy
-    // status 3 (Delivered) which must upcast to ChannelOutgoing(Sent).
     let ch_in_ids: Vec<[u8; 16]> = (0u16..5).map(|i| uid(234, i)).collect();
     for (i, &mid) in ch_in_ids.iter().enumerate() {
         let mut m = message_row(mid, rid, None);
@@ -3711,7 +3724,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         all_msgs.push(ch_out);
     }
 
-    // Skewed room timestamps: ingested out of timestamp order + outgoing status 3 -> Outgoing(Sent).
     let rm_2000 = uid(235, 1);
     let rm_1000 = uid(235, 2);
     let rm_1500 = uid(235, 3);
@@ -3754,7 +3766,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
     let ch_partial_id = derive_channel_id(&rid, &[0xAA; 16]);
     let room_skew_id = derive_room_membership_id(&rid, &[0xB4; 32]);
 
-    // 1. InitialSync partial unread_count split: first 4 read, last 2 unread, 1 unread mention.
     let got_init = store
         .fetch_contact_without_avatar_by_id(cid_initial_sync)
         .unwrap()
@@ -3791,7 +3802,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         Some(init_msgs[5].id)
     );
 
-    // 2. Same-second inbound burst: ordered by id despite reverse ingest; first 3 <= wm, last 2 > wm.
     let got_burst = store
         .fetch_contact_without_avatar_by_id(cid_burst)
         .unwrap()
@@ -3815,7 +3825,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         (Some(burst_msgs[2].sort_date_ms), Some(burst_msgs[2].id))
     );
 
-    // 3. Read contact with legacy is_read=false + split status upcasts.
     let got_read = store
         .fetch_contact_without_avatar_by_id(cid_read_legacy_false)
         .unwrap()
@@ -3850,7 +3859,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
             .is_none()
     );
 
-    // 4. Channel partial split + BroadcastDeliveryStatus upcast (legacy 3 -> Sent).
     let got_ch = store.fetch_channel_by_id(ch_partial_id).unwrap().unwrap();
     assert_eq!(got_ch.unread_count, 2);
     assert_eq!(got_ch.unread_mention_count, 1);
@@ -3877,7 +3885,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
             && (ch_in_msgs[4].sort_date_ms, ch_in_msgs[4].id) > (ch_out.sort_date_ms, ch_out.id)
     );
 
-    // 5. Skewed room timestamps: canonical timestamp order + RoomMessageStatus upcast.
     let got_room = store
         .fetch_room_membership_by_id(room_skew_id)
         .unwrap()
@@ -3907,7 +3914,6 @@ fn migration_derives_watermarks_for_initial_sync_splits_same_second_bursts_skewe
         (Some(i64::from(s_2000.timestamp) * 1_000), Some(s_2000.id))
     );
 
-    // 6. local_admitted_seq_counter.high_water >= max(admitted_seq) across both tables.
     let (high_water, max_m, max_rm): (i64, i64, i64) = store
         .with_read(|conn| {
             Ok((

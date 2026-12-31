@@ -90,5 +90,5 @@ jobs:
         run: |
           if [ -f harness/Cargo.toml ]; then
             CARGO_TARGET_DIR=target cargo test --manifest-path harness/Cargo.toml --workspace --exclude mc1-dst
-            SIM_APP_SEEDS=32 CARGO_TARGET_DIR=target cargo test --release --manifest-path harness/Cargo.toml -p mc1-dst --test app_engine_suite phase3b3_32_seed_randomized_interleaving_crash_dst
+            SIM_APP_SEEDS=32 CARGO_TARGET_DIR=target cargo test --release --manifest-path harness/Cargo.toml -p mc1-dst --test app_engine_suite multi_peer_32_seed_randomized_interleaving_crash_dst
           fi

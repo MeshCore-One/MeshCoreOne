@@ -50,7 +50,7 @@ fn cfg_contact(name: &str, pk: [u8; 32]) -> NodeConfigContact {
 }
 
 #[test]
-fn parity_fixture_node_config_and_region_discovery() {
+fn node_config_and_region_discovery() {
     let env: Value = serde_json::from_str(
         &std::fs::read_to_string(fixture_path("node_config_and_region_discovery.json")).unwrap(),
     )

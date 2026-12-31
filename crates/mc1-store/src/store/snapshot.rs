@@ -1,5 +1,3 @@
-//! Atomic single-transaction conversation list snapshot queries.
-
 use crate::backup::dto::{ChannelDto, ContactDto, MessageDto, RoomMembershipDto, RoomMessageDto};
 use crate::codec::uuid_v4::UuidBytes;
 use crate::db::SqliteStore;
@@ -70,8 +68,7 @@ impl SqliteStore {
             let (dm_last_messages, channel_last_messages) =
                 fetch_last_single_messages_conn(tx, radio_id, &contact_ids, &channel_ids)?;
             check_cancel(cancel)?;
-            let room_last_messages =
-                SqliteStore::fetch_last_room_messages_conn_helper(tx, &room_ids)?;
+            let room_last_messages = SqliteStore::fetch_last_room_messages_conn(tx, &room_ids)?;
             check_cancel(cancel)?;
             let failed_send_keys = fetch_failed_send_conversation_keys_conn(tx, radio_id)?;
             let total_unread_counts = get_total_unread_counts_conn(tx, radio_id)?;

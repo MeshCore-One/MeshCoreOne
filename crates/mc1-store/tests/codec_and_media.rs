@@ -57,10 +57,24 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
         .unwrap();
 
     let cancel = AtomicBool::new(false);
+    let q = |raw: &str| mc1_store::store::message_search::MessageSearchFilter {
+        raw_query: raw.to_owned(),
+        ..Default::default()
+    };
     assert_eq!(
         store
-            .search_direct_messages(rid, cid, "check", false, 50, &cancel)
+            .search_conversation_page(
+                rid,
+                mc1_store::store::message_search::SearchConversationTarget::Direct {
+                    contact_id: cid,
+                },
+                &q("check"),
+                None,
+                50,
+                &cancel,
+            )
             .unwrap()
+            .hits
             .iter()
             .map(|h| h.id)
             .collect::<Vec<_>>(),
@@ -68,8 +82,18 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
     );
     assert_eq!(
         store
-            .search_direct_messages(rid, cid, "sq1:notvalid", false, 50, &cancel)
+            .search_conversation_page(
+                rid,
+                mc1_store::store::message_search::SearchConversationTarget::Direct {
+                    contact_id: cid,
+                },
+                &q("sq1:notvalid"),
+                None,
+                50,
+                &cancel,
+            )
             .unwrap()
+            .hits
             .iter()
             .map(|h| h.id)
             .collect::<Vec<_>>(),
@@ -77,8 +101,9 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
     );
     assert_eq!(
         store
-            .search_global_messages(rid, "check", true, true, true, false, 50, &cancel)
+            .search_global_messages_page(Some(rid), &q("check"), None, 50, &cancel)
             .unwrap()
+            .hits
             .iter()
             .map(|h| h.id)
             .collect::<HashSet<_>>(),
@@ -87,8 +112,9 @@ fn search_strips_valid_sq1_and_keeps_invalid_prose() {
     for blocked in ["fKAyc7", "Nokia", "♪"] {
         assert!(
             store
-                .search_global_messages(rid, blocked, true, true, true, false, 50, &cancel)
+                .search_global_messages_page(Some(rid), &q(blocked), None, 50, &cancel)
                 .unwrap()
+                .hits
                 .is_empty()
         );
     }

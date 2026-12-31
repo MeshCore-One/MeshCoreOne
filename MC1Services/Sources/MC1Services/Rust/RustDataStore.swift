@@ -811,7 +811,7 @@ public final class RustDataStore: DebugLogPersisting, Sendable {
       return MessageWindowPage(messages: [], hasMore: false, oldestCursor: nil, newestCursor: nil)
     }
     let ffiDirection = direction.ffiValue
-    let ffiCursor = cursor?.ffiV2Value
+    let ffiCursor = cursor?.ffiRecordValue
     let clampedOffset = UInt32(clamping: max(0, offset))
     let clampedLimit = UInt32(clamping: limit)
     return try await runCancellableRead { runtime, cancel in

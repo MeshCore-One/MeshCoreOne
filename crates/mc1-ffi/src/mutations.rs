@@ -2,12 +2,12 @@ use crate::custom_types::UuidBytes;
 use crate::error::{FfiError, lock_unpoisoned};
 use crate::observer::InvalidationHint;
 use crate::queries::FfiConversationKey;
+use crate::records::{
+    FfiChannelRecord, FfiContactRecord, FfiConversationTarget, FfiRemoveContactsResult,
+    FfiRoomMembershipRecord,
+};
 use crate::runtime::{Mc1Runtime, WorkerFlags};
 use crate::secret_worker::{DEFAULT_SECRET_FLUSH_WAIT_TIMEOUT, DecoupledSecretStore};
-use crate::v2_types::{
-    FfiChannelRecordV2, FfiContactRecordV2, FfiConversationTarget, FfiRemoveContactsResult,
-    FfiRoomMembershipRecordV2,
-};
 use mc1_app::{
     AppEngine, ContactLocalFieldsUpdate, ContactOcvConfig, DirtyScopes, EngineClock, EngineEffect,
     EngineInput, FieldPatch, SendPurgeFilter,
@@ -984,10 +984,6 @@ impl Mc1Runtime {
         )
     }
 
-    // -----------------------------------------------------------------------
-    // Batch remove_contacts, Atomic clear_conversation & Returning DTOs
-    // -----------------------------------------------------------------------
-
     pub fn remove_contacts(
         &self,
         radio_id: RadioId,
@@ -1134,7 +1130,7 @@ impl Mc1Runtime {
         is_muted: Option<bool>,
         ocv: FfiOcvPatch,
         clock: EngineClock,
-    ) -> Result<Option<FfiContactRecordV2>, FfiError> {
+    ) -> Result<Option<FfiContactRecord>, FfiError> {
         self.call_worker(WorkerFlags::NONE, Some(clock), move |store, state| {
             let update = ContactLocalFieldsUpdate {
                 nickname: nickname.into(),
@@ -1181,9 +1177,9 @@ impl Mc1Runtime {
         contact_id: ContactId,
         image_data: Option<Vec<u8>>,
         updated_at_ms: i64,
-    ) -> Result<Option<FfiContactRecordV2>, FfiError> {
+    ) -> Result<Option<FfiContactRecord>, FfiError> {
         self.store_write_scoped(
-            |updated: &Option<FfiContactRecordV2>| match updated {
+            |updated: &Option<FfiContactRecord>| match updated {
                 Some(c) => InvalidationHint::with_conversation(
                     Some(c.radio_id),
                     DirtyScopes::from_bits(CONTACT),
@@ -1209,9 +1205,9 @@ impl Mc1Runtime {
         is_pinned: Option<bool>,
         notification_level: Option<u8>,
         flood_scope: Option<FloodScope>,
-    ) -> Result<Option<FfiChannelRecordV2>, FfiError> {
+    ) -> Result<Option<FfiChannelRecord>, FfiError> {
         self.store_write_scoped(
-            |updated: &Option<FfiChannelRecordV2>| match updated {
+            |updated: &Option<FfiChannelRecord>| match updated {
                 Some(ch) => InvalidationHint::with_conversation(
                     Some(ch.radio_id),
                     DirtyScopes::from_bits(CHAN),
@@ -1238,7 +1234,7 @@ impl Mc1Runtime {
                     .filter(|b| b.channel_id == ch.id)
                     .map(|b| b.slot_index)
                     .collect();
-                Ok(Some(FfiChannelRecordV2::from_store(ch, slots)))
+                Ok(Some(FfiChannelRecord::from_store(ch, slots)))
             },
         )
     }
@@ -1249,10 +1245,10 @@ impl Mc1Runtime {
         room_membership_id: UuidBytes,
         is_pinned: Option<bool>,
         notification_level: Option<u8>,
-    ) -> Result<Option<FfiRoomMembershipRecordV2>, FfiError> {
+    ) -> Result<Option<FfiRoomMembershipRecord>, FfiError> {
         let connected_map = self.connected_room_memberships_snapshot();
         self.store_write_scoped(
-            |updated: &Option<FfiRoomMembershipRecordV2>| match updated {
+            |updated: &Option<FfiRoomMembershipRecord>| match updated {
                 Some(rm) => InvalidationHint::with_conversation(
                     Some(rm.radio_id),
                     DirtyScopes::from_bits(ROOM),
@@ -1275,10 +1271,7 @@ impl Mc1Runtime {
                 let is_connected = connected_map
                     .get(&RadioId(rm.radio_id))
                     .is_some_and(|set| set.contains(&rm.id));
-                Ok(Some(FfiRoomMembershipRecordV2::from_store(
-                    rm,
-                    is_connected,
-                )))
+                Ok(Some(FfiRoomMembershipRecord::from_store(rm, is_connected)))
             },
         )
     }

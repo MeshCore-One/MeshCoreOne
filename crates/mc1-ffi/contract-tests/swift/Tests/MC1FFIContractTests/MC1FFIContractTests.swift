@@ -463,7 +463,6 @@ struct MC1FFIContractTests {
       #expect(!readContact.hasUnreadReminder)
       #expect(readContact.lastReadMessageId == dmId)
 
-      // clearConversation clears room messages and resets room watermark/reminder state.
       try runtime.applyPureStoreMutation(
         mutation: .setConversationReadState(kind: .room, id: roomId, isRead: false)
       )
@@ -477,7 +476,6 @@ struct MC1FFIContractTests {
       let clearedRoom = try #require(try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: roomId)).first)
       #expect(clearedRoom.membership.unreadCount == 0 && clearedRoom.membership.lastReadMessageId == nil && !clearedRoom.membership.hasUnreadReminder)
 
-      // Single-rule ChannelSenderDisplayName normalization & matching.
       let normSender = try #require(normalizeChannelSenderDisplayName(raw: "  Älice \n"))
       #expect(normSender == ChannelSenderDisplayName(display: "Älice", matchKey: "älice"))
       #expect(channelSenderDisplayNamesMatch(lhs: " Alice ", rhs: "ALICE"))
@@ -1433,7 +1431,7 @@ struct MC1FFIContractTests {
   }
 
   @Test
-  func `Wave 3A raw-byte media, structured reactions, SQLite text rules, migration, and MECP search`() async throws {
+  func `Raw-byte media, structured reactions, SQLite text rules, migration, and MECP search`() async throws {
     initLogging()
     try await withTempDirs { _, dbDir, stagingDir in
       let cancel = FfiCancelToken()
@@ -1462,7 +1460,7 @@ struct MC1FFIContractTests {
       [{"rules":[{"id":\(jsonBytes(ruleId)),"phrase":"spammer","lookIn":"message","match":"contains"}],"selections":[{"kind":"directMessage","mode":"all","fixedKeys":[]}]}]
       """
       #expect(try writer.ingestJsonBatch(table: .textRules, rowsJson: textRulesJson, cancel: cancel) == 1)
-      try writer.finalize(fingerprint: "swift-wave3a-fp", cancel: cancel)
+      try writer.finalize(fingerprint: "swift-datagram-fp", cancel: cancel)
 
       let observer = RecordingObserver()
       let runtime = try Mc1Runtime.open(dbDir: dbDir, stagingDir: stagingDir, observer: observer, secretStore: NoopSecretStore())
@@ -1485,7 +1483,6 @@ struct MC1FFIContractTests {
       ).hits
       #expect(mecpHits.count == 1 && mecpHits[0].text == "MECP/0/M01 T01 ridge")
 
-      // SQLite TextRules CRUD
       let migratedRules = try runtime.fetchTextRules()
       #expect(migratedRules.count == 1 && migratedRules[0].phrase == "spammer")
       let rule2 = TextRule(id: Data(repeating: 0x77, count: 16), phrase: "noise", lookIn: .sender, matchKind: .wholeField)
@@ -1500,10 +1497,9 @@ struct MC1FFIContractTests {
       #expect(pref.rules.count == 1)
       try runtime.saveTextRulesPreference(preference: pref)
 
-      // Live fw=11 radio for EnqueueChannelDatagram + *_bytes decoders + structured reactions
       let (gen, liveRadioId) = try connectHandshake(
         runtime: runtime, observer: observer, transportId: Data(repeating: 0x78, count: 16),
-        publicKey: Data(repeating: 0x79, count: 32), nodeName: "Wave3Swift", firmwareVersion: 11
+        publicKey: Data(repeating: 0x79, count: 32), nodeName: "DatagramSwift", firmwareVersion: 11
       )
       observer.drainAll()
       let pubCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: liveRadioId, index: 0)))
@@ -1513,7 +1509,7 @@ struct MC1FFIContractTests {
       pixelsLe[0] = 2
       let raster = McoImageRaster(width: 16, height: 16, profile: 2, pixelsLe: pixelsLe, transparentColor: nil)
       let encodedImg = try mcoImageEncodeRaster(image: raster, transport: .channelData, senderNameByteCount: 10, nonce: 42)
-      let imgBlob = try #require(mcoImageDataField(text: encodedImg.text, senderName: "Wave3Swift"))
+      let imgBlob = try #require(mcoImageDataField(text: encodedImg.text, senderName: "DatagramSwift"))
       let imgMsgId = Data(repeating: 0x7A, count: 16)
       _ = try runtime.sendChannelDatagramReturning(
         messageId: imgMsgId,
@@ -1548,7 +1544,7 @@ struct MC1FFIContractTests {
       }
 
       let ringtone = "sq1:#fKAyc7W0pXd1Em&+\"uJPY\""
-      let seqBlob = try #require(meshSeqDataField(text: ringtone, senderName: "Wave3Swift", sendTime: 1_700_002_001))
+      let seqBlob = try #require(meshSeqDataField(text: ringtone, senderName: "DatagramSwift", sendTime: 1_700_002_001))
       let seqMsgId = Data(repeating: 0x7B, count: 16)
       _ = try runtime.sendChannelDatagramReturning(
         messageId: seqMsgId,
@@ -1574,7 +1570,6 @@ struct MC1FFIContractTests {
       let seqPlan = try #require(prepareMeshSeqPlanBytes(bytes: seqBytes, cancel: nil))
       #expect(seqPlan.isPlayable())
 
-      // Structured reactions + RetryReaction / DeleteReaction + PushEvents
       #expect(parseReactionSummary(summary: "🔥:2,👍:1") == [
         FfiReactionSummary(emoji: "🔥", count: 2),
         FfiReactionSummary(emoji: "👍", count: 1)
@@ -1584,7 +1579,7 @@ struct MC1FFIContractTests {
       try runtime.dispatchSessionAction(
         action: .enqueueReaction(
           reactionId: rxnId, targetMessageId: imgMsgId, emoji: "🔥",
-          contactId: nil, channelId: pubChId, senderName: "Wave3Swift"
+          contactId: nil, channelId: pubChId, senderName: "DatagramSwift"
         ),
         clock: EngineClock(monotonic: 5040, unix: 1_700_002_002)
       )
@@ -1693,7 +1688,6 @@ struct MC1FFIContractTests {
       try await addContact(pk: pkB, type: .chat, name: "Beta", mono: 2200, unix: 1_700_000_011)
       try await addContact(pk: pkRoom, type: .room, name: "SharedRoom", mono: 2300, unix: 1_700_000_012)
 
-      // PrefixMatch: none, unique, ambiguous
       #expect(try runtime.fetchContactByPrefix(radioId: radioId, publicKeyPrefix: Data([0x99, 0x88])) == .none)
       let uniqueMatch = try runtime.fetchContactByPrefix(radioId: radioId, publicKeyPrefix: Data([0x77, 0x77]))
       guard case let .unique(matchedRoom) = uniqueMatch else {
@@ -1702,7 +1696,6 @@ struct MC1FFIContractTests {
       #expect(matchedRoom.publicKey == pkRoom)
       #expect(try runtime.fetchContactByPrefix(radioId: radioId, publicKeyPrefix: Data([0x42, 0x42])) == .ambiguous)
 
-      // FieldPatch: Set -> Unchanged -> Clear
       let alpha = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: pkA)))
       let alphaCid = try ContactId(data: alpha.id)
       let afterSet = try #require(try runtime.updateContactLocalFieldsReturning(
@@ -1744,7 +1737,6 @@ struct MC1FFIContractTests {
       ))
       #expect(afterClear.nickname == nil && afterClear.ocvPreset == nil && afterClear.customOcvArrayString == nil)
 
-      // Modality-isolated snapshots + LppSensorType + hasAnyHistory
       #expect(try !runtime.fetchNodeStatusSnapshotHistory(nodePublicKey: pkRoom, sinceSecs: nil).hasAnyHistory)
       try runtime.applyPureStoreMutation(
         mutation: .recordSelfTelemetrySnapshot(
@@ -1767,7 +1759,6 @@ struct MC1FFIContractTests {
       #expect(telSnap.telemetryEntries?.first?.sensorType == .voltage)
       #expect(telSnap.telemetryEntries?.last?.isMcuTemperature == true)
 
-      // Scoped FfiSecretStore + RoomMembershipView vs RemoteAdminTargetView
       let roomPublicKey = try PublicKey(data: pkRoom)
       let joinTask = Task {
         try await runtime.loginRemote(
@@ -1833,7 +1824,6 @@ struct MC1FFIContractTests {
       #expect(connectedRooms.count == 1 && connectedRooms[0].membership.id == joinOutcome.id && connectedRooms[0].isConnected)
       #expect(connectedAdmins.count == 1 && connectedAdmins[0].target.id == adminOutcome.id && connectedAdmins[0].isConnected)
 
-      // Backup manifest reports split roomMembershipCount and remoteAdminTargetCount
       let backupURL = tmp.appendingPathComponent("split.mc1backup")
       let cancel = FfiCancelToken()
       let exported = try runtime.exportBackupToPath(
@@ -1847,7 +1837,6 @@ struct MC1FFIContractTests {
       #expect(exported.manifest.roomMembershipCount == 1)
       #expect(exported.manifest.remoteAdminTargetCount == 1)
 
-      // StatusTail + fetchNodeStatusSnapshotHistory + fetchLatestNodeStatusSnapshotByKind
       let statusTask = Task {
         try await runtime.requestRemoteStatus(
           target: FfiRemoteTarget(publicKey: roomPublicKey, isBackground: false, allowFloodFallback: false),
@@ -1881,7 +1870,6 @@ struct MC1FFIContractTests {
       #expect(latestStatus.batteryMillivolts == 3950)
       #expect(try runtime.fetchLatestNodeStatusSnapshotByKind(nodePublicKey: pkRoom, sampleKind: .telemetry) == nil)
 
-      // Disconnect and DeleteDevice: orphaned secrets in both scopes must be deleted.
       try runtime.transportDisconnected(
         generation: gen,
         reason: .bondLost,
@@ -2004,7 +1992,6 @@ struct MC1FFIContractTests {
         Issue.record("expected Unique MeshNodePrefixMatch")
       }
 
-      // RoutingHashWidth on setPathHashMode & TraceHashWidth + isAutoReturn on SavedTracePathDto + executeTrace
       let hashTask = Task {
         try await runtime.setPathHashMode(width: .threeByte, clock: EngineClock(monotonic: 2200, unix: 1_700_000_020))
       }
@@ -2062,7 +2049,6 @@ struct MC1FFIContractTests {
         Issue.record("expected TraceExecutionOutput.traceData")
       }
 
-      // FloodScope on ChannelDto + SetChannelFloodScope
       let publicCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
       #expect(publicCh.floodScope == .inherit)
       let scopedCh = try #require(try runtime.updateChannelPreferencesReturning(
@@ -2085,7 +2071,6 @@ struct MC1FFIContractTests {
       let resetCh = try #require(try runtime.fetchChannel(query: .byId(channelId: ChannelId(data: publicCh.id))))
       #expect(resetCh.floodScope == .inherit)
 
-      // Admin RoomMembership supports remote CLI and non-deleting disconnect
       let joinTask = Task {
         try await runtime.loginRemote(
           target: .joinRoom(
@@ -2144,7 +2129,6 @@ struct MC1FFIContractTests {
       let roomsAfterDisc = try runtime.fetchRoomMemberships(query: .byId(roomMembershipId: roomLogin.id))
       #expect(roomsAfterDisc.count == 1 && !roomsAfterDisc[0].isConnected)
 
-      // PresetLocation & TranslationTargetPreference round-trip on BackupUserDefaultsDto
       let prefs = BackupUserDefaultsDto(
         appColorSchemePreference: "dark",
         autoDeleteStaleNodesDays: nil, autoPlayGifs: nil, discoverySortOrder: nil,
@@ -2204,7 +2188,6 @@ struct MC1FFIContractTests {
       )
       observer.drainAll()
 
-      // RX pulse streaming gate: default disabled emits pulse only with 0 entries and 0 spurious RX_LOG dirty bit.
       try runtime.inboundFrame(
         generation: gen,
         bytes: Data([0x88, 20, UInt8(bitPattern: Int8(-70)), 0x11, 0x00]) + Data(repeating: 0x25, count: 32),
@@ -2233,7 +2216,6 @@ struct MC1FFIContractTests {
       try runtime.applyPureStoreMutation(mutation: .clearRxLogEntries(radioId: radioId))
       #expect(observer.waitDirtyScopes { ($0 & 0x40) != 0 } != nil)
 
-      // GetDeviceGpsState & RepairTelemetryBaseGrants.
       let gpsTask = Task {
         try await runtime.getDeviceGpsState(clock: EngineClock(monotonic: 2100, unix: 1_700_000_060))
       }
@@ -2247,7 +2229,6 @@ struct MC1FFIContractTests {
       #expect(gps.isSupported && gps.isEnabled)
       #expect(try await runtime.repairTelemetryBaseGrants(clock: EngineClock(monotonic: 2110, unix: 1_700_000_061)).isEmpty)
 
-      // Add a Room contact, login as admin, and test typed CLI ops + secret rotation.
       let roomPkBytes = Data(repeating: 0xE5, count: 32)
       let roomPk = try PublicKey(data: roomPkBytes)
       let addTask = Task {
@@ -2341,9 +2322,8 @@ struct MC1FFIContractTests {
   }
 
   @Test
-  func `Wave 5 codecs, keygen errors, decoupled secret store, and V2 surface`() async throws {
+  func `Domain codecs, keygen errors, decoupled secret store, snapshots, and paged queries`() async throws {
     initLogging()
-    // 1. Codecs
     #expect(measurementSystemForLocale(localeTag: "en-GB") == .metric)
     #expect(measurementSystemForLocale(localeTag: "en-US") == .imperial)
     let fmt = QuickReplyPathFormat(separator: .comma, uppercaseHex: true, zeroHopStyle: .direct)
@@ -2383,7 +2363,6 @@ struct MC1FFIContractTests {
     #expect(locales.contains { $0.stem == "ko" })
     #expect(mecpDisplayText(input: "MECP/1/R03 15", locale: "ko").contains("15"))
 
-    // 2. Keygen distinct errors
     let keyCancel = FfiCancelToken()
     let seed = try Seed32(data: Data(repeating: 0x42, count: 32))
     expectFfiError("KeygenInvalidPrefix", { if case .KeygenInvalidPrefix = $0 { true } else { false } }) {
@@ -2396,7 +2375,6 @@ struct MC1FFIContractTests {
       _ = try generateVanityKeypair(seed32: seed, prefixHex: "FF", cancel: keyCancel)
     }
 
-    // 3. Decoupled FfiSecretStore + V2 surface
     final class LatchSecretStore: FfiSecretStore, @unchecked Sendable {
       let entered = DispatchSemaphore(value: 0)
       let release = DispatchSemaphore(value: 0)
@@ -2425,7 +2403,7 @@ struct MC1FFIContractTests {
       }
       let (gen, radioId) = try connectHandshake(
         runtime: runtime, observer: observer, transportId: Data(repeating: 0x51, count: 16),
-        publicKey: Data(repeating: 0x52, count: 32), nodeName: "Wave5Swift"
+        publicKey: Data(repeating: 0x52, count: 32), nodeName: "SnapshotSwift"
       )
       observer.drainAll()
 
@@ -2456,7 +2434,6 @@ struct MC1FFIContractTests {
       let roomContact = try #require(try runtime.fetchContact(query: .byPublicKey(radioId: radioId, publicKey: roomPk)))
       let pubCh = try #require(try runtime.fetchChannel(query: .byIndex(radioId: radioId, index: 0)))
 
-      // Join room triggers saveSecret on dedicated worker while engine tick/queries remain non-blocking.
       let joinTask = Task {
         try await runtime.loginRemote(
           target: .joinRoom(
@@ -2485,7 +2462,6 @@ struct MC1FFIContractTests {
       let login = try await joinTask.value
       #expect(login.scope == .roomMember)
 
-      // Inbound DM + returning send & conversation snapshot
       try runtime.inboundFrame(
         generation: gen,
         bytes: Data([0x07]) + alicePk.prefix(6) + Data([0x00, 0x00]) + leBytes(UInt32(1_700_000_109)) + Data("hi".utf8),
@@ -2495,7 +2471,7 @@ struct MC1FFIContractTests {
       let pubChId = try ChannelId(data: pubCh.id)
       let dmOut = try runtime.sendDirectMessageReturning(
         messageId: Data(repeating: 0xE1, count: 16), contactId: aliceContactId,
-        text: "swift v2 dm", textType: 0, replyToId: nil, isResend: false, isSingleAttempt: false,
+        text: "swift dm", textType: 0, replyToId: nil, isResend: false, isSingleAttempt: false,
         clock: EngineClock(monotonic: 2200, unix: 1_700_000_110)
       )
       #expect(dmOut.createdAtMs == 1_700_000_110_000)
@@ -2513,7 +2489,6 @@ struct MC1FFIContractTests {
       #expect(snap.channels.contains { $0.id == pubChId && $0.slotIndices == Data([0]) })
       #expect(snap.rooms.contains { $0.id == login.id })
 
-      // Structured search + cursor pagination + window paging
       let sPage1 = try runtime.searchConversationPage(
         radioId: radioId, target: .channel(channelId: pubChId),
         query: FfiMessageSearchFilter(rawQuery: "beacon", senderFilter: "Alice"),
@@ -2536,7 +2511,6 @@ struct MC1FFIContractTests {
       )
       #expect(wPage.messages.count == 2 && wPage.hasMore)
 
-      // Clear conversation emits scopedInvalidations + changedConversations
       observer.drainAll()
       try runtime.clearConversation(radioId: radioId, target: .direct(contactId: aliceContactId), clock: EngineClock(monotonic: 2400, unix: 1_700_000_130))
       let clearBatch = try #require(observer.waitBatch { batch in
@@ -2545,7 +2519,6 @@ struct MC1FFIContractTests {
       })
       #expect(!clearBatch.scopedInvalidations.isEmpty)
 
-      // Batch removeContacts
       let unknownId = try ContactId(data: Data(repeating: 0xFE, count: 16))
       let removed = try runtime.removeContacts(radioId: radioId, contactIds: [aliceContactId, unknownId])
       #expect(removed.removedIds == [aliceContactId])

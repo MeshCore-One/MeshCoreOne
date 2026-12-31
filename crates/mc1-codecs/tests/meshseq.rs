@@ -550,7 +550,7 @@ fn passes_all_55_official_meshseq_test_vectors() {
 }
 
 #[test]
-fn closes_all_four_legacy_validator_bugs() {
+fn rejects_over_limit_multi_bar_empty_drums_bad_revs_and_event_bombs() {
     let mut multi_bar_over_limit = vec![
         0x44, 0x00, 0x74, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00,
         0x1F, 0x07,

@@ -221,7 +221,7 @@ fn favorite_completes_without_readback_preview_uses_sqlite_and_cli_command_dm_dr
 }
 
 #[test]
-fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_regression() {
+fn initial_connect_always_syncs_full_contacts_reconciling_reset_path_and_rtc_rewind() {
     let mut peer_reset = chat_contact(0x81, "ResetPeer", 1, vec![0xAA]);
     peer_reset.last_modified_secs = BASE_UNIX;
     let mut peer_evicted = chat_contact(0x82, "EvictedPeer", 0, vec![]);
@@ -1491,7 +1491,6 @@ fn outgoing_mco_image_and_dequeue_retimed_mesh_seq_emit_heard_repeat_recorded() 
         rx_log_frame(20, -70, &raw)
     };
 
-    // 1. Outgoing binary McoImage enqueue, send, repeat correlation, and nonce-refreshed resend.
     let img_app = vec![0x14, 0x33, 0, 0, 0];
     let img_blob = encode_channel_app_data_envelope(&img_app, "Me");
     let img_mid = uuid(0xA1);
@@ -1541,7 +1540,6 @@ fn outgoing_mco_image_and_dequeue_retimed_mesh_seq_emit_heard_repeat_recorded() 
             if *message_id == img_mid && *count == 1
     )));
 
-    // Resend McoImage with the same media_blob so dequeue refreshes the nonce + dedup key.
     let fx_img_resend = engine
         .step(
             EngineInput::EnqueueChannelDatagram {
@@ -1591,7 +1589,6 @@ fn outgoing_mco_image_and_dequeue_retimed_mesh_seq_emit_heard_repeat_recorded() 
             if *message_id == img_mid && *count == 1
     )));
 
-    // 2. Outgoing binary MeshSeq queued behind a busy channel send, re-timestamped at dequeue.
     let blocker_mid = uuid(0xA2);
     let fx_block = engine
         .step(
@@ -1631,7 +1628,6 @@ fn outgoing_mco_image_and_dequeue_retimed_mesh_seq_emit_heard_repeat_recorded() 
         "MeshSeq must wait queued while blocker channel send is in flight"
     );
 
-    // Finish blocker at t = BASE_UNIX + 35 so MeshSeq dequeues and re-timestamps to BASE_UNIX + 35.
     let fx_dequeue = rx(&mut engine, g, ok_frame(), clk(15_000, 35));
     let seq_frames = send_frames(&fx_dequeue);
     assert_eq!(seq_frames.len(), 1);

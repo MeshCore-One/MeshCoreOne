@@ -1,3 +1,7 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
 use crate::common::persistence_seeds::{
     make_contact_frame, make_device, make_msg, open_temp_store, seed_date, seed_pubkey, seed_uuid,
 };

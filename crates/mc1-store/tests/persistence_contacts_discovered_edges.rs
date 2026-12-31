@@ -474,8 +474,21 @@ fn zc_vcontact_projection_inclusions_exclusions_and_guards() {
 
     let cancel = AtomicBool::new(false);
     let hits = store
-        .search_global_messages(rid, "spamtoken", true, false, false, false, 20, &cancel)
-        .unwrap();
+        .search_global_messages_page(
+            Some(rid),
+            &mc1_store::store::message_search::MessageSearchFilter {
+                raw_query: "spamtoken".to_owned(),
+                include_direct: true,
+                include_channels: false,
+                include_rooms: false,
+                ..Default::default()
+            },
+            None,
+            20,
+            &cancel,
+        )
+        .unwrap()
+        .hits;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].conversation_id, vcontact_id);
     assert_eq!(hits[0].id, v_cli_msg.id);

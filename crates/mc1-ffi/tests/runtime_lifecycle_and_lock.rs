@@ -263,7 +263,7 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
                     let _ = rt
                         .search_global_messages_page(
                             Some(rid),
-                            mc1_ffi::v2_types::FfiMessageSearchFilter {
+                            mc1_ffi::records::FfiMessageSearchFilter {
                                 raw_query: "hello".into(),
                                 scope: Some(scope),
                                 ..Default::default()
@@ -294,7 +294,7 @@ fn four_slot_ro_pool_and_prepare_for_background_cancel_search_and_checkpoint() {
     assert!(matches!(
         env.rt.search_global_messages_page(
             Some(r.radio_id),
-            mc1_ffi::v2_types::FfiMessageSearchFilter {
+            mc1_ffi::records::FfiMessageSearchFilter {
                 raw_query: "hello".into(),
                 scope: Some(scope),
                 ..Default::default()
@@ -715,7 +715,7 @@ fn closed_runtime_rejects_queries_and_backup_operations() {
     assert!(matches!(
         env.rt.search_global_messages_page(
             Some(rid),
-            mc1_ffi::v2_types::FfiMessageSearchFilter {
+            mc1_ffi::records::FfiMessageSearchFilter {
                 raw_query: "hi".into(),
                 scope: Some(FfiGlobalSearchScope {
                     include_direct: true,
@@ -1367,7 +1367,6 @@ fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secr
         .insert(SecretScope::RoomMember, room_pk, "old-room-pw");
     env.clear();
 
-    // 1. All three secret typed CLI ops reject immediately when device is locked.
     env.rt.handle_device_locked(3_050, UNIX + 11).unwrap();
     assert!(matches!(
         block_on(
@@ -1397,7 +1396,6 @@ fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secr
     env.rt.notify_protected_data_available();
     env.clear();
 
-    // 2. Queued GetRoomGuestPassword completion behind paused observer scrubs & fails DeviceLocked on lock.
     let mut guest_fut = Box::pin(env.rt.get_room_guest_password(
         target_id,
         clk(3_100, UNIX + 15),
@@ -1443,7 +1441,6 @@ fn typed_secret_cli_ops_reject_when_locked_zeroize_on_lock_epoch_and_delete_secr
     env.obs.resume();
     assert!(matches!(block_on(guest_fut), Err(FfiError::DeviceLocked)));
 
-    // 3. Unlocked GetRoomGuestPassword returns SecretString, and ChangeAdminPassword deletes stored RemoteAdmin secret.
     env.rt.notify_protected_data_available();
     env.clear();
     let unlocked_guest_h = env.spawn_op(move |rt| async move {
@@ -1501,7 +1498,6 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
     let r = env.connect([0x8E; 16], [0x8F; 32], "PulseRadio", 4);
     env.clear();
 
-    // Default: rx_log_streaming_enabled == false.
     let mut pkt1 = vec![0x88, 20, (-70i8) as u8, 0x11, 0x00];
     pkt1.extend_from_slice(&[0x15; 32]);
     env.rt
@@ -1525,7 +1521,6 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
             .any(|e| matches!(e, PushEvent::RxLogEntryRecorded { .. }))
     );
 
-    // Enable streaming: subsequent packet emits both rx_pulses and rx_log_entries without spurious DIRTY_RX.
     env.clear();
     env.rt.set_rx_log_streaming_enabled(true);
     let mut pkt2 = vec![0x88, 24, (-65i8) as u8, 0x11, 0x00];
@@ -1542,7 +1537,6 @@ fn rx_log_streaming_gate_splits_pulses_from_entries_and_avoids_spurious_dirty_sc
     assert_eq!(b2.rx_pulses[0].entry_id, b2.rx_log_entries[0].id);
     assert_eq!(b2.union_dirty_scopes_bits() & DIRTY_RX, 0);
 
-    // Disable streaming again: subsequent packet emits pulse only.
     env.clear();
     env.rt.set_rx_log_streaming_enabled(false);
     let mut pkt3 = vec![0x88, 28, (-60i8) as u8, 0x11, 0x00];

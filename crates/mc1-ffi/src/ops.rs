@@ -1,7 +1,7 @@
 use crate::custom_types::{MeshContact, PathInfo, UuidBytes};
 use crate::error::{FfiError, parse_key64};
+use crate::records::{FfiContactRecord, FfiMessageRecord, FfiRoomMessageRecord};
 use crate::runtime::{FfiCancelToken, Mc1Runtime, OpFuture, WorkerFlags};
-use crate::v2_types::{FfiContactRecordV2, FfiMessageRecordV2, FfiRoomMessageRecordV2};
 use mc1_app::{
     BinaryQueryRequest as Bq, ClockSyncOutcome, ConfigImportStep, ConfigSections,
     ContactMutationAction, DecodedTelemetry, DeviceGpsState, EngineClock, EngineInput as Ei,
@@ -1493,10 +1493,6 @@ impl Mc1Runtime {
         .await
     }
 
-    // -----------------------------------------------------------------------
-    // Committed-DTO Returning Outbound Sends & Contact Mutations
-    // -----------------------------------------------------------------------
-
     #[allow(clippy::too_many_arguments)]
     pub fn send_direct_message_returning(
         &self,
@@ -1508,7 +1504,7 @@ impl Mc1Runtime {
         is_resend: bool,
         is_single_attempt: bool,
         clock: EngineClock,
-    ) -> Result<FfiMessageRecordV2, FfiError> {
+    ) -> Result<FfiMessageRecord, FfiError> {
         let input = Ei::EnqueueDirectMessage {
             message_id,
             contact_id: contact_id.0,
@@ -1539,7 +1535,7 @@ impl Mc1Runtime {
         is_resend: bool,
         force_group_text: bool,
         clock: EngineClock,
-    ) -> Result<FfiMessageRecordV2, FfiError> {
+    ) -> Result<FfiMessageRecord, FfiError> {
         let input = Ei::EnqueueChannelMessage {
             message_id,
             channel_id: channel_id.0,
@@ -1568,7 +1564,7 @@ impl Mc1Runtime {
         media_blob: Vec<u8>,
         is_resend: bool,
         clock: EngineClock,
-    ) -> Result<FfiMessageRecordV2, FfiError> {
+    ) -> Result<FfiMessageRecord, FfiError> {
         let input = Ei::EnqueueChannelDatagram {
             message_id,
             channel_id: channel_id.0,
@@ -1593,7 +1589,7 @@ impl Mc1Runtime {
         message_id: UuidBytes,
         text: String,
         clock: EngineClock,
-    ) -> Result<FfiRoomMessageRecordV2, FfiError> {
+    ) -> Result<FfiRoomMessageRecord, FfiError> {
         self.run_op(
             clock,
             None,
@@ -1621,7 +1617,7 @@ impl Mc1Runtime {
         action: ContactMutationAction,
         clock: EngineClock,
         cancel: Option<Arc<FfiCancelToken>>,
-    ) -> Result<Option<FfiContactRecordV2>, FfiError> {
+    ) -> Result<Option<FfiContactRecord>, FfiError> {
         self.run_op(
             clock,
             cancel,

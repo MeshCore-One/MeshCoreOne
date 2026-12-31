@@ -1089,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn status4_migrated_rx_log_redecode_backfills_text_skips_populated_group_data_and_avoids_repeat_double_count()
+    fn deferred_migrated_rx_log_redecode_backfills_text_skips_populated_group_data_and_avoids_repeat_double_count()
      {
         use mc1_codecs::ChannelSlotIndex;
         use mc1_store::backup::dto::{DeviceDto, MessageDto, MessageStatus};
