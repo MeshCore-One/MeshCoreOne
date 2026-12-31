@@ -11,7 +11,6 @@ final class NodeAuthenticationViewModel {
   struct Dependencies {
     let roomServerService: @MainActor () -> RoomServerService?
     let remoteNodeService: @MainActor () -> RemoteNodeService?
-    let repeaterAdminService: @MainActor () -> RepeaterAdminService?
     let contactService: @MainActor () -> ContactService?
     let dataStore: @MainActor () -> PersistenceStore?
     let connectionGeneration: @MainActor () -> UUID?
@@ -38,7 +37,6 @@ final class NodeAuthenticationViewModel {
 
   private var roomServerServiceProvider: @MainActor () -> RoomServerService? = { nil }
   private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
-  private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
   private var contactServiceProvider: @MainActor () -> ContactService? = { nil }
   private var dataStoreProvider: @MainActor () -> PersistenceStore? = { nil }
   private var connectionGenerationProvider: @MainActor () -> UUID? = { nil }
@@ -50,10 +48,6 @@ final class NodeAuthenticationViewModel {
 
   private var remoteNodeService: RemoteNodeService? {
     remoteNodeServiceProvider()
-  }
-
-  private var repeaterAdminService: RepeaterAdminService? {
-    repeaterAdminServiceProvider()
   }
 
   private var contactService: ContactService? {
@@ -82,7 +76,6 @@ final class NodeAuthenticationViewModel {
   func configure(_ dependencies: Dependencies) {
     roomServerServiceProvider = dependencies.roomServerService
     remoteNodeServiceProvider = dependencies.remoteNodeService
-    repeaterAdminServiceProvider = dependencies.repeaterAdminService
     contactServiceProvider = dependencies.contactService
     dataStoreProvider = dependencies.dataStore
     connectionGenerationProvider = dependencies.connectionGeneration
@@ -291,10 +284,11 @@ final class NodeAuthenticationViewModel {
         onRetryingViaFlood: onRetryingViaFlood
       ))
     case .repeater:
-      guard let repeaterAdminService else { throw RemoteNodeError.notConnected }
-      return try await .adminTarget(repeaterAdminService.connectAsAdmin(
+      guard let remoteNodeService else { throw RemoteNodeError.notConnected }
+      return try await .adminTarget(remoteNodeService.connectAsAdmin(
         radioID: currentContact.radioID,
         contact: currentContact,
+        role: .repeater,
         password: password,
         rememberPassword: rememberPassword,
         pathLength: pathLength,

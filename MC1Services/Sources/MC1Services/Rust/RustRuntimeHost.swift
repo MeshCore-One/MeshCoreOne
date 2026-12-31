@@ -606,17 +606,14 @@ public final class RustRuntimeHost: Sendable {
       settingsService.closeEvents()
       roomServerService.closeEvents()
       messageService.closeEventStreams()
+      contactService.stopEventMonitoring()
+      advertisementService.stopEventMonitoring()
+      remoteNodeService.stopEventMonitoring()
       heardRepeatsService.stopEventMonitoring()
       rxLogService.stopEventMonitoring()
-      let contacts = contactService
-      let ads = advertisementService
-      let remote = remoteNodeService
       let device = deviceService
       let logBuffer = debugLogBuffer
       Task {
-        await contacts.stopEventMonitoring()
-        await ads.stopEventMonitoring()
-        await remote.stopEventMonitoring()
         await device.stopMonitoring()
         await logBuffer.discardPendingEntries()
       }
@@ -640,14 +637,14 @@ public final class RustRuntimeHost: Sendable {
     ) async {
       switch event {
       case let .connectionStateChanged(.disconnected(generation, _)):
-        await targets.remoteNodeService.clearActiveKeepAliveOnDisconnect(generation: generation)
+        targets.remoteNodeService.clearActiveKeepAliveOnDisconnect(generation: generation)
 
       case let .meshDiscoverResponse(ffiResponse):
         targets.discoverHub.publish(DiscoverResponse(ffi: ffiResponse))
 
       case let .channelSlotOccupantsChanged(eventRadioID, changedSlots):
         if !changedSlots.isEmpty {
-          await targets.channelService.handleSlotOccupantsChanged(
+          targets.channelService.handleSlotOccupantsChanged(
             radioID: eventRadioID.uuid,
             slots: Set(changedSlots)
           )
@@ -734,7 +731,7 @@ public final class RustRuntimeHost: Sendable {
       case let .roomMembershipUpdated(rawRoomMembershipID, isConnected, _):
         targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: isConnected)
         if !isConnected {
-          await targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
+          targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
         }
 
       case let .remoteAdminTargetUpdated(rawTargetID, isConnected, _):
@@ -742,7 +739,7 @@ public final class RustRuntimeHost: Sendable {
 
       case let .roomMembershipRemoved(rawRoomMembershipID):
         targets.remoteNodeService.publishSessionState(rawSessionID: rawRoomMembershipID, isConnected: false)
-        await targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
+        targets.remoteNodeService.clearActiveKeepAlive(matchingRawID: rawRoomMembershipID)
 
       case let .remoteAdminTargetRemoved(rawTargetID):
         targets.remoteNodeService.publishSessionState(rawSessionID: rawTargetID, isConnected: false)
@@ -1109,14 +1106,6 @@ public final class RustRuntimeHost: Sendable {
 
   public var remoteNodeService: RemoteNodeService {
     core.domainClientsBox.withLock { $0 }?.remoteNodeService ?? RemoteNodeService(host: self)
-  }
-
-  public var repeaterAdminService: RemoteAdminService {
-    RemoteAdminService(host: self, remoteNodeService: remoteNodeService, dataStore: dataStore, radioID: nil, role: .repeater)
-  }
-
-  public var roomAdminService: RemoteAdminService {
-    RemoteAdminService(host: self, remoteNodeService: remoteNodeService, dataStore: dataStore, radioID: nil, role: .roomServer)
   }
 
   public var roomServerService: RoomServerService {

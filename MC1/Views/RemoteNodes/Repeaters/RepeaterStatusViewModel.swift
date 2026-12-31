@@ -71,9 +71,9 @@ final class RepeaterStatusViewModel {
 
   // MARK: - Dependencies
 
-  private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
-  var repeaterAdminService: RepeaterAdminService? {
-    repeaterAdminServiceProvider()
+  private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
+  var remoteNodeService: RemoteNodeService? {
+    remoteNodeServiceProvider()
   }
 
   private var deviceHashSizeProvider: @MainActor () -> Int? = { nil }
@@ -93,12 +93,12 @@ final class RepeaterStatusViewModel {
 
   /// Nil services mirror a disconnected state; requests then no-op.
   func configure(
-    repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?,
+    remoteNodeService: @escaping @MainActor () -> RemoteNodeService?,
     contactService: @escaping @MainActor () -> ContactService?,
     dataStore: @escaping @MainActor () -> PersistenceStore?,
     deviceHashSize: @escaping @MainActor () -> Int?
   ) {
-    repeaterAdminServiceProvider = repeaterAdminService
+    remoteNodeServiceProvider = remoteNodeService
     deviceHashSizeProvider = deviceHashSize
     helper.configure(
       contactService: contactService,
@@ -109,7 +109,7 @@ final class RepeaterStatusViewModel {
   // MARK: - Status
 
   func requestStatus(for session: RemoteAdminTargetDTO) async {
-    guard let repeaterAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .adminTarget(session) }
 
     statusEpoch.bump()
@@ -118,8 +118,8 @@ final class RepeaterStatusViewModel {
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [repeaterAdminService] in
-        try await repeaterAdminService.requestStatus(sessionID: session.id, priority: .interactive)
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.requestStatus(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { [ticket] response in
         guard ticket.isCurrent(in: self.statusEpoch) else { return }
@@ -144,15 +144,15 @@ final class RepeaterStatusViewModel {
   }
 
   func requestNeighbors(for session: RemoteAdminTargetDTO) async {
-    guard let repeaterAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "neighbors",
       setLoading: { self.isLoadingNeighbors = $0 },
       setError: { self.neighborsSectionError = $0 },
-      operation: { [repeaterAdminService] in
-        try await repeaterAdminService.fetchAllNeighbors(
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.fetchAllNeighbors(
           sessionID: session.id,
           priority: .interactive
         )
@@ -176,7 +176,7 @@ final class RepeaterStatusViewModel {
   // MARK: - Discovery
 
   func startDiscovery(for session: RemoteAdminTargetDTO) {
-    guard let repeaterAdminService, !isDiscovering else { return }
+    guard let remoteNodeService, !isDiscovering else { return }
 
     discoveryEpoch.bump()
     let ticket = discoveryEpoch.ticket()
@@ -185,7 +185,7 @@ final class RepeaterStatusViewModel {
 
     discoverTask = Task {
       do {
-        _ = try await repeaterAdminService.sendCommand(
+        _ = try await remoteNodeService.sendCLICommand(
           sessionID: session.id,
           command: Self.discoverCommand
         )
@@ -262,15 +262,15 @@ final class RepeaterStatusViewModel {
   // MARK: - Telemetry
 
   func requestTelemetry(for session: RemoteAdminTargetDTO) async {
-    guard let repeaterAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [repeaterAdminService] in
-        try await repeaterAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }
     )
@@ -279,15 +279,15 @@ final class RepeaterStatusViewModel {
   // MARK: - Owner Info
 
   func requestOwnerInfo(for session: RemoteAdminTargetDTO) async {
-    guard let repeaterAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .adminTarget(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "ownerInfo",
       setLoading: { self.isLoadingOwnerInfo = $0 },
       setError: { self.ownerInfoError = $0 },
-      operation: { [repeaterAdminService] in
-        try await repeaterAdminService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { self.applyOwnerInfo($0) }
     )

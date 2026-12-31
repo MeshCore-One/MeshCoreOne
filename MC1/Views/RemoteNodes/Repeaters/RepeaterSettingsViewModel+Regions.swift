@@ -29,14 +29,14 @@ extension RepeaterSettingsViewModel {
       self.saveRegions = saveRegions
     }
 
-    init(service: RepeaterAdminService) {
-      fetchRegions = { try await service.fetchRegions(sessionID: $0) }
-      fetchDefaultScope = { try await service.fetchRegionDefaultScope(sessionID: $0) }
-      setRegionFlood = { try await service.setRegionFlood(sessionID: $0, name: $1, allowFlood: $2) }
-      setRegionDefaultScope = { try await service.setRegionDefaultScope(sessionID: $0, name: $1) }
-      putRegion = { try await service.putRegion(sessionID: $0, name: $1, parentName: $2) }
-      removeRegion = { try await service.removeRegion(sessionID: $0, name: $1, clearDefaultScope: $2) }
-      saveRegions = { try await service.saveRegions(sessionID: $0) }
+    init(service: RemoteNodeService) {
+      fetchRegions = { try await service.fetchRemoteRegions(sessionID: $0) }
+      fetchDefaultScope = { try await service.fetchRemoteRegionDefaultScope(sessionID: $0) }
+      setRegionFlood = { try await service.setRemoteRegionFlood(sessionID: $0, name: $1, allowFlood: $2) }
+      setRegionDefaultScope = { try await service.setRemoteRegionDefaultScope(sessionID: $0, name: $1) }
+      putRegion = { try await service.putRemoteRegion(sessionID: $0, name: $1, parentName: $2) }
+      removeRegion = { try await service.removeRemoteRegion(sessionID: $0, name: $1, clearDefaultScope: $2) }
+      saveRegions = { try await service.saveRemoteRegions(sessionID: $0) }
     }
   }
 

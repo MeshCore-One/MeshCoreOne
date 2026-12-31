@@ -61,9 +61,9 @@ final class RoomSettingsViewModel {
 
   // MARK: - Dependencies
 
-  private var roomAdminServiceProvider: @MainActor () -> RoomAdminService? = { nil }
-  var roomAdminService: RoomAdminService? {
-    roomAdminServiceProvider()
+  private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
+  var remoteNodeService: RemoteNodeService? {
+    remoteNodeServiceProvider()
   }
 
   private let logger = Logger(subsystem: "com.mc1", category: "RoomSettings")
@@ -77,20 +77,20 @@ final class RoomSettingsViewModel {
   // MARK: - Configuration
 
   /// Nil service mirrors a disconnected state; commands then no-op.
-  func configure(roomAdminService: @escaping @MainActor () -> RoomAdminService?, session: RoomMembershipDTO) async {
-    roomAdminServiceProvider = roomAdminService
+  func configure(remoteNodeService: @escaping @MainActor () -> RemoteNodeService?, session: RoomMembershipDTO) async {
+    remoteNodeServiceProvider = remoteNodeService
 
-    guard let roomAdminService = roomAdminService() else { return }
+    guard let remoteNodeService = remoteNodeService() else { return }
 
     helper.configure(
       session: .room(session),
-      sendCommand: { [roomAdminService] id, cmd, timeout in
-        try await roomAdminService.sendCommand(sessionID: id, command: cmd, timeout: timeout)
+      sendCommand: { [remoteNodeService] id, cmd, timeout in
+        try await remoteNodeService.sendCLICommand(sessionID: id, command: cmd, timeout: timeout)
       },
-      sendRawCommand: { [roomAdminService] id, cmd, timeout in
-        try await roomAdminService.sendRawCommand(sessionID: id, command: cmd, timeout: timeout)
+      sendRawCommand: { [remoteNodeService] id, cmd, timeout in
+        try await remoteNodeService.sendRawCLICommand(sessionID: id, command: cmd, timeout: timeout)
       },
-      typedOperations: .init(service: roomAdminService)
+      typedOperations: .init(service: remoteNodeService)
     )
 
     // Room doesn't have binary protocol for node info — firmware fetched via CLI
@@ -109,15 +109,12 @@ final class RoomSettingsViewModel {
     helper.reset()
   }
 
-  /// Builds the node-CLI send closure, pre-binding this session's id and
-  /// capturing the private admin service (a thin pass-through to
-  /// `RemoteNodeService.sendRawCLICommand`). Returns nil if not configured.
   func makeNodeCLISendClosure(
     session: RoomMembershipDTO
   ) -> (@MainActor (_ command: String, _ timeout: Duration) async throws -> String)? {
-    guard let roomAdminService else { return nil }
-    return { [roomAdminService, sessionID = session.id] command, timeout in
-      try await roomAdminService.sendRawCommand(
+    guard let remoteNodeService else { return nil }
+    return { [remoteNodeService, sessionID = session.id] command, timeout in
+      try await remoteNodeService.sendRawCLICommand(
         sessionID: sessionID, command: command, timeout: timeout
       )
     }
@@ -126,12 +123,12 @@ final class RoomSettingsViewModel {
   // MARK: - Room Access Fetch/Apply
 
   func fetchRoomAccess() async {
-    guard let session = helper.session, let roomAdminService else { return }
+    guard let session = helper.session, let remoteNodeService else { return }
     isLoadingRoomAccess = true
     roomAccessError = false
 
     do {
-      let value = try await roomAdminService.getRoomGuestPassword(sessionID: session.id)
+      let value = try await remoteNodeService.getRoomGuestPassword(sessionID: session.id)
       guestPassword = value
       originalGuestPassword = value
     } catch {
@@ -140,7 +137,7 @@ final class RoomSettingsViewModel {
     }
 
     do {
-      let isOn = try await roomAdminService.getRoomAllowReadOnly(sessionID: session.id)
+      let isOn = try await remoteNodeService.getRoomAllowReadOnly(sessionID: session.id)
       allowReadOnly = isOn
       originalAllowReadOnly = isOn
     } catch {
@@ -152,18 +149,18 @@ final class RoomSettingsViewModel {
   }
 
   func applyRoomAccess() async {
-    guard let session = helper.session, let roomAdminService else { return }
+    guard let session = helper.session, let remoteNodeService else { return }
     isApplyingRoomAccess = true
     helper.errorMessage = nil
 
     do {
       if let guestPassword, guestPassword != originalGuestPassword {
-        try await roomAdminService.setRoomGuestPassword(sessionID: session.id, password: guestPassword)
+        try await remoteNodeService.setRoomGuestPassword(sessionID: session.id, password: guestPassword)
         originalGuestPassword = guestPassword
       }
 
       if let allowReadOnly, allowReadOnly != originalAllowReadOnly {
-        try await roomAdminService.setRoomAllowReadOnly(sessionID: session.id, allow: allowReadOnly)
+        try await remoteNodeService.setRoomAllowReadOnly(sessionID: session.id, allow: allowReadOnly)
         originalAllowReadOnly = allowReadOnly
       }
 

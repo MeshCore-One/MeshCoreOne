@@ -43,7 +43,7 @@ private struct CLIToolContent: View {
 
   var body: some View {
     Group {
-      if appState.services?.repeaterAdminService == nil {
+      if appState.services?.remoteNodeService == nil {
         disconnectedState
       } else {
         terminalView
@@ -55,7 +55,6 @@ private struct CLIToolContent: View {
     .task(id: appState.servicesVersion) {
       viewModel.configure(
         dependencies: CLIToolViewModel.Dependencies(
-          repeaterAdminService: { [appState] in appState.services?.repeaterAdminService },
           remoteNodeService: { [appState] in appState.services?.remoteNodeService },
           settingsService: { [appState] in appState.services?.settingsService },
           dataStore: { [appState] in appState.services?.dataStore },

@@ -84,7 +84,7 @@ struct RemoteAdminLifetimeTests {
     let node = session(publicKey: Data(repeating: 0x11, count: 32), name: "North")
     let services = try ServiceContainer.forTesting(radioID: node.radioID)
     await viewModel.configure(
-      repeaterAdminService: { services.repeaterAdminService },
+      remoteNodeService: { services.remoteNodeService },
       session: node
     )
     #expect(viewModel.helper.name == nil)
@@ -314,9 +314,10 @@ struct RemoteAdminLifetimeTests {
           TestMeshLink.sentFrame(tag: Data([9, 9, 9, 9]), suggestedTimeoutMs: 5000),
           Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
         ])
-        let node = try await services.repeaterAdminService.connectAsAdmin(
+        let node = try await services.remoteNodeService.connectAsAdmin(
           radioID: radioID,
           contact: repeaterContact,
+          role: .repeater,
           password: "secret",
           rememberPassword: false
         )
@@ -337,7 +338,7 @@ struct RemoteAdminLifetimeTests {
       let clock = TestClock()
       let viewModel = RepeaterStatusViewModel(clock: clock, now: { now })
       viewModel.configure(
-        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
         contactService: { nil },
         dataStore: { nil },
         deviceHashSize: { nil }
@@ -388,7 +389,7 @@ struct RemoteAdminLifetimeTests {
       let clock = TestClock()
       let viewModel = RepeaterStatusViewModel(clock: clock, now: { now })
       viewModel.configure(
-        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
         contactService: { nil },
         dataStore: { nil },
         deviceHashSize: { nil }
@@ -462,9 +463,10 @@ struct RemoteAdminLifetimeTests {
         TestMeshLink.sentFrame(tag: Data([9, 9, 9, 9]), suggestedTimeoutMs: 5000),
         Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
       ])
-      let node = try await services.repeaterAdminService.connectAsAdmin(
+      let node = try await services.remoteNodeService.connectAsAdmin(
         radioID: radioID,
         contact: repeaterContact,
+        role: .repeater,
         password: "secret",
         rememberPassword: false
       )
@@ -472,11 +474,11 @@ struct RemoteAdminLifetimeTests {
       let settings = RepeaterSettingsViewModel()
       let status = RepeaterStatusViewModel()
       await settings.configure(
-        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
         session: node
       )
       status.configure(
-        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
         contactService: { nil },
         dataStore: { nil },
         deviceHashSize: { nil }
@@ -537,26 +539,27 @@ struct RemoteAdminLifetimeTests {
           TestMeshLink.sentFrame(tag: Data([8, 8, 8, 8]), suggestedTimeoutMs: 5000),
           Data([ResponseCode.loginSuccess.rawValue, 1]) + key.prefix(ProtocolLimits.publicKeyPrefixSize)
         ])
-        let replacementNode = try await replacement.repeaterAdminService.connectAsAdmin(
+        let replacementNode = try await replacement.remoteNodeService.connectAsAdmin(
           radioID: replacementRadioID,
           contact: replacementContact,
+          role: .repeater,
           password: "secret",
           rememberPassword: false
         )
 
         await settings.configure(
-          repeaterAdminService: { replacement.repeaterAdminService },
+          remoteNodeService: { replacement.remoteNodeService },
           session: replacementNode
         )
         status.configure(
-          repeaterAdminService: { replacement.repeaterAdminService },
+          remoteNodeService: { replacement.remoteNodeService },
           contactService: { nil },
           dataStore: { nil },
           deviceHashSize: { nil }
         )
         status.helper.session = .adminTarget(replacementNode)
-        #expect(settings.repeaterAdminService === replacement.repeaterAdminService)
-        #expect(status.repeaterAdminService === replacement.repeaterAdminService)
+        #expect(settings.remoteNodeService === replacement.remoteNodeService)
+        #expect(status.remoteNodeService === replacement.remoteNodeService)
 
         await enqueueBehaviorReplies(on: replacementTransport, prefix: key, replies: [
           ([10, 10, 10, 10], "on"),

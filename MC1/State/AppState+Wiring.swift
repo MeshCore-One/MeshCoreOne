@@ -59,7 +59,7 @@ extension AppState {
     let context = ConnectionCallbackContext(snapshot)
     let services = snapshot.services
     guard context.isCurrent(connectionManager) else { return }
-    let events = await services.host.settingsService.events()
+    let events = services.host.settingsService.events()
     guard !Task.isCancelled, context.isCurrent(connectionManager) else { return }
     settingsEventsTask?.cancel()
     settingsEventsTask = Task { [weak self] in

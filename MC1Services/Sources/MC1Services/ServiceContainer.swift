@@ -41,8 +41,6 @@ public final class ServiceContainer {
   // MARK: - Remote Node Services
 
   public let remoteNodeService: RemoteNodeService
-  public let repeaterAdminService: RemoteAdminService
-  public let roomAdminService: RemoteAdminService
   public let roomServerService: RoomServerService
 
   // MARK: - Sync Coordination
@@ -118,14 +116,14 @@ public final class ServiceContainer {
       sharedRegionUpdateHub: host.rxLogService.regionUpdateHub,
       cancellationToken: cancellationToken
     )
-    let resolvedRemoteNodeService = RemoteNodeService(
+    remoteNodeService = RemoteNodeService(
       host: host,
       dataStore: resolvedStore,
+      radioID: radioID,
       sharedEventHub: host.remoteNodeService.eventHub,
       sharedKeepAliveBox: host.remoteNodeService.keepAliveBox,
       cancellationToken: cancellationToken
     )
-    remoteNodeService = resolvedRemoteNodeService
     contactService = ContactService(
       host: host,
       dataStore: resolvedStore,
@@ -141,12 +139,13 @@ public final class ServiceContainer {
       cancellationToken: cancellationToken
     )
     messageService = resolvedMessageService
-    channelService = ChannelService(
-      host: host,
-      dataStore: resolvedStore,
-      sharedSlotHandlerBox: host.channelService.slotHandlerBox,
-      sharedSlotOccupantHub: host.channelService.slotOccupantHub
-    )
+    channelService = resolvedStore === host.dataStore
+      ? host.channelService
+      : ChannelService(
+        host: host,
+        dataStore: resolvedStore,
+        sharedSlotOccupantHub: host.channelService.slotOccupantHub
+      )
     settingsService = SettingsService(
       host: host,
       radioID: radioID,
@@ -172,20 +171,6 @@ public final class ServiceContainer {
     }
     nodeConfigService = NodeConfigService(host: host, cancellationToken: cancellationToken)
 
-    repeaterAdminService = RemoteAdminService(
-      host: host,
-      remoteNodeService: resolvedRemoteNodeService,
-      dataStore: resolvedStore,
-      radioID: radioID,
-      role: .repeater
-    )
-    roomAdminService = RemoteAdminService(
-      host: host,
-      remoteNodeService: resolvedRemoteNodeService,
-      dataStore: resolvedStore,
-      radioID: radioID,
-      role: .roomServer
-    )
     roomServerService = RoomServerService(
       host: host,
       dataStore: resolvedStore,
@@ -230,19 +215,17 @@ public final class ServiceContainer {
     guard eventMonitoringState == .stopped else { return }
     eventMonitoringState = .starting
     let worker = Task {
-      await performEventMonitoringStart(radioID: radioID)
+      performEventMonitoringStart(radioID: radioID)
     }
     eventMonitoringStartTask = worker
     await worker.value
     eventMonitoringStartTask = nil
   }
 
-  private func performEventMonitoringStart(radioID: UUID) async {
+  private func performEventMonitoringStart(radioID: UUID) {
     guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
-    await advertisementService.startEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
+    advertisementService.startEventMonitoring(radioID: radioID)
     rxLogService.startEventMonitoring(radioID: radioID)
-    guard eventMonitoringState == .starting, isAcceptingRuntimeWork else { return }
 
     Task {
       try? await dataStore.pruneDebugLogEntries(
@@ -274,17 +257,17 @@ public final class ServiceContainer {
     let starting = eventMonitoringStartTask
     let worker = Task {
       await starting?.value
-      await performEventMonitoringStop()
+      performEventMonitoringStop()
     }
     eventMonitoringStopTask = worker
     await worker.value
     eventMonitoringStopTask = nil
   }
 
-  private func performEventMonitoringStop() async {
-    await advertisementService.stopEventMonitoring()
+  private func performEventMonitoringStop() {
+    advertisementService.stopEventMonitoring()
     rxLogService.stopEventMonitoring()
-    await remoteNodeService.stopEventMonitoring()
+    remoteNodeService.stopEventMonitoring()
     eventMonitoringState = .stopped
   }
 
@@ -300,10 +283,9 @@ public final class ServiceContainer {
   }
 
   private func performTearDown() async {
-    await channelService.stopEventMonitoring()
     await deviceService.stopMonitoring()
     await stopEventMonitoring()
-    await advertisementService.stopEventMonitoring()
+    advertisementService.stopEventMonitoring()
     await syncCoordinator.retire()
 
     notificationService.onActiveConversationChanged = nil

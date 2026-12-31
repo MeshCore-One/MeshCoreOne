@@ -41,7 +41,7 @@ struct RoomStatusView: View {
         let context = ConnectionCallbackContext(source)
         viewModel = appState.remoteAdminWorkspaces.room(for: session).status
         viewModel.configure(
-          roomAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.roomAdminService },
+          remoteNodeService: { appState.connectionSnapshot(for: session.radioID)?.services.remoteNodeService },
           contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
           dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore }
         )

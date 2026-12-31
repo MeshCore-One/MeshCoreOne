@@ -118,7 +118,6 @@ struct CLISessionSelectionTests {
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { services.repeaterAdminService },
         remoteNodeService: { services.remoteNodeService },
         settingsService: { nil },
         dataStore: { store },

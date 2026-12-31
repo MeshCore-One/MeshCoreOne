@@ -2,7 +2,7 @@ import Foundation
 internal import MC1FFIBindings
 import Synchronization
 
-public actor SettingsService {
+public final class SettingsService: Sendable {
   public enum RadioWiFiStatus: Sendable, Equatable {
     case unavailable
     case supported(enabled: Bool, networkName: String?, associated: Bool, ipAddress: String?)
@@ -12,7 +12,7 @@ public actor SettingsService {
 
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
-  public nonisolated let radioID: UUID?
+  public let radioID: UUID?
   private let cancellationToken: CancellationToken
   private let ownsEventHub: Bool
 
@@ -59,7 +59,7 @@ public actor SettingsService {
     eventHub.makeStream(scopedTo: ownsEventHub ? nil : cancellationToken)
   }
 
-  nonisolated func closeEvents() {
+  func closeEvents() {
     if ownsEventHub {
       eventHub.close()
     }
@@ -490,23 +490,23 @@ public actor SettingsService {
     try await applyRadioWrite(.saveWiFiCredentials(ssid: ssid, password: encodedPassword))
   }
 
-  public nonisolated var isRadioWiFiRebootPending: Bool {
+  public var isRadioWiFiRebootPending: Bool {
     guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil else { return false }
     return host.isRadioWiFiRebootPending(radioID: targetRadioID)
   }
 
-  public nonisolated func isRadioWiFiRebootPending(radioID targetRadioID: UUID) -> Bool {
+  public func isRadioWiFiRebootPending(radioID targetRadioID: UUID) -> Bool {
     host.isRadioWiFiRebootPending(radioID: targetRadioID)
   }
 
-  public nonisolated func radioWiFiRebootPendingUpdates() -> (Bool, AsyncStream<Bool>) {
+  public func radioWiFiRebootPendingUpdates() -> (Bool, AsyncStream<Bool>) {
     guard let targetRadioID = radioID ?? host.connectionState.radioIDOrNil else {
       return (false, AsyncStream { $0.finish() })
     }
     return radioWiFiRebootPendingUpdates(radioID: targetRadioID)
   }
 
-  public nonisolated func radioWiFiRebootPendingUpdates(radioID targetRadioID: UUID) -> (Bool, AsyncStream<Bool>) {
+  public func radioWiFiRebootPendingUpdates(radioID targetRadioID: UUID) -> (Bool, AsyncStream<Bool>) {
     let (snapshot, stream) = host.radioWiFiRebootPendingUpdates()
     let initial = snapshot.contains(targetRadioID)
     let filtered = AsyncStream<Bool> { continuation in
@@ -606,7 +606,7 @@ private final class ConfigImportProgressBridgeObserver: FfiConfigImportProgressO
   }
 }
 
-public actor NodeConfigService {
+public final class NodeConfigService: Sendable {
   private static let kHzPerMHz = 1000.0
 
   public let host: RustRuntimeHost
@@ -703,7 +703,7 @@ public actor NodeConfigService {
   }
 }
 
-public actor AdvertisementService {
+public final class AdvertisementService: Sendable {
   struct ScopedEvent: Sendable {
     let radioID: UUID
     let event: AdvertisementEvent
@@ -790,11 +790,11 @@ public actor AdvertisementService {
     }
   }
 
-  public nonisolated func events() -> AsyncStream<AdvertisementEvent> {
+  public func events() -> AsyncStream<AdvertisementEvent> {
     events(radioID: monitoredRadioIDBox.withLock { $0 })
   }
 
-  public nonisolated func events(radioID targetRadioID: UUID?) -> AsyncStream<AdvertisementEvent> {
+  public func events(radioID targetRadioID: UUID?) -> AsyncStream<AdvertisementEvent> {
     let scopedStream = eventHub.makeStream(scopedTo: cancellationToken)
     return AsyncStream(bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)) { continuation in
       let task = Task {
@@ -810,7 +810,7 @@ public actor AdvertisementService {
     }
   }
 
-  public func startEventMonitoring(radioID: UUID) async {
+  public func startEventMonitoring(radioID: UUID) {
     monitoredRadioIDBox.withLock { $0 = radioID }
     if !ownsEventHub, let notificationService {
       notificationRegistry.register(
@@ -821,7 +821,7 @@ public actor AdvertisementService {
     }
   }
 
-  public func stopEventMonitoring() async {
+  public func stopEventMonitoring() {
     if !ownsEventHub {
       if let radioID = monitoredRadioIDBox.withLock({ $0 }) {
         notificationRegistry.unregister(forRadioID: radioID, token: registrationToken)

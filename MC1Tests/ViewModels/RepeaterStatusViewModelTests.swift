@@ -76,15 +76,16 @@ struct RepeaterStatusViewModelTests {
         try await store.saveContact(seeded)
         contact = seeded
       }
-      let session = try await services.repeaterAdminService.connectAsAdmin(
+      let session = try await services.remoteNodeService.connectAsAdmin(
         radioID: radioID,
         contact: contact,
+        role: .repeater,
         password: "admin",
         rememberPassword: false
       )
       let viewModel = RepeaterStatusViewModel()
       viewModel.configure(
-        repeaterAdminService: { services.repeaterAdminService },
+        remoteNodeService: { services.remoteNodeService },
         contactService: { services.contactService },
         dataStore: { services.dataStore },
         deviceHashSize: { nil }
@@ -335,7 +336,7 @@ struct RepeaterStatusViewModelTests {
   func `Neighbours response captures the key display width from the device hash size`() async {
     let viewModel = RepeaterStatusViewModel()
     viewModel.configure(
-      repeaterAdminService: { nil },
+      remoteNodeService: { nil },
       contactService: { nil },
       dataStore: { nil },
       deviceHashSize: { 3 }
@@ -354,7 +355,7 @@ struct RepeaterStatusViewModelTests {
     let viewModel = RepeaterStatusViewModel()
     let device = HashSizeStub(value: 3)
     viewModel.configure(
-      repeaterAdminService: { nil },
+      remoteNodeService: { nil },
       contactService: { nil },
       dataStore: { nil },
       deviceHashSize: { device.value }

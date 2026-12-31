@@ -51,7 +51,7 @@ struct RoomSettingsView: View {
       statusViewModel = models.status
       cliViewModel = models.cli
       await viewModel.configure(
-        roomAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.roomAdminService },
+        remoteNodeService: { appState.connectionSnapshot(for: session.radioID)?.services.remoteNodeService },
         session: session
       )
       guard !Task.isCancelled, context.isCurrent(appState.connectionManager),
@@ -64,7 +64,7 @@ struct RoomSettingsView: View {
       guard newTab == .telemetry, !telemetryConfigured else { return }
       telemetryConfigured = true
       statusViewModel.configure(
-        roomAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.roomAdminService },
+        remoteNodeService: { appState.connectionSnapshot(for: session.radioID)?.services.remoteNodeService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
         dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore }
       )

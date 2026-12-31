@@ -220,7 +220,7 @@ extension CLIToolViewModel {
   func sendRemoteCommand(_ command: String) async {
     guard let session = activeSession,
           !session.isLocal,
-          let service = repeaterAdminService else {
+          let service = remoteNodeService else {
       appendOutput(L10n.Tools.Tools.Cli.notLoggedIn, type: .error)
       return
     }
@@ -231,7 +231,7 @@ extension CLIToolViewModel {
       case .powerOff: L10n.Tools.Tools.Cli.powerOffSent
       }
       do {
-        let response = try await service.sendRawCommand(
+        let response = try await service.sendRawCLICommand(
           sessionID: session.id,
           command: command,
           timeout: RemoteOperationTimeoutPolicy.fireAndForgetCLI
@@ -252,7 +252,7 @@ extension CLIToolViewModel {
     }
 
     do {
-      let response = try await service.sendRawCommand(sessionID: session.id, command: command)
+      let response = try await service.sendRawCLICommand(sessionID: session.id, command: command)
 
       guard !Task.isCancelled else { return }
 

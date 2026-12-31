@@ -82,7 +82,6 @@ struct NodeAuthenticationSheet: View {
     viewModel.configure(.init(
       roomServerService: { appState.connectionSnapshot(for: radioID)?.services.roomServerService },
       remoteNodeService: { appState.connectionSnapshot(for: radioID)?.services.remoteNodeService },
-      repeaterAdminService: { appState.connectionSnapshot(for: radioID)?.services.repeaterAdminService },
       contactService: { appState.connectionSnapshot(for: radioID)?.services.contactService },
       dataStore: { appState.connectionSnapshot(for: radioID)?.services.dataStore },
       connectionGeneration: { appState.connectionSnapshot(for: radioID)?.generation },

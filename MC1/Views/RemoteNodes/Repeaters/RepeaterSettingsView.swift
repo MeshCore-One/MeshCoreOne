@@ -62,7 +62,7 @@ struct RepeaterSettingsView: View {
       statusViewModel = models.status
       cliViewModel = models.cli
       await viewModel.configure(
-        repeaterAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.repeaterAdminService },
+        remoteNodeService: { appState.connectionSnapshot(for: session.radioID)?.services.remoteNodeService },
         session: session
       )
       guard !Task.isCancelled, context.isCurrent(appState.connectionManager),
@@ -87,7 +87,7 @@ struct RepeaterSettingsView: View {
       guard newTab == .telemetry, !telemetryConfigured else { return }
       telemetryConfigured = true
       statusViewModel.configure(
-        repeaterAdminService: { appState.connectionSnapshot(for: session.radioID)?.services.repeaterAdminService },
+        remoteNodeService: { appState.connectionSnapshot(for: session.radioID)?.services.remoteNodeService },
         contactService: { appState.connectionSnapshot(for: session.radioID)?.services.contactService },
         dataStore: { appState.connectionSnapshot(for: session.radioID)?.services.dataStore },
         deviceHashSize: { appState.connectionSnapshot(for: session.radioID)?.device.hashSize }

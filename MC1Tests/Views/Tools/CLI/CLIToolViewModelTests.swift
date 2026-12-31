@@ -12,7 +12,6 @@ struct CLIToolViewModelTests {
   // MARK: - Helper
 
   private func makeDependencies(
-    repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService? = { nil },
     remoteNodeService: @escaping @MainActor () -> RemoteNodeService? = { nil },
     settingsService: @escaping @MainActor () -> SettingsService? = { nil },
     dataStore: @escaping @MainActor () -> DataStore? = { nil },
@@ -21,7 +20,6 @@ struct CLIToolViewModelTests {
     powerOffRadio: @escaping @MainActor () async throws -> Void = {}
   ) -> CLIToolViewModel.Dependencies {
     CLIToolViewModel.Dependencies(
-      repeaterAdminService: repeaterAdminService,
       remoteNodeService: remoteNodeService,
       settingsService: settingsService,
       dataStore: dataStore,
@@ -577,7 +575,6 @@ struct CLIToolViewModelTests {
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: makeDependencies(
-        repeaterAdminService: { services.repeaterAdminService },
         remoteNodeService: { services.remoteNodeService },
         dataStore: { store },
         radioID: { radioID }

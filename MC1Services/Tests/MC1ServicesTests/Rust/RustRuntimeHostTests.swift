@@ -1524,15 +1524,16 @@ struct RustRuntimeHostTests {
 
     let snapshot1 = ServiceContainer.forTesting(host: host, radioID: radioID, connectionGeneration: gen1)
     await snapshot1.remoteNodeService.startSessionKeepAlive(sessionID: roomID)
-    #expect(await hostRemote.currentActiveKeepAliveSessionID == roomID)
-    #expect(await snapshot1.remoteNodeService.currentActiveKeepAliveSessionID == roomID)
+    #expect(hostRemote.currentActiveKeepAliveSessionID == roomID)
+    #expect(snapshot1.remoteNodeService.currentActiveKeepAliveSessionID == roomID)
 
     #expect(snapshot1.debugLogBuffer === hostDebugLog)
     #expect(snapshot1.inlineImageDimensionsStore === hostDimensions)
+    #expect(snapshot1.channelService === host.channelService)
 
     link1.drop(reason: .connectionLost)
     try await waitUntil("disconnect should clear activeKeepAliveSessionID on host RemoteNodeService") {
-      await hostRemote.currentActiveKeepAliveSessionID == nil
+      hostRemote.currentActiveKeepAliveSessionID == nil
     }
     await snapshot1.tearDown()
 
@@ -1554,6 +1555,7 @@ struct RustRuntimeHostTests {
 
     #expect(snapshot2.debugLogBuffer === hostDebugLog)
     #expect(snapshot2.inlineImageDimensionsStore === hostDimensions)
+    #expect(snapshot2.channelService === host.channelService)
     #expect(snapshot1 !== snapshot2)
     #expect(snapshot1.remoteNodeService !== snapshot2.remoteNodeService)
     #expect(snapshot1.settingsService !== snapshot2.settingsService)
@@ -1561,9 +1563,9 @@ struct RustRuntimeHostTests {
     #expect(snapshot1.contactService !== snapshot2.contactService)
 
     await snapshot2.remoteNodeService.startSessionKeepAlive(sessionID: roomID)
-    #expect(await hostRemote.currentActiveKeepAliveSessionID == roomID)
+    #expect(hostRemote.currentActiveKeepAliveSessionID == roomID)
     try await snapshot2.remoteNodeService.logout(sessionID: roomID)
-    #expect(await hostRemote.currentActiveKeepAliveSessionID == nil)
+    #expect(hostRemote.currentActiveKeepAliveSessionID == nil)
   }
 
   @Test
@@ -1632,8 +1634,6 @@ struct RustRuntimeHostTests {
       _ = host.heardRepeatsService
       _ = host.nodeConfigService
       _ = host.remoteNodeService
-      _ = host.repeaterAdminService
-      _ = host.roomAdminService
       _ = host.roomServerService
       _ = host.debugLogBuffer
     }

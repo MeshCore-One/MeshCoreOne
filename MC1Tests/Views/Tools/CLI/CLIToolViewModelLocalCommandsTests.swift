@@ -172,15 +172,14 @@ struct CLIToolViewModelLocalCommandsTests {
 
   @Test
   func `custom vars populate completion keys and flush on disconnect`() async {
-    let admin = makeAdminService()
+    let remote = makeRemoteNodeService()
     let mock = TestRadioTransport(customVars: ["gps": "0", "wifi_ssid": "off"])
     let (settings, cleanup) = await connectSettingsService(mock: mock)
     defer { cleanup() }
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { admin },
-        remoteNodeService: { nil },
+        remoteNodeService: { remote },
         settingsService: { settings },
         dataStore: { nil },
         radioID: { UUID() },
@@ -197,7 +196,6 @@ struct CLIToolViewModelLocalCommandsTests {
 
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { nil },
         remoteNodeService: { nil },
         settingsService: { nil },
         dataStore: { nil },
@@ -222,7 +220,6 @@ struct CLIToolViewModelLocalCommandsTests {
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { nil },
         remoteNodeService: { nil },
         settingsService: { nil },
         dataStore: { nil },
@@ -571,7 +568,6 @@ struct CLIToolViewModelLocalCommandsTests {
     let viewModel = CLIToolViewModel()
     viewModel.configure(
       dependencies: CLIToolViewModel.Dependencies(
-        repeaterAdminService: { nil },
         remoteNodeService: { nil },
         settingsService: { service },
         dataStore: { nil },
@@ -590,13 +586,11 @@ struct CLIToolViewModelLocalCommandsTests {
     return viewModel
   }
 
-  /// A live `RepeaterAdminService` whose collaborators are never driven; the
-  /// disconnect test only compares its identity across two `configure` calls.
-  private func makeAdminService() -> RepeaterAdminService {
+  private func makeRemoteNodeService() -> RemoteNodeService {
     guard let services = try? ServiceContainer.forTesting() else {
       preconditionFailure("Failed to construct ServiceContainer for testing")
     }
-    return services.repeaterAdminService
+    return services.remoteNodeService
   }
 
   private func run(_ viewModel: CLIToolViewModel, _ line: String) async {

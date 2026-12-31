@@ -153,12 +153,12 @@ final class NodeSettingsViewModel {
       self.reboot = reboot
     }
 
-    init(service: RemoteAdminService) {
-      fetchClock = { try await service.fetchClock(sessionID: $0) }
-      syncClock = { try await service.syncClock(sessionID: $0) }
-      changeAdminPassword = { try await service.changeAdminPassword(sessionID: $0, newPassword: $1) }
-      forceAdvert = { try await service.forceAdvert(sessionID: $0) }
-      reboot = { try await service.reboot(sessionID: $0) }
+    init(service: RemoteNodeService) {
+      fetchClock = { try await service.fetchRemoteClock(sessionID: $0) }
+      syncClock = { try await service.syncRemoteClock(sessionID: $0) }
+      changeAdminPassword = { try await service.changeRemoteAdminPassword(sessionID: $0, newPassword: $1) }
+      forceAdvert = { try await service.forceRemoteAdvert(sessionID: $0) }
+      reboot = { try await service.rebootRemoteNode(sessionID: $0) }
     }
   }
 

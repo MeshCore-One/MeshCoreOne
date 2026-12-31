@@ -2,7 +2,7 @@ import Foundation
 internal import MC1FFIBindings
 import Synchronization
 
-public actor ContactService {
+public final class ContactService: Sendable {
   private static let telemetryFlagsMask: UInt8 = 0x0E
   public static let staleCleanupBatchLimit = 20
   private static let secondsPerDay = 86400
@@ -52,11 +52,11 @@ public actor ContactService {
     }
   }
 
-  public nonisolated func events() -> AsyncStream<ContactServiceEvent> {
+  public func events() -> AsyncStream<ContactServiceEvent> {
     eventHub.makeStream(scopedTo: cancellationToken)
   }
 
-  nonisolated func publishNodeDeleted() {
+  func publishNodeDeleted() {
     eventHub.publish(.nodeDeleted)
   }
 
@@ -606,43 +606,7 @@ public actor ContactService {
   }
 }
 
-public actor ChannelService {
-  final class SlotHandlerBox: Sendable {
-    private struct State {
-      var activeToken: UUID?
-      var handler: (@Sendable (UUID, Set<UInt8>) async -> Void)?
-    }
-
-    private let state = Mutex(State())
-
-    func set(_ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void, token: UUID) {
-      state.withLock {
-        $0.activeToken = token
-        $0.handler = handler
-      }
-    }
-
-    func clear(matching token: UUID) {
-      state.withLock {
-        if $0.activeToken == token {
-          $0.activeToken = nil
-          $0.handler = nil
-        }
-      }
-    }
-
-    func clearAll() {
-      state.withLock {
-        $0.activeToken = nil
-        $0.handler = nil
-      }
-    }
-
-    func currentHandler() -> (@Sendable (UUID, Set<UInt8>) async -> Void)? {
-      state.withLock { $0.handler }
-    }
-  }
-
+public final class ChannelService: Sendable {
   public static let publicChannelSecret = Data([
     0x8B, 0x33, 0x87, 0xE9, 0xC5, 0xCD, 0xEA, 0x6A,
     0xC9, 0xE5, 0xED, 0xBA, 0xA1, 0x15, 0xCD, 0x72
@@ -651,8 +615,6 @@ public actor ChannelService {
   public let host: RustRuntimeHost
   public let dataStore: RustDataStore
   private let ownsHub: Bool
-  private let handlerToken = UUID()
-  let slotHandlerBox: SlotHandlerBox
   let slotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
 
   public init(
@@ -662,7 +624,6 @@ public actor ChannelService {
     self.host = host
     self.dataStore = dataStore ?? host.dataStore
     ownsHub = true
-    slotHandlerBox = SlotHandlerBox()
     slotOccupantHub = StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>(
       bufferingPolicy: .bufferingNewest(RustRuntimeHost.pushEventBufferCapacity)
     )
@@ -671,13 +632,11 @@ public actor ChannelService {
   init(
     host: RustRuntimeHost,
     dataStore: RustDataStore,
-    sharedSlotHandlerBox: SlotHandlerBox,
     sharedSlotOccupantHub: StreamBroadcastHub<(radioID: UUID, slots: Set<UInt8>)>
   ) {
     self.host = host
     self.dataStore = dataStore
     ownsHub = false
-    slotHandlerBox = sharedSlotHandlerBox
     slotOccupantHub = sharedSlotOccupantHub
   }
 
@@ -687,16 +646,8 @@ public actor ChannelService {
     }
   }
 
-  public nonisolated func slotOccupantChanges() -> AsyncStream<(radioID: UUID, slots: Set<UInt8>)> {
+  public func slotOccupantChanges() -> AsyncStream<(radioID: UUID, slots: Set<UInt8>)> {
     slotOccupantHub.makeStream()
-  }
-
-  public func stopEventMonitoring() async {
-    if ownsHub {
-      slotHandlerBox.clearAll()
-    } else {
-      slotHandlerBox.clear(matching: handlerToken)
-    }
   }
 
   public static func hashSecret(_ passphrase: String) -> Data {
@@ -709,12 +660,6 @@ public actor ChannelService {
     floodScope: FloodScope = .inherit
   ) -> String {
     MeshCoreURLCodec.exportChannelURI(name: name, secret: secret, floodScope: floodScope)
-  }
-
-  public func setSlotOccupantChangedHandler(
-    _ handler: @escaping @Sendable (UUID, Set<UInt8>) async -> Void
-  ) async {
-    slotHandlerBox.set(handler, token: handlerToken)
   }
 
   public func setChannel(
@@ -791,15 +736,12 @@ public actor ChannelService {
     )
   }
 
-  func handleSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) async {
+  func handleSlotOccupantsChanged(radioID: UUID, slots: Set<UInt8>) {
     slotOccupantHub.publish((radioID: radioID, slots: slots))
-    if let handler = slotHandlerBox.currentHandler() {
-      await handler(radioID, slots)
-    }
   }
 }
 
-public actor MessageService {
+public final class MessageService: Sendable {
   public let host: RustRuntimeHost
   public let radioID: UUID?
   public let dataStore: RustDataStore
@@ -843,21 +785,21 @@ public actor MessageService {
     }
   }
 
-  public nonisolated func statusEvents() -> AsyncStream<MessageStatusEvent> {
+  public func statusEvents() -> AsyncStream<MessageStatusEvent> {
     statusEventHub.makeStream(scopedTo: cancellationToken)
   }
 
-  nonisolated func closeEventStreams() {
+  func closeEventStreams() {
     if ownsStatusEventHub {
       statusEventHub.close()
     }
   }
 
-  nonisolated func publishStatusEvent(_ event: MessageStatusEvent) {
+  func publishStatusEvent(_ event: MessageStatusEvent) {
     statusEventHub.publish(event)
   }
 
-  nonisolated func publishStatusResolved(
+  func publishStatusResolved(
     rawID: Data,
     status ffiStatus: MC1FFIBindings.MessageStatus,
     roundTripTime: UInt32?,

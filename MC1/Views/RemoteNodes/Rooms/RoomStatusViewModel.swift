@@ -19,9 +19,9 @@ final class RoomStatusViewModel {
 
   // MARK: - Dependencies
 
-  private var roomAdminServiceProvider: @MainActor () -> RoomAdminService? = { nil }
-  var roomAdminService: RoomAdminService? {
-    roomAdminServiceProvider()
+  private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
+  var remoteNodeService: RemoteNodeService? {
+    remoteNodeServiceProvider()
   }
 
   // MARK: - Initialization
@@ -30,11 +30,11 @@ final class RoomStatusViewModel {
 
   /// Nil services mirror a disconnected state; requests then no-op.
   func configure(
-    roomAdminService: @escaping @MainActor () -> RoomAdminService?,
+    remoteNodeService: @escaping @MainActor () -> RemoteNodeService?,
     contactService: @escaping @MainActor () -> ContactService?,
     dataStore: @escaping @MainActor () -> PersistenceStore?
   ) {
-    roomAdminServiceProvider = roomAdminService
+    remoteNodeServiceProvider = remoteNodeService
     helper.configure(
       contactService: contactService,
       dataStore: dataStore
@@ -44,7 +44,7 @@ final class RoomStatusViewModel {
   // MARK: - Status
 
   func requestStatus(for session: RoomMembershipDTO) async {
-    guard let roomAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .room(session) }
 
     statusEpoch.bump()
@@ -53,8 +53,8 @@ final class RoomStatusViewModel {
       operationName: "status",
       setLoading: { self.helper.isLoadingStatus = $0 },
       setError: { self.helper.statusSectionError = $0 },
-      operation: { [roomAdminService] in
-        try await roomAdminService.requestStatus(sessionID: session.id, priority: .interactive)
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.requestStatus(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { [ticket] response in
         guard ticket.isCurrent(in: self.statusEpoch) else { return }
@@ -74,15 +74,15 @@ final class RoomStatusViewModel {
   // MARK: - Telemetry
 
   func requestTelemetry(for session: RoomMembershipDTO) async {
-    guard let roomAdminService else { return }
+    guard let remoteNodeService else { return }
     if helper.session == nil { helper.session = .room(session) }
 
     await helper.runRetryingSectionRequest(
       operationName: "telemetry",
       setLoading: { self.helper.isLoadingTelemetry = $0 },
       setError: { self.helper.telemetrySectionError = $0 },
-      operation: { [roomAdminService] in
-        try await roomAdminService.requestTelemetry(sessionID: session.id, priority: .interactive)
+      operation: { [remoteNodeService] in
+        try await remoteNodeService.requestTelemetry(sessionID: session.id, priority: .interactive)
       },
       onSuccess: { await self.helper.handleTelemetryResponse($0) }
     )

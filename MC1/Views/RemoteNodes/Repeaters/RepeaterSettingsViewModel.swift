@@ -81,9 +81,9 @@ final class RepeaterSettingsViewModel {
 
   // MARK: - Dependencies
 
-  private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
-  var repeaterAdminService: RepeaterAdminService? {
-    repeaterAdminServiceProvider()
+  private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
+  var remoteNodeService: RemoteNodeService? {
+    remoteNodeServiceProvider()
   }
 
   var regionOperations: RegionOperations?
@@ -100,21 +100,21 @@ final class RepeaterSettingsViewModel {
   // MARK: - Configuration
 
   /// Nil service mirrors a disconnected state; commands then no-op.
-  func configure(repeaterAdminService: @escaping @MainActor () -> RepeaterAdminService?, session: RemoteAdminTargetDTO) async {
-    repeaterAdminServiceProvider = repeaterAdminService
+  func configure(remoteNodeService: @escaping @MainActor () -> RemoteNodeService?, session: RemoteAdminTargetDTO) async {
+    remoteNodeServiceProvider = remoteNodeService
 
-    guard let repeaterAdminService = repeaterAdminService() else { return }
+    guard let remoteNodeService = remoteNodeService() else { return }
 
-    regionOperations = RegionOperations(service: repeaterAdminService)
+    regionOperations = RegionOperations(service: remoteNodeService)
     helper.configure(
       session: .adminTarget(session),
-      sendCommand: { [repeaterAdminService] id, cmd, timeout in
-        try await repeaterAdminService.sendCommand(sessionID: id, command: cmd, timeout: timeout)
+      sendCommand: { [remoteNodeService] id, cmd, timeout in
+        try await remoteNodeService.sendCLICommand(sessionID: id, command: cmd, timeout: timeout)
       },
-      sendRawCommand: { [repeaterAdminService] id, cmd, timeout in
-        try await repeaterAdminService.sendRawCommand(sessionID: id, command: cmd, timeout: timeout)
+      sendRawCommand: { [remoteNodeService] id, cmd, timeout in
+        try await remoteNodeService.sendRawCLICommand(sessionID: id, command: cmd, timeout: timeout)
       },
-      typedOperations: .init(service: repeaterAdminService)
+      typedOperations: .init(service: remoteNodeService)
     )
 
     helper.onPreFetchNodeInfo = { [weak self] in
@@ -149,15 +149,12 @@ final class RepeaterSettingsViewModel {
     didScheduleNodeInfo = false
   }
 
-  /// Builds the node-CLI send closure, pre-binding this session's id and
-  /// capturing the private admin service (a thin pass-through to
-  /// `RemoteNodeService.sendRawCLICommand`). Returns nil if not configured.
   func makeNodeCLISendClosure(
     session: RemoteAdminTargetDTO
   ) -> (@MainActor (_ command: String, _ timeout: Duration) async throws -> String)? {
-    guard let repeaterAdminService else { return nil }
-    return { [repeaterAdminService, sessionID = session.id] command, timeout in
-      try await repeaterAdminService.sendRawCommand(
+    guard let remoteNodeService else { return nil }
+    return { [remoteNodeService, sessionID = session.id] command, timeout in
+      try await remoteNodeService.sendRawCLICommand(
         sessionID: sessionID, command: command, timeout: timeout
       )
     }
@@ -168,11 +165,11 @@ final class RepeaterSettingsViewModel {
   private var behaviorEpoch = Epoch()
 
   private func fetchNodeInfo() async {
-    guard !isLoadingNodeInfo, let session = helper.session, let repeaterAdminService else { return }
+    guard !isLoadingNodeInfo, let session = helper.session, let remoteNodeService else { return }
     isLoadingNodeInfo = true
     defer { isLoadingNodeInfo = false }
     do {
-      let response = try await repeaterAdminService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
+      let response = try await remoteNodeService.requestOwnerInfo(sessionID: session.id, priority: .interactive)
       helper.setNodeInfo(
         firmwareVersion: response.firmwareVersion,
         name: response.nodeName,

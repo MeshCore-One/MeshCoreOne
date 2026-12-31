@@ -75,7 +75,6 @@ struct NodeAuthenticationViewModelTests {
       viewModel.configure(.init(
         roomServerService: { services.roomServerService },
         remoteNodeService: { services.remoteNodeService },
-        repeaterAdminService: { services.repeaterAdminService },
         contactService: { services.contactService },
         dataStore: { services.dataStore },
         connectionGeneration: { generation },
@@ -222,7 +221,6 @@ struct NodeAuthenticationViewModelTests {
     roomVM.configure(.init(
       roomServerService: { services.roomServerService },
       remoteNodeService: { services.remoteNodeService },
-      repeaterAdminService: { services.repeaterAdminService },
       contactService: { services.contactService },
       dataStore: { services.dataStore },
       connectionGeneration: { generation },
@@ -236,7 +234,6 @@ struct NodeAuthenticationViewModelTests {
     adminVM.configure(.init(
       roomServerService: { services.roomServerService },
       remoteNodeService: { services.remoteNodeService },
-      repeaterAdminService: { services.repeaterAdminService },
       contactService: { services.contactService },
       dataStore: { services.dataStore },
       connectionGeneration: { generation },

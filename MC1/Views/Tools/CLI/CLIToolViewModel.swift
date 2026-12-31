@@ -55,7 +55,6 @@ final class CLIToolViewModel {
   /// DTO on `AppState`, deliberately not the persisted row (written by an
   /// error-swallowed detached task, so it can lag).
   struct Dependencies {
-    let repeaterAdminService: @MainActor () -> RepeaterAdminService?
     let remoteNodeService: @MainActor () -> RemoteNodeService?
     let settingsService: @MainActor () -> SettingsService?
     let dataStore: @MainActor () -> DataStore?
@@ -64,7 +63,6 @@ final class CLIToolViewModel {
     let powerOffRadio: @MainActor () async throws -> Void
   }
 
-  private var repeaterAdminServiceProvider: @MainActor () -> RepeaterAdminService? = { nil }
   private var remoteNodeServiceProvider: @MainActor () -> RemoteNodeService? = { nil }
   private var settingsServiceProvider: @MainActor () -> SettingsService? = { nil }
   private var dataStoreProvider: @MainActor () -> DataStore? = { nil }
@@ -76,11 +74,7 @@ final class CLIToolViewModel {
   /// Both old and new providers read the same live state, so change detection
   /// needs the instance seen at the previous configure. Weak, so a torn-down
   /// container's deallocated service reads as a change.
-  private weak var lastConfiguredAdminService: RepeaterAdminService?
-
-  var repeaterAdminService: RepeaterAdminService? {
-    repeaterAdminServiceProvider()
-  }
+  private weak var lastConfiguredRemoteNodeService: RemoteNodeService?
 
   var remoteNodeService: RemoteNodeService? {
     remoteNodeServiceProvider()
@@ -146,6 +140,7 @@ final class CLIToolViewModel {
     sendSelfAdvert: @escaping @MainActor (_ flood: Bool) async throws -> Void
   ) {
     self.localDeviceName = localDeviceName
+    let incomingService = dependencies.remoteNodeService()
     remoteNodeServiceProvider = dependencies.remoteNodeService
     settingsServiceProvider = dependencies.settingsService
     dataStoreProvider = dependencies.dataStore
@@ -154,10 +149,7 @@ final class CLIToolViewModel {
     sendSelfAdvertAction = sendSelfAdvert
     powerOffRadioAction = dependencies.powerOffRadio
 
-    let incomingService = dependencies.repeaterAdminService()
-    repeaterAdminServiceProvider = dependencies.repeaterAdminService
-
-    if lastConfiguredAdminService !== incomingService {
+    if lastConfiguredRemoteNodeService !== incomingService {
       if incomingService != nil {
         if activeSession == nil {
           activeSession = .local(deviceName: localDeviceName)
@@ -175,7 +167,7 @@ final class CLIToolViewModel {
         completionEngine.updateCustomVarKeys([])
       }
     }
-    lastConfiguredAdminService = incomingService
+    lastConfiguredRemoteNodeService = incomingService
     completionEngine.radioCLIEnabled = connectedDevice?.supportsRadioCLI == true
 
     // Update node names for completion
