@@ -502,7 +502,7 @@ class ChatThreadViewModelTest {
         }
         val stepper = RecordingRustEngineStepper()
         val store = FakeChatThreadStore(rows = listOf(target))
-        val messageService = testMessageService(store.asMessageStore(), stepper)
+        val messageService = testMessageService(store, stepper)
         var notifications = 0
         val (viewModel, _) = makeThreadViewModel(
             store = store,
@@ -781,7 +781,7 @@ class ChatThreadScrollTest {
         val stepper = RecordingRustEngineStepper()
         val ids = SequentialIds()
         val store = FakeChatThreadStore(rows = rows(3))
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
@@ -1119,7 +1119,7 @@ class ChatThreadSendTest {
         val stepper = RecordingRustEngineStepper()
         val ids = SequentialIds()
         val store = FakeChatThreadStore()
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
@@ -1151,7 +1151,7 @@ class ChatThreadSendTest {
         val stepper = RecordingRustEngineStepper()
         val ids = SequentialIds()
         val store = FakeChatThreadStore()
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
@@ -1176,7 +1176,7 @@ class ChatThreadSendTest {
         )
         val ids = SequentialIds()
         val threadStore = FakeChatThreadStore()
-        val messageService = testMessageService(threadStore.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(threadStore, stepper, ids = ids)
         val contact = ChatFixtures.contact(name = "Bob", id = ChatFixtures.CONTACT)
         val (viewModel, _) = makeThreadViewModel(
             store = threadStore,

@@ -15,7 +15,7 @@ import one.meshcore.contact.ContactService
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.NodeCliMessages
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.room.RoomAdminService
@@ -36,7 +36,7 @@ class RemoteAdminWorkspaces(private val scope: CoroutineScope, internal val depe
         val repeaterAdminService: () -> RepeaterAdminService?,
         val roomAdminService: () -> RoomAdminService?,
         val contactService: () -> ContactService?,
-        val nodeSnapshotService: () -> NodeSnapshotService?,
+        val nodeSnapshotStore: () -> NodeSnapshotStore?,
         val radioId: () -> Uuid?,
         val isRadioConnected: () -> Boolean,
         val deviceHashSize: () -> Int? = { null },
@@ -106,7 +106,7 @@ class RemoteAdminFamily(
         repeaterAdminService = { if (isCurrent()) ownership.repeaterAdminService() else null },
         roomAdminService = { if (isCurrent()) ownership.roomAdminService() else null },
         contactService = { if (isCurrent()) ownership.contactService() else null },
-        nodeSnapshotService = { if (isCurrent()) ownership.nodeSnapshotService() else null },
+        nodeSnapshotStore = { if (isCurrent()) ownership.nodeSnapshotStore() else null },
         radioId = { if (isCurrent()) this.target.radioID else null },
         isRadioConnected = { isCurrent() && ownership.isRadioConnected() },
         deviceHashSize = { if (isCurrent()) ownership.deviceHashSize() else null },
@@ -157,7 +157,7 @@ class RemoteAdminFamily(
         target,
         NodeStatusViewModel.Dependencies(
             repeaterAdminService = dependencies.repeaterAdminService,
-            nodeSnapshotService = dependencies.nodeSnapshotService,
+            nodeSnapshotStore = dependencies.nodeSnapshotStore,
             contactService = dependencies.contactService,
             radioId = dependencies.radioId,
             isRadioConnected = dependencies.isRadioConnected,

@@ -29,7 +29,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPDataPoint
 import one.meshcore.remotenode.NeighborBaseline
 import one.meshcore.remotenode.NodeLocationFix
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.displayablePoints
@@ -102,7 +102,7 @@ class NodeStatusViewModel(
 
     class Dependencies(
         val repeaterAdminService: () -> RepeaterAdminService?,
-        val nodeSnapshotService: () -> NodeSnapshotService? = { null },
+        val nodeSnapshotStore: () -> NodeSnapshotStore? = { null },
         val contactService: () -> ContactService? = { null },
         val radioId: () -> Uuid? = { null },
         val isRadioConnected: () -> Boolean = { true },
@@ -415,7 +415,7 @@ suspend fun NodeStatusViewModel.applyStatus(response: StatusResponse, isCurrent:
     if (!response.publicKeyPrefix.contentEquals(target.publicKeyPrefix)) return false
     val previous = currentRemoteRequest(currentOwner) {
         previousStatusSnapshotOrNull(
-            snapshots = dependencies.nodeSnapshotService(),
+            snapshots = dependencies.nodeSnapshotStore(),
             nodePublicKey = target.publicKey,
             before = dependencies.nowEpochSeconds(),
         )
@@ -458,7 +458,7 @@ internal suspend fun NodeStatusViewModel.applyTelemetry(
 }
 
 internal suspend fun NodeStatusViewModel.loadNeighborBaseline(): NeighborBaseline? {
-    val snapshots = dependencies.nodeSnapshotService() ?: return null
+    val snapshots = dependencies.nodeSnapshotStore() ?: return null
     return runExceptionFallback(onFailure = { null }) { snapshots.neighborBaseline(target.publicKey) }
 }
 

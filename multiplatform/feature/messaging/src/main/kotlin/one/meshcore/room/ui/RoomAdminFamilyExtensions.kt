@@ -57,7 +57,7 @@ fun RemoteAdminFamily.roomStatus(): RoomStatusViewModel {
                 currentTarget,
                 RoomStatusViewModel.Dependencies(
                     roomAdminService = scopedDependencies.roomAdminService,
-                    nodeSnapshotService = scopedDependencies.nodeSnapshotService,
+                    nodeSnapshotStore = scopedDependencies.nodeSnapshotStore,
                     contactService = scopedDependencies.contactService,
                     radioId = scopedDependencies.radioId,
                     isRadioConnected = scopedDependencies.isRadioConnected,

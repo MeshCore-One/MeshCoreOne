@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import one.meshcore.backup.ContactDto
 import one.meshcore.model.Uuid
-import one.meshcore.model.toUppercaseHex
 import one.meshcore.settings.TelemetryContactFlagBits
 
 @Suppress("TooManyFunctions")
@@ -43,21 +42,7 @@ interface ContactStore :
         radioID: Uuid,
         publicKeys: Collection<ByteArray>,
         skippingPublicKeys: suspend () -> Set<String> = { emptySet() },
-    ): List<Uuid> {
-        if (publicKeys.isEmpty()) return emptyList()
-        val deleted = mutableListOf<Uuid>()
-        for (key in publicKeys) {
-            val hex = key.toUppercaseHex()
-            if (hex !in skippingPublicKeys()) {
-                val contact = fetchContact(radioID, key)
-                if (contact != null && hex !in skippingPublicKeys()) {
-                    deleteContact(contact.id)
-                    deleted += contact.id
-                }
-            }
-        }
-        return deleted
-    }
+    ): List<Uuid>
 }
 
 fun ContactDto.watchlistRowFor(radioID: Uuid): ContactDto {

@@ -14,6 +14,7 @@ import one.meshcore.remotenode.NodePasswordLoadOutcome
 import one.meshcore.remotenode.NodePasswordScope
 import one.meshcore.rustffi.PublicKey
 import one.meshcore.rustffi.RadioId
+import uniffi.mc1_app.PushEvent
 import uniffi.mc1_ffi.FfiConversationKey
 import uniffi.mc1_ffi.FfiDeadlineUpdate
 import uniffi.mc1_ffi.FfiEventBatch
@@ -250,7 +251,122 @@ class RustRuntimeHostTest {
         }
     }
 
+    @Test
+    fun discoveredNodesEpochSkipsUnrelatedContactMutationsAndFiresOnGenuineDiscoveryUpdates(): Unit = runBlocking {
+        val radioA = RadioId.fromString("A0000000-0000-0000-0000-000000000021")
+        val contactIdBytes = ByteArray(16) { 0x33 }
+        val directKey = FfiConversationKey.Direct(radioA, contactIdBytes)
+        TestRustRuntime("mc1-discovered-scope-").use { rt ->
+            val contactsLoads = AtomicInteger(0)
+            val discoveredLoads = AtomicInteger(0)
+            val observedContacts = MutableStateFlow(0)
+            val observedDiscovered = MutableStateFlow(0)
+            val contactsJob = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                rt.host.observeRadioScope(radioA, { it.contacts }) { contactsLoads.incrementAndGet() }
+                    .collect { observedContacts.value = it }
+            }
+            val discoveredJob = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                rt.host.observeRadioScope(radioA, { it.discoveredNodes }) { discoveredLoads.incrementAndGet() }
+                    .collect { observedDiscovered.value = it }
+            }
+            try {
+                withTimeout(TIMEOUT_MS) {
+                    observedContacts.first { it == 1 }
+                    observedDiscovered.first { it == 1 }
+                }
+
+                // Unrelated DM / unread-clear / local-fields / watchlist mutations must bump contacts, not discovered.
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(
+                                radioA,
+                                (DirtyScopeBits.CONTACTS or DirtyScopeBits.MESSAGES).toUByte(),
+                            ),
+                        ),
+                        changedConversations = listOf(directKey),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) { observedContacts.first { it == 2 } }
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(radioA, DirtyScopeBits.CONTACTS.toUByte()),
+                        ),
+                        changedConversations = listOf(directKey),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) { observedContacts.first { it == 3 } }
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(
+                                radioA,
+                                (DirtyScopeBits.CONTACTS or DirtyScopeBits.WATCHLIST).toUByte(),
+                            ),
+                        ),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) { observedContacts.first { it == 4 } }
+                assertEquals(1, observedDiscovered.value)
+
+                // Coalesced advert + DM batch must still trigger discoveredNodes reload.
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        events = listOf(
+                            PushEvent.ContactAdvertisementApplied(
+                                radioId = radioA,
+                                publicKey = PublicKey.fromBytes(ByteArray(32) { 0x77 }),
+                            ),
+                        ),
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(
+                                radioA,
+                                (DirtyScopeBits.CONTACTS or DirtyScopeBits.MESSAGES).toUByte(),
+                            ),
+                        ),
+                        changedConversations = listOf(directKey),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) {
+                    observedContacts.first { it == 5 }
+                    observedDiscovered.first { it == 2 }
+                }
+
+                // Pure per-radio CONTACTS invalidation (clear/remove/touchContactHeard) reloads discoveredNodes.
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(radioA, DirtyScopeBits.CONTACTS.toUByte()),
+                        ),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) {
+                    observedContacts.first { it == 6 }
+                    observedDiscovered.first { it == 3 }
+                }
+
+                // Global CONTACTS invalidation (backup commit / erase) reloads discoveredNodes.
+                rt.host.eventObserver.onEvents(
+                    scopedBatch(
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(null, DirtyScopeBits.CONTACTS.toUByte()),
+                        ),
+                    ),
+                )
+                withTimeout(TIMEOUT_MS) {
+                    observedContacts.first { it == 7 }
+                    observedDiscovered.first { it == 4 }
+                }
+            } finally {
+                contactsJob.cancel()
+                discoveredJob.cancel()
+            }
+        }
+    }
+
     private fun scopedBatch(
+        events: List<PushEvent> = emptyList(),
         scopedInvalidations: List<FfiScopedInvalidation> = emptyList(),
         changedConversations: List<FfiConversationKey> = emptyList(),
         changedConversationsOverflowed: Boolean = false,
@@ -258,7 +374,7 @@ class RustRuntimeHostTest {
     ): FfiEventBatch = FfiEventBatch(
         transportControl = emptyList(),
         deadlineUpdate = FfiDeadlineUpdate.Unchanged,
-        events = emptyList(),
+        events = events,
         rxPulses = emptyList(),
         rxLogEntries = emptyList(),
         scopedInvalidations = scopedInvalidations,

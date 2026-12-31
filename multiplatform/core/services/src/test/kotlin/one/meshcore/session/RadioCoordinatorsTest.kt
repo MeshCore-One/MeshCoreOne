@@ -537,7 +537,6 @@ class RadioCoordinatorsTest {
 
             val session = withTimeout(10_000L) {
                 services.repeaterAdminService.connectAsAdmin(
-                    radioID = radioId,
                     contact = repeaterContact,
                     password = "keep-secret",
                     login = RepeaterAdminLogin(rememberPassword = true),
@@ -567,7 +566,6 @@ class RadioCoordinatorsTest {
 
             withTimeout(10_000L) {
                 services.repeaterAdminService.connectAsAdmin(
-                    radioID = radioId,
                     contact = repeaterContact,
                     password = "keep-secret",
                     login = RepeaterAdminLogin(rememberPassword = false),

@@ -42,7 +42,7 @@ class SensorSettingsResponseParserTest {
             val passwords = InMemoryNodePasswordStore()
             val remote = RemoteNodeService(store, passwords, this, runtime.host)
             val cli = NodeCliCoordinator(store, runtime.host)
-            val service = SensorAdminService(remote, cli, store, passwords, runtime.host)
+            val service = SensorAdminService(remote, cli, store, runtime.host)
             val session = service.connectSensor(connectedRadioId, contact, "admin", SensorLogin())
 
             val updated = service.setSensorSetting(session.id, SensorSetting("gps", "0"), "1")
@@ -88,7 +88,7 @@ class SensorSettingsResponseParserTest {
             val passwords = InMemoryNodePasswordStore()
             val remote = RemoteNodeService(store, passwords, this, runtime.host)
             val cli = NodeCliCoordinator(store, runtime.host)
-            val service = SensorAdminService(remote, cli, store, passwords, runtime.host)
+            val service = SensorAdminService(remote, cli, store, runtime.host)
             val session = service.connectSensor(connectedRadioId, contact, "admin", SensorLogin())
 
             val upperReply = service.sendRawCommand(session.id, "REBOOT")

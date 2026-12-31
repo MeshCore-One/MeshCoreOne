@@ -32,9 +32,9 @@ interface NodeSnapshotStore {
             .maxByOrNull { it.timestamp }
     }
 
-    suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double?): List<NodeStatusSnapshotDto>
+    suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double? = null): List<NodeStatusSnapshotDto>
 
-    suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double?): NodeStatusSnapshotHistory {
+    suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double? = null): NodeStatusSnapshotHistory {
         val snapshots = fetchSnapshots(nodePublicKey, since)
         val hasAny = snapshots.isNotEmpty() || (since != null && fetchLatestSnapshot(nodePublicKey) != null)
         return NodeStatusSnapshotHistory(snapshots = snapshots, hasAnyHistory = hasAny)

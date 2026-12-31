@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import one.meshcore.backup.ContactDto
 import one.meshcore.backup.NodeStatusSnapshotDto
 import one.meshcore.backup.RemoteAdminTargetDto
-import one.meshcore.backup.TelemetrySnapshotEntry
 import one.meshcore.connection.meshErrorFromBridge
 import one.meshcore.contact.displayName
 import one.meshcore.meshcore.MeshBridgeException
@@ -381,6 +380,29 @@ internal suspend fun RustRuntimeHost.executeLogin(
     execRemoteOp { rt, clock -> rt.loginRemote(target, observer, clock) }
 }
 
+internal suspend fun RustRuntimeHost.executePasswordLogin(
+    password: String?,
+    rememberPassword: Boolean? = null,
+    onRetryingViaFlood: (suspend () -> Unit)? = null,
+    target: (LoginPasswordSource, LoginPasswordPersistence) -> FfiRemoteLoginTarget,
+): RemoteLoginOutcome {
+    val explicitBytes = password?.encodeToByteArray()
+    return try {
+        val pwdSource = if (explicitBytes != null) {
+            LoginPasswordSource.Explicit(explicitBytes)
+        } else {
+            LoginPasswordSource.StoredRequired
+        }
+        val persistence = when {
+            password == null || rememberPassword == null -> LoginPasswordPersistence.PreserveStored
+            else -> LoginPasswordPersistence.StoreOrDelete(remember = rememberPassword)
+        }
+        executeLogin(target(pwdSource, persistence), onRetryingViaFlood)
+    } finally {
+        explicitBytes?.fill(0)
+    }
+}
+
 suspend fun RemoteNodeService.loginContact(
     @Suppress("UNUSED_PARAMETER") radioID: Uuid,
     contact: ContactDto,
@@ -389,32 +411,21 @@ suspend fun RemoteNodeService.loginContact(
 ): Pair<Uuid, LoginResult> {
     val role = sessionRole(contact)
     requirePublicKeyLength(contact)
-    val explicitBytes = password?.encodeToByteArray()
-    val completed = try {
-        val pwdSource = if (explicitBytes != null) {
-            LoginPasswordSource.Explicit(explicitBytes)
-        } else {
-            LoginPasswordSource.StoredRequired
-        }
-        host.executeLogin(
-            target = FfiRemoteLoginTarget.Node(
-                publicKey = contact.publicKey.toFfiPublicKey(),
-                role = role.raw.toUByte(),
-                name = contact.displayName,
-                password = pwdSource,
-                passwordPersistence = if (options.rememberPassword) {
-                    LoginPasswordPersistence.StoreOrDelete(remember = true)
-                } else {
-                    LoginPasswordPersistence.PreserveStored
-                },
-                requireAdmin = options.requireAdmin,
-                isBackground = options.priority == MeshRequestPriority.BACKGROUND,
-                useFloodOverride = options.useFloodOverride,
-            ),
-            onRetryingViaFlood = options.onRetryingViaFlood,
+    val completed = host.executePasswordLogin(
+        password = password,
+        rememberPassword = if (options.rememberPassword) true else null,
+        onRetryingViaFlood = options.onRetryingViaFlood,
+    ) { pwdSource, persistence ->
+        FfiRemoteLoginTarget.Node(
+            publicKey = contact.publicKey.toFfiPublicKey(),
+            role = role.raw.toUByte(),
+            name = contact.displayName,
+            password = pwdSource,
+            passwordPersistence = persistence,
+            requireAdmin = options.requireAdmin,
+            isBackground = options.priority == MeshRequestPriority.BACKGROUND,
+            useFloodOverride = options.useFloodOverride,
         )
-    } finally {
-        explicitBytes?.fill(0)
     }
     return completed.id.toMc1Uuid() to completed.toLoginResult(contact.publicKey)
 }
@@ -425,27 +436,17 @@ suspend fun RemoteNodeService.login(
     priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
 ): LoginResult {
     val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    val explicitBytes = password?.encodeToByteArray()
-    val completed = try {
-        val pwdSource = if (explicitBytes != null) {
-            LoginPasswordSource.Explicit(explicitBytes)
-        } else {
-            LoginPasswordSource.StoredRequired
-        }
-        host.executeLogin(
-            target = FfiRemoteLoginTarget.Node(
-                publicKey = target.publicKey.toFfiPublicKey(),
-                role = target.role.raw.toUByte(),
-                name = target.name,
-                password = pwdSource,
-                passwordPersistence = LoginPasswordPersistence.PreserveStored,
-                requireAdmin = false,
-                isBackground = priority == MeshRequestPriority.BACKGROUND,
-                useFloodOverride = false,
-            ),
+    val completed = host.executePasswordLogin(password = password) { pwdSource, persistence ->
+        FfiRemoteLoginTarget.Node(
+            publicKey = target.publicKey.toFfiPublicKey(),
+            role = target.role.raw.toUByte(),
+            name = target.name,
+            password = pwdSource,
+            passwordPersistence = persistence,
+            requireAdmin = false,
+            isBackground = priority == MeshRequestPriority.BACKGROUND,
+            useFloodOverride = false,
         )
-    } finally {
-        explicitBytes?.fill(0)
     }
     return completed.toLoginResult(target.publicKey)
 }
@@ -503,41 +504,18 @@ suspend fun RemoteNodeService.requestOwnerInfo(
     return mapExchangeMeshError { host.requestRemoteOwnerInfo(targetDto.publicKey, priority) }
 }
 
-suspend fun RemoteNodeService.changeAdminPassword(sessionID: Uuid, newPassword: String) {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    host.changeRemoteAdminPasswordOp(target.id, newPassword)
-}
+suspend fun RemoteNodeService.changeAdminPassword(sessionID: Uuid, newPassword: String) =
+    host.changeRemoteAdminPasswordOp(sessionID, newPassword)
 
-suspend fun RemoteNodeService.fetchClock(sessionID: Uuid): RemoteClockReading {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    return host.fetchRemoteClockOp(target.id)
-}
+suspend fun RemoteNodeService.fetchClock(sessionID: Uuid): RemoteClockReading = host.fetchRemoteClockOp(sessionID)
 
-suspend fun RemoteNodeService.syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    return host.syncRemoteClockOp(target.id)
-}
+suspend fun RemoteNodeService.syncClock(sessionID: Uuid): RemoteClockSyncOutcome = host.syncRemoteClockOp(sessionID)
 
-suspend fun RemoteNodeService.forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    return host.forceRemoteAdvertOp(target.id)
-}
+suspend fun RemoteNodeService.forceAdvert(sessionID: Uuid): RemoteAdvertOutcome = host.forceRemoteAdvertOp(sessionID)
 
-suspend fun RemoteNodeService.reboot(sessionID: Uuid) {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    host.rebootRemoteNodeOp(target.id)
-}
+suspend fun RemoteNodeService.reboot(sessionID: Uuid) = host.rebootRemoteNodeOp(sessionID)
 
-suspend fun RemoteNodeService.powerOff(sessionID: Uuid) {
-    val target = store.fetchTargetById(sessionID) ?: throw RemoteNodeError.SessionNotFound
-    if (!target.isAdmin) throw RemoteNodeError.PermissionDenied
-    host.powerOffRemoteNodeOp(target.id)
-}
+suspend fun RemoteNodeService.powerOff(sessionID: Uuid) = host.powerOffRemoteNodeOp(sessionID)
 
 internal fun RemoteNodeService.auditTarget(target: RemoteAdminTargetDto): CommandAuditLogger.Target =
     auditTarget(target.role)
@@ -634,45 +612,8 @@ interface RemoteAdminTargetStore : RemoteNodeContactStore {
     suspend fun fetchTargetByPrefix(radioID: Uuid, prefix: ByteArray): RemoteAdminTargetDto?
 }
 
-class NodeSnapshotService(private val store: NodeSnapshotStore) {
-    suspend fun recordSelfTelemetry(
-        radioID: Uuid,
-        nodePublicKey: ByteArray,
-        telemetry: List<TelemetrySnapshotEntry>?,
-        location: NodeLocationFix?,
-    ) = store.recordSelfTelemetry(radioID, nodePublicKey, telemetry, location)
-
-    suspend fun fetchSelfTelemetry(radioID: Uuid, nodePublicKey: ByteArray): List<NodeStatusSnapshotDto> =
-        store.fetchSelfTelemetry(radioID, nodePublicKey)
-
-    suspend fun neighborBaseline(nodePublicKey: ByteArray): NeighborBaseline = store.neighborBaseline(nodePublicKey)
-
-    suspend fun previousStatusSnapshot(nodePublicKey: ByteArray, before: Double): NodeStatusSnapshotDto? =
-        store.previousStatusSnapshot(nodePublicKey, before)
-
-    suspend fun fetchSnapshots(nodePublicKey: ByteArray, since: Double? = null): List<NodeStatusSnapshotDto> =
-        store.fetchSnapshots(nodePublicKey, since)
-
-    suspend fun fetchSnapshotHistory(nodePublicKey: ByteArray, since: Double? = null): NodeStatusSnapshotHistory =
-        store.fetchSnapshotHistory(nodePublicKey, since)
-
-    suspend fun fetchLatestSnapshotByKind(
-        nodePublicKey: ByteArray,
-        sampleKind: SnapshotSampleKind,
-    ): NodeStatusSnapshotDto? = store.fetchLatestSnapshotByKind(nodePublicKey, sampleKind)
-
-    suspend fun fetchLatestBatterySnapshots(nodePublicKeys: Collection<ByteArray>): List<NodeStatusSnapshotDto> =
-        store.fetchLatestBatterySnapshots(nodePublicKeys)
-
-    suspend fun fetchLatestTelemetryBatterySnapshots(
-        nodePublicKeys: Collection<ByteArray>,
-    ): List<NodeStatusSnapshotDto> = store.fetchLatestTelemetryBatterySnapshots(nodePublicKeys)
-
-    suspend fun pruneOldSnapshots(cutoff: Double) = store.deleteSnapshotsOlderThan(cutoff)
-}
-
 suspend fun previousStatusSnapshotOrNull(
-    snapshots: NodeSnapshotService?,
+    snapshots: NodeSnapshotStore?,
     nodePublicKey: ByteArray,
     before: Double,
 ): NodeStatusSnapshotDto? = snapshots?.let {

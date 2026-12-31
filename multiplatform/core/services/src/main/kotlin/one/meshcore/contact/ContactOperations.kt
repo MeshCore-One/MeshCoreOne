@@ -1,22 +1,11 @@
 package one.meshcore.contact
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.withTimeoutOrNull
 import one.meshcore.backup.ContactDto
 import one.meshcore.connection.contactDeviceFailure
 import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.meshcore.MeshRequestPriority
 import one.meshcore.meshcore.PathInfo
-import one.meshcore.meshcore.TraceInfo
-import one.meshcore.meshcore.TraceObservation
-import one.meshcore.meshcore.TraceSentInfo
 import one.meshcore.meshcore.toImmutableBytes
 import one.meshcore.model.Uuid
 import one.meshcore.model.decodeHex
@@ -27,12 +16,10 @@ import one.meshcore.runExceptionFallback
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.toException
-import one.meshcore.trace.TraceHashWidth
 import uniffi.mc1_app.ContactMutationAction
 import uniffi.mc1_ffi.FfiRadioWrite
 import uniffi.mc1_ffi.MeshPath
 import uniffi.mc1_ffi.zcVcontactPublicKey
-import kotlin.random.Random
 
 private const val FLOOD_PATH_LEN = 0xFF
 private const val PATH_HASH_SIZE_SHIFT = 6
@@ -47,7 +34,6 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
     data class Dependencies(
         val backend: ContactRadioBackend,
         val store: ContactStore,
-        val syncCoordinator: ContactSyncCoordinator?,
         val mapShareError: (Int) -> ContactServiceError?,
     )
 
@@ -97,92 +83,6 @@ internal class ContactRadioCommands(private val dependencies: Dependencies) {
         }
     }
 }
-
-data class ZeroHopPingClock(
-    val nowMs: () -> Long,
-    val randomTag: () -> Long = { Random.nextLong(0, UInt.MAX_VALUE.toLong()) },
-    val onHeard: suspend () -> Unit = {},
-)
-
-suspend fun zeroHopPing(
-    publicKey: ByteArray,
-    traceHashWidth: TraceHashWidth = TraceHashWidth.ONE_BYTE,
-    events: Flow<TraceObservation>,
-    sendTrace: suspend (tag: Long, flags: Int, path: ByteArray) -> TraceSentInfo,
-    clock: ZeroHopPingClock,
-): ContactPingResult {
-    val tag = clock.randomTag()
-    val pathData = publicKey.copyOf(minOf(traceHashWidth.byteCount, publicKey.size))
-    val startMs = clock.nowMs()
-    return try {
-        coroutineScope {
-            // Subscribe synchronously before send so a zero-latency trace reply cannot race past the collector.
-            val wait = async(start = CoroutineStart.UNDISPATCHED) {
-                events.mapNotNull { event -> snrObservation(event, tag) }.first()
-            }
-            val sent = sendTrace(tag, traceHashWidth.wireFlags, pathData)
-            val timeoutMs = sanitizedZeroHopTimeoutMs(sent.suggestedTimeoutMs)
-            val snr = awaitZeroHopSnr(wait, timeoutMs)
-            val latencyMs = (clock.nowMs() - startMs).toInt().coerceAtLeast(0)
-            stampHeard(clock)
-            ContactPingResult.Success(latencyMs = latencyMs, snrThere = snr.there, snrBack = snr.back)
-        }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: PingTimeoutException) {
-        ContactPingResult.NoResponse
-    } catch (_: Exception) {
-        ContactPingResult.SendFailed
-    }
-}
-
-private suspend fun stampHeard(clock: ZeroHopPingClock) {
-    try {
-        clock.onHeard()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-    }
-}
-
-private suspend fun awaitZeroHopSnr(wait: Deferred<SnrPair>, timeoutMs: Long): SnrPair =
-    withTimeoutOrNull(timeoutMs) { wait.await() } ?: run {
-        wait.cancel()
-        throw PingTimeoutException()
-    }
-
-private const val ZERO_HOP_MIN_MS = 1_000L
-private const val ZERO_HOP_DEFAULT_MS = 5_000L
-private const val ZERO_HOP_MAX_MS = 30_000L
-private const val TIMEOUT_SLACK_FACTOR = 1.2
-
-fun sanitizedZeroHopTimeoutMs(suggestedTimeoutMs: Long): Long {
-    if (suggestedTimeoutMs <= 0L) return ZERO_HOP_DEFAULT_MS
-    return (suggestedTimeoutMs * TIMEOUT_SLACK_FACTOR).toLong().coerceIn(ZERO_HOP_MIN_MS, ZERO_HOP_MAX_MS)
-}
-
-internal fun snrObservation(event: TraceObservation, tag: Long): SnrPair? = when (event) {
-    is TraceObservation.Snr -> if (event.tag ==
-        tag
-    ) {
-        SnrPair(there = event.remoteSnr ?: 0.0, back = event.localSnr)
-    } else {
-        null
-    }
-    is TraceObservation.Data -> if (event.trace.tag == tag) snrPair(event.trace) else null
-}
-
-internal data class SnrPair(val there: Double, val back: Double)
-
-private fun snrPair(trace: TraceInfo): SnrPair {
-    val hops = trace.path
-    if (hops.isEmpty()) return SnrPair(0.0, 0.0)
-    val there = hops.first().snr
-    val back = if (hops.size > 1) hops.last().snr else hops.first().snr
-    return SnrPair(there, back)
-}
-
-private class PingTimeoutException : Exception()
 
 suspend fun ContactService.readContactsOrNull(radioID: Uuid): List<ContactDto>? =
     runExceptionFallback({ null }) { getContacts(radioID) }

@@ -302,7 +302,7 @@ internal fun RoomStatusSheetHost(
                         ),
                         dependencies = RoomStatusViewModel.Dependencies(
                             roomAdminService = { rootViewModel?.activeSession?.services?.roomAdminService },
-                            nodeSnapshotService = { rootViewModel?.activeSession?.services?.nodeSnapshotService },
+                            nodeSnapshotStore = { rootViewModel?.activeSession?.services?.nodeSnapshotStore },
                             contactService = { rootViewModel?.contactService() },
                             radioId = { rootViewModel?.currentRadioId() },
                             isRadioConnected = { connectionStateFlow.value.isConnected },
@@ -346,7 +346,7 @@ internal fun RoomSettingsSheetHost(
             locationService = rootViewModel?.locationService,
             isRadioReady = connectionStateFlow.collectAsStateWithLifecycle().value.isReady,
             isRadioConnected = { connectionStateFlow.value.isConnected },
-            nodeSnapshotService = { rootViewModel?.activeSession?.services?.nodeSnapshotService },
+            nodeSnapshotStore = { rootViewModel?.activeSession?.services?.nodeSnapshotStore },
             contactService = { rootViewModel?.contactService() },
             radioId = { rootViewModel?.currentRadioId() },
             mapColorSchemePreference = resolvedMapColorScheme(rootViewModel?.mapDisplayPreferences),

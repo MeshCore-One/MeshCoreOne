@@ -44,7 +44,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.quickreplies.QuickRepliesStore
 import one.meshcore.remotenode.NodePasswordStore
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.ui.RemoteAdminWorkspaces
 import one.meshcore.room.RoomAdminService
 import one.meshcore.room.RoomMembershipStore
@@ -90,7 +90,7 @@ class RoomDetailScreenViewModel(
     private val conversationListStoreProvider: () -> ConversationListStore? = { null },
     private val roomAdminServiceProvider: () -> RoomAdminService? = { null },
     private val nodePasswordStoreProvider: () -> NodePasswordStore? = { null },
-    private val nodeSnapshotServiceProvider: () -> NodeSnapshotService? = { null },
+    private val nodeSnapshotStoreProvider: () -> NodeSnapshotStore? = { null },
     private val discoveredNodeStoreProvider: () -> DiscoveredNodeStore? = { null },
     private val userLocationProvider: () -> UserLocation? = { null },
     private val replyWithQuoteProvider: () -> Boolean = { false },
@@ -150,7 +150,7 @@ class RoomDetailScreenViewModel(
         },
         roomAdminServiceProvider = { activeSession.services?.roomAdminService },
         nodePasswordStoreProvider = { nodePasswordStore },
-        nodeSnapshotServiceProvider = { activeSession.services?.nodeSnapshotService },
+        nodeSnapshotStoreProvider = { activeSession.services?.nodeSnapshotStore },
         discoveredNodeStoreProvider = { discoveredNodeStore },
         userLocationProvider = {
             bestAvailableLocation(
@@ -207,7 +207,7 @@ class RoomDetailScreenViewModel(
 
     fun nodePasswordStore(): NodePasswordStore? = nodePasswordStoreProvider()
 
-    fun nodeSnapshotService(): NodeSnapshotService? = nodeSnapshotServiceProvider()
+    fun nodeSnapshotStore(): NodeSnapshotStore? = nodeSnapshotStoreProvider()
 
     fun discoveredNodeStore(): DiscoveredNodeStore? = discoveredNodeStoreProvider()
 

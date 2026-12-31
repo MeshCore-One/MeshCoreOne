@@ -18,7 +18,7 @@ import one.meshcore.contact.ContactStore
 import one.meshcore.model.ContactType
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPValue
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.testPublicKey
 import one.meshcore.remotenode.ui.NodeSectionError
 import one.meshcore.room.RoomAdminService
@@ -43,7 +43,7 @@ import kotlin.time.Duration.Companion.seconds
 class RoomStatusViewModelTest {
     private class StatusHarness(val rig: ConnectedRoomRustRig, val session: RoomMembershipDto) : AutoCloseable {
         val admin: RoomAdminService get() = rig.services.roomAdminService
-        val snapshots: NodeSnapshotService get() = rig.services.nodeSnapshotService
+        val snapshots: NodeSnapshotStore get() = rig.services.nodeSnapshotStore
         val link: TestMeshLink get() = rig.link
 
         override fun close() = rig.close()
@@ -72,7 +72,7 @@ class RoomStatusViewModelTest {
         target = harness.session.toTarget(),
         dependencies = RoomStatusViewModel.Dependencies(
             roomAdminService = { harness.admin },
-            nodeSnapshotService = { harness.snapshots },
+            nodeSnapshotStore = { harness.snapshots },
             nowEpochSeconds = nowEpochSeconds,
         ),
     )

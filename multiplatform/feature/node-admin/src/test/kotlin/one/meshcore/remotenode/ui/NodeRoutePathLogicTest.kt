@@ -20,7 +20,6 @@ import one.meshcore.contact.DiscoveredNodeRecord
 import one.meshcore.model.ContactType
 import one.meshcore.model.RemoteNodeRole
 import one.meshcore.model.Uuid
-import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.testContact
 import one.meshcore.remotenode.testOwnerInfoResponse
@@ -300,7 +299,7 @@ class RemoteAdminWorkspaceTest {
                 engine = harness.runtime.host,
             )
             val snapshots = RustNodeSnapshotStore(harness.runtime.hostProvider)
-            harness.currentSnapshots = NodeSnapshotService(snapshots)
+            harness.currentSnapshots = snapshots
             val staleRepeater = harness.workspaces.family(original).repeaterStatus()
             staleRepeater.setStatusExpanded(true)
             runCurrent()
@@ -371,13 +370,12 @@ class RemotePersistenceLifetimeTest {
                     return withContext(NonCancellable) { baseline.await() }
                 }
             }
-            val snapshots = NodeSnapshotService(store)
             val vm = NodeStatusViewModel(
                 backgroundScope,
                 session,
                 NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { harness.repeater },
-                    nodeSnapshotService = { snapshots },
+                    nodeSnapshotStore = { store },
                 ),
             )
             vm.setStatusExpanded(true)

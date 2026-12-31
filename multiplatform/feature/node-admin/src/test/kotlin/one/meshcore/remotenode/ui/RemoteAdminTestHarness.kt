@@ -27,7 +27,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.NodeCliMessages
 import one.meshcore.remotenode.NodePasswordStore
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeService
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.testContact
@@ -163,7 +163,7 @@ class RemoteAdminTestHarness private constructor(
     var currentRoom: RoomAdminService? = room
     var radioId: Uuid? = initialRadioId
     var currentContacts: ContactService? = null
-    var currentSnapshots: NodeSnapshotService? = null
+    var currentSnapshots: NodeSnapshotStore? = null
 
     val workspaces = RemoteAdminWorkspaces(
         scope,
@@ -171,7 +171,7 @@ class RemoteAdminTestHarness private constructor(
             repeaterAdminService = { currentRepeater },
             roomAdminService = { currentRoom },
             contactService = { currentContacts },
-            nodeSnapshotService = { currentSnapshots },
+            nodeSnapshotStore = { currentSnapshots },
             radioId = { radioId },
             isRadioConnected = { true },
         ),

@@ -10,7 +10,6 @@ import one.meshcore.avatar.avatarMemoryCacheKey
 import one.meshcore.avatar.rustAvatarCacheKey
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageContent
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.MessagePayloadKind
@@ -39,7 +38,6 @@ import one.meshcore.chat.FailedSendConversationKeys
 import one.meshcore.chat.GlobalMessageSearchHit
 import one.meshcore.chat.MessageCursorPage
 import one.meshcore.chat.MessagePageCursor
-import one.meshcore.chat.MessageStore
 import one.meshcore.chat.MessageWindow
 import one.meshcore.chat.SearchConversationKind
 import one.meshcore.chat.reactions.ReactionStore
@@ -906,16 +904,6 @@ class RustChatThreadStore(
             query,
             limit,
         )
-}
-
-internal class RustMessageStore(
-    private val hostProvider: RustRuntimeHostProvider,
-    private val devices: RustDeviceStore = RustDeviceStore(hostProvider),
-) : MessageStore {
-    override suspend fun fetchMessage(id: Uuid): MessageDto? =
-        hostProvider.io { it.fetchMessageById(id.toFfiBytes())?.toDomainDto() }
-    override suspend fun fetchDeviceNodeName(radioID: Uuid): String? = devices.fetchDeviceByRadioId(radioID)?.nodeName
-    override suspend fun fetchDevice(radioID: Uuid): DeviceDto? = devices.fetchDeviceByRadioId(radioID)
 }
 
 class RustReactionStore(private val hostProvider: RustRuntimeHostProvider) : ReactionStore {

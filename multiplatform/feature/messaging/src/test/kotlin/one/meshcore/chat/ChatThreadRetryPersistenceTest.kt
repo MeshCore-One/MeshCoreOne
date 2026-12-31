@@ -38,7 +38,7 @@ class ChatThreadRetryPersistenceTest {
             contactID = contact.id,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             currentContact = { contact },
@@ -74,7 +74,7 @@ class ChatThreadRetryPersistenceTest {
             contactID = contact.id,
         )
         val store = FakeChatThreadStore(rows = listOf(delivered))
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             currentContact = { contact },
@@ -111,7 +111,7 @@ class ChatThreadRetryPersistenceTest {
             channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(failed))
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
@@ -141,7 +141,7 @@ class ChatThreadRetryPersistenceTest {
             channelID = ChatFixtures.CHANNEL,
         )
         val store = FakeChatThreadStore(rows = listOf(sent))
-        val messageService = testMessageService(store.asMessageStore(), stepper, ids = ids)
+        val messageService = testMessageService(store, stepper, ids = ids)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             conversationID = ChatConversationID.channel(ChatFixtures.RADIO, ChatFixtures.CHANNEL),
@@ -273,7 +273,7 @@ class ChatThreadRetryPersistenceTest {
                 gate.await()
             },
         )
-        val messageService = testMessageService(store.asMessageStore(), stepper)
+        val messageService = testMessageService(store, stepper)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             currentContact = { contact },
@@ -305,7 +305,7 @@ class ChatThreadRetryPersistenceTest {
             beforeSend = { stepCalls += 1 },
             sendError = { MessageServiceException.PersistenceError(IllegalStateException("rust store down")) },
         )
-        val messageService = testMessageService(store.asMessageStore(), stepper)
+        val messageService = testMessageService(store, stepper)
         val (viewModel, _) = makeThreadViewModel(
             store = store,
             currentContact = { contact },

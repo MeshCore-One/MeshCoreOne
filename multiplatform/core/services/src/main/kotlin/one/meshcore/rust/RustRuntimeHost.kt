@@ -126,6 +126,7 @@ internal object DirtyScopeBits {
 data class DirtyScopeEpochs(
     val messages: Long = 0L,
     val contacts: Long = 0L,
+    val discoveredNodes: Long = 0L,
     val channels: Long = 0L,
     val rooms: Long = 0L,
     val watchlist: Long = 0L,
@@ -133,11 +134,15 @@ data class DirtyScopeEpochs(
     val rxLog: Long = 0L,
     val settings: Long = 0L,
 ) {
-    fun bump(scopesBits: UByte): DirtyScopeEpochs {
+    fun bump(
+        scopesBits: UByte,
+        discoveredNodesDirty: Boolean = (scopesBits.toInt() and DirtyScopeBits.CONTACTS) != 0,
+    ): DirtyScopeEpochs {
         val b = scopesBits.toInt()
         return copy(
             messages = if (b and DirtyScopeBits.MESSAGES != 0) messages + 1L else messages,
             contacts = if (b and DirtyScopeBits.CONTACTS != 0) contacts + 1L else contacts,
+            discoveredNodes = if (discoveredNodesDirty) discoveredNodes + 1L else discoveredNodes,
             channels = if (b and DirtyScopeBits.CHANNELS != 0) channels + 1L else channels,
             rooms = if (b and DirtyScopeBits.ROOMS != 0) rooms + 1L else rooms,
             watchlist = if (b and DirtyScopeBits.WATCHLIST != 0) watchlist + 1L else watchlist,
@@ -255,44 +260,75 @@ class RustRuntimeHost private constructor(
             scopedGlobalBits: Int,
             droppedBits: Int,
             perRadioBits: Map<RadioId, Int>?,
+            discoveredNodesRadios: Set<RadioId>?,
             changedConversations: List<FfiConversationKey>,
             changedConversationsOverflowed: Boolean,
         ) {
-            val anyGlobalOrDropped = scopedGlobalBits != 0 || droppedBits != 0
-            val anyRadioBits = !perRadioBits.isNullOrEmpty()
-            val hasConvChanges = changedConversations.isNotEmpty()
-            if (!anyGlobalOrDropped && !anyRadioBits && !hasConvChanges) return
+            val baseBits = scopedGlobalBits or droppedBits
+            val hasRadioInvalidation = baseBits != 0 ||
+                !perRadioBits.isNullOrEmpty() ||
+                !discoveredNodesRadios.isNullOrEmpty()
+            if (!hasRadioInvalidation && changedConversations.isEmpty()) return
 
             synchronized(lock) {
-                if (radioSlots.isNotEmpty() && (anyGlobalOrDropped || anyRadioBits)) {
-                    val baseBits = scopedGlobalBits or droppedBits
-                    for ((radioId, slot) in radioSlots) {
-                        val bits = baseBits or (perRadioBits?.get(radioId) ?: 0)
-                        if (bits != 0) {
-                            slot.epochs.value = slot.epochs.value.bump(bits.toUByte())
-                        }
-                    }
+                if (radioSlots.isNotEmpty() && hasRadioInvalidation) {
+                    bumpRadioSlotsLocked(baseBits, perRadioBits, discoveredNodesRadios)
                 }
                 if (conversationSlots.isNotEmpty()) {
-                    val droppedHasMessages = (droppedBits and DirtyScopeBits.MESSAGES) != 0
-                    val changedKeys = if (hasConvChanges) {
-                        HashSet<ConversationScopeKey>(changedConversations.size * HASH_SET_CAPACITY_FACTOR).apply {
-                            for (conv in changedConversations) add(conv.toScopeKey())
-                        }
-                    } else {
-                        null
-                    }
-                    val allowRadioFallback = changedConversations.isEmpty() || changedConversationsOverflowed
-                    for ((observerKey, slot) in conversationSlots) {
-                        val radioMessageBits = (scopedGlobalBits or (perRadioBits?.get(observerKey.radioId) ?: 0)) and
-                            DirtyScopeBits.MESSAGES
-                        val shouldBump = droppedHasMessages ||
-                            (changedKeys != null && observerKey.conversation in changedKeys) ||
-                            (allowRadioFallback && radioMessageBits != 0)
-                        if (shouldBump) {
-                            slot.epoch.value += 1L
-                        }
-                    }
+                    bumpConversationSlotsLocked(
+                        scopedGlobalBits,
+                        droppedBits,
+                        perRadioBits,
+                        changedConversations,
+                        changedConversationsOverflowed,
+                    )
+                }
+            }
+        }
+
+        private fun bumpRadioSlotsLocked(
+            baseBits: Int,
+            perRadioBits: Map<RadioId, Int>?,
+            discoveredNodesRadios: Set<RadioId>?,
+        ) {
+            val globalDiscoveredDirty = (baseBits and DirtyScopeBits.CONTACTS) != 0
+            for ((radioId, slot) in radioSlots) {
+                val bits = baseBits or (perRadioBits?.get(radioId) ?: 0)
+                val discoveredDirty = globalDiscoveredDirty ||
+                    (discoveredNodesRadios != null && radioId in discoveredNodesRadios)
+                if (bits != 0 || discoveredDirty) {
+                    slot.epochs.value = slot.epochs.value.bump(
+                        bits.toUByte(),
+                        discoveredNodesDirty = discoveredDirty,
+                    )
+                }
+            }
+        }
+
+        private fun bumpConversationSlotsLocked(
+            scopedGlobalBits: Int,
+            droppedBits: Int,
+            perRadioBits: Map<RadioId, Int>?,
+            changedConversations: List<FfiConversationKey>,
+            changedConversationsOverflowed: Boolean,
+        ) {
+            val droppedHasMessages = (droppedBits and DirtyScopeBits.MESSAGES) != 0
+            val changedKeys = if (changedConversations.isNotEmpty()) {
+                HashSet<ConversationScopeKey>(changedConversations.size * HASH_SET_CAPACITY_FACTOR).apply {
+                    for (conv in changedConversations) add(conv.toScopeKey())
+                }
+            } else {
+                null
+            }
+            val allowRadioFallback = changedConversations.isEmpty() || changedConversationsOverflowed
+            for ((observerKey, slot) in conversationSlots) {
+                val radioMessageBits = (scopedGlobalBits or (perRadioBits?.get(observerKey.radioId) ?: 0)) and
+                    DirtyScopeBits.MESSAGES
+                val shouldBump = droppedHasMessages ||
+                    (changedKeys != null && observerKey.conversation in changedKeys) ||
+                    (allowRadioFallback && radioMessageBits != 0)
+                if (shouldBump) {
+                    slot.epoch.value += 1L
                 }
             }
         }
@@ -730,13 +766,24 @@ class RustRuntimeHost private constructor(
                             map[rid] = (map[rid] ?: 0) or DirtyScopeBits.RX_LOG
                         }
                     }
-                    if (globalUnionBits != 0) {
-                        dirtyEpochs.update { it.bump(globalUnionBits.toUByte()) }
+                    val globalDiscoveredNodesDirty =
+                        ((scopedGlobalBits or droppedBits) and DirtyScopeBits.CONTACTS) != 0
+                    val discoveredNodesRadios = discoveredNodesDirtyRadios(
+                        events = batch.events,
+                        perRadioBits = perRadioBits,
+                        changedConversations = batch.changedConversations,
+                    )
+                    val anyDiscoveredDirty = globalDiscoveredNodesDirty || !discoveredNodesRadios.isNullOrEmpty()
+                    if (globalUnionBits != 0 || anyDiscoveredDirty) {
+                        dirtyEpochs.update {
+                            it.bump(globalUnionBits.toUByte(), discoveredNodesDirty = anyDiscoveredDirty)
+                        }
                     }
                     invalidationRegistry.applyBatch(
                         scopedGlobalBits = scopedGlobalBits,
                         droppedBits = droppedBits,
                         perRadioBits = perRadioBits,
+                        discoveredNodesRadios = discoveredNodesRadios,
                         changedConversations = batch.changedConversations,
                         changedConversationsOverflowed = batch.changedConversationsOverflowed,
                     )
@@ -1181,4 +1228,46 @@ internal fun OpError.toException(): Exception = when (this) {
     is OpError.RadioCliRejected -> IllegalStateException("Radio CLI rejected: $v1")
     OpError.PowerOffUnsupported -> MeshBridgeException(BridgeErrorCode.FEATURE_DISABLED, "Power off unsupported")
     else -> toMeshBridgeException()
+}
+
+private fun PushEvent.discoveredNodesRadioId(): RadioId? = when (this) {
+    is PushEvent.NewContactDiscovered -> radioId
+    is PushEvent.ContactAdvertisementApplied -> radioId
+    is PushEvent.SyncCompleted -> radioId
+    is PushEvent.RadioEraseDeferred -> radioId
+    else -> null
+}
+
+private fun directConversationRadios(changedConversations: List<FfiConversationKey>): Set<RadioId>? {
+    var radios: HashSet<RadioId>? = null
+    for (conv in changedConversations) {
+        if (conv is FfiConversationKey.Direct) {
+            (radios ?: HashSet<RadioId>().also { radios = it }).add(conv.radioId)
+        }
+    }
+    return radios
+}
+
+private fun discoveredNodesDirtyRadios(
+    events: List<PushEvent>,
+    perRadioBits: Map<RadioId, Int>?,
+    changedConversations: List<FfiConversationKey>,
+): Set<RadioId>? {
+    var radios: HashSet<RadioId>? = null
+    for (event in events) {
+        val rid = event.discoveredNodesRadioId() ?: continue
+        (radios ?: HashSet<RadioId>().also { radios = it }).add(rid)
+    }
+    if (perRadioBits.isNullOrEmpty()) return radios
+    val directRadios = directConversationRadios(changedConversations)
+    val nonDiscoveryScopes = DirtyScopeBits.MESSAGES or DirtyScopeBits.WATCHLIST
+    for ((rid, bits) in perRadioBits) {
+        if (bits and DirtyScopeBits.CONTACTS == 0) continue
+        val isBulk = (bits and DirtyScopeBits.DEVICES) != 0
+        val isPureContactScope = (bits and nonDiscoveryScopes) == 0 && (directRadios == null || rid !in directRadios)
+        if (isBulk || isPureContactScope) {
+            (radios ?: HashSet<RadioId>().also { radios = it }).add(rid)
+        }
+    }
+    return radios
 }

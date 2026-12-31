@@ -16,15 +16,12 @@ import one.meshcore.remotenode.RemoteAdminTargetStore
 import one.meshcore.remotenode.RemoteAdvertOutcome
 import one.meshcore.remotenode.RemoteClockReading
 import one.meshcore.remotenode.RemoteClockSyncOutcome
-import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.RemoteOperationTimeoutPolicy
 import one.meshcore.remotenode.changeRemoteAdminPasswordOp
 import one.meshcore.remotenode.decodeAndZeroizeSecret
 import one.meshcore.remotenode.execRemoteOp
 import one.meshcore.remotenode.fetchRemoteClockOp
 import one.meshcore.remotenode.forceRemoteAdvertOp
-import one.meshcore.remotenode.isAdmin
-import one.meshcore.remotenode.isRoom
 import one.meshcore.remotenode.powerOffRemoteNodeOp
 import one.meshcore.remotenode.rebootRemoteNodeOp
 import one.meshcore.remotenode.requestRemoteStatus
@@ -46,8 +43,6 @@ class RoomAdminService(
     private val adminTargets: RemoteAdminTargetStore? = null,
     private val cliCoordinator: NodeCliCoordinator? = null,
     private val engine: RustRuntimeHost,
-    @Suppress("UNUSED_PARAMETER") auditLogger: CommandAuditLogger = CommandAuditLogger(),
-    @Suppress("UNUSED_PARAMETER") logger: PersistentLogger? = null,
 ) {
     private val host: RustRuntimeHost get() = engine
 
@@ -55,9 +50,7 @@ class RoomAdminService(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
     ): StatusResponse {
-        val publicKey = memberships.fetchMembershipById(sessionID)?.publicKey
-            ?: adminTargets?.fetchTargetById(sessionID)?.publicKey
-            ?: throw RoomServerError.SessionNotFound
+        val publicKey = requireRoomPublicKey(sessionID)
         return mapNodeError { host.requestRemoteStatus(publicKey, ContactType.ROOM, priority) }
     }
 
@@ -65,9 +58,7 @@ class RoomAdminService(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
     ): TelemetryResponse {
-        val publicKey = memberships.fetchMembershipById(sessionID)?.publicKey
-            ?: adminTargets?.fetchTargetById(sessionID)?.publicKey
-            ?: throw RoomServerError.SessionNotFound
+        val publicKey = requireRoomPublicKey(sessionID)
         return mapNodeError { host.requestRemoteTelemetry(publicKey, priority) }
     }
 
@@ -75,83 +66,45 @@ class RoomAdminService(
         sessionID: Uuid,
         command: String,
         timeout: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI,
-    ): String {
-        val targetId = requireAdminSession(sessionID)
-        return requireCliCoordinator().sendCLICommand(targetId, command, timeout)
-    }
+    ): String = requireCliCoordinator().sendCLICommand(sessionID, command, timeout)
 
     suspend fun sendRawCommand(
         sessionID: Uuid,
         command: String,
         timeout: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI,
-    ): String {
-        val targetId = requireAdminSession(sessionID)
-        return requireCliCoordinator().sendRawCLICommand(targetId, command, timeout)
-    }
+    ): String = requireCliCoordinator().sendRawCLICommand(sessionID, command, timeout)
 
-    suspend fun getGuestPassword(sessionID: Uuid): String {
-        val targetId = requireAdminSession(sessionID)
-        return host.execRemoteOp { rt, c -> rt.getRoomGuestPassword(targetId.toFfiBytes(), c) }
+    suspend fun getGuestPassword(sessionID: Uuid): String =
+        host.execRemoteOp { rt, c -> rt.getRoomGuestPassword(sessionID.toFfiBytes(), c) }
             .decodeAndZeroizeSecret()
+
+    suspend fun setGuestPassword(sessionID: Uuid, password: String) = withZeroizedSecret(password) { bytes ->
+        host.execRemoteOp { rt, c -> rt.setRoomGuestPassword(sessionID.toFfiBytes(), bytes, c) }
     }
 
-    suspend fun setGuestPassword(sessionID: Uuid, password: String) {
-        val targetId = requireAdminSession(sessionID)
-        withZeroizedSecret(password) { bytes ->
-            host.execRemoteOp { rt, c -> rt.setRoomGuestPassword(targetId.toFfiBytes(), bytes, c) }
-        }
-    }
+    suspend fun getAllowReadOnly(sessionID: Uuid): Boolean =
+        host.execRemoteOp { rt, c -> rt.getRoomAllowReadOnly(sessionID.toFfiBytes(), c) }
 
-    suspend fun getAllowReadOnly(sessionID: Uuid): Boolean {
-        val targetId = requireAdminSession(sessionID)
-        return host.execRemoteOp { rt, c -> rt.getRoomAllowReadOnly(targetId.toFfiBytes(), c) }
-    }
+    suspend fun setAllowReadOnly(sessionID: Uuid, allow: Boolean) =
+        host.execRemoteOp { rt, c -> rt.setRoomAllowReadOnly(sessionID.toFfiBytes(), allow, c) }
 
-    suspend fun setAllowReadOnly(sessionID: Uuid, allow: Boolean) {
-        val targetId = requireAdminSession(sessionID)
-        host.execRemoteOp { rt, c -> rt.setRoomAllowReadOnly(targetId.toFfiBytes(), allow, c) }
-    }
+    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) =
+        host.changeRemoteAdminPasswordOp(sessionID, newPassword)
 
-    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) {
-        val targetId = requireAdminSession(sessionID)
-        host.changeRemoteAdminPasswordOp(targetId, newPassword)
-    }
+    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading = host.fetchRemoteClockOp(sessionID)
 
-    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading {
-        val targetId = requireAdminSession(sessionID)
-        return host.fetchRemoteClockOp(targetId)
-    }
+    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome = host.syncRemoteClockOp(sessionID)
 
-    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
-        val targetId = requireAdminSession(sessionID)
-        return host.syncRemoteClockOp(targetId)
-    }
+    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome = host.forceRemoteAdvertOp(sessionID)
 
-    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
-        val targetId = requireAdminSession(sessionID)
-        return host.forceRemoteAdvertOp(targetId)
-    }
+    suspend fun reboot(sessionID: Uuid) = host.rebootRemoteNodeOp(sessionID)
 
-    suspend fun reboot(sessionID: Uuid) {
-        val targetId = requireAdminSession(sessionID)
-        host.rebootRemoteNodeOp(targetId)
-    }
+    suspend fun powerOff(sessionID: Uuid) = host.powerOffRemoteNodeOp(sessionID)
 
-    suspend fun powerOff(sessionID: Uuid) {
-        val targetId = requireAdminSession(sessionID)
-        host.powerOffRemoteNodeOp(targetId)
-    }
-
-    private suspend fun requireAdminSession(sessionID: Uuid): Uuid {
-        val membership = memberships.fetchMembershipById(sessionID)
-        if (membership != null) {
-            if (!membership.isAdmin) throw RemoteNodeError.PermissionDenied
-            return membership.id
-        }
-        val target = adminTargets?.fetchTargetById(sessionID) ?: throw RoomServerError.SessionNotFound
-        if (!target.isRoom || !target.isAdmin) throw RemoteNodeError.PermissionDenied
-        return target.id
-    }
+    private suspend fun requireRoomPublicKey(sessionID: Uuid): ByteArray =
+        memberships.fetchMembershipById(sessionID)?.publicKey
+            ?: adminTargets?.fetchTargetById(sessionID)?.publicKey
+            ?: throw RoomServerError.SessionNotFound
 
     private fun requireCliCoordinator(): NodeCliCoordinator = cliCoordinator ?: throw MeshError.NotConnected
 }

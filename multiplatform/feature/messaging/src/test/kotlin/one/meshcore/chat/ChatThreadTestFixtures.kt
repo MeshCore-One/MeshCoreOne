@@ -5,7 +5,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.MessageDto
 import one.meshcore.chat.linkpreview.LinkPreviewCache
 import one.meshcore.chat.reactions.ReactionService
 import one.meshcore.chat.reactions.ReactionStore
@@ -73,8 +72,4 @@ fun TestScope.makeThreadViewModel(
         ),
     )
     return viewModel to coordinatorInstance
-}
-
-fun FakeChatThreadStore.asMessageStore(): MessageStore = object : MessageStore {
-    override suspend fun fetchMessage(id: Uuid): MessageDto? = this@asMessageStore.fetchMessage(id)
 }

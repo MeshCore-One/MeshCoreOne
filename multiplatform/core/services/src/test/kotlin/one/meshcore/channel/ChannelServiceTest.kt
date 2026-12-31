@@ -11,7 +11,6 @@ import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.stores.RustChatThreadStore
 import one.meshcore.rust.stores.RustConversationListStore
-import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.testing.testChannelDto
 import one.meshcore.testing.testDeviceDto
 import one.meshcore.testing.testMessageDto
@@ -189,7 +188,7 @@ class ChannelServiceTest {
             val connectedRadio = runtime.connectLink(link)
             assertEquals(radioID, connectedRadio)
             val messageService = MessageService(
-                store = RustMessageStore(runtime.hostProvider),
+                store = RustChatThreadStore({ radioID }, runtime.hostProvider),
                 host = runtime.host,
                 activeRadioId = { radioID },
                 identity = MessageServiceIdentity(now = { 1_700_000_000.0 }, newMessageId = Uuid::random),

@@ -35,7 +35,7 @@ import one.meshcore.notification.NotificationCoordinatorEdges
 import one.meshcore.notification.RecordingPoster
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
-import one.meshcore.rust.stores.RustMessageStore
+import one.meshcore.rust.stores.RustChatThreadStore
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.testChannelDto
 import uniffi.mc1_ffi.encodeBase91
@@ -148,7 +148,13 @@ class McoImageSendAndDrainTest {
     private suspend fun withRustChannelService(
         firmwareVersion: Int,
         nodeName: String = NODE_NAME,
-        block: suspend (TestRustRuntime, DeviceDto, MessageService, RustMessageStore, ObservingChannelRecorder) -> Unit,
+        block: suspend (
+            TestRustRuntime,
+            DeviceDto,
+            MessageService,
+            RustChatThreadStore,
+            ObservingChannelRecorder,
+        ) -> Unit,
     ) {
         val device = testDevice(firmwareVersion, nodeName)
         TestRustRuntime(
@@ -156,7 +162,7 @@ class McoImageSendAndDrainTest {
             ioDispatcher = UnconfinedTestDispatcher(),
             initialDevices = listOf(device),
         ).use { runtime ->
-            val store = RustMessageStore(runtime.hostProvider)
+            val store = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
             val recorder = ObservingChannelRecorder()
             val service = MessageService(
                 store = store,
@@ -207,7 +213,7 @@ class McoImageSendAndDrainTest {
             "mc1-mcoimg-resend-",
             initialDevices = listOf(device),
         ).use { runtime ->
-            val store = RustMessageStore(runtime.hostProvider)
+            val store = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
             val service = MessageService(
                 store = store,
                 host = runtime.host,
@@ -266,7 +272,7 @@ class McoImageSendAndDrainTest {
             "mc1-mcoimg-resend-rename-",
             initialDevices = listOf(device),
         ).use { runtime ->
-            val store = RustMessageStore(runtime.hostProvider)
+            val store = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
             val service = MessageService(
                 store = store,
                 host = runtime.host,
@@ -289,7 +295,7 @@ class McoImageSendAndDrainTest {
 
             val radioId = runtime.connectLink(link)
             assertEquals(ChatFixtures.RADIO, radioId)
-            assertEquals(longName, store.fetchDevice(radioId)?.nodeName)
+            assertEquals(longName, runtime.deviceStore.fetchDeviceByRadioId(radioId)?.nodeName)
             assertFailsWith<MessageServiceException.MessageTooLong> {
                 service.sendChannelMessage(sampleIm4, CHANNEL_ID, radioId)
             }
@@ -419,7 +425,7 @@ class McoImageSendAndDrainTest {
                 initialChannels = mapOf(CHANNEL_INDEX to ("Ops" to secret)),
             )
             TestRustRuntime("mc1-datagram-wave3a-", initialDevices = listOf(device)).use { runtime ->
-                val store = RustMessageStore(runtime.hostProvider)
+                val store = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
                 val service = MessageService(
                     store = store,
                     host = runtime.host,

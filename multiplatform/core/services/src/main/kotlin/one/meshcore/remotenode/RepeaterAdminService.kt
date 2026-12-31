@@ -20,8 +20,7 @@ import one.meshcore.rust.ffi.toFfiPublicKey
 import one.meshcore.rust.ffi.toMc1Uuid
 import one.meshcore.settings.CommandAuditLogger
 import one.meshcore.settings.PersistentLogger
-import uniffi.mc1_app.LoginPasswordPersistence
-import uniffi.mc1_app.LoginPasswordSource
+import uniffi.mc1_app.RemoteNeighboursResult
 import uniffi.mc1_ffi.FfiNeighboursPage
 import uniffi.mc1_ffi.FfiRemoteLoginTarget
 import uniffi.mc1_ffi.FfiRemoteTarget
@@ -31,51 +30,35 @@ class RepeaterAdminService(
     private val remoteNodeService: RemoteNodeService,
     private val cliCoordinator: NodeCliCoordinator,
     private val store: RemoteAdminTargetStore,
-    @Suppress("UNUSED_PARAMETER") passwordStore: NodePasswordStore,
     val engine: RustRuntimeHost,
     edges: RepeaterAdminEdges = RepeaterAdminEdges(),
 ) {
     private val queries = RepeaterAdminQueries(
-        remoteNodeService = remoteNodeService,
-        cliCoordinator = cliCoordinator,
         host = engine,
         store = store,
         edges = edges,
     )
 
     suspend fun connectAsAdmin(
-        @Suppress("UNUSED_PARAMETER") radioID: Uuid,
         contact: ContactDto,
         password: String?,
         login: RepeaterAdminLogin = RepeaterAdminLogin(),
     ): RemoteAdminTargetDto {
-        val explicitBytes = password?.encodeToByteArray()
-        val completed = try {
-            val pwdSource = if (explicitBytes != null) {
-                LoginPasswordSource.Explicit(explicitBytes)
-            } else {
-                LoginPasswordSource.StoredRequired
-            }
-            val persistence = when {
-                password == null -> LoginPasswordPersistence.PreserveStored
-                login.rememberPassword -> LoginPasswordPersistence.StoreOrDelete(remember = true)
-                else -> LoginPasswordPersistence.StoreOrDelete(remember = false)
-            }
-            engine.executeLogin(
-                target = FfiRemoteLoginTarget.Node(
-                    publicKey = contact.publicKey.toFfiPublicKey(),
-                    role = RemoteNodeRole.REPEATER.raw.toUByte(),
-                    name = contact.displayName,
-                    password = pwdSource,
-                    passwordPersistence = persistence,
-                    requireAdmin = true,
-                    isBackground = false,
-                    useFloodOverride = login.useFloodOverride,
-                ),
-                onRetryingViaFlood = login.onRetryingViaFlood,
+        val completed = engine.executePasswordLogin(
+            password = password,
+            rememberPassword = login.rememberPassword,
+            onRetryingViaFlood = login.onRetryingViaFlood,
+        ) { pwdSource, persistence ->
+            FfiRemoteLoginTarget.Node(
+                publicKey = contact.publicKey.toFfiPublicKey(),
+                role = RemoteNodeRole.REPEATER.raw.toUByte(),
+                name = contact.displayName,
+                password = pwdSource,
+                passwordPersistence = persistence,
+                requireAdmin = true,
+                isBackground = false,
+                useFloodOverride = login.useFloodOverride,
             )
-        } finally {
-            explicitBytes?.fill(0)
         }
         return store.fetchTargetById(completed.id.toMc1Uuid()) ?: throw RemoteNodeError.SessionNotFound
     }
@@ -104,27 +87,26 @@ class RepeaterAdminService(
     suspend fun requestStatus(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
-    ): StatusResponse = queries.requestStatus(sessionID, priority)
+    ): StatusResponse = remoteNodeService.requestStatus(sessionID, priority)
 
     suspend fun requestTelemetry(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
-    ): TelemetryResponse = queries.requestTelemetry(sessionID, priority)
+    ): TelemetryResponse = remoteNodeService.requestTelemetry(sessionID, priority)
 
     suspend fun requestOwnerInfo(
         sessionID: Uuid,
         priority: MeshRequestPriority = MeshRequestPriority.INTERACTIVE,
-    ): OwnerInfoResponse = queries.requestOwnerInfo(sessionID, priority)
+    ): OwnerInfoResponse = remoteNodeService.requestOwnerInfo(sessionID, priority)
 
     suspend fun sendCommand(sessionID: Uuid, command: String, timeout: Duration = DEFAULT_CLI_TIMEOUT): String =
-        queries.sendCommand(sessionID, command, timeout)
+        cliCoordinator.sendCLICommand(sessionID, command, timeout)
 
     suspend fun sendRawCommand(sessionID: Uuid, command: String, timeout: Duration = DEFAULT_CLI_TIMEOUT): String =
-        queries.sendRawCommand(sessionID, command, timeout)
+        cliCoordinator.sendRawCLICommand(sessionID, command, timeout)
 
-    suspend fun fetchRegions(sessionID: Uuid): List<RepeaterRegionEntry> {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c -> rt.fetchRemoteRegions(sessionID.toFfiBytes(), c) }.map { entry ->
+    suspend fun fetchRegions(sessionID: Uuid): List<RepeaterRegionEntry> =
+        engine.execRemoteOp { rt, c -> rt.fetchRemoteRegions(sessionID.toFfiBytes(), c) }.map { entry ->
             RepeaterRegionEntry(
                 name = entry.name,
                 parentName = entry.parentName,
@@ -133,99 +115,57 @@ class RepeaterAdminService(
                 isHome = entry.isHome,
             )
         }
-    }
 
-    suspend fun fetchRegionDefaultScope(sessionID: Uuid): RegionDefaultScope {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c -> rt.fetchRemoteRegionDefaultScope(sessionID.toFfiBytes(), c) }.toDomain()
-    }
+    suspend fun fetchRegionDefaultScope(sessionID: Uuid): RegionDefaultScope =
+        engine.execRemoteOp { rt, c -> rt.fetchRemoteRegionDefaultScope(sessionID.toFfiBytes(), c) }.toDomain()
 
     suspend fun setRegionFlood(
         sessionID: Uuid,
         name: String,
         allowFlood: Boolean,
         saveToFlash: Boolean = false,
-    ): RegionMutationResult {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c ->
-            rt.setRemoteRegionFlood(sessionID.toFfiBytes(), name, allowFlood, saveToFlash, c)
-        }.toDomain()
-    }
+    ): RegionMutationResult = engine.execRemoteOp { rt, c ->
+        rt.setRemoteRegionFlood(sessionID.toFfiBytes(), name, allowFlood, saveToFlash, c)
+    }.toDomain()
 
-    suspend fun setRegionDefaultScope(sessionID: Uuid, name: String?): RegionDefaultScope {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c ->
+    suspend fun setRegionDefaultScope(sessionID: Uuid, name: String?): RegionDefaultScope =
+        engine.execRemoteOp { rt, c ->
             rt.setRemoteRegionDefaultScope(sessionID.toFfiBytes(), name, c)
         }.toDomain()
-    }
 
     suspend fun putRegion(
         sessionID: Uuid,
         name: String,
         parentName: String?,
         saveToFlash: Boolean = false,
-    ): RegionMutationResult {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c ->
-            rt.putRemoteRegion(sessionID.toFfiBytes(), name, parentName, saveToFlash, c)
-        }.toDomain()
-    }
+    ): RegionMutationResult = engine.execRemoteOp { rt, c ->
+        rt.putRemoteRegion(sessionID.toFfiBytes(), name, parentName, saveToFlash, c)
+    }.toDomain()
 
     suspend fun removeRegion(
         sessionID: Uuid,
         name: String,
         clearDefaultScope: Boolean = false,
         saveToFlash: Boolean = false,
-    ): RegionRemoveResult {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c ->
-            rt.removeRemoteRegion(sessionID.toFfiBytes(), name, clearDefaultScope, saveToFlash, c)
-        }.toDomain()
-    }
+    ): RegionRemoveResult = engine.execRemoteOp { rt, c ->
+        rt.removeRemoteRegion(sessionID.toFfiBytes(), name, clearDefaultScope, saveToFlash, c)
+    }.toDomain()
 
-    suspend fun saveRegions(sessionID: Uuid): RegionMutationResult {
-        requireRepeaterAdmin(sessionID)
-        return engine.execRemoteOp { rt, c -> rt.saveRemoteRegions(sessionID.toFfiBytes(), c) }.toDomain()
-    }
+    suspend fun saveRegions(sessionID: Uuid): RegionMutationResult =
+        engine.execRemoteOp { rt, c -> rt.saveRemoteRegions(sessionID.toFfiBytes(), c) }.toDomain()
 
-    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) {
-        requireRepeaterAdmin(sessionID)
-        engine.changeRemoteAdminPasswordOp(sessionID, newPassword)
-    }
+    suspend fun changeAdminPassword(sessionID: Uuid, newPassword: String) =
+        remoteNodeService.changeAdminPassword(sessionID, newPassword)
 
-    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading {
-        requireRepeaterAdmin(sessionID)
-        return engine.fetchRemoteClockOp(sessionID)
-    }
+    suspend fun fetchClock(sessionID: Uuid): RemoteClockReading = remoteNodeService.fetchClock(sessionID)
 
-    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome {
-        requireRepeaterAdmin(sessionID)
-        return engine.syncRemoteClockOp(sessionID)
-    }
+    suspend fun syncClock(sessionID: Uuid): RemoteClockSyncOutcome = remoteNodeService.syncClock(sessionID)
 
-    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome {
-        requireRepeaterAdmin(sessionID)
-        return engine.forceRemoteAdvertOp(sessionID)
-    }
+    suspend fun forceAdvert(sessionID: Uuid): RemoteAdvertOutcome = remoteNodeService.forceAdvert(sessionID)
 
-    suspend fun reboot(sessionID: Uuid) {
-        requireRepeaterAdmin(sessionID)
-        engine.rebootRemoteNodeOp(sessionID)
-    }
+    suspend fun reboot(sessionID: Uuid) = remoteNodeService.reboot(sessionID)
 
-    suspend fun powerOff(sessionID: Uuid) {
-        requireRepeaterAdmin(sessionID)
-        engine.powerOffRemoteNodeOp(sessionID)
-    }
-
-    private suspend fun requireRepeaterAdmin(sessionID: Uuid): RemoteAdminTargetDto {
-        val session = store.fetchTargetById(sessionID)?.takeIf { it.isRepeater }
-        throw when {
-            session == null -> RemoteNodeError.SessionNotFound
-            !session.isAdmin -> RemoteNodeError.PermissionDenied
-            else -> return session
-        }
-    }
+    suspend fun powerOff(sessionID: Uuid) = remoteNodeService.powerOff(sessionID)
 
     private companion object {
         val DEFAULT_CLI_TIMEOUT: Duration = RemoteOperationTimeoutPolicy.DEFAULT_CLI
@@ -233,8 +173,6 @@ class RepeaterAdminService(
 }
 
 internal class RepeaterAdminQueries(
-    private val remoteNodeService: RemoteNodeService,
-    private val cliCoordinator: NodeCliCoordinator,
     private val host: RustRuntimeHost,
     private val store: RemoteAdminTargetStore,
     edges: RepeaterAdminEdges,
@@ -243,30 +181,21 @@ internal class RepeaterAdminQueries(
     private val logger = edges.logger
 
     suspend fun requestNeighbors(sessionID: Uuid, page: NeighborPageQuery): NeighboursResponse {
-        val session = store.fetchTargetById(sessionID)
-        if (session == null || !session.isRepeater) throw RemoteNodeError.SessionNotFound
-        auditLogger.logNeighborsRequest(session.publicKey, page.count, page.offset)
-        return loadNeighborPage {
-            val r = host.execRemoteOp { rt, c ->
-                rt.requestRemoteNeighbours(
-                    FfiRemoteTarget(
-                        session.publicKey.toFfiPublicKey(),
-                        page.priority == MeshRequestPriority.BACKGROUND,
-                        allowFloodFallback = true,
-                    ),
-                    FfiNeighboursPage(page.count.toUByte(), page.offset.toUShort()),
-                    page.orderBy.raw.toUByte(),
-                    page.pubkeyPrefixLength.toUByte(),
-                    c,
-                )
-            }
-            NeighboursResponse(
-                r.publicKeyPrefix.toImmutableBytes(),
-                r.tag.toImmutableBytes(),
-                r.totalCount.toInt(),
-                r.neighbours.map { it.toDomainNeighbour() },
-            )
-        }
+        val r = queryNeighbours(
+            sessionID = sessionID,
+            count = page.count,
+            offset = page.offset,
+            page = FfiNeighboursPage(page.count.toUByte(), page.offset.toUShort()),
+            orderBy = page.orderBy,
+            pubkeyPrefixLength = page.pubkeyPrefixLength,
+            priority = page.priority,
+        )
+        return NeighboursResponse(
+            r.publicKeyPrefix.toImmutableBytes(),
+            r.tag.toImmutableBytes(),
+            r.totalCount.toInt(),
+            r.neighbours.map { it.toDomainNeighbour() },
+        )
     }
 
     suspend fun fetchAllNeighbors(
@@ -275,25 +204,16 @@ internal class RepeaterAdminQueries(
         pubkeyPrefixLength: Int,
         priority: MeshRequestPriority,
     ): AllNeighboursResponse {
-        val session = store.fetchTargetById(sessionID)
-        if (session == null || !session.isRepeater) throw RemoteNodeError.SessionNotFound
-        auditLogger.logNeighborsRequest(session.publicKey, NEIGHBOR_PAGE_SIZE, 0)
-        val response = loadNeighborPage {
-            val all = host.execRemoteOp { rt, c ->
-                rt.requestRemoteNeighbours(
-                    FfiRemoteTarget(
-                        session.publicKey.toFfiPublicKey(),
-                        priority == MeshRequestPriority.BACKGROUND,
-                        allowFloodFallback = true,
-                    ),
-                    null,
-                    orderBy.raw.toUByte(),
-                    pubkeyPrefixLength.toUByte(),
-                    c,
-                )
-            }
-            AllNeighboursResponse(all.totalCount.toInt(), all.neighbours.map { it.toDomainNeighbour() })
-        }
+        val all = queryNeighbours(
+            sessionID = sessionID,
+            count = NEIGHBOR_PAGE_SIZE,
+            offset = 0,
+            page = null,
+            orderBy = orderBy,
+            pubkeyPrefixLength = pubkeyPrefixLength,
+            priority = priority,
+        )
+        val response = AllNeighboursResponse(all.totalCount.toInt(), all.neighbours.map { it.toDomainNeighbour() })
         if (response.neighbours.size < response.totalCount) {
             logger?.warning(
                 "Neighbour pagination returned ${response.neighbours.size} of ${response.totalCount} entries",
@@ -302,20 +222,35 @@ internal class RepeaterAdminQueries(
         return response
     }
 
-    suspend fun requestStatus(sessionID: Uuid, priority: MeshRequestPriority): StatusResponse =
-        remoteNodeService.requestStatus(sessionID, priority)
-
-    suspend fun requestTelemetry(sessionID: Uuid, priority: MeshRequestPriority): TelemetryResponse =
-        remoteNodeService.requestTelemetry(sessionID, priority)
-
-    suspend fun requestOwnerInfo(sessionID: Uuid, priority: MeshRequestPriority): OwnerInfoResponse =
-        remoteNodeService.requestOwnerInfo(sessionID, priority)
-
-    suspend fun sendCommand(sessionID: Uuid, command: String, timeout: Duration): String =
-        cliCoordinator.sendCLICommand(sessionID, command, timeout)
-
-    suspend fun sendRawCommand(sessionID: Uuid, command: String, timeout: Duration): String =
-        cliCoordinator.sendRawCLICommand(sessionID, command, timeout)
+    @Suppress("LongParameterList")
+    private suspend fun queryNeighbours(
+        sessionID: Uuid,
+        count: Int,
+        offset: Int,
+        page: FfiNeighboursPage?,
+        orderBy: NeighborSortOrder,
+        pubkeyPrefixLength: Int,
+        priority: MeshRequestPriority,
+    ): RemoteNeighboursResult {
+        val session = store.fetchTargetById(sessionID)?.takeIf { it.isRepeater }
+            ?: throw RemoteNodeError.SessionNotFound
+        auditLogger.logNeighborsRequest(session.publicKey, count, offset)
+        return loadNeighborPage {
+            host.execRemoteOp { rt, c ->
+                rt.requestRemoteNeighbours(
+                    FfiRemoteTarget(
+                        session.publicKey.toFfiPublicKey(),
+                        priority == MeshRequestPriority.BACKGROUND,
+                        allowFloodFallback = true,
+                    ),
+                    page,
+                    orderBy.raw.toUByte(),
+                    pubkeyPrefixLength.toUByte(),
+                    c,
+                )
+            }
+        }
+    }
 
     private companion object {
         const val NEIGHBOR_PAGE_SIZE = 255

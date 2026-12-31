@@ -231,7 +231,7 @@ internal fun NodeStatusSheetHost(
         val surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel()
         val scope = rememberCoroutineScope()
         val publicKeyHash = ready.publicKey.contentHashCode()
-        val currentSnapshotService = surfaceViewModel.nodeSnapshotService()
+        val currentSnapshotStore = surfaceViewModel.nodeSnapshotStore()
         val invalidations = surfaceViewModel.contactListInvalidations
         val statusViewModel =
             surfaceViewModel.workspaces?.family(ready)?.repeaterStatus()
@@ -241,7 +241,7 @@ internal fun NodeStatusSheetHost(
                         target = ready,
                         dependencies = NodeStatusViewModel.Dependencies(
                             repeaterAdminService = { surfaceViewModel.repeaterAdminService() },
-                            nodeSnapshotService = { surfaceViewModel.nodeSnapshotService() },
+                            nodeSnapshotStore = { surfaceViewModel.nodeSnapshotStore() },
                             contactService = { surfaceViewModel.contactService() },
                             radioId = { surfaceViewModel.radioId() },
                             isRadioConnected = { surfaceViewModel.isRadioConnected() },
@@ -258,19 +258,19 @@ internal fun NodeStatusSheetHost(
         var loadedHistoryRange by remember(ready.id, ready.radioID, publicKeyHash) {
             mutableStateOf(HistoryTimeRange.DEFAULT)
         }
-        var liveHistory by remember(ready.id, ready.radioID, publicKeyHash, currentSnapshotService) {
+        var liveHistory by remember(ready.id, ready.radioID, publicKeyHash, currentSnapshotStore) {
             mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
         }
         LaunchedEffect(
             ready.id,
             publicKeyHash,
-            currentSnapshotService,
+            currentSnapshotStore,
             loadedHistoryRange,
             statusState.statusLoaded,
             statusState.neighborsLoaded,
         ) {
             val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
-            liveHistory = currentSnapshotService?.fetchSnapshotHistory(ready.publicKey, since = since)
+            liveHistory = currentSnapshotStore?.fetchSnapshotHistory(ready.publicKey, since = since)
                 ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
         }
         NodeStatusScreen(

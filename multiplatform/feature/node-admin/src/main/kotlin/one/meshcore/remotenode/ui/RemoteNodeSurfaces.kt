@@ -50,7 +50,7 @@ import one.meshcore.map.ui.rememberMapDisplayChrome
 import one.meshcore.model.toUppercaseHex
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.remotenode.HistoryTimeRange
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.NodeStatusSnapshotHistory
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.isAdmin
@@ -72,14 +72,14 @@ fun NodeManagementSurface(
     routePathContact: ContactDto,
     modifier: Modifier = Modifier,
     repeaterAdminService: (() -> RepeaterAdminService?)? = null,
-    nodeSnapshotService: (() -> NodeSnapshotService?)? = null,
+    nodeSnapshotStore: (() -> NodeSnapshotStore?)? = null,
     contactListInvalidations: Flow<Unit>? = null,
     isRadioConnected: (() -> Boolean)? = null,
     workspaces: RemoteAdminWorkspaces? = null,
     surfaceViewModel: RepeaterSurfaceViewModel = assistedMetroViewModel(),
 ) {
     val resolvedRepeaterAdminService = repeaterAdminService ?: surfaceViewModel.repeaterAdminService
-    val resolvedNodeSnapshotService = nodeSnapshotService ?: surfaceViewModel.nodeSnapshotService
+    val resolvedNodeSnapshotStore = nodeSnapshotStore ?: surfaceViewModel.nodeSnapshotStore
     val resolvedContactListInvalidations = contactListInvalidations ?: surfaceViewModel.contactListInvalidations
     val resolvedIsRadioConnected = isRadioConnected ?: surfaceViewModel::isRadioConnected
     val resolvedWorkspaces = workspaces ?: surfaceViewModel.workspaces
@@ -94,11 +94,11 @@ fun NodeManagementSurface(
     val targetId = target.id
     val publicKeyHash = target.publicKey.contentHashCode()
     val currentRepeaterAdminService by rememberUpdatedState(resolvedRepeaterAdminService)
-    val currentNodeSnapshotService by rememberUpdatedState(resolvedNodeSnapshotService)
+    val currentNodeSnapshotStore by rememberUpdatedState(resolvedNodeSnapshotStore)
     val currentSurface by rememberUpdatedState(surfaceViewModel)
     val currentIsRadioConnected by rememberUpdatedState(resolvedIsRadioConnected)
     val currentAdminService = resolvedRepeaterAdminService()
-    val currentSnapshotService = resolvedNodeSnapshotService()
+    val currentSnapshotStore = resolvedNodeSnapshotStore()
     val family = resolvedWorkspaces?.family(target)
     LaunchedEffect(resolvedWorkspaces, currentAdminService) { resolvedWorkspaces?.reattach() }
     var tab by remember(targetId, target.radioID) {
@@ -222,7 +222,7 @@ fun NodeManagementSurface(
                         target = target,
                         dependencies = NodeStatusViewModel.Dependencies(
                             repeaterAdminService = { currentRepeaterAdminService() },
-                            nodeSnapshotService = { currentNodeSnapshotService() },
+                            nodeSnapshotStore = { currentNodeSnapshotStore() },
                             contactService = { currentSurface.contactService() },
                             radioId = { currentSurface.radioId() },
                             isRadioConnected = { currentIsRadioConnected() },
@@ -243,14 +243,14 @@ fun NodeManagementSurface(
                     targetId,
                     target.radioID,
                     publicKeyHash,
-                    currentSnapshotService,
+                    currentSnapshotStore,
                 ) {
                     mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
                 }
                 LaunchedEffect(
                     targetId,
                     publicKeyHash,
-                    currentSnapshotService,
+                    currentSnapshotStore,
                     loadedHistoryRange,
                     statusState.statusExpanded,
                     statusState.telemetryExpanded,
@@ -263,7 +263,7 @@ fun NodeManagementSurface(
                         return@LaunchedEffect
                     }
                     val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
-                    liveHistory = currentSnapshotService?.fetchSnapshotHistory(target.publicKey, since = since)
+                    liveHistory = currentSnapshotStore?.fetchSnapshotHistory(target.publicKey, since = since)
                         ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
                 }
                 NodeStatusScreen(

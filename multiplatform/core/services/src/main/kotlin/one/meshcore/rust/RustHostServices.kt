@@ -44,7 +44,6 @@ import one.meshcore.chat.IncomingMessageEvent
 import one.meshcore.chat.MessageService
 import one.meshcore.chat.MessageServiceIdentity
 import one.meshcore.chat.MessageStatusEvent
-import one.meshcore.chat.MessageStore
 import one.meshcore.chat.ResolvedChannel
 import one.meshcore.chat.ResolvedContact
 import one.meshcore.chat.RoomMessageNotice
@@ -67,7 +66,6 @@ import one.meshcore.contact.ContactServiceCollaborators
 import one.meshcore.contact.ContactServiceEdges
 import one.meshcore.contact.ContactServiceEvent
 import one.meshcore.contact.ContactStore
-import one.meshcore.contact.ContactSyncCoordinator
 import one.meshcore.contact.NotifierContactNotificationCleanup
 import one.meshcore.contact.PrefixMatch
 import one.meshcore.contact.RemoteNodeServiceSessionCleanup
@@ -101,7 +99,6 @@ import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.InMemoryNodePasswordStore
 import one.meshcore.remotenode.NodeCliCoordinator
 import one.meshcore.remotenode.NodePasswordStore
-import one.meshcore.remotenode.NodeSnapshotService
 import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteAdminTargetStore
 import one.meshcore.remotenode.RemoteNodeEvent
@@ -125,7 +122,6 @@ import one.meshcore.rust.stores.RustChatThreadStore
 import one.meshcore.rust.stores.RustContactStore
 import one.meshcore.rust.stores.RustConversationListStore
 import one.meshcore.rust.stores.RustDeviceStore
-import one.meshcore.rust.stores.RustMessageStore
 import one.meshcore.rust.stores.RustNodeSnapshotStore
 import one.meshcore.rust.stores.RustReactionStore
 import one.meshcore.rust.stores.RustRemoteAdminTargetStore
@@ -306,19 +302,8 @@ class RustHostServices(
     val remoteAdminTargetStore: RemoteAdminTargetStore = RustRemoteAdminTargetStore(hostProvider)
     internal val channelStore: ChannelStore = conversationListBase
     val channelService = ChannelService(host, channelStore)
-    internal val messageStoreAdapter: MessageStore = RustMessageStore(hostProvider, deviceStore)
     val reactionStore: ReactionStore = RustReactionStore(hostProvider)
-    val nodeSnapshotService = NodeSnapshotService(nodeSnapshotStore)
     val chatStore: ChatThreadStore = RustChatThreadStore({ activeRadioId }, hostProvider)
-    internal val syncCoordinator: ContactSyncCoordinator = object : ContactSyncCoordinator {
-        override suspend fun notifyContactsChanged() {
-            listInvalidationBus?.notifyContactsChanged()
-        }
-
-        override suspend fun notifyConversationsChanged() {
-            listInvalidationBus?.notifyConversationsChanged()
-        }
-    }
 
     val remoteNodeService = RemoteNodeService(
         remoteAdminTargetStore,
@@ -329,7 +314,7 @@ class RustHostServices(
     private val contactCleanupCoordinator = ContactCleanupCoordinator(
         contactStore,
         channelMessageDeleter,
-        syncCoordinator,
+        syncCoordinator = null,
         NotifierContactNotificationCleanup(notificationCoordinator),
         RemoteNodeServiceSessionCleanup(remoteAdminTargetStore, remoteNodeService) { activeRadioId },
     )
@@ -338,8 +323,8 @@ class RustHostServices(
         { runtime.nowEpochSeconds().toLong() },
         host,
         ContactServiceCollaborators(
-            syncCoordinator,
-            contactCleanupCoordinator,
+            syncCoordinator = null,
+            cleanupCoordinator = contactCleanupCoordinator,
         ),
         ContactServiceEdges(
             { selfPublicKey },
@@ -349,7 +334,7 @@ class RustHostServices(
     val blockedChannelSenderService = BlockedChannelSenderService(
         blockedChannelSenderStore,
         channelMessageDeleter,
-        syncCoordinator,
+        syncCoordinator = null,
         { runtime.nowEpochSeconds().toLong() },
         runtime.newMessageId,
         PersistentLogger(scope, category = "BlockedChannelSenderService"),
@@ -366,12 +351,11 @@ class RustHostServices(
         remoteNodeService,
         nodeCliCoordinator,
         remoteAdminTargetStore,
-        nodePasswordStore,
         engine = host,
         edges = RepeaterAdminEdges(logger = PersistentLogger(scope, category = "RepeaterAdmin")),
     )
     val sensorAdminService =
-        SensorAdminService(remoteNodeService, nodeCliCoordinator, remoteAdminTargetStore, nodePasswordStore, host)
+        SensorAdminService(remoteNodeService, nodeCliCoordinator, remoteAdminTargetStore, host)
     val roomServerService = RoomServerService(
         remoteNodeService,
         roomMembershipStore,
@@ -384,7 +368,6 @@ class RustHostServices(
         remoteAdminTargetStore,
         nodeCliCoordinator,
         engine = host,
-        logger = PersistentLogger(scope, category = "RoomAdmin"),
     )
     val nodeConfigService = NodeConfigService(host)
     val conversationListStore: ConversationListStore = RoomLeavingConversationListStore(
@@ -394,7 +377,7 @@ class RustHostServices(
         {},
     )
     val messageService = MessageService(
-        messageStoreAdapter,
+        chatStore,
         host,
         { activeRadioId },
         MessageServiceIdentity(runtime.nowEpochSeconds, runtime.newMessageId),
@@ -667,7 +650,7 @@ class RustHostServices(
                 )
             }
             runConnectPrune {
-                nodeSnapshotService.pruneOldSnapshots(runtime.nowEpochSeconds() - SNAPSHOT_RETENTION_SECONDS)
+                nodeSnapshotStore.deleteSnapshotsOlderThan(runtime.nowEpochSeconds() - SNAPSHOT_RETENTION_SECONDS)
             }
         }
     }

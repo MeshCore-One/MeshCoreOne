@@ -34,7 +34,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.navigation.ShellOverlayRoute
 import one.meshcore.remotenode.NodeAdminActions
 import one.meshcore.remotenode.NodeSettingsController
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.isAdmin
 import one.meshcore.remotenode.ui.AdminManagementTab
@@ -89,7 +89,7 @@ fun RoomManagementSurface(
     locationService: LocationService? = null,
     isRadioReady: Boolean = true,
     isRadioConnected: () -> Boolean = { isRadioReady },
-    nodeSnapshotService: () -> NodeSnapshotService? = { null },
+    nodeSnapshotStore: () -> NodeSnapshotStore? = { null },
     contactService: () -> ContactService? = { null },
     radioId: () -> Uuid? = { null },
     mapColorSchemePreference: AppColorSchemePreference = LocalMapColorSchemePreference.current,
@@ -104,7 +104,7 @@ fun RoomManagementSurface(
     val admin = roomAdminService()
     val latestIsRadioConnected = rememberUpdatedState(isRadioConnected)
     val currentRoomAdminService by rememberUpdatedState(roomAdminService)
-    val currentNodeSnapshotService by rememberUpdatedState(nodeSnapshotService)
+    val currentNodeSnapshotStore by rememberUpdatedState(nodeSnapshotStore)
     val currentContactService by rememberUpdatedState(contactService)
     val currentRadioId by rememberUpdatedState(radioId)
     val sessionId = session.id
@@ -194,7 +194,7 @@ fun RoomManagementSurface(
                             target = session.toRoomAdminTarget(),
                             dependencies = RoomStatusViewModel.Dependencies(
                                 roomAdminService = { currentRoomAdminService() },
-                                nodeSnapshotService = { currentNodeSnapshotService() },
+                                nodeSnapshotStore = { currentNodeSnapshotStore() },
                                 contactService = { currentContactService() },
                                 radioId = { currentRadioId() },
                                 isRadioConnected = { latestIsRadioConnected.value() },

@@ -57,7 +57,7 @@ internal typealias SendChannelDatagramAction = suspend (
 ) -> MessageDto
 
 class MessageService internal constructor(
-    internal val store: MessageStore,
+    internal val store: ChatThreadStore,
     internal val dispatchSessionAction: suspend (FfiSessionAction) -> Unit,
     internal val prepareChannelMessageAction: suspend (RadioId, String, Boolean, String?) -> PreparedChannelMessage,
     internal val sendDirectMessageAction: SendDirectMessageAction,
@@ -67,7 +67,7 @@ class MessageService internal constructor(
     identity: MessageServiceIdentity,
 ) {
     constructor(
-        store: MessageStore,
+        store: ChatThreadStore,
         host: RustRuntimeHost,
         activeRadioId: () -> Uuid?,
         identity: MessageServiceIdentity,

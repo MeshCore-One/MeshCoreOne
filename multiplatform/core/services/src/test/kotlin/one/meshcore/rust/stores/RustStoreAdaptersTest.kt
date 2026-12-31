@@ -1346,4 +1346,65 @@ class RustStoreAdaptersTest {
             assertEquals(listOf(olderHitId), globalHits.map { it.id })
         }
     }
+
+    @Test
+    fun batchDeleteContactsRemovesMultipleInOneInvalidationAndDiscoveredObserverSkipsContactFieldEdits() = runBlocking {
+        initLogging()
+        TestRustRuntime("mc1-rust-batch-del-").use { rt ->
+            val radioId = Uuid("20000000-0000-4000-8000-000000000080")
+            val idA = Uuid("20000000-0000-4000-8000-000000000081")
+            val idB = Uuid("20000000-0000-4000-8000-000000000082")
+            val idC = Uuid("20000000-0000-4000-8000-000000000083")
+            val keyA = ByteArray(32) { 0x61 }
+            val keyB = ByteArray(32) { 0x62 }
+            val keyC = ByteArray(32) { 0x63 }
+            val missingKey = ByteArray(32) { 0x64 }
+
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
+                contacts = listOf(
+                    testContactDto(id = idA, radioID = radioId, publicKey = keyA, name = "A"),
+                    testContactDto(id = idB, radioID = radioId, publicKey = keyB, name = "B"),
+                    testContactDto(id = idC, radioID = radioId, publicKey = keyC, name = "C"),
+                ),
+            )
+
+            val contactStore = RustContactStore(rt.hostProvider)
+            val discoveredStore = RustDiscoveredNodeStore(rt.hostProvider)
+
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.contacts >= 1L } }
+            val contactsEpochBefore = rt.host.dirtyEpochs.value.contacts
+            val discoveredBeforeDelete = rt.host.dirtyEpochs.value.discoveredNodes
+            val removed = contactStore.deleteContacts(
+                radioID = radioId,
+                publicKeys = listOf(keyA, keyB, keyC, missingKey),
+                skippingPublicKeys = { setOf(keyC.toUppercaseHex()) },
+            )
+            assertEquals(setOf(idA, idB), removed.toSet())
+            assertNull(contactStore.fetchContact(idA))
+            assertNull(contactStore.fetchContact(idB))
+            assertNotNull(contactStore.fetchContact(idC))
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.contacts >= contactsEpochBefore + 1L } }
+            assertEquals(contactsEpochBefore + 1L, rt.host.dirtyEpochs.value.contacts)
+            assertEquals(discoveredBeforeDelete, rt.host.dirtyEpochs.value.discoveredNodes)
+
+            val contactsBeforeEdits = rt.host.dirtyEpochs.value.contacts
+            val discoveredEpochBefore = rt.host.dirtyEpochs.value.discoveredNodes
+            contactStore.updateContactLocalFields(idC, ContactLocalFieldsPatch(nickname = FieldPatch.Set("PinnedC")))
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.contacts >= contactsBeforeEdits + 1L } }
+            val contactsAfterNickname = rt.host.dirtyEpochs.value.contacts
+            contactStore.clearUnreadCount(idC)
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.contacts >= contactsAfterNickname + 1L } }
+            assertEquals(discoveredEpochBefore, rt.host.dirtyEpochs.value.discoveredNodes)
+
+            assertTrue(contactStore.touchContactHeard(radioId, keyC, 1_700_000_500L))
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.discoveredNodes >= discoveredEpochBefore + 1L } }
+            assertEquals(1, discoveredStore.list(radioId).size)
+
+            val discoveredBeforeClear = rt.host.dirtyEpochs.value.discoveredNodes
+            discoveredStore.clear(radioId)
+            withTimeout(5_000L) { rt.host.dirtyEpochs.first { it.discoveredNodes >= discoveredBeforeClear + 1L } }
+            assertTrue(discoveredStore.list(radioId).isEmpty())
+        }
+    }
 }

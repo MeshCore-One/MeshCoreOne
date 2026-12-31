@@ -502,7 +502,7 @@ class RustDiscoveredNodeStore(private val hostProvider: RustRuntimeHostProvider)
     )
 
     override fun observeByRadio(radioID: Uuid): Flow<List<DiscoveredNodeRecord>> = radioID.toFfiRadioId().let { rid ->
-        hostProvider.observeRadioDistinct(rid, { it.contacts }) { rt ->
+        hostProvider.observeRadioDistinct(rid, { it.discoveredNodes }) { rt ->
             rt.fetchDiscoveredNodes(rid).map { it.toRecord() }
         }
     }

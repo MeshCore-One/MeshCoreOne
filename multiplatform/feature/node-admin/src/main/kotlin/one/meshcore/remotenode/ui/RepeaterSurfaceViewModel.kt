@@ -33,7 +33,7 @@ import one.meshcore.map.bestAvailableLocation
 import one.meshcore.model.Uuid
 import one.meshcore.prefs.PreferencesStore
 import one.meshcore.remotenode.NodePasswordStore
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RepeaterAdminService
 import one.meshcore.remotenode.SensorAdminService
 import one.meshcore.room.RoomServerService
@@ -63,7 +63,7 @@ class RepeaterSurfaceViewModel(
     val repeaterAdminService: () -> RepeaterAdminService? = { null },
     val sensorAdminService: () -> SensorAdminService? = { null },
     val roomServerService: () -> RoomServerService? = { null },
-    val nodeSnapshotService: () -> NodeSnapshotService? = { null },
+    val nodeSnapshotStore: () -> NodeSnapshotStore? = { null },
     val nodePasswordStore: () -> NodePasswordStore? = { null },
     val contactListInvalidations: Flow<Unit> = emptyFlow(),
     val workspaces: RemoteAdminWorkspaces? = null,
@@ -112,7 +112,7 @@ class RepeaterSurfaceViewModel(
         repeaterAdminService = { activeSession.services?.repeaterAdminService },
         sensorAdminService = { activeSession.services?.sensorAdminService },
         roomServerService = { activeSession.services?.roomServerService },
-        nodeSnapshotService = { activeSession.services?.nodeSnapshotService },
+        nodeSnapshotStore = { activeSession.services?.nodeSnapshotStore },
         nodePasswordStore = { nodePasswordStore },
         contactListInvalidations = listInvalidationBus.invalidations,
         workspaces = remoteAdminWorkspaces,

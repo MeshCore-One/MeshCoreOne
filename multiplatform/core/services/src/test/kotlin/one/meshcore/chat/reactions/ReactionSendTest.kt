@@ -32,7 +32,7 @@ import one.meshcore.rust.TestRustRuntime
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiRadioId
 import one.meshcore.rust.ffi.toMc1Uuid
-import one.meshcore.rust.stores.RustMessageStore
+import one.meshcore.rust.stores.RustChatThreadStore
 import one.meshcore.rust.stores.RustReactionStore
 import one.meshcore.testing.chat.ChatFixtures
 import one.meshcore.testing.testDeviceDto
@@ -70,7 +70,7 @@ class ReactionMessageServiceSendTest {
     fun channelAndDirectReactionsEnqueueInRustSendQueueAndReportFailures() = runTest {
         TestRustRuntime("mc1-rxn-send-", ioDispatcher = UnconfinedTestDispatcher(testScheduler)).use { runtime ->
             val reactionStore = RustReactionStore(runtime.hostProvider)
-            val messageStore = RustMessageStore(runtime.hostProvider)
+            val messageStore = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
 
             fun sender(recorder: ObservingReactionRecorder): MessageServiceReactionSender {
                 val messages = MessageService(
@@ -374,7 +374,7 @@ class ReactionSendTest {
             assertEquals(ChatFixtures.RADIO, runtime.connectLink(link))
 
             val reactionStore = RustReactionStore(runtime.hostProvider)
-            val messageStore = RustMessageStore(runtime.hostProvider)
+            val messageStore = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
             val messageService = MessageService(
                 store = messageStore,
                 host = runtime.host,

@@ -149,7 +149,6 @@ class ContactService constructor(
         ContactRadioCommands.Dependencies(
             backend = backend,
             store = store,
-            syncCoordinator = syncCoordinator,
             mapShareError = ::shareContactError,
         ),
     )

@@ -15,7 +15,9 @@ import kotlinx.coroutines.withTimeout
 import one.meshcore.backup.AppBackupError
 import one.meshcore.connection.WifiSettingsSupport
 import one.meshcore.contact.ContactServiceEvent
+import one.meshcore.contact.collectContactUiReloads
 import one.meshcore.contact.events
+import one.meshcore.contact.updateContactAvatar
 import one.meshcore.di.ListInvalidationBus
 import one.meshcore.meshcore.BridgeErrorCode
 import one.meshcore.meshcore.MeshBridgeException
@@ -30,10 +32,13 @@ import one.meshcore.rust.backup.toBackupError
 import one.meshcore.rust.ffi.toFfiBytes
 import one.meshcore.rust.ffi.toFfiChannelId
 import one.meshcore.rust.ffi.toFfiRadioId
+import one.meshcore.rustffi.PublicKey
 import one.meshcore.settings.RadioWifiState
 import one.meshcore.settings.RadioWifiStateStore
 import one.meshcore.settings.SettingsServiceError
 import one.meshcore.settings.toSettingsServiceError
+import one.meshcore.testing.testContactDto
+import one.meshcore.testing.testDeviceDto
 import uniffi.mc1_app.CoordinateField
 import uniffi.mc1_app.EngineConnectionState
 import uniffi.mc1_app.IdentityReceiptFailure
@@ -43,7 +48,10 @@ import uniffi.mc1_app.RadioField
 import uniffi.mc1_app.SyncPhaseStatus
 import uniffi.mc1_app.SyncResult
 import uniffi.mc1_ffi.FfiConversationTarget
+import uniffi.mc1_ffi.FfiDeadlineUpdate
+import uniffi.mc1_ffi.FfiEventBatch
 import uniffi.mc1_ffi.FfiException
+import uniffi.mc1_ffi.FfiScopedInvalidation
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -651,6 +659,89 @@ class RustHostServicesLifecycleTest {
                 )
             } finally {
                 collectJob.cancel()
+                services.close()
+                serviceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun contactMutationAndAdvertTriggerSingleDeduplicatedContactUiReload() = runTest {
+        val radioId = Uuid.random()
+        val contactId = Uuid.random()
+        val contactKey = ByteArray(32) { 0x5A }
+        TestRustRuntime("mc1-host-contact-reload-dedup-").use { rt ->
+            rt.seedBackup(
+                devices = listOf(testDeviceDto(radioID = radioId, publicKey = ByteArray(32) { 0x11 })),
+                contacts = listOf(
+                    testContactDto(id = contactId, radioID = radioId, publicKey = contactKey, name = "Alpha"),
+                ),
+            )
+            val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val bus = ListInvalidationBus()
+            val services = RustHostServices(
+                host = rt.host,
+                runtime = HostServicesRuntime(
+                    scope = serviceScope,
+                    nowEpochSeconds = { 1_700_000_000.0 },
+                ),
+                listInvalidationBus = bus,
+            )
+            val reloadCount = AtomicInteger(0)
+            val reloadJob = serviceScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                collectContactUiReloads(services.contactService, bus.contactInvalidations) {
+                    reloadCount.incrementAndGet()
+                }
+            }
+            try {
+                services.activateSession(
+                    ConnectedRadioIdentity(
+                        radioId = radioId,
+                        selfPublicKey = ByteArray(32) { 0x11 },
+                        selfNodeName = "Host",
+                    ),
+                )
+                services.contactService.updateContactAvatar(contactId, byteArrayOf(0x01, 0x02))
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (reloadCount.get() < 1) delay(5)
+                    }
+                    delay(50)
+                }
+                assertEquals(1, reloadCount.get())
+
+                rt.host.eventObserver.onEvents(
+                    FfiEventBatch(
+                        transportControl = emptyList(),
+                        deadlineUpdate = FfiDeadlineUpdate.Unchanged,
+                        events = listOf(
+                            PushEvent.ContactAdvertisementApplied(
+                                radioId = radioId.toFfiRadioId(),
+                                publicKey = PublicKey.fromBytes(contactKey),
+                            ),
+                        ),
+                        rxPulses = emptyList(),
+                        rxLogEntries = emptyList(),
+                        scopedInvalidations = listOf(
+                            FfiScopedInvalidation(
+                                radioId = radioId.toFfiRadioId(),
+                                dirtyScopesBits = DirtyScopeBits.CONTACTS.toUByte(),
+                            ),
+                        ),
+                        changedConversations = emptyList(),
+                        changedConversationsOverflowed = false,
+                        droppedDirtyScopesBits = 0u,
+                    ),
+                )
+                withContext(Dispatchers.Default) {
+                    withTimeout(5_000L) {
+                        while (reloadCount.get() < 2) delay(5)
+                    }
+                    delay(50)
+                }
+                assertEquals(2, reloadCount.get())
+            } finally {
+                reloadJob.cancel()
                 services.close()
                 serviceScope.cancel()
             }

@@ -35,7 +35,7 @@ import one.meshcore.meshcore.MeshBridgeException
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.MeshError
 import one.meshcore.remotenode.NodeLocationFix
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.PUBLIC_KEY_PREFIX_LENGTH
 import one.meshcore.remotenode.displayablePoints
 import one.meshcore.remotenode.telemetryReadingOrNull
@@ -91,14 +91,14 @@ data class DeviceInfoTelemetryScope(val radioID: Uuid, val publicKey: List<Byte>
 
 class DeviceInfoTelemetryDependencies(
     val scopeProvider: () -> DeviceInfoTelemetryScope?,
-    val nodeSnapshotServiceProvider: () -> NodeSnapshotService?,
+    val nodeSnapshotStoreProvider: () -> NodeSnapshotStore?,
 )
 
 class DeviceInfoTelemetryScreenViewModel internal constructor(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     val telemetryDependencies: DeviceInfoTelemetryDependencies = DeviceInfoTelemetryDependencies(
         scopeProvider = { null },
-        nodeSnapshotServiceProvider = { null },
+        nodeSnapshotStoreProvider = { null },
     ),
 ) : ViewModel() {
     @AssistedInject
@@ -124,7 +124,7 @@ class DeviceInfoTelemetryScreenViewModel internal constructor(
                     null
                 }
             },
-            nodeSnapshotServiceProvider = { activeSession.services?.nodeSnapshotService },
+            nodeSnapshotStoreProvider = { activeSession.services?.nodeSnapshotStore },
         ),
     )
 
@@ -175,7 +175,7 @@ class DeviceInfoTelemetryScreenViewModel internal constructor(
                     )
                 }
                 val reading = points.telemetryReadingOrNull() ?: return@launch
-                val snapshots = telemetryDependencies.nodeSnapshotServiceProvider() ?: return@launch
+                val snapshots = telemetryDependencies.nodeSnapshotStoreProvider() ?: return@launch
                 runExceptionFallback(onFailure = { Unit }) {
                     snapshots.recordSelfTelemetry(
                         radioID = target.radioID,
@@ -208,7 +208,7 @@ class DeviceInfoTelemetryScreenViewModel internal constructor(
     suspend fun fetchHistory(): List<NodeStatusSnapshotDto> {
         val target = boundTarget ?: return emptyList()
         if (!isCurrent(target)) return emptyList()
-        return telemetryDependencies.nodeSnapshotServiceProvider()?.fetchSelfTelemetry(
+        return telemetryDependencies.nodeSnapshotStoreProvider()?.fetchSelfTelemetry(
             target.radioID,
             target.publicKey.toByteArray(),
         )

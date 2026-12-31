@@ -29,7 +29,7 @@ import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPValue
 import one.meshcore.remotenode.MeshError
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.SnapshotSampleKind
 import one.meshcore.remotenode.testNeighbour
@@ -91,14 +91,14 @@ private suspend fun TestScope.withStatusHarness(
 private fun TestScope.viewModel(
     harness: RemoteAdminTestHarness,
     session: RemoteAdminTargetDto = harness.defaultSession,
-    snapshotService: NodeSnapshotService? = null,
+    snapshotStore: NodeSnapshotStore? = null,
     nowEpochSeconds: Double = 10_000.0,
 ): NodeStatusViewModel = NodeStatusViewModel(
     scope = backgroundScope,
     target = session,
     dependencies = NodeStatusViewModel.Dependencies(
         repeaterAdminService = { harness.repeater },
-        nodeSnapshotService = { snapshotService },
+        nodeSnapshotStore = { snapshotStore },
         nowEpochSeconds = { nowEpochSeconds + testScheduler.currentTime / 1_000.0 },
     ),
 )
@@ -446,13 +446,12 @@ class NodeStatusViewModelSnapshotTest {
             },
         ) { h, session ->
             val snapshotStore = RustNodeSnapshotStore(h.runtime.hostProvider)
-            val snapshots = NodeSnapshotService(snapshotStore)
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
                 target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
-                    nodeSnapshotService = { snapshots },
+                    nodeSnapshotStore = { snapshotStore },
                     nowEpochSeconds = { 1_700_000_000.0 },
                 ),
             )
@@ -499,13 +498,12 @@ class NodeStatusViewModelSnapshotTest {
             },
         ) { h, session ->
             val snapshotStore = RustNodeSnapshotStore(h.runtime.hostProvider)
-            val snapshotService = NodeSnapshotService(snapshotStore)
             val vm = NodeStatusViewModel(
                 scope = backgroundScope,
                 target = session,
                 dependencies = NodeStatusViewModel.Dependencies(
                     repeaterAdminService = { h.repeater },
-                    nodeSnapshotService = { snapshotService },
+                    nodeSnapshotStore = { snapshotStore },
                     nowEpochSeconds = { 1_700_000_000.0 },
                 ),
             )

@@ -62,9 +62,9 @@ interface SettingsRuntimeBindings {
                 val radioId = activeSession.radioId
                 activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.contactService
             },
-            nodeSnapshotService = {
+            nodeSnapshotStore = {
                 val radioId = activeSession.radioId
-                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.nodeSnapshotService
+                activeSession.services?.takeIf { radioId != null && it.activeRadioId == radioId }?.nodeSnapshotStore
             },
             radioId = { activeSession.radioId },
             isRadioConnected = {

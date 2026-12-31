@@ -1,10 +1,7 @@
 package one.meshcore.chat
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import one.meshcore.backup.ChannelDto
 import one.meshcore.backup.ContactDto
-import one.meshcore.backup.DeviceDto
 import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.ChannelService
@@ -402,32 +399,6 @@ class RecordingRustEngineStepper(
         )
 }
 
-class InMemoryMessageStore : MessageStore {
-    private val mutex = Mutex()
-    private val messages = mutableMapOf<Uuid, MessageDto>()
-    private val deviceNodeNames = mutableMapOf<Uuid, String>()
-    private val devices = mutableMapOf<Uuid, DeviceDto>()
-
-    fun seedDevice(device: DeviceDto) {
-        devices[device.radioID] = device
-        deviceNodeNames[device.radioID] = device.nodeName
-    }
-
-    fun seedDeviceNodeName(radioID: Uuid, nodeName: String) {
-        deviceNodeNames[radioID] = nodeName
-    }
-
-    suspend fun saveMessage(message: MessageDto) = mutex.withLock {
-        messages[message.id] = message
-    }
-
-    override suspend fun fetchMessage(id: Uuid): MessageDto? = mutex.withLock { messages[id] }
-
-    override suspend fun fetchDeviceNodeName(radioID: Uuid): String? = mutex.withLock { deviceNodeNames[radioID] }
-
-    override suspend fun fetchDevice(radioID: Uuid): DeviceDto? = mutex.withLock { devices[radioID] }
-}
-
 const val TEST_NOW_SECONDS: Double = 1_700_000_000.0
 
 class SequentialIds {
@@ -439,7 +410,7 @@ class SequentialIds {
 }
 
 fun testMessageService(
-    store: MessageStore = InMemoryMessageStore(),
+    store: ChatThreadStore = FakeChatThreadStore(),
     stepper: RecordingRustEngineStepper = RecordingRustEngineStepper(),
     radioID: Uuid = ChatFixtures.RADIO,
     activeRadioId: () -> Uuid? = { radioID },

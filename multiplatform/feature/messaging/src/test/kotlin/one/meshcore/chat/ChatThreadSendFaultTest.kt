@@ -147,7 +147,7 @@ private fun TestScope.dmSender(
     val stepper = RecordingRustEngineStepper(sendError = enqueueFailure?.let { failure -> { failure } })
     val ids = SequentialIds()
     val messageService = testMessageService(
-        store = threadStore.asMessageStore(),
+        store = threadStore,
         stepper = stepper,
         newMessageId = {
             createFailure?.let { throw it }

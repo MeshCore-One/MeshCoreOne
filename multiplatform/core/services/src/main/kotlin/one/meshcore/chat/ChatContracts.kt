@@ -1,8 +1,6 @@
 package one.meshcore.chat
 
 import kotlinx.coroutines.delay
-import one.meshcore.backup.DeviceDto
-import one.meshcore.backup.MessageDto
 import one.meshcore.backup.RoomMembershipDto
 import one.meshcore.channel.displayName
 import one.meshcore.chat.linkpreview.LinkPreviewUrlExtractor
@@ -366,11 +364,3 @@ data class ChatScrollRequest(
     val deliveryMode: ChatScrollDeliveryMode = ChatScrollDeliveryMode.EDGE_FALLBACK,
     val highlightTokens: List<String> = emptyList(),
 )
-
-interface MessageStore {
-    suspend fun fetchMessage(id: Uuid): MessageDto?
-
-    suspend fun fetchDeviceNodeName(radioID: Uuid): String? = null
-
-    suspend fun fetchDevice(radioID: Uuid): DeviceDto? = null
-}

@@ -16,7 +16,7 @@ import one.meshcore.contact.ContactService
 import one.meshcore.contact.ContactStore
 import one.meshcore.model.RoomPermissionLevel
 import one.meshcore.model.Uuid
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.testContact
 import one.meshcore.remotenode.testUuid
 import one.meshcore.remotenode.ui.APPLY_SUCCESS_FLASH_MS
@@ -46,14 +46,14 @@ private class RoomWorkspaceHarness(
     var currentRoom: RoomAdminService? = initialRoom
     var radioId: Uuid? = initialRadioId
     var currentContacts: ContactService? = null
-    var currentSnapshots: NodeSnapshotService? = null
+    var currentSnapshots: NodeSnapshotStore? = null
     val workspaces = RemoteAdminWorkspaces(
         scope,
         RemoteAdminWorkspaces.Dependencies(
             repeaterAdminService = { null },
             roomAdminService = { currentRoom },
             contactService = { currentContacts },
-            nodeSnapshotService = { currentSnapshots },
+            nodeSnapshotStore = { currentSnapshots },
             radioId = { radioId },
             isRadioConnected = { true },
         ),
@@ -295,7 +295,7 @@ class RemoteRoomWorkspaceLifetimeTest {
                     engine = freshRig.runtime.host,
                 )
                 val snapshots = RustNodeSnapshotStore(freshRig.runtime.hostProvider)
-                harness.currentSnapshots = NodeSnapshotService(snapshots)
+                harness.currentSnapshots = snapshots
                 val staleRoom = harness.workspaces.family(original).roomStatus()
                 staleRoom.setStatusExpanded(true)
                 runCurrent()

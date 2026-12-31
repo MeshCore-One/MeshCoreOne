@@ -191,7 +191,7 @@ private fun NeighborSnrChartCoverHost(
         }
         val since = loadedHistoryRange.startEpochSeconds(Clock.System.now().epochSeconds.toDouble())
         history = runExceptionFallback({ NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false) }) {
-            rootViewModel.activeSession?.services?.nodeSnapshotService?.fetchSnapshotHistory(
+            rootViewModel.activeSession?.services?.nodeSnapshotStore?.fetchSnapshotHistory(
                 contact.publicKey,
                 since = since,
             ) ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)

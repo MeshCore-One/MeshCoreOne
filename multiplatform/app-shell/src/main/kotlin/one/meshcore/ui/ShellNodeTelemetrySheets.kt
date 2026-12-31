@@ -154,12 +154,12 @@ private fun ContactTelemetryHistoryBody(
     modifier: Modifier = Modifier,
 ) {
     val publicKeyHash = contact.publicKey.contentHashCode()
-    val currentSnapshotService = rootViewModel?.activeSession?.services?.nodeSnapshotService
+    val currentSnapshotStore = rootViewModel?.activeSession?.services?.nodeSnapshotStore
     val currentContactStore = rootViewModel?.effectiveContactStore()
     val currentDiscoveredNodeStore = rootViewModel?.discoveredNodeStore
     var historyRange by remember(contact.id, publicKeyHash) { mutableStateOf(HistoryTimeRange.DEFAULT) }
     var loadedHistoryRange by remember(contact.id, publicKeyHash) { mutableStateOf(HistoryTimeRange.DEFAULT) }
-    var history by remember(contact.id, publicKeyHash, currentSnapshotService) {
+    var history by remember(contact.id, publicKeyHash, currentSnapshotStore) {
         mutableStateOf(NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false))
     }
     val nowEpochSeconds = remember {
@@ -174,13 +174,13 @@ private fun ContactTelemetryHistoryBody(
         contact.id,
         publicKeyHash,
         loadedHistoryRange,
-        currentSnapshotService,
+        currentSnapshotStore,
         currentContactStore,
         currentDiscoveredNodeStore,
     ) {
         val since = loadedHistoryRange.startEpochSeconds(kotlin.time.Clock.System.now().epochSeconds.toDouble())
         history = runExceptionFallback({ NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false) }) {
-            currentSnapshotService?.fetchSnapshotHistory(contact.publicKey, since = since)
+            currentSnapshotStore?.fetchSnapshotHistory(contact.publicKey, since = since)
                 ?: NodeStatusSnapshotHistory(emptyList(), hasAnyHistory = false)
         }
         contacts = loadContacts(currentContactStore, contact.radioID)

@@ -20,7 +20,7 @@ import one.meshcore.meshcore.TelemetryResponse
 import one.meshcore.model.Uuid
 import one.meshcore.remotenode.LPPDataPoint
 import one.meshcore.remotenode.MeshError
-import one.meshcore.remotenode.NodeSnapshotService
+import one.meshcore.remotenode.NodeSnapshotStore
 import one.meshcore.remotenode.RemoteNodeError
 import one.meshcore.remotenode.displayablePoints
 import one.meshcore.remotenode.previousStatusSnapshotOrNull
@@ -48,7 +48,7 @@ class RoomStatusViewModel(
 
     class Dependencies(
         val roomAdminService: () -> RoomAdminService?,
-        val nodeSnapshotService: () -> NodeSnapshotService? = { null },
+        val nodeSnapshotStore: () -> NodeSnapshotStore? = { null },
         val contactService: () -> ContactService? = { null },
         val radioId: () -> Uuid? = { null },
         val isRadioConnected: () -> Boolean = { true },
@@ -92,10 +92,10 @@ class RoomStatusViewModel(
     )
 
     fun loadHistory() {
-        val snapshots = dependencies.nodeSnapshotService() ?: return
+        val snapshots = dependencies.nodeSnapshotStore() ?: return
         historyJob?.cancel()
         historyJob = scope.launch {
-            val rows = currentRemoteRequest({ !isClosed && dependencies.nodeSnapshotService() === snapshots }) {
+            val rows = currentRemoteRequest({ !isClosed && dependencies.nodeSnapshotStore() === snapshots }) {
                 runExceptionFallback(onFailure = { emptyList() }) {
                     snapshots.fetchSnapshots(target.publicKey)
                 }
@@ -246,7 +246,7 @@ class RoomStatusRefresh(
         }
         val previous = currentRemoteRequest(isCurrent) {
             previousStatusSnapshotOrNull(
-                snapshots = dependencies.nodeSnapshotService(),
+                snapshots = dependencies.nodeSnapshotStore(),
                 nodePublicKey = session.publicKey,
                 before = dependencies.nowEpochSeconds(),
             )
