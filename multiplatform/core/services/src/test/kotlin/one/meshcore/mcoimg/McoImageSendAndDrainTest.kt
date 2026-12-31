@@ -21,6 +21,9 @@ import one.meshcore.chat.prepareMCOImageForResend
 import one.meshcore.chat.renderConversationPreviewText
 import one.meshcore.chat.sendChannelDatagram
 import one.meshcore.chat.sendChannelMessage
+import one.meshcore.chat.translation.DetectedLanguage
+import one.meshcore.chat.translation.MessageLanguageDetector
+import one.meshcore.chat.translation.dominantLanguage
 import one.meshcore.meshseq.MeshSeqCodec
 import one.meshcore.meshseq.MeshSeqSynth
 import one.meshcore.meshseq.MeshSeqTransport
@@ -32,6 +35,7 @@ import one.meshcore.model.Uuid
 import one.meshcore.notification.ActiveConversationState
 import one.meshcore.notification.NotificationCoordinator
 import one.meshcore.notification.NotificationCoordinatorEdges
+import one.meshcore.notification.NotificationFixtures
 import one.meshcore.notification.RecordingPoster
 import one.meshcore.rust.TestMeshLink
 import one.meshcore.rust.TestRustRuntime
@@ -424,7 +428,7 @@ class McoImageSendAndDrainTest {
                 firmwareVersion = MODERN_FW,
                 initialChannels = mapOf(CHANNEL_INDEX to ("Ops" to secret)),
             )
-            TestRustRuntime("mc1-datagram-wave3a-", initialDevices = listOf(device)).use { runtime ->
+            TestRustRuntime("mc1-datagram-channel-", initialDevices = listOf(device)).use { runtime ->
                 val store = RustChatThreadStore({ ChatFixtures.RADIO }, runtime.hostProvider)
                 val service = MessageService(
                     store = store,
@@ -523,6 +527,35 @@ class McoImageSendAndDrainTest {
             }
         }
 
+    @Test
+    fun `language detector, notifications, and previews hide raw Base91 on MCOimg`() = runTest {
+        val sampleIm4 = MCOImageCodec.encodeRaster(
+            image = (MCOImageCodec.content("im3:g/5WjAL`NA") as MCOImageContent.Raster).image,
+            transport = MCOImageRasterTransport.CHANNEL_DATA,
+            nonce = 0,
+        ).text
+        assertEquals(
+            DetectedLanguage.Undetermined,
+            MessageLanguageDetector.dominantLanguage(sampleIm4, "en" to RECOGNIZER_CONFIDENCE),
+        )
+
+        val poster = RecordingPoster()
+        val coordinator = NotificationCoordinator(
+            poster = poster,
+            activeConversation = ActiveConversationState(),
+            scope = backgroundScope,
+            now = { NOW_SECONDS },
+            edges = NotificationCoordinatorEdges(mcoImageLabel = { CUSTOM_PIXEL_LABEL }),
+        )
+        coordinator.postDirectMessage(NotificationFixtures.contact(), sampleIm4, NotificationFixtures.CONTACT, false)
+        assertEquals(CUSTOM_PIXEL_LABEL, poster.directPosts.single().body)
+
+        assertEquals(
+            CUSTOM_PIXEL_LABEL,
+            renderConversationPreviewText(sampleIm4) { CUSTOM_PIXEL_LABEL },
+        )
+    }
+
     private companion object {
         const val NODE_NAME = "OpsNode"
         const val CHANNEL_INDEX = 1
@@ -530,5 +563,7 @@ class McoImageSendAndDrainTest {
         const val MODERN_FW = 11
         const val LEGACY_FW = 10
         const val NOW_SECONDS = 1_700_000_000.0
+        const val RECOGNIZER_CONFIDENCE = 0.99
+        const val CUSTOM_PIXEL_LABEL = "Localized pixel art"
     }
 }

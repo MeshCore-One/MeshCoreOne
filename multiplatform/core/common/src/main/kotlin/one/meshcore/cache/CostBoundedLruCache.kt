@@ -10,7 +10,6 @@ class CostBoundedLruCache<K : Any, V : Any>(
 
     fun get(key: K): V? = entries[key]
 
-    // Reads without touching access order; iteration never mutates access-order state.
     fun peek(key: K): V? {
         for ((entryKey, value) in entries) {
             if (entryKey == key) return value

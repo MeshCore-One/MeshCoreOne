@@ -367,7 +367,7 @@ class ReactionSendTest {
             initialChannels = mapOf(1 to ("Ops" to secret)),
         )
         TestRustRuntime(
-            "mc1-rxn-wave3a-",
+            "mc1-rxn-channel-",
             initialDevices = listOf(device),
         ).use { runtime ->
             runtime.seedBackup(channels = listOf(channel), messages = listOf(target))

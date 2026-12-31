@@ -11,7 +11,7 @@ class CommandAuditLoggerTest {
     private val key = ByteArray(32) { (it + 1).toByte() }
 
     @Test
-    fun formatsMatchSwiftTemplates() {
+    fun formatsMatchCanonicalTemplates() {
         val f = CommandAuditLogger.Formats
         val traffic = CommandAuditLogger.Traffic
         assertEquals(

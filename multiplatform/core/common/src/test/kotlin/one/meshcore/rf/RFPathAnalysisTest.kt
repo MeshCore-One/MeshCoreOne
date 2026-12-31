@@ -18,7 +18,7 @@ internal fun flatProfile(elevation: Double, totalDistance: Double, count: Int): 
         )
     }
 
-class RFPathAnalysisCharacterizationTest {
+class RFPathAnalysisTest {
 
     private fun mountainProfile(base: Double, peak: Double, totalDistance: Double, count: Int): List<ElevationSample> {
         val midpoint = count / 2

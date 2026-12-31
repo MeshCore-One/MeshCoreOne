@@ -220,7 +220,7 @@ class ContactDetailLogicTest {
     }
 
     @Test
-    fun miniMapCameraUsesIosSpan() {
+    fun miniMapCameraUsesDefaultSpan() {
         val camera = ContactDetailLogic.miniMapCamera(37.77, -122.42)
         assertEquals(37.77, camera.center.latitude)
         assertEquals(-122.42, camera.center.longitude)

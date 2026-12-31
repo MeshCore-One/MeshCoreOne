@@ -26,7 +26,7 @@ class LPPDisplayTest {
     }
 
     @Test
-    fun englishResourceValuesMatchTheSwiftSensorNames() {
+    fun englishResourceValuesMatchWireSensorNames() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         for (type in LPPSensorType.entries) {
             val resId = LPPDisplay.sensorTypeResource(type)

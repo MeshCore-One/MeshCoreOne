@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 
 class BleSignalTierTest {
     @Test
-    fun theBandsMeetAtTheIosThresholds() {
+    fun bandsMeetAtConfiguredThresholds() {
         assertEquals(BleSignalTier.STRONG, bleSignalTier(STRONG_RSSI_THRESHOLD))
         assertEquals(BleSignalTier.MEDIUM, bleSignalTier(STRONG_RSSI_THRESHOLD - 1))
         assertEquals(BleSignalTier.MEDIUM, bleSignalTier(MEDIUM_RSSI_THRESHOLD))

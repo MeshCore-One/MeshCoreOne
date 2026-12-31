@@ -268,7 +268,6 @@ class EntitlementReconciler(
     }
 
     // Runs query() inside the lock so a concurrent apply cannot grant between snapshot and revoke.
-    // Unavailable results are ignored so transient outages never revoke.
     suspend fun reconcile(query: suspend () -> PurchaseQueryResult): PurchaseQueryResult = mutex.withLock {
         val result = query()
         val purchases = when (result) {
@@ -277,7 +276,6 @@ class EntitlementReconciler(
         }
         purchases.forEach { fulfill(it) }
         revokeRefunded(purchases)
-        // Only now is the owned set Play's answer, so only now may a paid theme be reverted from it.
         entitlements.markAuthoritative()
         persistCache()
         result
@@ -321,8 +319,6 @@ class EntitlementReconciler(
             .filter { it.state == PurchaseState.PURCHASED }
             .flatMap { it.productIds }
             .toSet()
-        // Consumables legitimately drop out of the owned set after consumption rather than on refund,
-        // so they are never revocation candidates.
         entitlements.purchasedProducts
             .filter { it !in consumableProductIds && it !in purchasedIds }
             .forEach { entitlements.revoke(it) }

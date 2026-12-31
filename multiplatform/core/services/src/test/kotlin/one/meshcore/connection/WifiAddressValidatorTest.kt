@@ -68,7 +68,7 @@ class WifiAddressValidatorTest {
     }
 
     @Test
-    fun hostFieldReplacesCommaWithDotLikeIos() {
+    fun hostFieldReplacesCommaWithDot() {
         assertEquals("192.168.1.50", WifiAddressValidator.sanitizeHostInput("192,168,1,50"))
         assertEquals("radio.local", WifiAddressValidator.sanitizeHostInput("radio.local"))
     }

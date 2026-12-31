@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 
 class AdvertLocationPolicyTest {
     @Test
-    fun fromSharePubliclyMapsIosSemantics() {
+    fun fromSharePubliclyMapsToPrefsOrNone() {
         assertEquals(AdvertLocationPolicy.PREFS, AdvertLocationPolicy.fromSharePublicly(true))
         assertEquals(AdvertLocationPolicy.NONE, AdvertLocationPolicy.fromSharePublicly(false))
     }
@@ -134,7 +134,7 @@ class ChatDisplayPreferencesTest {
     }
 
     @Test
-    fun linkPreviewScopeTogglesRoundTripUnderTheSwiftKeys() = runTest {
+    fun linkPreviewScopeTogglesRoundTripUnderCanonicalKeys() = runTest {
         val store = InMemoryPreferencesStore()
         store.setLinkPreviewsAutoResolveDM(false)
         store.setLinkPreviewsAutoResolveChannels(false)
@@ -665,7 +665,7 @@ class DeviceLocationPreferencesTest {
     }
 
     @Test
-    fun usesTheSameKeyStringsAsTheSwiftStore() = runTest {
+    fun usesCanonicalPreferenceKeyStrings() = runTest {
         val store = InMemoryPreferencesStore()
         val prefs = DeviceLocationPreferences(store)
         prefs.setAutoUpdateLocationEnabled(true, DEVICE_A)

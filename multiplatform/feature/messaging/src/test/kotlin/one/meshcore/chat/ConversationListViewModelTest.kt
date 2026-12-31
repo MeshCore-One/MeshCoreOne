@@ -1,5 +1,6 @@
 package one.meshcore.chat
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -302,6 +303,29 @@ class ConversationListViewModelTest {
         activeRadio = null
         controller.handleRadioChanged()
         assertTrue(controller.state.value.hits.isEmpty())
+    }
+
+    @Test
+    fun filtersAndSearchQueriesRestoreAcrossSavedStateHandleRecreation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val handle = SavedStateHandle()
+            val firstVm = ConversationListScreenViewModel(savedStateHandle = handle)
+            firstVm.setSearchText("repeaters")
+            firstVm.setFilter(ChatFilter.CHANNELS)
+            firstVm.setShowNewChat(true)
+            firstVm.setNewChatSearchText("ada")
+
+            val restoredVm = ConversationListScreenViewModel(savedStateHandle = handle)
+
+            assertEquals("repeaters", restoredVm.state.value.searchText)
+            assertEquals(ChatFilter.CHANNELS, restoredVm.state.value.filter)
+            assertTrue(restoredVm.showNewChat.value)
+            assertEquals("ada", restoredVm.newChatState.value.searchText)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }
 

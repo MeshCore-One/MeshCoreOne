@@ -255,7 +255,7 @@ class MessageFragmentBuilderTest {
     }
 
     @Test
-    fun `shouldRequestPreviewFetch is false and previewFetchTaskID null in W2`() {
+    fun `shouldRequestPreviewFetch is false and previewFetchTaskID null`() {
         val message = message()
         val item = MessageFragmentBuilder.makeItem(message, inputs(message.id), env())
         assertTrue(!item.shouldRequestPreviewFetch)

@@ -271,7 +271,7 @@ data class SavedRadioDevice(
     val isConnectable: Boolean get() = wifi != null || bleMac != null
 }
 
-// Case-insensitive lookup because Kable advertisement IDs and stored handles can differ in case.
+// Case-insensitive lookup because BLE advertisement IDs and stored handles can differ in case.
 fun bleScanRssiForHandle(handle: String?, signalByHandle: Map<String, Int>): Int? {
     val key = handle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     signalByHandle[key]?.let { return it }

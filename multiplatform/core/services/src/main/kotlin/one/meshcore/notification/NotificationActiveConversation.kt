@@ -83,8 +83,6 @@ suspend fun NotificationCoordinator.clearActiveChannel(radioID: Uuid, channelID:
     activeConversation.clear()
 }
 
-// Runs release on the sink's scope because the thread scope is already cancelled on dispose;
-// clear is ownership-checked against a newer active conversation.
 class NotificationActiveConversationSink(
     private val coordinator: NotificationCoordinator,
     private val scope: CoroutineScope,

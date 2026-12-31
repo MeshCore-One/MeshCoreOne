@@ -275,7 +275,6 @@ class RustRuntimeHostTest {
                     observedDiscovered.first { it == 1 }
                 }
 
-                // Unrelated DM / unread-clear / local-fields / watchlist mutations must bump contacts, not discovered.
                 rt.host.eventObserver.onEvents(
                     scopedBatch(
                         scopedInvalidations = listOf(
@@ -310,7 +309,6 @@ class RustRuntimeHostTest {
                 withTimeout(TIMEOUT_MS) { observedContacts.first { it == 4 } }
                 assertEquals(1, observedDiscovered.value)
 
-                // Coalesced advert + DM batch must still trigger discoveredNodes reload.
                 rt.host.eventObserver.onEvents(
                     scopedBatch(
                         events = listOf(
@@ -333,7 +331,6 @@ class RustRuntimeHostTest {
                     observedDiscovered.first { it == 2 }
                 }
 
-                // Pure per-radio CONTACTS invalidation (clear/remove/touchContactHeard) reloads discoveredNodes.
                 rt.host.eventObserver.onEvents(
                     scopedBatch(
                         scopedInvalidations = listOf(
@@ -346,7 +343,6 @@ class RustRuntimeHostTest {
                     observedDiscovered.first { it == 3 }
                 }
 
-                // Global CONTACTS invalidation (backup commit / erase) reloads discoveredNodes.
                 rt.host.eventObserver.onEvents(
                     scopedBatch(
                         scopedInvalidations = listOf(

@@ -95,7 +95,7 @@ class OnboardingResumeTest {
     }
 
     @Test
-    fun stepNamesArePinnedToTheSwiftRawValues() {
+    fun stepNamesSerializeToCanonicalWireStrings() {
         assertEquals("\"welcome\"", Json.encodeToString(OnboardingStep.serializer(), OnboardingStep.WELCOME))
         assertEquals("\"permissions\"", Json.encodeToString(OnboardingStep.serializer(), OnboardingStep.PERMISSIONS))
         assertEquals("\"pair\"", Json.encodeToString(OnboardingStep.serializer(), OnboardingStep.PAIR))

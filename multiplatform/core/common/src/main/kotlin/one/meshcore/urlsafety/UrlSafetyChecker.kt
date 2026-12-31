@@ -182,7 +182,6 @@ class MalwareDomainFilter(private val source: BlocklistSource) {
         return normalized in ensureLoaded()
     }
 
-    // Lock-free so a background refresh cannot deadlock against ensureLoaded.
     fun replaceDomains(domains: Set<String>) {
         blockedDomains = domains
     }

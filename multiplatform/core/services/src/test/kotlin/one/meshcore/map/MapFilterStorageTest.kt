@@ -86,7 +86,7 @@ class MapFilterStorageTest {
     }
 
     @Test
-    fun validSwiftLongIntegersClampBeforeNarrowing() {
+    fun validLongIntegersClampBeforeNarrowing() {
         val state = assertNotNull(
             MapFilterState.fromStorageString(
                 """{"lastHeard":{"maxAge":{"value":2147483648,"unit":"minutes"}},"hops":{"min":-2147483649,"max":2147483648}}""",
@@ -97,7 +97,7 @@ class MapFilterStorageTest {
     }
 
     @Test
-    fun integralDecimalAndExponentNumbersDecodeLikeSwift() {
+    fun integralDecimalAndExponentNumbersDecodeAsIntegers() {
         val state = assertNotNull(
             MapFilterState.fromStorageString(
                 """{"lastHeard":{"maxAge":{"value":1e0,"unit":"hours"}},"hops":{"min":1.0,"max":2.0}}""",
@@ -121,7 +121,7 @@ class MapFilterStorageTest {
     }
 
     @Test
-    fun rangesRoundTripWithSwiftKeysAndOmittedOptionalBounds() {
+    fun rangesRoundTripWithCanonicalKeysAndOmittedOptionalBounds() {
         val state = MapFilterState(
             showDiscovered = true,
             lastHeard = MapLastHeardRange(

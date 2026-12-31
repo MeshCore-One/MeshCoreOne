@@ -341,7 +341,6 @@ data class ChannelMessageEnvelope(
     }
 }
 
-// Single-table discriminated send-queue row; keep both send kinds in one table.
 data class PendingSendDto(
     val id: Uuid,
     val radioID: Uuid,

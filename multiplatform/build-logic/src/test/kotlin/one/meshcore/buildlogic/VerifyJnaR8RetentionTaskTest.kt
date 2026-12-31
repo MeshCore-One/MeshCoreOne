@@ -287,7 +287,6 @@ class VerifyJnaR8RetentionTaskTest {
                 } while (rem != 0)
             }
 
-            // Placeholder 112-byte header
             out.write(ByteArray(112))
 
             val stringIdsOff = out.size()
@@ -295,7 +294,6 @@ class VerifyJnaR8RetentionTaskTest {
             val typeIdsOff = out.size()
             types.forEach { writeInt(strIdx.getValue(it)) }
 
-            // 2 protos: 0 = ()V, 1 = (I)V
             val protoIdsOff = out.size()
             out.write(ByteArray(2 * 12))
 
@@ -320,14 +318,12 @@ class VerifyJnaR8RetentionTaskTest {
             val classDefsOff = out.size()
             out.write(ByteArray(classes.size * 32))
 
-            // Data section: param type_list for proto 1 = (I)
             pad4()
             val proto1ParamsOff = out.size()
             writeInt(1)
             writeShort(typeIdx.getValue("I"))
             pad4()
 
-            // String data items
             val stringDataOffsets = IntArray(strings.size)
             strings.forEachIndexed { idx, s ->
                 stringDataOffsets[idx] = out.size()
@@ -338,7 +334,6 @@ class VerifyJnaR8RetentionTaskTest {
             }
             pad4()
 
-            // Per-class auxiliary sections
             val interfaceOffs = IntArray(classes.size)
             val annotationOffs = IntArray(classes.size)
             val classDataOffs = IntArray(classes.size)
@@ -353,11 +348,11 @@ class VerifyJnaR8RetentionTaskTest {
 
                 if (c.fieldOrder != null) {
                     val annItemOff = out.size()
-                    out.write(0x01) // VISIBILITY_RUNTIME
+                    out.write(0x01)
                     writeUleb128(typeIdx.getValue("Lcom/sun/jna/Structure\$FieldOrder;"))
-                    writeUleb128(1) // 1 element: value
+                    writeUleb128(1)
                     writeUleb128(strIdx.getValue("value"))
-                    out.write(0x1C) // VALUE_ARRAY
+                    out.write(0x1C)
                     writeUleb128(c.fieldOrder.size)
                     for (fieldName in c.fieldOrder) {
                         val sIdx = strIdx.getValue(fieldName)
@@ -417,7 +412,6 @@ class VerifyJnaR8RetentionTaskTest {
 
             val bytes = out.toByteArray()
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            // Header magic & section tables
             "dex\n035\u0000".toByteArray(Charsets.US_ASCII).copyInto(bytes, 0)
             buf.putInt(32, bytes.size)
             buf.putInt(36, 112)
@@ -438,11 +432,9 @@ class VerifyJnaR8RetentionTaskTest {
             stringDataOffsets.forEachIndexed { idx, off ->
                 buf.putInt(stringIdsOff + idx * 4, off)
             }
-            // Proto 0: ()V
             buf.putInt(protoIdsOff, strIdx.getValue("V"))
             buf.putInt(protoIdsOff + 4, typeIdx.getValue("V"))
             buf.putInt(protoIdsOff + 8, 0)
-            // Proto 1: (I)V
             buf.putInt(protoIdsOff + 12, strIdx.getValue("V"))
             buf.putInt(protoIdsOff + 16, typeIdx.getValue("V"))
             buf.putInt(protoIdsOff + 20, proto1ParamsOff)

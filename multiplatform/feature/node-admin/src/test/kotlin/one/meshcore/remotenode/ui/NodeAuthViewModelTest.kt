@@ -827,6 +827,16 @@ class NodeAuthViewModelTest {
             harness.closeAsync()
         }
     }
+
+    @Test
+    fun nodeAuthStateToStringRedactsPassword() {
+        val secretPassword = "top-secret-repeater-pw"
+        val state = NodeAuthState(password = secretPassword)
+
+        val rendered = state.toString()
+        assertTrue(rendered.contains("password=<redacted>"))
+        assertFalse(rendered.contains(secretPassword))
+    }
 }
 
 private fun scalar(codePoint: Int): String {

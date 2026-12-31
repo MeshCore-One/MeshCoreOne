@@ -289,7 +289,7 @@ object NodePasswordStorageKeys {
     }
 }
 
-// Preserves 1.x unscoped `nodepw.<HEX>` reads and migrates the sibling scope before deleting the legacy entry.
+// Preserves unscoped `nodepw.<HEX>` reads and migrates the sibling scope before deleting the legacy entry.
 object ScopedNodePasswordMigration {
     suspend fun loadScoped(
         scope: NodePasswordScope,

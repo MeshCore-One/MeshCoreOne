@@ -2,6 +2,11 @@
 
 package one.meshcore.transport.android
 
+import android.Manifest
+import android.app.Application
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +25,7 @@ import no.nordicsemi.kotlin.ble.client.RemoteServices
 import no.nordicsemi.kotlin.ble.client.android.exception.BondingFailedException
 import no.nordicsemi.kotlin.ble.client.exception.ConnectionFailedException
 import no.nordicsemi.kotlin.ble.client.exception.OperationFailedException
+import no.nordicsemi.kotlin.ble.client.mock.ConnectionResult
 import no.nordicsemi.kotlin.ble.client.mock.DisconnectionReason
 import no.nordicsemi.kotlin.ble.client.mock.GattInterceptor
 import no.nordicsemi.kotlin.ble.client.mock.MockPeripheral
@@ -30,6 +36,7 @@ import no.nordicsemi.kotlin.ble.client.mock.Proximity
 import no.nordicsemi.kotlin.ble.core.ConnectionState
 import no.nordicsemi.kotlin.ble.core.LegacyAdvertisingSetParameters
 import no.nordicsemi.kotlin.ble.core.OperationStatus
+import no.nordicsemi.kotlin.ble.core.PrimaryPhy
 import no.nordicsemi.kotlin.ble.core.WriteType
 import no.nordicsemi.kotlin.ble.server.WriteResponse
 import one.meshcore.connection.LinkPeripheralState
@@ -43,6 +50,11 @@ import one.meshcore.transport.MeshLinkConnectException
 import one.meshcore.transport.MeshLinkListener
 import one.meshcore.transport.NotificationsNotEnabledException
 import one.meshcore.transport.WakeLockGuard
+import one.meshcore.transport.classifyGattConnectFailure
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -50,6 +62,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -791,5 +804,292 @@ class AndroidBlePeripheralAndroidHostTest {
             )
         }
         return deferred
+    }
+
+    @Test
+    fun directConnectOpensGattDirectlyWithoutPreBondingEvenWhenUnbonded() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val events = mutableListOf<String>()
+        val handle = "AA:BB:CC:DD:EE:01"
+        val radio = simulateMeshCoreRadio(address = handle, isBonded = false)
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = null,
+            rawDeviceId = handle,
+            ioDispatcher = dispatcher,
+            options = AndroidBleMeshLink.Options(
+                autoConnect = false,
+                isBonded = {
+                    events += "isBonded:false"
+                    false
+                },
+            ),
+            customOpenCentralManager = { _, _, managerScope ->
+                events += "openCentralManager"
+                createMockCentralManager(managerScope, radio.spec)
+            },
+        )
+
+        link.connect()
+        assertEquals(listOf("isBonded:false", "openCentralManager"), events)
+        assertTrue(link.isConnected)
+        link.disconnect()
+    }
+
+    @Test
+    fun disconnectCancelsInFlightGattConnectImmediately() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val handle = "AA:BB:CC:DD:EE:01"
+        val radio = simulateMeshCoreRadio(
+            address = handle,
+            isBonded = true,
+            proximity = Proximity.OUT_OF_RANGE,
+        )
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = null,
+            rawDeviceId = handle,
+            ioDispatcher = dispatcher,
+            options = AndroidBleMeshLink.Options(
+                autoConnect = true,
+            ),
+            customOpenCentralManager = { _, _, managerScope ->
+                createMockCentralManager(managerScope, radio.spec)
+            },
+        )
+
+        val connectJob = async { link.connect() }
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertFalse(connectJob.isCompleted)
+
+        link.disconnect()
+        runCurrent()
+        assertFailsWith<CancellationException> { connectJob.await() }
+        assertFalse(link.isConnected)
+    }
+
+    @Test
+    fun autoConnectFlagForwardsAndDisconnectsImmediatelyOnMissingNordicUart() = runTest {
+        val observedAutoConnect = mutableListOf<Boolean>()
+        for (autoConnect in listOf(true, false)) {
+            val emptyRadio = simulateMeshCoreRadio(
+                address = TEST_RADIO_ADDRESS,
+                includeNordicUart = false,
+            )
+            val link = AndroidBleMeshLink(
+                scope = backgroundScope,
+                context = null,
+                rawDeviceId = TEST_RADIO_ADDRESS,
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+                options = AndroidBleMeshLink.Options(autoConnect = autoConnect),
+                customOpenCentralManager = { _, auto, managerScope ->
+                    observedAutoConnect += auto
+                    createMockCentralManager(managerScope, emptyRadio.spec)
+                },
+            )
+            assertFailsWith<CharacteristicNotFoundException> { link.connect() }
+            assertFalse(link.isConnected, "failed discovery must disconnect immediately (autoConnect=$autoConnect)")
+            link.disconnect()
+        }
+        assertEquals(listOf(true, false), observedAutoConnect)
+    }
+
+    @Test
+    fun initialHandshakeNegotiatesFullAttMtu517() = runTest {
+        val radio = simulateMeshCoreRadio(address = TEST_RADIO_ADDRESS, maxAttMtu = 517)
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = null,
+            rawDeviceId = TEST_RADIO_ADDRESS,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customOpenCentralManager = { _, _, managerScope -> createMockCentralManager(managerScope, radio.spec) },
+        )
+
+        link.connect()
+        assertEquals(517, link.negotiatedMtu)
+        link.disconnect()
+    }
+
+    @Test
+    fun bothAutoConnectAndDirectConnectDisconnectImmediatelyOnNotificationsNotEnabled() = runTest {
+        for (autoConnect in listOf(true, false)) {
+            val noNotifyRadio = simulateMeshCoreRadio(
+                address = TEST_RADIO_ADDRESS,
+                rxNotify = false,
+                rxIndicate = false,
+            )
+            val link = AndroidBleMeshLink(
+                scope = backgroundScope,
+                context = null,
+                rawDeviceId = TEST_RADIO_ADDRESS,
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+                options = AndroidBleMeshLink.Options(autoConnect = autoConnect),
+                customOpenCentralManager = { _, _, managerScope ->
+                    createMockCentralManager(managerScope, noNotifyRadio.spec)
+                },
+            )
+            assertFailsWith<NotificationsNotEnabledException> { link.connect() }
+            assertFalse(link.isConnected, "must tear down GATT immediately on NotificationsNotEnabledException")
+            link.disconnect()
+            assertFalse(link.isConnected)
+        }
+    }
+
+    @Test
+    fun nordicConnectionStatesMapToLinkPeripheralState() {
+        assertEquals(LinkPeripheralState.CONNECTING, ConnectionState.Connecting.toLinkPeripheralState())
+        assertEquals(LinkPeripheralState.CONNECTED, ConnectionState.Connected.toLinkPeripheralState())
+        assertEquals(LinkPeripheralState.DISCONNECTING, ConnectionState.Disconnecting.toLinkPeripheralState())
+        assertEquals(LinkPeripheralState.DISCONNECTED, ConnectionState.Disconnected().toLinkPeripheralState())
+    }
+
+    @Test
+    fun transientGattStatusesReturnNullAndDefinitiveBondStatusesMapToBondLost() {
+        assertNull(classifyGattConnectFailure(8))
+        assertNull(classifyGattConnectFailure(22))
+        assertNull(classifyGattConnectFailure(133))
+        assertNull(classifyGattConnectFailure(19))
+        assertIs<BondLostException>(classifyGattConnectFailure(5))
+        assertIs<BondLostException>(classifyGattConnectFailure(15))
+        assertIs<BondLostException>(classifyGattConnectFailure(137))
+
+        assertEquals(
+            LinkDropReason.BOND_LOST,
+            ConnectionState.Disconnected.Reason.InsufficientAuthentication.toDropReason(),
+        )
+        assertEquals(LinkDropReason.BOND_LOST, ConnectionState.Disconnected.Reason.Unknown(15).toDropReason())
+        assertEquals(LinkDropReason.BOND_LOST, ConnectionState.Disconnected.Reason.Unknown(137).toDropReason())
+        assertEquals(LinkDropReason.CONNECTION_LOST, ConnectionState.Disconnected.Reason.LinkLoss.toDropReason())
+        assertEquals(
+            LinkDropReason.CONNECTION_LOST,
+            ConnectionState.Disconnected.Reason.TerminatePeerUser.toDropReason(),
+        )
+        assertEquals("status=8", ConnectionState.Disconnected.Reason.LinkLoss.toDiagnosticString())
+        assertEquals("status=133", ConnectionState.Disconnected.Reason.Unknown(133).toDiagnosticString())
+        assertNull(ConnectionState.Disconnected.Reason.Success.toDiagnosticString())
+    }
+
+    @Test
+    fun bleMeshLinkEmitsStateTransitionsAcrossConnectAndSimulatedDrop() = runTest {
+        val radio = simulateMeshCoreRadio()
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = null,
+            rawDeviceId = TEST_RADIO_ADDRESS,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customOpenCentralManager = { _, _, managerScope -> createMockCentralManager(managerScope, radio.spec) },
+        )
+        val seen = mutableListOf<LinkPeripheralState>()
+        val job = launch { link.linkState.collect { seen += it } }
+        runCurrent()
+
+        link.connect()
+        assertEquals(LinkPeripheralState.CONNECTED, link.linkState.value)
+
+        radio.spec.simulateDisconnection()
+        runCurrent()
+        assertEquals(LinkPeripheralState.DISCONNECTED, link.linkState.value)
+        assertTrue(seen.contains(LinkPeripheralState.CONNECTED))
+        assertEquals(LinkPeripheralState.DISCONNECTED, seen.last())
+
+        job.cancel()
+        link.disconnect()
+    }
+
+    @Test
+    fun busyOperationStatusMapsToGattStatusFailureException() {
+        val mapped = mapNordicWriteError(OperationFailedException(OperationStatus.Busy))
+        val statusError = assertIs<GattStatusFailureException>(mapped)
+        assertEquals(OperationStatus.Busy.code, statusError.status)
+    }
+
+    @Test
+    fun rejectedOperationStatusMapsToGattStatusFailureException() {
+        val mapped = mapNordicWriteError(OperationFailedException(OperationStatus.WriteNotPermitted))
+        val statusError = assertIs<GattStatusFailureException>(mapped)
+        assertEquals(OperationStatus.WriteNotPermitted.code, statusError.status)
+    }
+
+    @Test
+    fun writesOverConnectedBleMeshLinkSucceedAndReturnFalseAfterDisconnect() = runTest {
+        val radio = simulateMeshCoreRadio(txWriteWithoutResponse = true)
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = null,
+            rawDeviceId = TEST_RADIO_ADDRESS,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customOpenCentralManager = { _, _, managerScope -> createMockCentralManager(managerScope, radio.spec) },
+        )
+        link.connect()
+        assertTrue(link.writeFrame(byteArrayOf(0x01, 0x02)))
+        assertTrue(link.writeFrame(byteArrayOf(0x03, 0x04)))
+
+        link.disconnect()
+        assertFalse(link.writeFrame(byteArrayOf(0x05)))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class AndroidBleHandleAndConnectWrapAndroidHostTest {
+    @Test
+    fun lowercaseMacHandleResolvesForOpenCentralManagerAndBondCheckWithoutError() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        val adapter = app.getSystemService(BluetoothManager::class.java).adapter
+        val remote = adapter.getRemoteDevice(UPPERCASE_MAC)
+        shadowOf(remote).setBondState(BluetoothDevice.BOND_BONDED)
+
+        assertTrue(app.isBleDeviceBonded(LOWERCASE_MAC))
+
+        val radio = simulateMeshCoreRadio(address = UPPERCASE_MAC)
+        var openedAddress: String? = null
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = app,
+            rawDeviceId = LOWERCASE_MAC,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customOpenCentralManager = { address, _, managerScope ->
+                openedAddress = address
+                createMockCentralManager(managerScope, radio.spec)
+            },
+        )
+
+        link.connect()
+        assertEquals(UPPERCASE_MAC, openedAddress)
+        assertTrue(link.isConnected)
+        link.disconnect()
+    }
+
+    @Test
+    fun connectPhaseDeniedConnectionWrapsIntoMeshLinkConnectException() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        val radio = simulateMeshCoreRadio(
+            address = UPPERCASE_MAC,
+            isBonded = false,
+            eventHandler = object : PeripheralSpecEventHandler {
+                override fun onConnectionRequest(peripheral: MockPeripheral, phy: PrimaryPhy): ConnectionResult =
+                    ConnectionResult.Deny
+            },
+        )
+        val link = AndroidBleMeshLink(
+            scope = backgroundScope,
+            context = app,
+            rawDeviceId = LOWERCASE_MAC,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            customOpenCentralManager = { _, _, managerScope ->
+                createMockCentralManager(managerScope, radio.spec)
+            },
+        )
+
+        val thrown = runCatching { link.connect() }.exceptionOrNull()
+        assertIs<MeshLinkConnectException>(thrown)
+    }
+
+    private companion object {
+        const val LOWERCASE_MAC = "aa:bb:cc:dd:ee:ff"
+        const val UPPERCASE_MAC = "AA:BB:CC:DD:EE:FF"
     }
 }

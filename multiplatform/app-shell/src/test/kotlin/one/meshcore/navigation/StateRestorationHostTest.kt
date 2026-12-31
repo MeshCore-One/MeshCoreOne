@@ -2,6 +2,7 @@ package one.meshcore.navigation
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -56,11 +57,13 @@ import one.meshcore.uitesting.di.TestMetroHost
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -342,4 +345,109 @@ class StateRestorationHostTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun chatsTabRootKeyCanBeSaved() {
+        val coordinator = NavigationCoordinator(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val error = runCatching {
+            activity.runOnUiThread {
+                activity.setContent {
+                    AppShell(
+                        coordinator = coordinator,
+                        chatsContent = { Text("Chats") },
+                    )
+                }
+            }
+        }.exceptionOrNull()
+        val message = error?.message.orEmpty()
+        assertTrue(
+            error == null,
+            "tab root key saveable=false message=$message",
+        )
+    }
+
+    @Test
+    fun navigationStateSurvivesProcessDeathWhileOmittingEphemeralSecretModals() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val radioId = Uuid.normalized("A0000000-0000-0000-0000-000000000001")
+            val handle = SavedStateHandle()
+            val firstCoordScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            val firstCoordinator = NavigationCoordinator(firstCoordScope)
+            val firstVm = savedStateAppRootViewModel(handle, firstCoordinator)
+            firstCoordinator.restoreNavigationState(radioId, isConnected = true)
+            advanceUntilIdle()
+
+            val channelId = Uuid.normalized("C0000000-0000-0000-0000-000000000004")
+            val channelRoute = ChatRoute.Channel(ChannelRef.ById(channelId))
+            firstCoordinator.push(AppTab.CHATS, NavKey.ChatDetail(channelRoute))
+            firstCoordinator.navigateToSettings(SettingsDestination.Preferences.Appearance)
+            firstCoordinator.pushModal(ShellSheetRoute.JoinHashtagFromMessage("ops"))
+            firstCoordinator.stageChannelLink(
+                MeshCoreDeepLink.Channel(name = "#secret", secret = ByteArray(16) { 0x42 }),
+            )
+            firstCoordinator.stageSharedText("unbounded clipboard payload")
+            firstCoordinator.selectTab(AppTab.TOOLS)
+            firstCoordinator.pushModal(ShellOverlayRoute.AddContact)
+            firstCoordinator.pushModal(ShellOverlayRoute.RoomAuth("room-1"))
+            advanceUntilIdle()
+            firstCoordScope.cancel()
+            assertEquals(AppTab.TOOLS, firstVm.coordinator.selectedTab.value)
+            val connectedHandle = SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) })
+
+            val restoredCoordScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            val restoredCoordinator = NavigationCoordinator(restoredCoordScope)
+            val restoredVm = savedStateAppRootViewModel(handle, restoredCoordinator)
+            restoredCoordinator.restoreNavigationState(radioId, isConnected = false)
+            advanceUntilIdle()
+
+            assertEquals(AppTab.TOOLS, restoredVm.coordinator.selectedTab.value)
+            assertEquals(
+                channelRoute,
+                restoredCoordinator.backStackOf(AppTab.CHATS)
+                    .filterIsInstance<NavKey.ChatDetail>()
+                    .lastOrNull()
+                    ?.route,
+            )
+            assertEquals(
+                SettingsDestination.Preferences.Appearance,
+                restoredCoordinator.selectedSetting.value,
+            )
+            val restoredModals = restoredCoordinator.modalStack.value
+            assertFalse(restoredModals.contains(ShellSheetRoute.JoinHashtagFromMessage("ops")))
+            assertFalse(restoredModals.any { it is ShellSheetRoute.JoinChannelLink })
+            assertFalse(restoredModals.any { it is ShellSheetRoute.ShareTextPicker })
+            assertTrue(restoredModals.contains(ShellOverlayRoute.AddContact))
+            assertFalse(restoredModals.contains(ShellOverlayRoute.RoomAuth("room-1")))
+            restoredCoordScope.cancel()
+
+            val connectedCoordScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            val connectedCoordinator = NavigationCoordinator(connectedCoordScope)
+            savedStateAppRootViewModel(connectedHandle, connectedCoordinator)
+            connectedCoordinator.restoreNavigationState(radioId, isConnected = true)
+            advanceUntilIdle()
+            val connectedModals = connectedCoordinator.modalStack.value
+            assertTrue(connectedModals.contains(ShellSheetRoute.JoinHashtagFromMessage("ops")))
+            assertFalse(connectedModals.any { it is ShellSheetRoute.JoinChannelLink })
+            assertFalse(connectedModals.any { it is ShellSheetRoute.ShareTextPicker })
+            assertTrue(connectedModals.contains(ShellOverlayRoute.AddContact))
+            assertTrue(connectedModals.contains(ShellOverlayRoute.RoomAuth("room-1")))
+            connectedCoordScope.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun savedStateAppRootViewModel(savedStateHandle: SavedStateHandle, coordinator: NavigationCoordinator) =
+        AppRootViewModel(
+            savedStateHandle = savedStateHandle,
+            coordinator = coordinator,
+            onboarding = OnboardingStateStore(InMemoryPreferencesStore()),
+            preferences = InMemoryPreferencesStore(),
+            bleScan = InertBleScanController(),
+            actions = InertConnectionActions(),
+            initialOnboardingComplete = true,
+        )
 }

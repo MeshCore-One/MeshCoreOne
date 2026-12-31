@@ -977,7 +977,6 @@ class ConnectionManagerConfinementTest {
             withTimeout(5_000L) {
                 runtime.host.connectionState.first { it is EngineConnectionState.Ready }
             }
-            // Exceed the 512-event SubscriberHub queue capacity while publishRadioSession is suspended.
             runtime.host.eventObserver.onEvents(
                 FfiEventBatch(
                     transportControl = emptyList(),

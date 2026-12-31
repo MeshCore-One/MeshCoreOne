@@ -116,7 +116,7 @@ class IdentityGamutTest {
     }
 
     @Test
-    fun identityGoldenVectorsMatchSwiftOutput() {
+    fun identityGoldenVectorsMatchExpectedOutput() {
         val light = mapOf(
             "Alice" to 0xFF6F3C47,
             "Bob" to 0xFF694230,
@@ -148,7 +148,7 @@ class IdentityGamutTest {
     }
 
     @Test
-    fun categoryGoldenVectorsMatchSwiftOutput() {
+    fun categoryGoldenVectorsMatchExpectedOutput() {
         val light = mapOf(
             AvatarCategory.CHANNEL to 0xFF1F5555,
             AvatarCategory.REPEATER to 0xFF71412D,

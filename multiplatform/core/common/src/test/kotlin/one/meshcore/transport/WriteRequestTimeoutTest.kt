@@ -1,5 +1,3 @@
-@file:Suppress("MatchingDeclarationName")
-
 package one.meshcore.transport
 
 import kotlinx.coroutines.awaitCancellation
