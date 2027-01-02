@@ -692,7 +692,7 @@
 "dangerZone.alert.removeUnfavorited.message" = "Dadurch werden %d nicht als Favorit markierte Knoten dauerhaft vom Gerät und der App gelöscht, einschließlich ihrer Nachrichten.";
 
 /* Partial success message (%d = removed, %d = total) */
-"dangerZone.alert.removeUnfavorited.partial" = "%d von %d Knoten entfernt. Die Verbindung wurde unterbrochen – tippen Sie erneut auf die Schaltfläche, um die verbleibenden Knoten zu entfernen.";
+"dangerZone.alert.removeUnfavorited.partial" = "%d von %d Knoten entfernt. Die Verbindung wurde unterbrochen – tippe erneut auf die Schaltfläche, um die verbleibenden Knoten zu entfernen.";
 
 /* Message when no non-favorite nodes to remove */
 "dangerZone.alert.removeUnfavorited.noneFound" = "Keine nicht-favorisierten Knoten zum Entfernen vorhanden.";
@@ -892,13 +892,13 @@
 "radio.repeatMode.footer" = "Erstellt einen lokalen Repeater auf einer eigenen Frequenz. Nützlich beim Wandern und in abgelegenen Gebieten.";
 
 /* Accessibility hint for repeat mode toggle */
-"radio.repeatMode.accessibilityHint" = "Die Aktivierung trennt Sie vom Hauptnetzwerk";
+"radio.repeatMode.accessibilityHint" = "Die Aktivierung trennt dich vom Hauptnetzwerk";
 
 /* Confirmation dialog title for enabling repeat mode */
 "radio.repeatMode.confirm.title" = "Repeater-Modus aktivieren?";
 
 /* Confirmation dialog message for enabling repeat mode */
-"radio.repeatMode.confirm.message" = "Sie werden vom Hauptnetzwerk getrennt. Nur Geräte auf derselben Repeater-Modus-Frequenz sind erreichbar.";
+"radio.repeatMode.confirm.message" = "Du wirst vom Hauptnetzwerk getrennt. Nur Geräte auf derselben Repeater-Modus-Frequenz sind erreichbar.";
 
 /* Confirmation dialog enable button */
 "radio.repeatMode.confirm.enable" = "Aktivieren";
@@ -1388,7 +1388,7 @@
 "location.header" = "Standort";
 
 /* Footer for location settings section */
-"location.footer" = "Wenn \U201EStandort öffentlich teilen\U201C aktiviert ist, wird Ihr Standort beim Senden von Adverts über das Mesh-Netzwerk übertragen. Durch Aktivieren von \U201EStandort automatisch aktualisieren\U201C wird der Standort Ihres Geräts vor dem Senden von Adverts automatisch aktualisiert.";
+"location.footer" = "Wenn \U201EStandort öffentlich teilen\U201C aktiviert ist, wird dein Standort beim Senden von Adverts über das Mesh-Netzwerk übertragen. Durch Aktivieren von \U201EStandort automatisch aktualisieren\U201C wird der Standort deines Geräts vor dem Senden von Adverts automatisch aktualisiert.";
 
 /* Toggle label for auto-update location */
 "location.autoUpdate" = "Standort automatisch aktualisieren";
@@ -1637,7 +1637,7 @@
 
 /* Footer explaining map preview privacy implications */
 /* AI-translated - please verify with native speakers. */
-"mapPreviews.footer" = "Das Anzeigen von Karten-Miniaturansichten lädt Kartenkacheln für die Koordinate von einem Drittanbieter-Server, was Ihre IP-Adresse offenlegen kann.";
+"mapPreviews.footer" = "Das Anzeigen von Karten-Miniaturansichten lädt Kartenkacheln für die Koordinate von einem Drittanbieter-Server, was deine IP-Adresse offenlegen kann.";
 
 // MARK: - Text Rules
 
@@ -2141,7 +2141,7 @@
 /* Error: tile limit reached */
 "offlineMaps.error.tileLimitReached" = "Das Kachel-Limit für diesen Download wurde erreicht.";
 
-"offlineMaps.error.providerLimitExceeded" = "Verringern Sie die Detailstufe oder wählen Sie einen kleineren Bereich, um das Download-Limit des Kartenanbieters einzuhalten.";
+"offlineMaps.error.providerLimitExceeded" = "Verringere die Detailstufe oder wähle einen kleineren Bereich, um das Download-Limit des Kartenanbieters einzuhalten.";
 
 /* Pause download button */
 "offlineMaps.pause" = "Pausieren";
@@ -2165,10 +2165,10 @@
 "offlineMaps.largeTileWarning" = "Großes Downloadgebiet. Dies kann eine Weile dauern und erheblichen Speicherplatz beanspruchen.";
 
 /* Hint shown before estimate is available */
-"offlineMaps.downloadHint" = "Geben Sie einen Namen ein und wählen Sie einen Bereich zum Herunterladen.";
+"offlineMaps.downloadHint" = "Gib einen Namen ein und wähle einen Bereich zum Herunterladen.";
 
 /* Download exceeds available storage */
-"offlineMaps.exceedsStorage" = "Nicht genügend Speicherplatz auf diesem Gerät. Vergrößern Sie die Ansicht, um einen kleineren Bereich auszuwählen.";
+"offlineMaps.exceedsStorage" = "Nicht genügend Speicherplatz auf diesem Gerät. Vergrößere die Ansicht, um einen kleineren Bereich auszuwählen.";
 
 /* Layer type labels */
 "offlineMaps.layer.base" = "Basiskarte";
@@ -2182,7 +2182,7 @@
 
 "offlineMaps.topographyDetail" = "Topografie-Detailstufe";
 
-"offlineMaps.detail.explanation" = "Eine höhere Detailstufe beansprucht mehr Speicher, und das Herunterladen dauert länger. Mit einer niedrigeren Detailstufe können Sie größere Bereiche speichern.";
+"offlineMaps.detail.explanation" = "Eine höhere Detailstufe beansprucht mehr Speicher, und das Herunterladen dauert länger. Mit einer niedrigeren Detailstufe kannst du größere Bereiche speichern.";
 
 "offlineMaps.detail.value" = "%@ (Zoom %@)";
 
@@ -2194,11 +2194,11 @@
 
 "offlineMaps.detail.detailed" = "Detailliert";
 
-"offlineMaps.storageRemediation" = "Verringern Sie die Detailstufe oder wählen Sie einen kleineren Bereich, damit der verfügbare Speicher ausreicht.";
+"offlineMaps.storageRemediation" = "Verringere die Detailstufe oder wähle einen kleineren Bereich, damit der verfügbare Speicher ausreicht.";
 
 "offlineMaps.startingDownload" = "Herunterladen wird gestartet…";
 
-"offlineMaps.error.invalidDetail" = "Wählen Sie eine unterstützte Detailstufe.";
+"offlineMaps.error.invalidDetail" = "Wähle eine unterstützte Detailstufe.";
 
 /* Include layers prompt */
 /* No network available */

@@ -231,7 +231,7 @@
 "remoteNodes.settings.contactInfoPlaceholder" = "Frequenz, Betreibername, Website...";
 
 /* Location: RepeaterSettingsView.swift - Contact info footer */
-"remoteNodes.settings.contactInfoFooter" = "Öffentliche Kontaktdaten, die für andere Knoten sichtbar sind. Verwenden Sie Zeilenumbrüche zur Trennung.";
+"remoteNodes.settings.contactInfoFooter" = "Öffentliche Kontaktdaten, die für andere Knoten sichtbar sind. Verwende Zeilenumbrüche zur Trennung.";
 
 /* Location: RepeaterSettingsView.swift - Apply contact info button */
 "remoteNodes.settings.applyContactInfo" = "Kontaktinfo anwenden";
