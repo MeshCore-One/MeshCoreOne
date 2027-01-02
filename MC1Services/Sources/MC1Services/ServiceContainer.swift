@@ -363,7 +363,7 @@ public final class ServiceContainer {
     guard eventMonitoringState == .starting else { return }
     await heardRepeatsService.configure(
       radioID: radioID,
-      selfPublicKey: await session.currentSelfInfo?.publicKey
+      selfPublicKey: session.currentSelfInfo?.publicKey
     )
     #if DEBUG
       await testEventMonitoringStartHandler?()
