@@ -20,9 +20,9 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.4.0"),
     // swift-crypto backs CryptoKit off Apple. CryptoExtras emulates AES-128-ECB.
-    // The portability fixture passed against 5.0.0. Apple builds use CryptoKit
-    // and CommonCrypto, so those products are not linked there.
-    .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.0.0")
+    // Apple builds use CryptoKit and CommonCrypto, so those products are not
+    // linked there. Versions up to 5.1.1 accept low-order X25519 public keys.
+    .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.4.0")
   ],
   targets: [
     .target(
