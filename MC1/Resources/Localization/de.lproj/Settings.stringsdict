@@ -37,9 +37,9 @@
             <key>NSStringFormatValueTypeKey</key>
             <string>d</string>
             <key>one</key>
-            <string>%1$d von %2$d Knoten entfernt. Die Verbindung wurde unterbrochen – tippen Sie erneut auf die Schaltfläche, um den verbleibenden Knoten zu entfernen.</string>
+            <string>%1$d von %2$d Knoten entfernt. Die Verbindung wurde unterbrochen – tippe erneut auf die Schaltfläche, um den verbleibenden Knoten zu entfernen.</string>
             <key>other</key>
-            <string>%1$d von %2$d Knoten entfernt. Die Verbindung wurde unterbrochen – tippen Sie erneut auf die Schaltfläche, um die verbleibenden Knoten zu entfernen.</string>
+            <string>%1$d von %2$d Knoten entfernt. Die Verbindung wurde unterbrochen – tippe erneut auf die Schaltfläche, um die verbleibenden Knoten zu entfernen.</string>
         </dict>
     </dict>
     <key>settings.backup.import.success.subtitle_added</key>

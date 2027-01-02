@@ -36,6 +36,10 @@ Translation files use a simple format:
 - **`%d`** — a placeholder for a number. Keep it in your translation.
 - **Comments** (`/* ... */`) — context to help you translate. Don't edit these.
 
+## Language Rules
+
+- **German:** address the user informally with "du" and "dein" in lower case, never with "Sie" or "Ihr". Where no address is needed, use none ("QR-Code scannen").
+
 ## How to Improve Existing Translations
 
 You can fix a translation directly on GitHub — no tools needed.

@@ -748,7 +748,7 @@
 "contacts.discovery.sortMenu" = "Sortieroptionen";
 
 /* Location: DiscoveryView.swift - Purpose: Sort menu accessibility hint */
-"contacts.discovery.sortMenuHint" = "Wählen Sie die Sortierung für entdeckte Knoten";
+"contacts.discovery.sortMenuHint" = "Wähle die Sortierung für entdeckte Knoten";
 
 /* Location: DiscoveryView.swift - Purpose: VoiceOver announcement after clearing */
 "contacts.discovery.clearedAllNodes" = "Alle entdeckten Knoten gelöscht";
