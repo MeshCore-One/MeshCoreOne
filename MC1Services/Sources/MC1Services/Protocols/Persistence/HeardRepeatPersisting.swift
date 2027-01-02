@@ -97,7 +97,9 @@ public protocol HeardRepeatPersisting: Actor {
 
 extension HeardRepeatPersisting {
   /// Stores without DM echo support (test doubles) match nothing.
-  func findActiveOutgoingDM(radioID: UUID, recipientHash: UInt8) async throws -> MessageDTO? { nil }
+  func findActiveOutgoingDM(radioID: UUID, recipientHash: UInt8) async throws -> MessageDTO? {
+    nil
+  }
 }
 
 public extension HeardRepeatPersisting {
